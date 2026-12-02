@@ -17,7 +17,7 @@ string), and writes one evidence directory per run under
 
 Options:
 
-- `--list` prints the classified inventory (lanes, opt-in tests, opt-in benchmarks, external checks) and exits.
+- `--list` prints the classified inventory (lanes, opt-in tests, opt-in benchmarks, external checks) plus `jobs`, every job the selected lane would run in order as `{ id, lane }` (for example `extension-vendor` in core), and exits without running anything or creating an evidence directory. `--list --json` prints the same JSON.
 - `--json` prints the final report as JSON instead of progress lines.
 - `--coverage` measures every runtime layer the selected lanes run (see **Coverage** below): Node LCOV per test lane (`<job>.lcov`), Chromium V8 coverage from the browser tests (`browser-coverage/*.lcov`) and Go statement coverage (`go.cover`). A test job fails if its LCOV file is missing or names no source files; the `coverage` row fails if nothing was measured, if a core run has no `go.cover`, or if a core or cloud run wrote no browser coverage.
 - `--min-line-coverage <pct>` (with `--coverage`) fails the `coverage` row when merged JS line coverage is below `<pct>`, compared on the exact (unrounded) ratio. `<pct>` must be a number greater than 0 and at most 100. Off by default. With `--coverage`, the row also fails when `go test` measured no statements or a lane that runs browser tests measured no browser lines.
@@ -40,8 +40,10 @@ tracked or new `.mjs`/`.js`/`.cjs` file outside `vendor/` and `node_modules/`,
 plus script smoke checks, liveness rules, data contract and personal-data checks),
 then `extension-vendor` (`scripts/build-extension.mjs --check`: fails when
 `extension/vendor/plainhand-vendor.js` no longer matches the shared helpers it is
-built from, so a stale bundle fails `npm run test:full` and CI; fix it with
-`node scripts/build-extension.mjs`), then every other non-cloud `tests/test-*.mjs` file in one `node --test` run, then
+built from; a stale bundle fails that job and therefore the suite result,
+`npm run test:full` and CI, while the remaining jobs still run so one run reports
+every problem; fix it with `node scripts/build-extension.mjs`; line endings are
+normalized, so a CRLF checkout passes), then every other non-cloud `tests/test-*.mjs` file in one `node --test` run, then
 `go test ./...` in `dashboard/` (with `-coverprofile=<evidence>/go.cover` under `--coverage`). Go tests also compile the dashboard, which covers the
 build step that `--quick` leaves out. `--contracts-only` drops only the `tests/`
 scripts from test-all's script list, because the core `node --test` run already

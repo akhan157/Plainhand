@@ -4,7 +4,7 @@ import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { buildDashboardPayload } from './dashboard-data.mjs';
-import { stripFontFaces } from './font-face.mjs';
+import { filterFontFacesFor } from './font-face.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -83,8 +83,8 @@ const server = http.createServer(async (req, res) => {
       if (!served) return sendJson(res, 404, { error: 'File not found' });
       // Stylesheets lose @font-face blocks whose (optional) font files are absent,
       // so a local load does not log 404s for the Iosevka fonts.
-      if (url.pathname.startsWith('/assets/') && path.extname(served).toLowerCase() === '.css') return serveCss(res, served);
-      return serveFile(res, served);
+      if (url.pathname.startsWith('/assets/') && path.extname(served).toLowerCase() === '.css') return await serveCss(res, served, url.pathname);
+      return await serveFile(res, served);
     }
 
     if (url.pathname === '/terminal' || url.pathname === '/terminal/' || url.pathname === '/terminal.html') {
@@ -153,15 +153,17 @@ function printHelp() {
 }
 
 // Maps a request path to a servable file, or null. /assets/* is the dashboard-web
-// shell; /assets/fonts/* falls back to <root>/fonts like the static build's copy.
-// /file/* links to workspace files; names with spaces or non-ASCII characters
-// arrive percent-encoded (/file/output/My%20CV.pdf).
+// shell; /assets/fonts/* is served from dashboard-web/fonts, then <root>/fonts,
+// like the static build's copy. /file/* links to workspace files; names with
+// spaces or non-ASCII characters arrive percent-encoded (/file/output/My%20CV.pdf).
 async function resolveUrlPath(pathname) {
   if (pathname.startsWith('/assets/')) {
     const requested = decodePath(pathname.replace(/^\/assets\//, ''));
-    const asset = await resolveServableFile(staticRoot, requested);
-    if (asset || requested === null || !/^fonts[/\\]/.test(requested)) return asset;
-    return resolveServableFile(careerOpsPath, requested);
+    if (requested !== null && /^fonts[/\\]/.test(requested)) {
+      const font = requested.slice('fonts/'.length);
+      return (await resolveFontFile(staticRoot, font)) || resolveFontFile(careerOpsPath, font);
+    }
+    return resolveServableFile(staticRoot, requested);
   }
   if (pathname.startsWith('/file/')) {
     const requested = decodePath(pathname.replace(/^\/file\//, ''));
@@ -170,20 +172,39 @@ async function resolveUrlPath(pathname) {
   return null;
 }
 
-async function serveCss(res, filePath) {
+// A font under <parent>/fonts. The fonts directory must be a real directory
+// inside `parent`, and the file's real path must stay inside that directory, so
+// a symlink in fonts/ can never expose another workspace file (cv.md, .env).
+async function resolveFontFile(parent, requested) {
+  const fontsDir = path.join(parent, 'fonts');
+  const candidate = safeResolve(fontsDir, requested);
+  if (!candidate || candidate === fontsDir || hasHiddenSegment(requested)) return null;
+  try {
+    if (!(await fs.lstat(fontsDir)).isDirectory()) return null;
+    const [realParent, realFonts, resolved] = await Promise.all([fs.realpath(parent), fs.realpath(fontsDir), fs.realpath(candidate)]);
+    if (!strictlyInside(realParent, realFonts) || !strictlyInside(realFonts, resolved)) return null;
+    if (hasHiddenSegment(path.relative(realFonts, resolved))) return null;
+    return (await fs.stat(resolved)).isFile() ? resolved : null;
+  } catch {
+    return null;
+  }
+}
+
+function strictlyInside(parent, child) {
+  const relative = path.relative(parent, child);
+  return Boolean(relative) && relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative);
+}
+
+async function serveCss(res, filePath, stylesheetPath) {
   let css;
   try {
     css = await fs.readFile(filePath, 'utf8');
   } catch {
     return sendJson(res, 404, { error: 'File not found' });
   }
-  const body = await stripFontFaces(css, async urls => {
-    const local = urls.filter(ref => ref.startsWith('/'));
-    if (!local.length) return true;
-    for (const ref of local) {
-      if (await resolveUrlPath(new URL(ref, 'http://localhost').pathname)) return true;
-    }
-    return false;
+  const body = await filterFontFacesFor(css, {
+    stylesheetPath,
+    hasLocal: async pathname => Boolean(await resolveUrlPath(pathname)),
   });
   res.writeHead(200, { 'Content-Type': mimeTypes.get('.css'), 'Cache-Control': 'no-store' });
   res.end(body);

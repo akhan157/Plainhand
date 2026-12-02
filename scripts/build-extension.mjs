@@ -29,6 +29,10 @@ const MODULES = [
 // What the content script uses.
 const EXPOSE = ['isSensitiveLabel', 'pickComboboxOption', 'isResumeLabel', 'isSubmitControl', 'factsOf', 'extractForm'];
 
+// A Windows checkout with core.autocrlf rewrites both the sources and the vendor
+// copy to CRLF; comparing LF-normalized text keeps --check stable across platforms.
+const toLf = text => text.replace(/\r\n/g, '\n');
+
 function wrap(file, source) {
   const exported = [];
   let body = source.replace(/^import\s*\{([^}]*)\}\s*from\s*["']([^"']+)["'];?\s*$/gm, (_, names, from) => {
@@ -45,7 +49,7 @@ function wrap(file, source) {
 export async function buildVendor() {
   const parts = [], owners = new Map();
   for (const file of MODULES) {
-    const { text, exported } = wrap(file, await readFile(path.join(ROOT, file), 'utf8'));
+    const { text, exported } = wrap(file, toLf(await readFile(path.join(ROOT, file), 'utf8')));
     parts.push(text);
     for (const name of exported) owners.set(name, file);
   }
@@ -75,7 +79,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   const output = await buildVendor();
   if (process.argv.includes('--check')) {
     let current = '';
-    try { current = await readFile(target, 'utf8'); } catch {}
+    try { current = toLf(await readFile(target, 'utf8')); } catch {}
     if (current !== output) { console.error(`${path.relative(ROOT, target)} is out of date. Run: node scripts/build-extension.mjs`); process.exit(1); }
     console.log('Extension vendor copy is up to date.');
   } else {

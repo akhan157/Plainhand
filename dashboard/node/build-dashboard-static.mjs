@@ -1,10 +1,10 @@
-import { existsSync, promises as fs } from 'node:fs';
+import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { canonicalPath, isInside, replaceGeneratedDirectory, statIfPresent } from '../../lib/generated-output.mjs';
 import { artifactPath, buildDashboardPayload, loadArtifactMap } from './dashboard-data.mjs';
-import { stripFontFaces } from './font-face.mjs';
+import { filterFontFacesFor, fontFileName } from './font-face.mjs';
 
 const APP_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 
@@ -104,29 +104,15 @@ async function prepareDashboard({ rootPath, codeRoot, outDir, artifactMapPath })
   }
   await copyFile(path.join(codeRoot, 'dashboard', 'node', 'dashboard-auth-middleware.js'), path.join(outDir, 'middleware.js'));
 
-  const fontsDir = path.join(codeRoot, 'fonts');
-  const fontsAvailable = existsSync(fontsDir);
-  if (fontsAvailable) await fs.mkdir(path.join(outDir, 'assets', 'fonts'), { recursive: true });
-  await copyCssWithFontRewrite({
-    sourcePath: path.join(codeRoot, 'dashboard-web', 'styles.css'),
-    destinationPath: path.join(outDir, 'assets', 'styles.css'),
-    fontsAvailable,
-  });
-  await copyCssWithFontRewrite({
-    sourcePath: path.join(codeRoot, 'dashboard-web', 'terminal.css'),
-    destinationPath: path.join(outDir, 'assets', 'terminal.css'),
-    fontsAvailable,
-  });
-  await copyCssWithFontRewrite({
-    sourcePath: path.join(codeRoot, 'dashboard-web', 'login.css'),
-    destinationPath: path.join(outDir, 'assets', 'login.css'),
-    fontsAvailable,
-  });
-
-  if (fontsAvailable) {
-    for (const fontName of await fs.readdir(fontsDir)) {
-      await copyFile(path.join(fontsDir, fontName), path.join(outDir, 'assets', 'fonts', fontName));
-    }
+  // Fonts first, so each stylesheet keeps exactly the faces that were published.
+  const copiedFonts = await copyFonts(codeRoot, path.join(outDir, 'assets', 'fonts'));
+  for (const name of ['styles.css', 'terminal.css', 'login.css']) {
+    await copyCssWithFontRewrite({
+      sourcePath: path.join(codeRoot, 'dashboard-web', name),
+      destinationPath: path.join(outDir, 'assets', name),
+      stylesheetPath: `/assets/${name}`,
+      copiedFonts,
+    });
   }
 
   await fs.writeFile(path.join(outDir, 'dashboard-data.json'), `${JSON.stringify(payload, null, 2)}\n`, 'utf8');
@@ -225,11 +211,45 @@ async function writeDashboardPage({ sourcePath, destinationPath, dataUrl }) {
   await fs.writeFile(destinationPath, updated, 'utf8');
 }
 
-// Without the optional Iosevka font files the @font-face blocks are dropped
-// (see font-face.mjs) so the published shell requests no 404s.
-async function copyCssWithFontRewrite({ sourcePath, destinationPath, fontsAvailable }) {
-  let raw = await stripFontFaces(await fs.readFile(sourcePath, 'utf8'), () => fontsAvailable);
+const FONT_EXTENSIONS = new Set(['.woff2', '.woff', '.ttf', '.otf', '.eot']);
+
+const strictlyInside = (parent, child) => {
+  const relative = path.relative(parent, child);
+  return Boolean(relative) && relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative);
+};
+
+// Copies the optional fonts into the public /assets/fonts/. Only regular font
+// files directly in <codeRoot>/fonts are published: a symlinked fonts directory,
+// a symlinked entry, a subdirectory or a non-font file is skipped, so a link can
+// never publish a file from elsewhere on disk. Returns the copied file names.
+async function copyFonts(codeRoot, destinationDir) {
+  const copied = new Set();
+  const fontsDir = path.join(codeRoot, 'fonts');
+  const stat = await statIfPresent(fontsDir);
+  if (!stat?.isDirectory()) return copied;
+  const realFonts = await fs.realpath(fontsDir);
+  if (!strictlyInside(codeRoot, realFonts)) return copied;
+  for (const name of (await fs.readdir(fontsDir)).sort()) {
+    if (name.startsWith('.') || !FONT_EXTENSIONS.has(path.extname(name).toLowerCase())) continue;
+    const source = path.join(fontsDir, name);
+    const entry = await statIfPresent(source);
+    if (!entry?.isFile()) continue;
+    if (!strictlyInside(realFonts, await fs.realpath(source))) continue;
+    await copyFile(source, path.join(destinationDir, name));
+    copied.add(name);
+  }
+  return copied;
+}
+
+// Sources naming a font that was not published are removed (see font-face.mjs),
+// so the published shell requests no 404s; remote sources are left alone.
+async function copyCssWithFontRewrite({ sourcePath, destinationPath, stylesheetPath, copiedFonts }) {
+  let raw = await filterFontFacesFor(await fs.readFile(sourcePath, 'utf8'), {
+    stylesheetPath,
+    hasLocal: pathname => copiedFonts.has(fontFileName(pathname)),
+  });
   raw = raw.replaceAll('/file/fonts/', '/assets/fonts/');
+  await fs.mkdir(path.dirname(destinationPath), { recursive: true });
   await fs.writeFile(destinationPath, raw, 'utf8');
 }
 

@@ -512,6 +512,65 @@ test('export writes the payload in local mode, or hybrid with an artifact map', 
 
 const { buildStaticDashboard } = await import('../dashboard/node/build-dashboard-static.mjs');
 
+// Regression: a symlink in fonts/ exposed the file it pointed to (cv.md) under
+// /assets/fonts/, and /assets/fonts/..%2f reached sibling files. Each src source is
+// now judged on its own, past comments and quoted parens, with no 500s.
+test('web dashboard confines /assets/fonts to real font files and filters each font source', async (t) => {
+  const workspace = await makeWorkspace();
+  const css = `/* @font-face { src: url("/assets/fonts/in-comment.woff2"); } */
+@FONT-FACE /* note */ {
+  font-family: "Partial";
+  src: url("/assets/fonts/missing.woff2") format("woff2"), url('/assets/fonts/present.woff2') format("woff2"), local("Partial");
+}
+@font-face {
+  font-family: "Fallback";
+  src: url("fonts/also-missing.woff2") format("woff2"), url(//cdn.example.test/fallback.woff2) format("woff2");
+}
+@font-face {
+  font-family: "Gone";
+  src: url("/assets/fonts/gone (1).woff2"), url("/assets/fonts/leak.woff2");
+}
+@font-face { font-family: "Quoted"; src: url("/assets/fonts/odd\\")name.woff2") format("woff2"), url("data:font/woff2;base64,AAAA"); }
+body { font-family: "Partial", monospace; }
+`;
+  await write(workspace, {
+    'dashboard-web/terminal.css': css,
+    'fonts/present.woff2': 'font-bytes',
+    'secret/inside.txt': 'workspace file',
+  });
+  if (!await optionalSymlink(t, path.join(workspace, 'cv.md'), path.join(workspace, 'fonts', 'leak.woff2'))) return;
+  await optionalSymlink(t, path.join(workspace, 'secret'), path.join(workspace, 'fonts', 'dirlink'), 'dir');
+
+  const server = await startDashboardServer(workspace);
+  try {
+    const served = await rawGet(server.port, '/assets/terminal.css');
+    assert.equal(served.status, 200, served.body);
+    const body = served.body;
+    assert.match(body, /^\/\* @font-face \{ src: url\("\/assets\/fonts\/in-comment\.woff2"\); \} \*\//, 'a commented-out block is left alone');
+    assert.match(body, /src: url\('\/assets\/fonts\/present\.woff2'\) format\("woff2"\), local\("Partial"\);/, 'the missing source goes, the present one and local() stay');
+    assert.doesNotMatch(body, /missing\.woff2|also-missing|gone \(1\)|leak\.woff2|odd/);
+    assert.match(body, /src: url\(\/\/cdn\.example\.test\/fallback\.woff2\) format\("woff2"\);/, 'a protocol-relative fallback is kept');
+    assert.doesNotMatch(body, /"Gone"/, 'a block with no usable source is dropped');
+    assert.match(body, /"Quoted"; src: url\("data:font\/woff2;base64,AAAA"\); \}/, 'a quoted ")" does not end the url early');
+    assert.match(body, /body \{ font-family: "Partial", monospace; \}/);
+
+    assert.equal((await rawGet(server.port, '/assets/fonts/present.woff2')).status, 200);
+    for (const pathname of ['/assets/fonts/leak.woff2', '/assets/fonts/dirlink/inside.txt', '/assets/fonts/..%2fcv.md', '/assets/fonts/..%2fterminal.css', '/assets/fonts/', '/assets/fonts/..%2f..%2fdata%2fapplications.md']) {
+      assert.equal((await rawGet(server.port, pathname)).status, 404, pathname);
+    }
+    assert.doesNotMatch(server.logs(), /Dashboard request failed/);
+  } finally { await server.stop(); }
+
+  // A symlinked fonts directory is not trusted either.
+  const linked = await makeWorkspace();
+  await write(linked, { 'elsewhere/real.woff2': 'font-bytes' });
+  await optionalSymlink(t, path.join(linked, 'elsewhere'), path.join(linked, 'fonts'), 'dir');
+  const second = await startDashboardServer(linked);
+  try {
+    assert.equal((await rawGet(second.port, '/assets/fonts/real.woff2')).status, 404);
+  } finally { await second.stop(); }
+});
+
 test('static build publishes the shell, the middleware and only linked artifacts', async () => {
   const workspace = await makeWorkspace();
   const codeRoot = await makeCodeRoot();
@@ -564,6 +623,53 @@ test('static build applies the imported artifact map and copies fonts when prese
   assert.match(css, /@font-face/);
   assert.match(css, /\/assets\/fonts\/iosevka\.woff2/);
   assert.doesNotMatch(css, /\/file\/fonts\//);
+});
+
+// Regression: the static build copied every fonts/ entry with fs.copyFile, which
+// follows symlinks into the public /assets/fonts/. Only real font files inside
+// fonts/ are published, and each stylesheet keeps exactly the sources that were.
+test('static build publishes only real font files and filters each source against them', async (t) => {
+  const workspace = await makeWorkspace();
+  const css = `@font-face { font-family: "Kept"; src: url("/file/fonts/kept.woff2") format("woff2"); }
+@font-face { font-family: "Mixed"; src: url("/file/fonts/absent.woff2") format("woff2"), url("https://fonts.example.test/mixed.woff2") format("woff2"); }
+@font-face { font-family: "Leak"; src: url("/file/fonts/leak.woff2") format("woff2"); }
+@font-face { font-family: "Remote"; src: url("https://fonts.example.test/remote.woff2") format("woff2"); }
+body { font-family: "Kept", monospace; }
+`;
+  const outside = path.join(await dir('outside'), 'secret.woff2');
+  await writeFile(outside, 'not a published font');
+
+  const codeRoot = await makeCodeRoot();
+  await write(codeRoot, { 'dashboard-web/terminal.css': css, 'fonts/kept.woff2': 'font-bytes', 'fonts/notes.txt': 'not a font', 'fonts/nested/inner.woff2': 'nested' });
+  if (!await optionalSymlink(t, outside, path.join(codeRoot, 'fonts', 'leak.woff2'))) return;
+  const outDir = path.join(await dir('static'), 'site');
+  await buildStaticDashboard({ rootPath: workspace, codeRoot, outDir, log: () => {} });
+  assert.deepEqual(await readdir(path.join(outDir, 'assets', 'fonts')), ['kept.woff2']);
+  const published = await readFile(path.join(outDir, 'assets', 'terminal.css'), 'utf8');
+  assert.match(published, /"Kept"; src: url\("\/assets\/fonts\/kept\.woff2"\) format\("woff2"\);/);
+  assert.match(published, /"Mixed"; src: url\("https:\/\/fonts\.example\.test\/mixed\.woff2"\) format\("woff2"\);/, 'the absent local source goes, the remote one stays');
+  assert.doesNotMatch(published, /leak|absent/, 'a symlinked font is neither copied nor referenced');
+  assert.match(published, /"Remote"; src: url\("https:\/\/fonts\.example\.test\/remote\.woff2"\)/);
+
+  // An empty fonts/ directory publishes no fonts and keeps the remote-only faces.
+  const empty = await makeCodeRoot();
+  await write(empty, { 'dashboard-web/terminal.css': css });
+  await mkdir(path.join(empty, 'fonts'));
+  const emptyOut = path.join(await dir('static'), 'site');
+  await buildStaticDashboard({ rootPath: workspace, codeRoot: empty, outDir: emptyOut, log: () => {} });
+  assert.ok(!existsSync(path.join(emptyOut, 'assets', 'fonts')));
+  const emptyCss = await readFile(path.join(emptyOut, 'assets', 'terminal.css'), 'utf8');
+  assert.doesNotMatch(emptyCss, /font-family: "(?:Kept|Leak)";/);
+  assert.match(emptyCss, /"Mixed"; src: url\("https:\/\/fonts\.example\.test\/mixed\.woff2"\)/);
+  assert.match(emptyCss, /"Remote"/);
+
+  // A symlinked fonts directory is skipped entirely.
+  const linked = await makeCodeRoot();
+  await write(linked, { 'dashboard-web/terminal.css': css });
+  await optionalSymlink(t, path.dirname(outside), path.join(linked, 'fonts'), 'dir');
+  const linkedOut = path.join(await dir('static'), 'site');
+  await buildStaticDashboard({ rootPath: workspace, codeRoot: linked, outDir: linkedOut, log: () => {} });
+  assert.ok(!existsSync(path.join(linkedOut, 'assets', 'fonts')));
 });
 
 test('static build refuses output directories that would delete the workspace or code', async () => {

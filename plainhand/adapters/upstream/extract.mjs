@@ -66,35 +66,114 @@ export async function extractForm(ctx              )                         {
       );
     }
 
-    // Distinct form fields: radios group by name and a composite widget
+    // Which controls count as fields. The main loop and the label heuristics share
+    // this rule, so a control the extractor drops (password, hidden, autofill helper,
+    // react-select dummy) never competes with a real field for its label.
+    const SELECTOR = 'input, textarea, select, [role="combobox"], [contenteditable="true"]';
+    const EXCLUDED_TYPES = ["hidden", "password", "submit", "button", "image", "reset"];
+    const typeOf = (el         ) => String((el                    ).type || "").toLowerCase();
+    function isEligibleControl(ctrl         )          {
+      const tag = ctrl.tagName.toLowerCase();
+      const itype = typeOf(ctrl);
+      if (tag === "input" && EXCLUDED_TYPES.includes(itype)) return false;
+      if ((ctrl               ).offsetParent === null && itype !== "radio" && itype !== "checkbox" && itype !== "file") return false;
+      // skip ATS "autofill from resume / parse my CV" helper widgets (Ashby) — these
+      // are convenience uploaders, not real application fields.
+      if (ctrl.closest('[class*="autofill" i]')) return false;
+      // react-select widgets render an extra internal/autosize <input> next to the
+      // real role=combobox input. Keep ONLY the combobox; drop the dummy (it's the
+      // "Untitled field" noise). The combobox carries the question's aria label.
+      if (tag === "input" && ctrl.getAttribute("role") !== "combobox" && ctrl.closest('[class*="select__"], .select-shell')) return false;
+      return true;
+    }
+    const els = Array.from(document.querySelectorAll(SELECTOR));
+    const eligible = new Set(els.filter(isEligibleControl));
+
+    // Radios group by (form owner, name); an unnamed radio is its own group.
+    const radioGroups = new Map                    ();
+    {
+      const byOwner = new Map                                        ();
+      for (const r of els) {
+        if (r.tagName.toLowerCase() !== "input" || typeOf(r) !== "radio") continue;
+        const name = (r                    ).name;
+        if (!name) { radioGroups.set(r, [r]); continue; }
+        const owner = (r                    ).form || null;
+        let names = byOwner.get(owner);
+        if (!names) byOwner.set(owner, (names = new Map()));
+        let group = names.get(name);
+        if (!group) names.set(name, (group = []));
+        group.push(r);
+        radioGroups.set(r, group);
+      }
+    }
+
+    // Distinct form fields: a radio group counts once, and a composite widget
     // (combobox / react-select wrapper with its dummy <input>) counts once, so a
-    // single question's wrapper is never mistaken for a multi-field container.
-    const CONTROL = 'input:not([type=hidden]):not([type=submit]):not([type=button]):not([type=image]):not([type=reset]), textarea, select, [role="combobox"], [contenteditable="true"]';
+    // single question's wrapper is never mistaken for a multi-field container. A
+    // composite wrapper only merges controls when it holds at most one combobox:
+    // a broad `select__` section around two comboboxes keeps them distinct.
     const COMPOSITE = '[role="combobox"], [class*="select__"], .select-shell';
+    const comboCount = new Map                 ();
+    const combos = (p         ) => {
+      let n = comboCount.get(p);
+      if (n === undefined) {
+        n = p.querySelectorAll('[role="combobox"]').length + (p.getAttribute("role") === "combobox" ? 1 : 0);
+        comboCount.set(p, n);
+      }
+      return n;
+    };
+    const keyCache = new Map                                        ();
     function controlKey(ctrl         , scope                )          {
+      let perScope = keyCache.get(ctrl);
+      if (!perScope) keyCache.set(ctrl, (perScope = new Map()));
+      if (perScope.has(scope)) return perScope.get(scope)         ;
       let key          = ctrl;
       for (let p                 = ctrl; p; p = p.parentElement) {
-        if (p.matches(COMPOSITE)) key = p;
+        if (p.matches(COMPOSITE) && combos(p) <= 1) key = p;
         if (p === scope) break;
       }
-      const name = (ctrl                    ).name;
-      if (key === ctrl && (ctrl                    ).type === "radio" && name) return `radio:${name}`;
+      if (key === ctrl && radioGroups.has(ctrl)) key = (radioGroups.get(ctrl)            )[0];
+      perScope.set(scope, key);
       return key;
     }
-    const fieldKeys = (node         , scope = node)               =>
-      new Set(Array.from(node.querySelectorAll(CONTROL)).map((ctrl) => controlKey(ctrl, scope)));
+    const inside = new Map                     ();
+    const controlsIn = (node         )            => {
+      let list = inside.get(node);
+      if (!list) {
+        list = Array.from(node.querySelectorAll(SELECTOR)).filter((ctrl) => eligible.has(ctrl));
+        inside.set(node, list);
+      }
+      return list;
+    };
+    // Distinct field keys under `node`, stopping at two: callers only ask whether
+    // there is none, one (and which), or more than one.
+    const keysCache = new Map                                            ();
+    function fieldKeys(node         , scope = node)               {
+      let perScope = keysCache.get(node);
+      if (!perScope) keysCache.set(node, (perScope = new Map()));
+      const hit = perScope.get(scope);
+      if (hit) return hit;
+      const keys = new Set         ();
+      for (const ctrl of controlsIn(node)) {
+        keys.add(controlKey(ctrl, scope));
+        if (keys.size > 1) break;
+      }
+      perScope.set(scope, keys);
+      return keys;
+    }
     const multiField = (scope         ) => fieldKeys(scope).size > 1;
     // A candidate label belongs to a DIFFERENT control when it is a <label for=…>
-    // naming another id, wraps another control, or its nearest control-bearing
-    // ancestor (up to `scope`) holds some other field — e.g. an earlier field's
-    // label inside a shared <form>/section must not be borrowed by an unlabeled one.
+    // naming another id (an empty for="" labels nothing), wraps another control, or
+    // its nearest control-bearing ancestor (up to `scope`) holds some other field —
+    // e.g. an earlier field's label inside a shared <form>/section must not be
+    // borrowed by an unlabeled one.
     function foreignLabel(lab         , el         , scope         )          {
       if (lab.tagName === "LABEL") {
         const f = lab.getAttribute("for");
-        if (f && f !== (el               ).id) return true;
+        if (f !== null && (f === "" || f !== (el               ).id)) return true;
       }
       const mine = controlKey(el, scope);
-      if (Array.from(lab.querySelectorAll(CONTROL)).some((ctrl) => controlKey(ctrl, scope) !== mine)) return true;
+      if (controlsIn(lab).some((ctrl) => controlKey(ctrl, scope) !== mine)) return true;
       for (let p                 = lab.parentElement; p; p = p.parentElement) {
         const keys = fieldKeys(p, scope);
         if (keys.size) return keys.size > 1 || !keys.has(mine);
@@ -124,8 +203,12 @@ export async function extractForm(ctx              )                         {
         const l = document.querySelector(`label[for="${CSS.escape(id)}"]`);
         if (l && ok(pure(l))) return pure(l);
       }
+      // A wrapping <label> whose for= names another id (or is empty) labels that
+      // other control, not this one.
       const parentLabel = el.closest("label");
-      if (parentLabel && ok(pure(parentLabel))) return pure(parentLabel);
+      const parentFor = parentLabel?.getAttribute("for");
+      const wraps = parentLabel && (parentFor === null || parentFor === undefined || (parentFor !== "" && parentFor === (el               ).id));
+      if (wraps && ok(pure(parentLabel))) return pure(parentLabel);
       // the question title inside the field wrapper (handles Ashby's
       // `ashby-application-form-question-title`, Greenhouse `select__label`, etc.)
       const grp = fieldGroup(el);
@@ -177,25 +260,14 @@ export async function extractForm(ctx              )                         {
     }
 
     const fields                                 = [];
-    const seenRadio = new Set        ();
-    const els = Array.from(document.querySelectorAll('input, textarea, select, [role="combobox"], [contenteditable="true"]'));
+    const seenRadio = new Set          ();
     let n = 0;
 
     for (const el of els) {
+      if (!eligible.has(el)) continue;
       const tag = el.tagName.toLowerCase();
-      const itype = ((el                    ).type || "").toLowerCase();
-      if (tag === "input" && ["hidden", "password", "submit", "button", "image", "reset"].includes(itype)) continue;
-      if ((el               ).offsetParent === null && itype !== "radio" && itype !== "checkbox" && itype !== "file") continue;
-      // skip ATS "autofill from resume / parse my CV" helper widgets (Ashby) — these
-      // are convenience uploaders, not real application fields.
-      if ((el           ).closest('[class*="autofill" i]')) continue;
-
-      // react-select widgets render an extra internal/autosize <input> next to the
-      // real role=combobox input. Keep ONLY the combobox; drop the dummy (it's the
-      // "Untitled field" noise). The combobox carries the question's aria label.
-      const inReactSelect = (el           ).closest('[class*="select__"], .select-shell');
+      const itype = typeOf(el);
       const isCombobox = el.getAttribute("role") === "combobox";
-      if (inReactSelect && tag === "input" && !isCombobox) continue;
 
       const required = (el                    ).required || el.getAttribute("aria-required") === "true";
       const nativeId = (el               ).id || undefined;
@@ -210,12 +282,12 @@ export async function extractForm(ctx              )                         {
 
       if (itype === "radio") {
         const name = (el                    ).name;
-        if (name && seenRadio.has(name)) {
+        const group = radioGroups.get(el) || [el];
+        if (seenRadio.has(group)) {
           n--;
           continue;
         }
-        if (name) seenRadio.add(name);
-        const group = Array.from(document.querySelectorAll(`input[type=radio][name="${CSS.escape(name)}"]`));
+        seenRadio.add(group);
         const options = group.map((r) => clean(labelFor(r) || (r                    ).value)).filter(Boolean);
         group.forEach((r, i) => {
           r.setAttribute("data-co-field", fid);

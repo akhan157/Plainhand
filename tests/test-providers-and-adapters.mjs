@@ -795,7 +795,8 @@ function matchCompound(el, c) {
     if (have === null) return false;
     if (!a.op) continue;
     let want = a.value;
-    if (a.i) { have = have.toLowerCase(); want = want.toLowerCase(); }
+    // HTML matches the type attribute case-insensitively, like an `i` flag.
+    if (a.i || a.name === 'type') { have = have.toLowerCase(); want = want.toLowerCase(); }
     if (a.op === '=' && have !== want) return false;
     if (a.op === '*=' && !have.includes(want)) return false;
     if (a.op === '^=' && !have.startsWith(want)) return false;
@@ -988,6 +989,67 @@ test('upstream extractForm: unlabeled controls do not steal labels from other fi
     assert.equal(byName.country, 'Country', 'Greenhouse combobox wrapper counts as one control');
     assert.equal(byName['urls[LinkedIn]'], 'LinkedIn profile', 'Lever application-question label');
     assert.equal(byName.portfolio, 'Portfolio link');
+  } finally { await page.close(); }
+});
+
+// Regression: the label heuristics count only controls the extractor itself keeps,
+// composite wrappers merge at most one combobox, empty/foreign label `for` values are
+// not borrowed, and radios group per (form, name) with unnamed radios on their own.
+const ELIGIBILITY = `<!doctype html><title>Eligibility</title><style>.gone{display:none}</style>
+<div class="field"><label>Email</label><input type="email" name="email"></div>
+<fieldset><legend>Social Security number</legend><input name="ssn"><input type="password" name="ssn_confirm"></fieldset>
+<fieldset><legend>Tax ID</legend><input name="tax"><input type="hidden" name="tax_token"><input class="gone" name="tax_ghost"></fieldset>
+<fieldset><legend>Passport number</legend><input name="passport"><input TYPE="PASSWORD" name="passport_confirm"></fieldset>
+<div class="select__section">
+  <div><label class="select__label">Country</label><div class="select__control"><input role="combobox" name="country"><input class="select__input-dummy" name="dummy1"></div></div>
+  <div><label class="select__label">Region</label><div class="select__control"><input role="combobox" name="region"><input class="select__input-dummy" name="dummy2"></div></div>
+</div>
+<section><label for="">Nickname</label><input name="nickname" placeholder="Nick placeholder"></section>
+<section><label for="other-id">Pronouns <input name="pronouns" placeholder="Pronoun placeholder"></label><input id="other-id" name="other"></section>
+<div><div><input type="radio" value="solo-a"></div></div><div><div><input type="radio" value="solo-b"></div></div>
+<form id="f1"><fieldset><legend>Relocate (first form)?</legend><label><input type="radio" name="relocate" value="y">Yes</label><label><input type="radio" name="relocate" value="n">No</label></fieldset></form>
+<form id="f2"><fieldset><legend>Relocate (second form)?</legend><label><input TYPE="RADIO" name="relocate" value="y2">Sure</label><label><input type="radio" name="relocate" value="n2">Nope</label></fieldset></form>`;
+
+test('upstream extractForm: excluded controls, multi-combobox wrappers, empty label for, and per-form radios', async () => {
+  const { page, doc } = await snapshotPage(ELIGIBILITY);
+  try {
+    const inBrowser = await extractForm(page);
+    assert.deepEqual(await extractForm({ evaluate: (fn) => inFakeDom(doc, fn), url: () => page.url() }), inBrowser);
+    const byName = Object.fromEntries(inBrowser.fields.filter((field) => field.nativeName).map((field) => [field.nativeName, field.label]));
+    assert.equal(byName.email, 'Email');
+    assert.equal(byName.ssn, 'Social Security number', 'a sibling password input does not compete for the legend');
+    assert.equal(byName.tax, 'Tax ID', 'hidden and display:none siblings do not compete for the legend');
+    assert.equal(byName.passport, 'Passport number', 'an uppercase TYPE="PASSWORD" sibling is excluded too');
+    for (const absent of ['ssn_confirm', 'tax_token', 'tax_ghost', 'passport_confirm', 'dummy1', 'dummy2']) assert.equal(absent in byName, false, absent);
+    assert.equal(byName.country, 'Country', 'a select__ section around two comboboxes does not merge them');
+    assert.equal(byName.region, 'Region');
+    assert.equal(byName.nickname, 'Nick placeholder', 'an empty for="" label is not borrowed');
+    assert.equal(byName.pronouns, 'Pronoun placeholder', 'a wrapping label whose for names another id is not this control’s label');
+    const radios = inBrowser.fields.filter((field) => field.type === 'radio');
+    assert.deepEqual(radios.map((field) => [field.label, field.options]), [
+      ['', ['solo-a']], ['', ['solo-b']],
+      ['Relocate (first form)?', ['Yes', 'No']],
+      ['Relocate (second form)?', ['Sure', 'Nope']],
+    ]);
+    // Every radio is tagged with its own group's id, unnamed ones included.
+    for (const field of radios) {
+      assert.equal(await page.locator(`[data-co-field="${field.id}"]`).count(), field.options.length, field.label || field.options[0]);
+      assert.equal(doc.querySelectorAll(`[data-co-field="${field.id}"]`).length, field.options.length);
+    }
+    assert.deepEqual(inBrowser.fields.map((field) => field.id), inBrowser.fields.map((_, i) => `co${i}`));
+  } finally { await page.close(); }
+});
+
+test('upstream extractForm: a flat form of 120 unlabeled controls extracts quickly', async () => {
+  const html = `<!doctype html><title>Flat</title><form>${Array.from({ length: 120 }, (_, i) => `<span class="label">Q${i}</span><input name="q${i}">`).join('')}</form>`;
+  const { page, doc } = await snapshotPage(html);
+  try {
+    const started = Date.now();
+    const inNode = await extractForm({ evaluate: (fn) => inFakeDom(doc, fn), url: () => page.url() });
+    assert.ok(Date.now() - started < 5000, 'the snapshot extraction stays near-linear');
+    assert.equal(inNode.fields.length, 120);
+    assert.deepEqual(inNode, await extractForm(page));
+    assert.ok(inNode.fields.every((field, i) => field.label === `q${i}`), 'a shared container label is never borrowed');
   } finally { await page.close(); }
 });
 
