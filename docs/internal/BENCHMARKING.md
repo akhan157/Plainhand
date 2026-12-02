@@ -9,7 +9,7 @@ string), and writes one evidence directory per run under
 
 | Command | What it runs |
 | --- | --- |
-| `npm run test:full` / `npm run benchmark:suite` | Every lane plus `npm audit --audit-level=high` |
+| `npm run test:full` / `npm run benchmark:suite` | Every lane plus `npm audit --omit=dev --audit-level=high` |
 | `npm run benchmark:suite:quick` | The core lane only |
 | `npm run benchmark:suite:desktop` | The desktop lane only |
 | `node benchmarks/benchmark-suite.mjs --lane <lane>` | One lane: `all` (default), `core`, `cloud`, `desktop`, `benchmarks` |
@@ -175,7 +175,7 @@ ran is measured: a cloud-lane summary leaves most core files untouched.
 
 `.github/workflows/test.yml`:
 
-- **test** job: `npm audit --audit-level=high` (the suite's `dependencies` check), then
+- **test** job: `npm audit --omit=dev --audit-level=high` (the suite's `dependencies` check for shipped runtime dependencies), then
   `xvfb-run -a npm run benchmark:suite -- --lane core --coverage`, then
   `npm run benchmark:suite -- --lane benchmarks`, and uploads `output/verification-*`.
 - **cloud** job: `npm run benchmark:suite -- --lane cloud --require-database --coverage`
