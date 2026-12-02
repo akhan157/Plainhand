@@ -19,6 +19,7 @@ async function fixture() {
 test('a correction stays a proposal until it is approved', async () => {
   const h = await fixture();
   try {
+    await h.workspace.write('cv.md', 'Operations lead. I introduced a written handoff checklist for the night shift.\n');
     const record = await h.corrections.propose({ jobId: 'job-1', question: 'Describe an improvement you made', previous: 'Draft text.', answer: 'Checklist text.', evidence });
     assert.equal(record.status, 'proposed');
     assert.deepEqual(record.scope, { jobs: ['job-1'] });

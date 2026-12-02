@@ -209,3 +209,21 @@ test('started before Plainhand, the MCP server offers the overview and picks up 
     assert.ok((await client.listTools()).tools.some(t => t.name === 'plainhand_jobs_add'));
   } finally { await client.close().catch(() => {}); await app?.close(); await rm(root, { recursive: true, force: true }); }
 });
+
+test('local MCP: submission-dependent statuses need a confirmed submission, and external text cannot become interview evidence', async () => {
+  const h = await harness();
+  try {
+    const added = await h.call('plainhand_jobs_add', { company: 'Fixture Co', title: 'Engineer', url: 'https://jobs.lever.co/fixture/9' });
+    const jobId = added.structuredContent.result.id;
+    await h.app.registry.run('tasks.evaluate', { jobId }); await h.app.workflow.queue;
+    const blocked = await h.call('plainhand_jobs_setStatus', { jobId, status: 'Offer' });
+    assert.ok(!blocked.isError);
+    assert.match(h.textOf(blocked), /reserved for you, so nothing was changed/);
+    assert.match(h.textOf(blocked), new RegExp(`job=${jobId}`));
+    assert.notEqual((await h.app.workspace.load()).jobs.find(j => j.id === jobId).status, 'Offer');
+    const story = await h.call('plainhand_profile_addStory', { text: 'I ran the plant for a decade.' });
+    assert.match(h.textOf(story), /in your own words/);
+    assert.equal(story.structuredContent.candidateOnly, true);
+    assert.ok(!(await h.app.workspace.load()).conversation.some(m => m.text.includes('ran the plant')));
+  } finally { await h.close(); }
+});

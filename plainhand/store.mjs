@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID, createHash } from 'node:crypto';
 import { FileStorage } from './storage.mjs';
 import yaml from 'js-yaml';
@@ -16,6 +17,43 @@ export const emptyProfile = () => ({ name: '', email: '', phone: '', location: '
 // for a provider prompt. This holds even when the candidate shares everything.
 export const PRIVATE_PROFILE_FIELDS = Object.freeze(['email', 'phone']);
 const PRIVATE_FIELDS = new Set(PRIVATE_PROFILE_FIELDS);
+export const REDACTED_EMAIL = '[email withheld]';
+export const REDACTED_PHONE = '[phone withheld]';
+const escapeRegExp = value => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+// The candidate's own email and phone, removed from free text (a resume header, a
+// story, a writing sample) before it leaves this computer. The structured profile
+// keeps both, so local PDF rendering and form fill still have them. A phone number
+// matches however it is written: "+1 (202) 555-0189", "202.555.0189", "2025550189".
+export function redactPrivateText(text, profile = {}) {
+  if (typeof text !== 'string' || !text) return text;
+  let out = text;
+  const email = typeof profile?.email === 'string' ? profile.email.trim() : '';
+  if (email.length >= 3) out = out.replace(new RegExp(escapeRegExp(email), 'gi'), REDACTED_EMAIL);
+  const phone = typeof profile?.phone === 'string' ? profile.phone.trim() : '';
+  const basePhone = phone.replace(/\s*(?:;ext=|ext(?:ension)?\.?|x|#)\s*\d+$/i, '');
+  const digits = basePhone.replace(/\D/g, '');
+  if (digits.length >= 7) {
+    out = out.replace(new RegExp(escapeRegExp(phone), 'gi'), REDACTED_PHONE);
+    // Any separators (spaces, dots, dashes, brackets) between the digits, an optional
+    // leading "+", and the local number with or without its country code.
+    const variants = new Set([digits]);
+    if (digits.length === 11 && digits.startsWith('1')) variants.add(digits.slice(1));
+    else if (basePhone.startsWith('+')) {
+      for (let drop = 1; drop <= 3 && digits.length - drop >= 7; drop++) variants.add(digits.slice(drop));
+    }
+    for (const variant of [...variants].sort((a, b) => b.length - a.length)) {
+      const pattern = new RegExp(`(?<![\\d])\\+?\\(?${variant.split('').join('[\\s()./\\p{Pd}]*')}(?![\\d])`, 'gu');
+      out = out.replace(pattern, REDACTED_PHONE);
+    }
+  }
+  return out;
+}
+// Workflow inputs can carry raw interview messages alongside the redacted sources.
+// Keep the redactor on the context's identity, outside its serializable data.
+const providerRedactors = new WeakMap();
+export function providerJson(data) {
+  return JSON.stringify(data, providerRedactors.get(data?.context));
+}
 // Bumped by every release that changes the state shape (see migrations.mjs, which
 // re-exports it with the migration chain). A new workspace starts at the current
 // version, so its next start never "migrates" state this release just wrote. It also
@@ -32,7 +70,7 @@ export class Workspace {
   constructor(root, { storage } = {}) {
     this.storage = storage || new FileStorage(root);
     this.root = this.storage.root || String(root || '');
-    this.file = 'data/plainhand/workspace.json'; this.chain = Promise.resolve(); this.listeners = new Set();
+    this.file = 'data/plainhand/workspace.json'; this.chain = Promise.resolve(); this.lock = new AsyncLocalStorage(); this.listeners = new Set();
   }
   // True when the workspace is a folder on this computer (browser form filling, lib/ tools).
   get local() { return this.storage.local === true; }
@@ -93,48 +131,63 @@ export class Workspace {
     Object.assign(p, { name: config.candidate?.full_name || '', email: config.candidate?.email || '', phone: config.candidate?.phone || '', location: config.candidate?.location || config.location?.city || '', timezone: config.location?.timezone || '', roles: (config.target_roles?.primary || []).join(', '), compensation: config.compensation?.target_range || '', eligibility: config.location?.visa_status || '', resume: await this.read('cv.md') });
     return state;
   }
-  mutate(fn) {
-    const commit = async () => {
+  // Serialize compound writes, including mutations of files outside workspace.json.
+  exclusive(fn) {
+    if (this.lock.getStore()?.active) return fn();
+    const operation = this.chain.then(async () => {
+      const lock = { active: true };
+      const run = async () => {
+        try { return await this.lock.run(lock, fn); }
+        finally { lock.active = false; }
+      };
+      return this.storage.exclusive ? this.storage.exclusive(run) : run();
+    });
+    this.chain = operation.catch(() => {});
+    return operation;
+  }
+  async mutate(fn) {
+    const { result, revision } = await this.exclusive(async () => {
       const state = await this.load();
       const result = await fn(state);
       state.revision += 1;
       await this.write(this.file, JSON.stringify(state, null, 2) + '\n');
       return { result, revision: state.revision };
-    };
-    // A shared store (hosted Postgres) locks the candidate's workspace for the whole
-    // read-modify-write, since other server instances may be mutating it too.
-    const operation = this.chain.then(async () => {
-      const { result, revision } = this.storage.exclusive ? await this.storage.exclusive(commit) : await commit();
-      for (const listener of this.listeners) { try { listener(revision); } catch {} }
-      return result;
     });
-    this.chain = operation.catch(() => {});
-    return operation;
+    for (const listener of this.listeners) { try { listener(revision); } catch {} }
+    return result;
   }
+
   async context(state) {
     // The candidate decides what reaches the provider: excluded sources and profile fields
     // are left out here, which also changes the fingerprint and so invalidates approvals.
     // Email and phone are always left out; documents and form fill read them locally.
     const prefs = state.contextPrefs || {};
     const excludedFields = new Set(prefs.excludedFields || []), excludedSources = new Set(prefs.excludedSources || []);
+    // Free text is redacted of the candidate's own email and phone at this boundary:
+    // a resume header or a story often repeats them.
+    const redact = text => redactPrivateText(text, state.profile);
+    const redactValue = (key, value) => redact(value);
+    const safeJson = (value, space) => JSON.stringify(value, redactValue, space);
     const sources = [
-      { id: 'profile', text: JSON.stringify(Object.fromEntries(Object.entries(state.profile).filter(([key]) => key !== 'resume' && !PRIVATE_FIELDS.has(key) && !excludedFields.has(key))), null, 2) },
-      { id: 'cv', text: state.profile.resume || await this.read('cv.md') },
+      { id: 'profile', text: safeJson(Object.fromEntries(Object.entries(state.profile).filter(([key]) => key !== 'resume' && !PRIVATE_FIELDS.has(key) && !excludedFields.has(key))), 2) },
+      { id: 'cv', text: redact(state.profile.resume || await this.read('cv.md')) },
     ];
-    const interview = state.conversation.filter(m => m.role === 'user').map(m => m.text).join('\n\n');
+    const interview = redact(state.conversation.filter(m => m.role === 'user').map(m => m.text).join('\n\n'));
     if (interview) sources.push({ id: 'interview', text: interview });
     for (const [id, file] of [['structured-resume', 'data/resume-source.yml'], ['narrative', 'modes/_profile.md'], ['proof-points', 'article-digest.md'], ['stories', 'interview-prep/story-bank.md']]) {
       const text = await this.read(file);
       const isTemplate = id === 'narrative' && text === await this.read('modes/_profile.template.md');
-      if (text && !isTemplate) sources.push({ id, text: text.slice(0, 50000) });
+      if (text && !isTemplate) sources.push({ id, text: redact(text).slice(0, 50000) });
     }
     // Writing samples are the candidate's own text, used for voice rather than facts.
     const samples = (state.writingSamples || []).map(s => `## ${s.title || 'Sample'}\n${s.text}`).join('\n\n');
-    if (samples) sources.push({ id: 'writing-samples', text: samples.slice(0, 50000) });
+    if (samples) sources.push({ id: 'writing-samples', text: redact(samples).slice(0, 50000) });
     for (let i = sources.length - 1; i >= 0; i--) if (sources[i].id !== 'profile' && excludedSources.has(sources[i].id)) sources.splice(i, 1);
     const baseHash = digest(sources);
-    if (state.understanding?.approved && state.understanding.contextHash === baseHash) sources.push({ id: 'reviewed-understanding', text: JSON.stringify(state.understanding.result) });
-    return { sources, hash: digest(sources), baseHash };
+    if (!excludedSources.has('reviewed-understanding') && state.understanding?.approved && state.understanding.contextHash === baseHash) sources.push({ id: 'reviewed-understanding', text: safeJson(state.understanding.result) });
+    const context = { sources, hash: digest(sources), baseHash };
+    providerRedactors.set(context, (key, value) => key === 'conversation' && excludedSources.has('interview') ? [] : redactValue(key, value));
+    return context;
   }
   async saveProfile(input, expectedRevision) {
     return this.mutate(async state => {

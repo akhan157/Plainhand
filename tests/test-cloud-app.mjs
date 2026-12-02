@@ -9,6 +9,9 @@ import { createAccounts, createSessions } from '../plainhand/cloud/accounts.mjs'
 import { createCloudApp, SESSION_COOKIE, PKCE_COOKIE } from '../plainhand/cloud/app.mjs';
 import { renderCloudPacket, verifyCloudJob } from '../plainhand/cloud/runtime.mjs';
 import { AuthError } from '../plainhand/cloud/supabase-auth.mjs';
+import { Workspace } from '../plainhand/store.mjs';
+import { MemoryStorage } from '../plainhand/storage.mjs';
+import { UsageLedger } from '../plainhand/usage.mjs';
 import { freshDatabase, skip } from './cloud-test-db.mjs';
 
 const db = freshDatabase();
@@ -457,4 +460,39 @@ test('Google sign-in is offered only when Supabase has it switched on', { skip }
   try {
     assert.match(await (await on.client().request('/signin')).text(), /Continue with Google/);
   } finally { await on.close(); }
+});
+
+test('hosted state loads its valid usage totals alongside a damaged receipt', async () => {
+  const userId = randomUUID();
+  const workspace = new Workspace('fixture', { storage: new MemoryStorage() });
+  await new UsageLedger(workspace).track(async (provider, instruction, data, { onUsage }) => {
+    onUsage({ inputTokens: 42 });
+    return { ok: true };
+  }, 'codex', 'test', {});
+  await workspace.write(`data/plainhand/usage/${randomUUID()}.json`, '{"startedAt":');
+  const handler = createCloudApp({
+    env, sql: async strings => {
+      assert.match(strings.join(''), /insert into plainhand.rate_limits/);
+      return [{ count: 1 }];
+    },
+    accounts: { get: async () => ({ userId }), workspaceFor: () => workspace },
+    sessions: { resolve: async () => ({ userId }) },
+  });
+  const server = http.createServer(handler);
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  try {
+    const base = `http://127.0.0.1:${server.address().port}`;
+    const headers = { cookie: `${SESSION_COOKIE}=fixture` };
+    const home = await fetch(base, { headers });
+    assert.equal(home.status, 200);
+    const page = await home.text();
+    headers['x-plainhand-token'] = /name="plainhand-session" content="([^"]+)"/.exec(page)[1];
+    const response = await fetch(base + '/api/state', { headers });
+    assert.equal(response.status, 200);
+    const { usage } = await response.json();
+    assert.equal(usage.totals.calls, 1);
+    assert.deepEqual(usage.totals.inputTokens, { value: 42, reportedCalls: 1 });
+  } finally {
+    await new Promise(resolve => server.close(resolve));
+  }
 });

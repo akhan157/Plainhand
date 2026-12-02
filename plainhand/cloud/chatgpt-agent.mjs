@@ -46,6 +46,39 @@ const TERMINAL_REFRESH_CODES = new Set(['invalid_grant', 'invalid_refresh_token'
 
 function planError(message, code) { const error = new Error(message); if (code) error.code = code; return error; }
 
+// One deadline per call. Every await that touches the network (token refresh, model
+// listing, the request, every body read and every stream chunk) gives up when the
+// caller stops the task or the deadline passes, so a hung refresh never holds the
+// workspace lock and Stop is never ignored.
+export const CHATGPT_REQUEST_TIMEOUT_MS = 180000;
+export const CHATGPT_REFRESH_TIMEOUT_MS = 30000;
+const TIMEOUT_MESSAGE = 'ChatGPT did not answer in time. Your work is saved; try again.';
+// A deadline that aborts with a TimeoutError. Its timer is cleared when the call ends.
+function deadline(ms) {
+  if (!(Number.isFinite(ms) && ms > 0)) return { signal: null, clear() {} };
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(new DOMException('The operation timed out.', 'TimeoutError')), ms);
+  return { signal: controller.signal, clear: () => clearTimeout(timer) };
+}
+const combineSignals = (...signals) => { const list = signals.filter(Boolean); return list.length > 1 ? AbortSignal.any(list) : list[0] || null; };
+// The error for an aborted call: the caller's own stop is a cancellation, anything else a timeout.
+function abortError(caller) {
+  if (caller?.aborted) return new Error('Task canceled.');
+  return planError(TIMEOUT_MESSAGE, 'timeout');
+}
+// Resolves with the promise, or rejects as soon as the signal aborts.
+function abortable(promise, signal, caller = signal) {
+  if (!signal) return promise;
+  if (signal?.aborted) { Promise.resolve(promise).catch(() => {}); return Promise.reject(abortError(caller)); }
+  return new Promise((resolve, reject) => {
+    const onAbort = () => reject(abortError(caller));
+    signal.addEventListener('abort', onAbort, { once: true });
+    Promise.resolve(promise).then(value => { signal.removeEventListener('abort', onAbort); resolve(value); }, error => { signal.removeEventListener('abort', onAbort); reject(signal.aborted ? abortError(caller) : error); });
+  });
+}
+const readJson = (response, signal, caller) => abortable(response.json(), signal, caller).then(body => body || {}, error => { if (signal?.aborted) throw error; return {}; });
+const discardBody = body => { Promise.resolve(body?.cancel?.()).catch(() => {}); };
+
 // Plain message for a structured Responses error code and/or HTTP status.
 export function chatgptErrorMessage(code, status) {
   if (PLAN_LIMIT_CODES.has(code) || (CHATGPT_TREAT_429_AS_PLAN_LIMIT && status === 429)) return PLAN_LIMIT_MESSAGE;
@@ -89,17 +122,22 @@ function locked(workspace, fn) {
   return operation;
 }
 
-export function createTokenStore({ workspace, key, fetchImpl = globalThis.fetch, now = Date.now, file = TOKEN_FILE }) {
+export function createTokenStore({ workspace, key, fetchImpl = globalThis.fetch, now = Date.now, file = TOKEN_FILE, refreshTimeout = CHATGPT_REFRESH_TIMEOUT_MS }) {
   keyBytes(key);
   const read = async () => { const raw = await workspace.read(file, ''); return raw ? decryptRecord(JSON.parse(raw), key) : null; };
   const write = record => workspace.write(file, JSON.stringify(encryptRecord(record, key)) + '\n');
-  async function refresh(record) {
+  async function refresh(record, caller) {
     if (!record.refreshToken || !record.clientId) throw planError(SIGN_IN_AGAIN_MESSAGE, 'no_refresh_token');
+    // Bounded even when the caller has no deadline: the workspace lock is held meanwhile.
+    const cap = deadline(refreshTimeout);
+    try { return await refreshWithin(record, caller, combineSignals(caller, cap.signal)); } finally { cap.clear(); }
+  }
+  async function refreshWithin(record, caller, signal) {
     let response;
     try {
-      response = await fetchImpl(CHATGPT_TOKEN_URL, { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded', Accept: 'application/json' }, body: new URLSearchParams({ grant_type: 'refresh_token', client_id: record.clientId, refresh_token: record.refreshToken, resource: CHATGPT_RESOURCE }).toString() });
-    } catch { throw planError(UNREACHABLE_MESSAGE, 'network'); }
-    const body = await response.json().catch(() => ({}));
+      response = await abortable(fetchImpl(CHATGPT_TOKEN_URL, { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded', Accept: 'application/json' }, body: new URLSearchParams({ grant_type: 'refresh_token', client_id: record.clientId, refresh_token: record.refreshToken, resource: CHATGPT_RESOURCE }).toString(), signal }), signal, caller);
+    } catch (error) { if (signal?.aborted) throw abortError(caller); throw planError(UNREACHABLE_MESSAGE, 'network'); }
+    const body = await readJson(response, signal, caller);
     if (!response.ok || typeof body.access_token !== 'string') {
       // A refresh token OpenAI says is unusable means the session is over; temporary
       // failures keep the credentials so a later retry can still refresh.
@@ -121,13 +159,16 @@ export function createTokenStore({ workspace, key, fetchImpl = globalThis.fetch,
       await locked(workspace, () => write({ ...record, savedAt: now() }));
     },
     // A fresh access token, refreshing when under five minutes are left (or when forced after a 401).
-    async get({ forceRefresh = false } = {}) {
-      return locked(workspace, async () => {
+    // A caller's signal also stops the wait for another call's refresh.
+    async get({ forceRefresh = false, signal } = {}) {
+      if (signal?.aborted) throw abortError(signal);
+      return abortable(locked(workspace, async () => {
+        if (signal?.aborted) throw abortError(signal);
         const record = await read();
         if (!record) throw planError(NOT_SIGNED_IN_MESSAGE, 'not_signed_in');
         if (!forceRefresh && record.expiresAt - now() > CHATGPT_REFRESH_MARGIN_MS) return record.accessToken;
-        return (await refresh(record)).accessToken;
-      });
+        return (await refresh(record, signal)).accessToken;
+      }), signal);
     },
     // Safe details for status screens: never token values.
     async info() {
@@ -145,7 +186,8 @@ export function createTokenStore({ workspace, key, fetchImpl = globalThis.fetch,
 // --- Responses API agent ----------------------------------------------------
 
 // Server-sent events from a fetch body: yields { event, data } with data parsed as JSON.
-async function* sseEvents(body) {
+// Malformed blocks are skipped; the completed response is the authority for the text.
+async function* sseEvents(body, signal, caller) {
   const decoder = new TextDecoder();
   let buffer = '';
   const parse = block => {
@@ -160,13 +202,29 @@ async function* sseEvents(body) {
     if (text === '[DONE]') return null;
     try { const parsed = JSON.parse(text); return { event: event || parsed.type, data: parsed }; } catch { return null; }
   };
-  for await (const chunk of body) {
-    buffer += typeof chunk === 'string' ? chunk : decoder.decode(chunk, { stream: true });
-    let match;
-    while ((match = /\r?\n\r?\n/.exec(buffer))) {
-      const block = buffer.slice(0, match.index); buffer = buffer.slice(match.index + match[0].length);
-      const event = parse(block); if (event) yield event;
+  if (!body) return;
+  // A web stream is read through its reader, which can be canceled while a read is
+  // pending; any other async iterable is closed without waiting on it.
+  const reader = typeof body.getReader === 'function' ? body.getReader() : null;
+  const iterator = reader ? null : body[Symbol.asyncIterator]();
+  const next = () => reader ? reader.read() : iterator.next();
+  let ended = false;
+  try {
+    for (;;) {
+      const { value: chunk, done } = await abortable(next(), signal, caller);
+      if (done) { ended = true; break; }
+      buffer += typeof chunk === 'string' ? chunk : decoder.decode(chunk, { stream: true });
+      let match;
+      while ((match = /\r?\n\r?\n/.exec(buffer))) {
+        const block = buffer.slice(0, match.index); buffer = buffer.slice(match.index + match[0].length);
+        const event = parse(block); if (event) yield event;
+      }
     }
+  } finally {
+    if (reader) {
+      if (!ended) discardBody(reader);
+      reader.releaseLock();
+    } else if (!ended) Promise.resolve(iterator.return?.()).catch(() => {});
   }
   buffer += decoder.decode();
   if (buffer.trim()) { const event = parse(buffer); if (event) yield event; }
@@ -185,51 +243,82 @@ export function responsesUsage(response) {
 }
 const emptyUsage = () => responsesUsage(null);
 
-export function createChatgptAgent({ tokens, fetchImpl = globalThis.fetch, model } = {}) {
+// The text of a completed response: every output_text part of every message, in order.
+export function completedText(response) {
+  return (Array.isArray(response?.output) ? response.output : []).flatMap(item => Array.isArray(item?.content) ? item.content : []).filter(c => c?.type === 'output_text' && typeof c.text === 'string').map(c => c.text).join('');
+}
+// The model a /v1/models listing offers: the first one marked for listing, by its slug
+// (ChatGPT listing) or id (OpenAI listing, which carries no visibility).
+export function listedModelName(body) {
+  const list = Array.isArray(body?.models) ? body.models : Array.isArray(body?.data) ? body.data : [];
+  const name = m => typeof m?.slug === 'string' && m.slug.trim() ? m.slug.trim() : typeof m?.id === 'string' && m.id.trim() ? m.id.trim() : null;
+  const usable = list.filter(m => m && typeof m === 'object' && name(m));
+  const pick = usable.find(m => m.visibility === 'list') || usable.find(m => m.visibility === undefined || m.visibility === null);
+  return pick ? name(pick) : null;
+}
+
+export function createChatgptAgent({ tokens, fetchImpl = globalThis.fetch, model, timeout: defaultTimeout = CHATGPT_REQUEST_TIMEOUT_MS } = {}) {
   let listedModel = null;
-  async function chooseModel(accessToken, signal) {
+  async function chooseModel(accessToken, signal, caller) {
     if (model) return model;
     if (listedModel) return listedModel;
     let response;
-    try { response = await fetchImpl(CHATGPT_MODELS_URL, { headers: { Authorization: `Bearer ${accessToken}` }, signal }); }
-    catch (error) { if (signal?.aborted) throw new Error('Task canceled.'); throw planError(UNREACHABLE_MESSAGE, 'network'); }
-    if (response.status === 401) return null; // caller refreshes and retries
-    const body = await response.json().catch(() => ({}));
+    try { response = await abortable(fetchImpl(CHATGPT_MODELS_URL, { headers: { Authorization: `Bearer ${accessToken}` }, signal }), signal, caller); }
+    catch (error) { if (signal?.aborted) throw abortError(caller); throw planError(UNREACHABLE_MESSAGE, 'network'); }
+    if (response.status === 401) { discardBody(response.body); return null; } // caller refreshes and retries
+    const body = await readJson(response, signal, caller);
     if (!response.ok) throw planError(chatgptErrorMessage(body?.error?.code, response.status), body?.error?.code);
-    const list = Array.isArray(body.models) ? body.models : Array.isArray(body.data) ? body.data : [];
-    const slug = list.find(m => m?.visibility === 'list' && typeof m.slug === 'string')?.slug;
-    if (!slug) throw planError('Your ChatGPT account has no model Plainhand can use.', 'no_model');
-    return (listedModel = slug);
+    const name = listedModelName(body);
+    if (!name) throw planError('Your ChatGPT account has no model Plainhand can use.', 'no_model');
+    return (listedModel = name);
   }
 
-  return async function chatgptAgent(provider, instruction, data, { signal, onUsage, onText } = {}) {
+  return async function chatgptAgent(provider, instruction, data, { signal: caller, onUsage, onText, timeout = defaultTimeout } = {}) {
     let usage = emptyUsage();
+    const cap = deadline(timeout);
+    const signal = combineSignals(caller, cap.signal);
     try {
+      if (signal?.aborted) throw abortError(caller);
       // Every call carries its full context: no stored conversation, no previous_response_id.
       const body = { model: null, instructions: AGENT_PREAMBLE, input: [{ role: 'user', content: agentTask(instruction, data) }], store: false, stream: true };
       let response;
       for (let attempt = 0; attempt < 2; attempt++) {
-        const accessToken = await tokens.get(attempt ? { forceRefresh: true } : {});
-        body.model = await chooseModel(accessToken, signal);
+        const accessToken = await abortable(tokens.get({ ...(attempt ? { forceRefresh: true } : {}), ...(signal ? { signal } : {}) }), signal, caller);
+        if (signal?.aborted) throw abortError(caller);
+        body.model = await chooseModel(accessToken, signal, caller);
         if (!body.model) { if (attempt) throw planError(SIGN_IN_AGAIN_MESSAGE, 'unauthorized'); continue; }
         try {
-          response = await fetchImpl(CHATGPT_RESPONSES_URL, { method: 'POST', headers: { Authorization: `Bearer ${accessToken}`, 'Content-Type': 'application/json', Accept: 'text/event-stream' }, body: JSON.stringify(body), signal });
-        } catch { if (signal?.aborted) throw new Error('Task canceled.'); throw planError(UNREACHABLE_MESSAGE, 'network'); }
+          response = await abortable(fetchImpl(CHATGPT_RESPONSES_URL, { method: 'POST', headers: { Authorization: `Bearer ${accessToken}`, 'Content-Type': 'application/json', Accept: 'text/event-stream' }, body: JSON.stringify(body), signal }), signal, caller);
+        } catch { if (signal?.aborted) throw abortError(caller); throw planError(UNREACHABLE_MESSAGE, 'network'); }
         if (response.status !== 401) break;
-        await response.body?.cancel?.().catch(() => {});
+        discardBody(response.body);
         if (attempt) throw planError(SIGN_IN_AGAIN_MESSAGE, 'unauthorized');
       }
       if (!response.ok) {
-        const error = await response.json().catch(() => ({}));
+        const error = await readJson(response, signal, caller);
         const code = typeof error?.error?.code === 'string' ? error.error.code : null;
         throw planError(chatgptErrorMessage(code, response.status), code || `http_${response.status}`);
       }
       const say = typeof onText === 'function' ? sayStream(onText) : null;
-      let text = '', completed = null;
+      let streamed = '', completed = null;
+      const parts = new Map();
       try {
-        for await (const { event, data: payload } of sseEvents(response.body)) {
-          if (event === 'response.output_text.delta' && typeof payload.delta === 'string') { text += payload.delta; say?.(payload.delta); }
-          else if (event === 'response.completed') { completed = payload.response || {}; usage = responsesUsage(completed); }
+        for await (const { event, data: payload } of sseEvents(response.body, signal, caller)) {
+          const output = payload.output_index ?? 0, content = payload.content_index ?? 0;
+          const key = `${output}:${content}`;
+          if (event === 'response.output_text.delta' && typeof payload.delta === 'string') {
+            const part = parts.get(key) || { output, content, text: '', done: false };
+            if (!part.done) part.text += payload.delta;
+            parts.set(key, part);
+            streamed += payload.delta;
+            say?.(payload.delta);
+          } else if (event === 'response.output_text.done' && typeof payload.text === 'string') {
+            parts.set(key, { output, content, text: payload.text, done: true });
+          } else if (event === 'response.completed') {
+            completed = payload.response || {};
+            usage = responsesUsage(completed);
+            break;
+          }
           else if (event === 'response.failed') {
             usage = responsesUsage(payload.response);
             const code = payload.response?.error?.code || null;
@@ -237,11 +326,18 @@ export function createChatgptAgent({ tokens, fetchImpl = globalThis.fetch, model
           } else if (event === 'response.incomplete') { usage = responsesUsage(payload.response); throw planError(INCOMPLETE_MESSAGE, 'incomplete'); }
           else if (event === 'error') { const code = payload.code || payload.error?.code || null; throw planError(chatgptErrorMessage(code), code || 'stream_error'); }
         }
-      } catch (error) { if (signal?.aborted) throw new Error('Task canceled.'); throw error; }
+      } catch (error) { if (signal?.aborted) throw abortError(caller); throw error; }
       // response.completed is the only signal that the request succeeded.
       if (!completed) throw planError('The ChatGPT reply ended early. Try again.', 'stream_ended');
-      if (!text) text = (completed.output || []).flatMap(item => item?.content || []).filter(c => c?.type === 'output_text').map(c => c.text).join('');
+      // The completed response carries the whole text; a dropped or malformed delta
+      // chunk never shortens the answer. Without it, the final part texts, then deltas.
+      const text = completedText(completed) || [...parts.values()]
+        .sort((a, b) => a.output - b.output || a.content - b.content).map(part => part.text).join('');
+      if (text.startsWith(streamed)) say?.(text.slice(streamed.length));
       return parseAgentJson(text);
-    } finally { await onUsage?.(usage); }
+    } catch (error) {
+      if (signal?.aborted) throw abortError(caller);
+      throw error;
+    } finally { cap.clear(); try { Promise.resolve(onUsage?.(usage)).catch(() => {}); } catch { /* metering never replaces the outcome */ } }
   };
 }

@@ -5,6 +5,7 @@ import path from 'node:path';
 import { tmpdir } from 'node:os';
 import { Workspace } from '../plainhand/store.mjs';
 import { AnswerBank, ANSWER_BANK_FILE } from '../plainhand/answer-bank.mjs';
+import { prepareMemoryCheck } from '../plainhand/memory-checks.mjs';
 import { suggestFormAnswers } from '../plainhand/workflow.mjs';
 
 const evidence = [{ sourceId: 'cv', quote: 'I introduced a written handoff checklist' }];
@@ -50,6 +51,8 @@ test('sensitive and legally meaningful questions are never stored as reusable an
 test('matching honours expiry, scope and label sensitivity', async () => {
   const h = await bank();
   try {
+    // Reuse needs the quote in a current source.
+    await h.workspace.write('cv.md', 'Operations lead. I introduced a written handoff checklist for the night shift.\n');
     await h.bank.add({ question: 'Describe an improvement you made', answer: 'Checklist.', evidence, scope: 'global' });
     await h.bank.add({ question: 'Why this company?', answer: 'Their mission.', evidence, scope: { companies: ['grip'] } });
     await h.bank.add({ question: 'What is your notice period?', answer: 'Four weeks.', evidence, reviewBy: '2020-01-01' });
@@ -65,22 +68,27 @@ test('matching honours expiry, scope and label sensitivity', async () => {
 });
 
 test('the reviewed packet wins over the reusable bank, which fills only unanswered fields', async () => {
-  const fields = [
-    { key: 'a', label: 'Why this role?', type: 'text' },
-    { key: 'b', label: 'Describe an improvement you made', type: 'text' },
-    { key: 'email', label: 'Email', type: 'email' },
-    { key: 'phone', label: 'Phone', type: 'text' },
-  ];
-  const packet = { answers: [{ question: 'Why this role?', answer: 'Packet answer.', evidence }] };
-  const bankAnswers = [
-    { id: 'x', question: 'Why this role?', answer: 'Bank answer.', evidence, scope: 'global' },
-    { id: 'y', question: 'Describe an improvement you made', answer: 'Bank reuse.', evidence, scope: 'global' },
-  ];
-  const answers = suggestFormAnswers(fields, { name: 'Test Candidate', email: 'a@example.invalid', phone: '+1 202 555 0189' }, packet, { bank: bankAnswers, asOf: '2026-10-21' });
-  assert.equal(answers.a, 'Packet answer.');
-  assert.equal(answers.b, 'Bank reuse.');
-  assert.equal(answers.email, 'a@example.invalid', 'contact details still fill forms locally');
-  assert.equal(answers.phone, '+1 202 555 0189', 'contact details still fill forms locally');
+  const h = await bank();
+  try {
+    const fields = [
+      { key: 'a', label: 'Why this role?', type: 'text' },
+      { key: 'b', label: 'Describe an improvement you made', type: 'text' },
+      { key: 'email', label: 'Email', type: 'email' },
+      { key: 'phone', label: 'Phone', type: 'text' },
+    ];
+    const packet = { answers: [{ question: 'Why this role?', answer: 'Packet answer.', evidence }] };
+    const bankAnswers = [
+      { id: 'x', question: 'Why this role?', answer: 'Bank answer.', evidence, scope: 'global', verifiedAt: '2026-10-01' },
+      { id: 'y', question: 'Describe an improvement you made', answer: 'Bank reuse.', evidence, scope: 'global', verifiedAt: '2026-10-01' },
+    ];
+    await h.workspace.write('cv.md', evidence[0].quote);
+    await h.bank.save(bankAnswers);
+    const answers = suggestFormAnswers(fields, { name: 'Test Candidate', email: 'a@example.invalid', phone: '+1 202 555 0189' }, packet, { bank: await h.bank.load(), asOf: '2026-10-21' });
+    assert.equal(answers.a, 'Packet answer.');
+    assert.equal(answers.b, 'Bank reuse.');
+    assert.equal(answers.email, 'a@example.invalid', 'contact details still fill forms locally');
+    assert.equal(answers.phone, '+1 202 555 0189', 'contact details still fill forms locally');
+  } finally { await h.close(); }
 });
 
 const SOURCES = [{ id: 'cv', text: 'Designed and tested a lightweight chassis for a Formula SAE team.' }];
@@ -137,5 +145,67 @@ test('an edited answer loses its verification; an expiry-only change keeps it', 
     assert.equal(expiryOnly.verifiedAt, verified, 'changing the expiry does not re-verify the content');
     assert.equal(expiryOnly.needsReview, undefined);
     assert.equal(AnswerBank.reuse([expiryOnly], { label: entry.question, job: JOB, sources: SOURCES }).entry.answer, 'I designed and tested a lightweight chassis.');
+  } finally { await h.close(); }
+});
+
+test('malformed banks fail closed on read, add, remove and replacement', async () => {
+  const h = await bank();
+  try {
+    const entry = { question: 'Describe an improvement', answer: 'Checklist.', evidence };
+    for (const malformed of ['', 'answers: [', 'answers: null', 'answers: [null]', 'unrelated: true']) {
+      await h.workspace.write(ANSWER_BANK_FILE, malformed);
+      for (const attempt of [() => h.bank.load(), () => h.bank.add(entry), () => h.bank.remove('any'), () => h.bank.save([])]) {
+        await assert.rejects(attempt, { code: 'answer_bank_unreadable' });
+        assert.equal(await h.workspace.read(ANSWER_BANK_FILE), malformed);
+      }
+    }
+  } finally { await h.close(); }
+});
+
+test('parallel mutations serialize with workspace changes and retain distinct job scopes', async () => {
+  const h = await bank();
+  try {
+    const question = 'Describe an improvement', banks = [h.bank, new AnswerBank(h.workspace)];
+    await h.workspace.write('cv.md', evidence[0].quote);
+    const jobs = [{ id: 'a', company: 'Same' }, { id: 'b', company: 'Same' }];
+    const entries = await Promise.all(jobs.map((job, i) => banks[i].add({ question, answer: job.id, evidence, scope: { jobs: [job.id] } })));
+    assert.notEqual(entries[0].id, entries[1].id);
+    await h.workspace.mutate(() => h.bank.add({ question, answer: 'Global.', evidence }));
+    await banks[1].add({ question: question.toUpperCase(), answer: 'A revised.', evidence, scope: { jobs: ['a', 'a'] } });
+    const answers = await h.bank.load();
+    assert.equal(answers.length, 3);
+    assert.equal(AnswerBank.match(answers, { label: question, job: jobs[0] }).answer, 'A revised.');
+    assert.equal(AnswerBank.match(answers, { label: question, job: jobs[1] }).answer, 'b');
+    assert.equal(AnswerBank.match(answers, { label: question }).answer, 'Global.');
+    await h.bank.add({ question: 'Describe an-improvement', answer: 'Different question.', evidence });
+    assert.equal((await h.bank.load()).length, 4, 'different questions that produce the same ID slug keep separate entries');
+  } finally { await h.close(); }
+});
+
+test('verification and a live quote gate forms, packets and question suppression', async () => {
+  const h = await bank();
+  try {
+    const question = 'Describe an improvement you made';
+    const entry = { question, answer: 'Checklist.', evidence };
+    const field = { key: 'improvement', label: question, type: 'text' };
+    const untrusted = await h.bank.add(entry);
+    assert.equal(AnswerBank.match([untrusted], { label: question }), null, 'A raw factual entry lacks a live-source check.');
+    async function check(expected) {
+      const answers = await h.bank.load();
+      const { sources } = await h.workspace.context(await h.workspace.load());
+      assert.equal(suggestFormAnswers([field], {}, { answers: [] }, { bank: answers }).improvement, expected ? entry.answer : undefined);
+      assert.equal(Boolean(AnswerBank.reuse(answers, { label: question, sources }).entry), expected);
+      const packet = { questions: [question] };
+      prepareMemoryCheck({ packet, bank: answers, sources });
+      assert.deepEqual(packet.questions, expected ? [] : [question]);
+    }
+    await check(false);
+    await h.workspace.write('cv.md', evidence[0].quote);
+    await check(true);
+    await h.bank.add({ ...entry, verifiedAt: null });
+    await check(false);
+    await h.bank.add(entry);
+    await h.workspace.mutate(state => { state.contextPrefs = { excludedSources: ['cv'] }; });
+    await check(false);
   } finally { await h.close(); }
 });

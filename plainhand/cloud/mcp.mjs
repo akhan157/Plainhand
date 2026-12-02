@@ -88,15 +88,16 @@ export async function handleMcp(req, res, { userId, grant, workspace, registry, 
       if (acceptsReason) { reason = input.reason; delete input.reason; }
       // Never invoke candidate action implementations, even with forged confirmation
       // fields. The registry also independently enforces the actor/tier boundary.
-      const candidateResult = panel => {
+      const candidateResult = (panel, message) => {
         panel ||= FALLBACK_PANELS[action.name]?.(input);
         const url = link(panel);
-        return { content: [text(`${action.title} is yours to do in Plainhand; nothing was changed. Open ${url}\n${candidateSteps(panel?.type)}`)], structuredContent: { candidateOnly: true, link: url } };
+        const guidance = message || candidateSteps(panel?.type);
+        return { content: [text(`${action.title} is yours to do in Plainhand; nothing was changed. Open ${url}\n${guidance}`)], structuredContent: { candidateOnly: true, link: url } };
       };
       if (action.tier === 'candidate' || registry.candidateOnly(action.name, input)) return candidateResult(registry.panelFor(action.name, input));
       let result;
       try { result = await registry.run(action.name, input, { actor: 'mcp', reason }); }
-      catch (error) { if (error.code === 'candidate_only') return candidateResult(error.panel); throw error; }
+      catch (error) { if (error.code === 'candidate_only') return candidateResult(error.panel, error.message); throw error; }
       const content = [];
       if (result.taintSources?.length) content.push(text(`${TAINT_NOTE} Sources: ${result.taintSources.map(s => `${s.kind} (${s.label})`).join(', ')}.`));
       content.push(text(JSON.stringify(result.result ?? null)));
