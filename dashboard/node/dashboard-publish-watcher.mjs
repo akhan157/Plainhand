@@ -7,8 +7,8 @@
 // so a publish happens no matter which agent or editor changed the data —
 // Claude Code, Codex, Antigravity, or a manual edit.
 //
-// State marker: .dashboard-last-publish.json (gitignored).
-// Manual run:   node dashboard/node/dashboard-publish-watcher.mjs [--force] [--dry-run]
+// State marker: .dashboard-last-publish.json (gitignored), in the workspace root.
+// Manual run:   node dashboard/node/dashboard-publish-watcher.mjs [--force] [--dry-run] [--root <dir>]
 
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, writeFileSync, readdirSync, statSync, rmSync } from 'node:fs';
@@ -16,15 +16,16 @@ import path, { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { autoPublishDashboard } from './dashboard-auto-publish.mjs';
 
-const ROOT = path.resolve(dirname(fileURLToPath(import.meta.url)), '../..');
-const MARKER = join(ROOT, '.dashboard-last-publish.json');
+const CODE_ROOT = path.resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 
-// Files whose CONTENT feeds the dashboard payload — including the builder
-// code itself, so a toolchain change also triggers a republish.
-const CONTENT_INPUTS = [
+// Files whose CONTENT feeds the dashboard payload — the workspace data and the
+// builder code itself, so a toolchain change also triggers a republish.
+const DATA_INPUTS = [
   'data/applications.md',
   'data/pipeline.md',
   'data/follow-ups.md',
+];
+const CODE_INPUTS = [
   'templates/states.yml',
   'dashboard/node/dashboard-auth-middleware.js',
   'dashboard/node/build-dashboard-static.mjs',
@@ -39,8 +40,8 @@ const DIR_INPUTS = ['output', 'reports', 'dashboard-web', 'fonts'];
 function computeStateHash() {
   const hash = createHash('sha256');
 
-  for (const rel of CONTENT_INPUTS) {
-    const file = join(ROOT, rel);
+  for (const [base, rel] of [...DATA_INPUTS.map(rel => [ROOT, rel]), ...CODE_INPUTS.map(rel => [CODE_ROOT, rel])]) {
+    const file = join(base, rel);
     hash.update(rel);
     try {
       hash.update(readFileSync(file));
@@ -50,7 +51,8 @@ function computeStateHash() {
   }
 
   for (const rel of DIR_INPUTS) {
-    const dir = join(ROOT, rel);
+    // dashboard-web/ and fonts/ are part of the code; output/ and reports/ are workspace data.
+    const dir = join(['dashboard-web', 'fonts'].includes(rel) ? CODE_ROOT : ROOT, rel);
     hash.update(rel);
     if (!existsSync(dir)) {
       hash.update('<missing>');
@@ -80,31 +82,49 @@ function readMarker() {
 }
 
 const args = process.argv.slice(2);
-const force = args.includes('--force');
-const dryRun = args.includes('--dry-run');
-const unknown = args.filter((a) => !['--force', '--dry-run'].includes(a));
+let force = false, dryRun = false, rootArg = null;
+const unknown = [];
+for (let i = 0; i < args.length; i += 1) {
+  if (args[i] === '--force') force = true;
+  else if (args[i] === '--dry-run') dryRun = true;
+  else if (args[i] === '--root' && args[i + 1]) rootArg = args[++i];
+  else unknown.push(args[i]);
+}
 if (unknown.length > 0) {
   console.error(`Unknown arg(s): ${unknown.join(', ')}`);
-  console.error('Usage: node dashboard/node/dashboard-publish-watcher.mjs [--force] [--dry-run]');
+  console.error('Usage: node dashboard/node/dashboard-publish-watcher.mjs [--force] [--dry-run] [--root <dir>]');
   process.exit(2);
 }
+// The workspace whose data is published. It defaults to this checkout; the
+// lock, the marker and the publish itself all follow it.
+const ROOT = path.resolve(rootArg || CODE_ROOT);
+const MARKER = join(ROOT, '.dashboard-last-publish.json');
 
 // Single-flight lock: a publish takes 1-2 minutes; the scheduled task fires
 // every 15. Without this, a manual run + scheduled run can deploy different
 // snapshots concurrently and the OLDER one may win production.
 const LOCK = join(ROOT, '.dashboard-publish.lock');
 const LOCK_STALE_MS = 30 * 60 * 1000;
-try {
-  const lockStat = statSync(LOCK);
-  if (Date.now() - lockStat.mtimeMs < LOCK_STALE_MS) {
+// Take the lock atomically ('wx' fails if it exists). Checking for the file
+// and then writing it let two runs that started together both proceed.
+function takeLock() {
+  try {
+    writeFileSync(LOCK, `${process.pid} ${new Date().toISOString()}\n`, { encoding: 'utf8', flag: 'wx' });
+    return true;
+  } catch (error) {
+    if (error.code !== 'EEXIST') throw error;
+    return false;
+  }
+}
+if (!takeLock()) {
+  let stale = false;
+  try { stale = Date.now() - statSync(LOCK).mtimeMs >= LOCK_STALE_MS; } catch { stale = true; }
+  // A stale lock is from a crashed run: remove it and race for it once more.
+  if (!stale || (rmSync(LOCK, { force: true }), !takeLock())) {
     console.log('ℹ️  Another publish is in progress — skipping this run');
     process.exit(0);
   }
-  // stale lock from a crashed run — take over
-} catch {
-  // no lock — proceed
 }
-writeFileSync(LOCK, `${process.pid} ${new Date().toISOString()}\n`, 'utf8');
 process.on('exit', () => {
   try { rmSync(LOCK, { force: true }); } catch { /* best effort */ }
 });
@@ -128,7 +148,7 @@ if (dryRun) {
   process.exit(0);
 }
 
-const ok = await autoPublishDashboard({ reason });
+const ok = await autoPublishDashboard({ reason, root: ROOT });
 
 if (ok) {
   writeFileSync(

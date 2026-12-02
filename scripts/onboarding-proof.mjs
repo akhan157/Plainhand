@@ -14,7 +14,7 @@
 // agent.mjs), not a live model. The clone and install are real; model quality is
 // not measured here and no provider is contacted. Output goes under output/.
 //
-// Usage: node scripts/onboarding-proof.mjs [--keep]
+// Usage: node scripts/onboarding-proof.mjs [--keep] [--out <dir>]
 
 import { spawn } from 'node:child_process';
 import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
@@ -25,7 +25,8 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const KEEP = process.argv.includes('--keep');
 const stamp = new Date().toISOString().replace(/[:.]/g, '-');
-const out = path.join(ROOT, 'output', `onboarding-proof-${stamp}`);
+const outFlag = process.argv.indexOf('--out');
+const out = outFlag >= 0 && process.argv[outFlag + 1] ? path.resolve(process.argv[outFlag + 1]) : path.join(ROOT, 'output', `onboarding-proof-${stamp}`);
 
 const npm = process.platform === 'win32' ? 'npm.cmd' : 'npm';
 const clock = () => Date.now();

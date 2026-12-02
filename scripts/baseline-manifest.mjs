@@ -2,6 +2,7 @@
 // Writes or checks the frozen baseline manifest (measurement design §8).
 //   node scripts/baseline-manifest.mjs --write   regenerate docs/internal/baseline/BASELINE-MANIFEST.json
 //   node scripts/baseline-manifest.mjs --check   exit 1 if any hashed file changed since the freeze
+//   --manifest <file>  read/write that manifest instead (checks and dry runs)
 // The manifest is root-owned. The baseline SHA is the commit that contains it; a run on
 // any other tree, or a dirty one, is not the baseline.
 import { createHash } from 'node:crypto';
@@ -11,7 +12,10 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const out = path.join(root, 'docs/internal/baseline/BASELINE-MANIFEST.json');
+const manifestFlag = process.argv.indexOf('--manifest');
+const out = manifestFlag >= 0 && process.argv[manifestFlag + 1]
+  ? path.resolve(process.argv[manifestFlag + 1])
+  : path.join(root, 'docs/internal/baseline/BASELINE-MANIFEST.json');
 const sha256 = data => createHash('sha256').update(data).digest('hex');
 
 // Every file whose change would change what the baseline measures.
@@ -113,5 +117,5 @@ if (process.argv.includes('--write')) {
   }
   console.log('Baseline manifest matches the tree; working tree clean.');
 } else {
-  console.log('Usage: node scripts/baseline-manifest.mjs --write | --check');
+  console.log('Usage: node scripts/baseline-manifest.mjs --write | --check [--manifest <file>]');
 }

@@ -9,6 +9,7 @@ const { configureUpdates } = require('./updates.cjs');
 if (process.env.PLAINHAND_DESKTOP_TEST_DATA && !app.isPackaged) app.setPath('userData', path.resolve(process.env.PLAINHAND_DESKTOP_TEST_DATA));
 const smoke = process.argv.includes('--desktop-smoke');
 let main, status, service, installer, connection, allowQuit = false, quitting = false, checkUpdates, shutdownPromise;
+let smokeQuitTimer;
 const projectRoot = path.resolve(__dirname, '../..');
 const runtime = runtimePath({ packaged: app.isPackaged, resourcesPath: process.resourcesPath, projectRoot: path.join(projectRoot, 'desktop/build/runtime') });
 const childEntry = app.isPackaged ? path.join(runtime, 'desktop/server-child.mjs') : path.join(__dirname, 'server-child.mjs');
@@ -23,11 +24,13 @@ function restrict(win, origin) {
   contents.on('will-attach-webview', event => event.preventDefault());
 }
 async function showStatus(text) {
+  if (quitting) return;
   if (!status || status.isDestroyed()) {
     status = new BrowserWindow({ width: 760, height: 500, title: 'Plainhand', webPreferences: { ...preferences, preload: path.join(__dirname, 'status-preload.cjs') } });
     restrict(status);
     await status.loadFile(path.join(__dirname, 'status.html'));
   }
+  if (quitting) return;
   status.webContents.send('desktop-status', text);
   status.show();
 }
@@ -37,17 +40,23 @@ async function failure(message) {
   await showStatus(`${message}\n\nClose and reopen Plainhand to retry. For browser setup failures, check your internet connection, free disk space, and write access to your user folder. Linux may also need Chromium system libraries installed by your system administrator. Your workspace has been kept.`);
 }
 function runNode(args, { onOutput, timeout = 10 * 60 * 1000 } = {}) {
+  if (quitting) return Promise.resolve(null);
   return new Promise((resolve, reject) => {
-    installer = spawn(process.execPath, args, { cwd: runtime, env: { ...nodeEnvironment(process.env, path.join(app.getPath('userData'), 'browsers')), PLAINHAND_RUNTIME: runtime }, windowsHide: true, detached: process.platform !== 'win32', stdio: ['ignore', 'pipe', 'pipe'] });
-    const child = installer;
+    const child = spawn(process.execPath, args, { cwd: runtime, env: { ...nodeEnvironment(process.env, path.join(app.getPath('userData'), 'browsers')), PLAINHAND_RUNTIME: runtime }, windowsHide: true, detached: process.platform !== 'win32', stdio: ['ignore', 'pipe', 'pipe'] });
     const timer = setTimeout(() => { child.kill(); reject(new Error('Browser setup timed out. Check your connection and reopen Plainhand to retry.')); }, timeout);
-    for (const stream of [child.stdout, child.stderr]) stream.on('data', chunk => onOutput?.(String(chunk)));
-    child.once('error', error => { clearTimeout(timer); if (installer === child) installer = null; reject(error); });
-    child.once('exit', code => { clearTimeout(timer); if (installer === child) installer = null; resolve(code); });
+    installer = { child, timer };
+    const cleanup = () => {
+      clearTimeout(timer);
+      if (installer?.child === child) installer = null;
+    };
+    for (const stream of [child.stdout, child.stderr]) stream.on('data', chunk => { if (!quitting) onOutput?.(String(chunk)); });
+    child.once('error', error => { cleanup(); reject(error); });
+    child.once('exit', code => { cleanup(); resolve(code); });
   });
 }
 async function chromiumSetup() {
-  if (await runNode([childEntry, 'chromium-check']) === 0) return;
+  // A check interrupted by shutdown also returns a nonzero result.
+  if (await runNode([childEntry, 'chromium-check']) === 0 || quitting) return;
   await showStatus('Setting up Chromium for PDFs and form assistance. This first download may take a few minutes…');
   const result = await runNode([path.join(runtime, 'node_modules/playwright/cli.js'), 'install', 'chromium'], {
     onOutput: text => {
@@ -56,6 +65,7 @@ async function chromiumSetup() {
       if (percent && status && !status.isDestroyed()) status.webContents.send('desktop-status', `Setting up Chromium for PDFs and form assistance… ${percent[1]}% of this download.\nThe setup may download several components. Keep Plainhand open.`);
     },
   });
+  if (quitting) return;
   if (result !== 0 || await runNode([childEntry, 'chromium-check']) !== 0) throw new Error('Chromium could not be installed.');
 }
 async function saveExport() {
@@ -106,15 +116,24 @@ function setMenu() {
 function shutdown() {
   return shutdownPromise ||= (async () => {
     quitting = true;
-    const activeInstaller = installer;
-    if (activeInstaller && activeInstaller.exitCode === null) {
+    clearTimeout(smokeQuitTimer);
+    const activeInstaller = installer?.child;
+    clearTimeout(installer?.timer);
+    if (activeInstaller?.pid && activeInstaller.exitCode === null && activeInstaller.signalCode === null) {
       await new Promise(resolve => {
         const terminate = signal => {
           if (process.platform === 'win32') spawn('taskkill', ['/pid', String(activeInstaller.pid), '/t', '/f'], { windowsHide: true, stdio: 'ignore' });
           else { try { process.kill(-activeInstaller.pid, signal); } catch { activeInstaller.kill(signal); } }
         };
         const timer = setTimeout(() => terminate('SIGKILL'), 3000);
-        activeInstaller.once('exit', () => { clearTimeout(timer); resolve(); });
+        const finish = () => {
+          clearTimeout(timer);
+          activeInstaller.removeListener('exit', finish);
+          activeInstaller.removeListener('error', finish);
+          resolve();
+        };
+        activeInstaller.once('exit', finish);
+        activeInstaller.once('error', finish);
         terminate('SIGTERM');
       });
     }
@@ -133,6 +152,7 @@ if (!app.requestSingleInstanceLock()) { allowQuit = true; app.quit(); }
 else {
   app.on('second-instance', () => { const win = main && !main.isDestroyed() ? main : status; if (win?.isMinimized()) win.restore(); win?.show(); win?.focus(); });
   app.whenReady().then(async () => {
+    if (quitting) return;
     session.defaultSession.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
     session.defaultSession.setPermissionCheckHandler(() => false);
     session.defaultSession.on('will-download', (_event, item) => item.setSaveDialogOptions({ title: 'Save Plainhand file' }));
@@ -153,6 +173,7 @@ else {
     main.webContents.on('render-process-gone', () => failure('The Plainhand window stopped responding.').catch(() => {}));
     main.webContents.on('did-fail-load', (_event, code, _description, _url, isMainFrame) => { if (isMainFrame && code !== -3) failure('The Plainhand window could not load.').catch(() => {}); });
     await main.loadURL(connection.origin);
+    if (quitting) return;
     main.show();
     status?.destroy(); status = null;
     if (smoke) {
@@ -161,11 +182,17 @@ else {
       const isolated = await main.webContents.executeJavaScript("typeof require === 'undefined' && typeof process === 'undefined'");
       if (!isolated || !main.webContents.getLastWebPreferences().sandbox) throw new Error('Renderer isolation failed');
       console.log('DESKTOP_SMOKE_READY');
-      setTimeout(() => app.quit(), 500);
+      if (!quitting) smokeQuitTimer = setTimeout(() => app.quit(), 500);
       return;
     }
     const { autoUpdater } = require('electron-updater');
     checkUpdates = configureUpdates({ app, updater: autoUpdater, dialog, window: () => main, restart: async install => { await shutdown(); allowQuit = true; install(); } });
     checkUpdates?.();
-  }).catch(error => { if (smoke) { console.error('DESKTOP_SMOKE_FAILED', error.message); app.exit(1); } else failure('Plainhand could not start. ' + error.message).catch(() => app.quit()); });
+  }).catch(error => {
+    if (quitting) return;
+    if (smoke) {
+      console.error('DESKTOP_SMOKE_FAILED', error.message);
+      app.exit(1);
+    } else failure('Plainhand could not start. ' + error.message).catch(() => app.quit());
+  });
 }

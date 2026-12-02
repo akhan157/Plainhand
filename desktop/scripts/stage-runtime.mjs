@@ -3,7 +3,23 @@ import { mkdir, copyFile, rm, lstat } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 const desktop = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const root = path.dirname(desktop), target = path.join(desktop, 'build/runtime');
+// --source <checkout> and --target <dir> default to this checkout and
+// desktop/build/runtime; they exist for checks that stage into a scratch folder.
+const option = name => { const i = process.argv.indexOf(name); return i >= 0 && process.argv[i + 1] ? path.resolve(process.argv[i + 1]) : null; };
+const codeRoot = path.dirname(desktop);
+const root = option('--source') || codeRoot;
+const defaultTarget = path.join(desktop, 'build/runtime');
+const target = option('--target') || defaultTarget;
+function isInside(child, parent) {
+  const relative = path.relative(parent, child);
+  return relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative);
+}
+// The target is deleted first. A custom target must be outside both checkouts.
+for (const checkout of new Set([root, codeRoot])) {
+  if (isInside(checkout, target) || (target !== defaultTarget && isInside(target, checkout))) {
+    throw new Error(`Refusing to stage into ${target}: it overlaps the source checkout.`);
+  }
+}
 await rm(target, { recursive: true, force: true });
 await mkdir(target, { recursive: true });
 // Tracked system source only. Never copy an entire checkout or workspace.

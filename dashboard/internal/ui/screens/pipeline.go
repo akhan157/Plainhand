@@ -328,11 +328,26 @@ func (m PipelineModel) handleKey(msg tea.KeyMsg) (PipelineModel, tea.Cmd) {
 		m.scrollOffset = 0
 
 	case "v":
+		// Re-sort for the new mode: grouped order puts each status group
+		// together, flat order is the plain sort. Toggling without re-sorting
+		// left flat view in status order and made grouped view repeat group
+		// headers. Keep the selected application under the cursor.
+		selected, hadSelection := m.CurrentApp()
 		if m.viewMode == "grouped" {
 			m.viewMode = "flat"
 		} else {
 			m.viewMode = "grouped"
 		}
+		m.applyFilterAndSort()
+		if hadSelection {
+			for i, app := range m.filtered {
+				if app.ReportPath == selected.ReportPath && app.Company == selected.Company && app.Role == selected.Role && app.Number == selected.Number {
+					m.cursor = i
+					break
+				}
+			}
+		}
+		m.adjustScroll()
 
 	case "enter":
 		if app, ok := m.CurrentApp(); ok && app.ReportPath != "" {
@@ -1088,7 +1103,7 @@ func (m PipelineModel) renderPreview() string {
 	divider := lipgloss.NewStyle().Foreground(m.theme.Overlay)
 
 	var lines []string
-	lines = append(lines, padStyle.Render(divider.Render(strings.Repeat("─", m.width-4))))
+	lines = append(lines, padStyle.Render(divider.Render(strings.Repeat("─", max(0, m.width-4)))))
 
 	labelStyle := lipgloss.NewStyle().Foreground(m.theme.Sky).Bold(true)
 	valueStyle := lipgloss.NewStyle().Foreground(m.theme.Text)
@@ -1289,6 +1304,11 @@ func formatTimeAgo(dateStr string) string {
 
 // truncateRunes truncates a string to at most maxRunes runes, appending "..." if truncated.
 func truncateRunes(s string, maxRunes int) string {
+	// A very narrow terminal makes callers pass width-derived budgets that are
+	// zero or negative; slicing with them panicked.
+	if maxRunes <= 0 {
+		return ""
+	}
 	runes := []rune(s)
 	if len(runes) <= maxRunes {
 		return s

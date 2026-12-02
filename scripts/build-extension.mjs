@@ -9,6 +9,7 @@
 //
 //   node scripts/build-extension.mjs          write extension/vendor/plainhand-vendor.js
 //   node scripts/build-extension.mjs --check  exit 1 if the copy is out of date
+//   --out <file>                              write or check that file instead
 import { readFile, writeFile, mkdir } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -69,15 +70,17 @@ ${pick.join('\n')}
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  const outFlag = process.argv.indexOf('--out');
+  const target = outFlag >= 0 && process.argv[outFlag + 1] ? path.resolve(process.argv[outFlag + 1]) : VENDOR_FILE;
   const output = await buildVendor();
   if (process.argv.includes('--check')) {
     let current = '';
-    try { current = await readFile(VENDOR_FILE, 'utf8'); } catch {}
-    if (current !== output) { console.error('extension/vendor/plainhand-vendor.js is out of date. Run: node scripts/build-extension.mjs'); process.exit(1); }
+    try { current = await readFile(target, 'utf8'); } catch {}
+    if (current !== output) { console.error(`${path.relative(ROOT, target)} is out of date. Run: node scripts/build-extension.mjs`); process.exit(1); }
     console.log('Extension vendor copy is up to date.');
   } else {
-    await mkdir(path.dirname(VENDOR_FILE), { recursive: true });
-    await writeFile(VENDOR_FILE, output);
-    console.log(`Wrote ${path.relative(ROOT, VENDOR_FILE)}`);
+    await mkdir(path.dirname(target), { recursive: true });
+    await writeFile(target, output);
+    console.log(`Wrote ${path.relative(ROOT, target)}`);
   }
 }

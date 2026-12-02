@@ -21,12 +21,18 @@ export async function buildStaticDashboard({
   codeRoot = path.resolve(codeRoot);
   outDir = path.resolve(outDir);
 
-  // outDir gets rm -rf'd below — refuse obviously catastrophic targets.
-  const dangerous = [path.parse(outDir).root, os.homedir(), rootPath, codeRoot];
-  if (dangerous.includes(outDir)) {
+  artifactMapPath = artifactMapPath ? path.resolve(artifactMapPath) : null;
+  // Preserve workspace inputs and the dashboard code when replacing the build.
+  const inputs = [
+    ...['data', 'reports', 'output', 'jds', 'batch', 'config', 'modes', 'interview-prep', 'writing-samples']
+      .map(name => path.join(rootPath, name)),
+    ...['dashboard', 'dashboard-web', 'fonts', 'templates'].map(name => path.join(codeRoot, name)),
+  ];
+  if (outDir === os.homedir() || isInside(rootPath, outDir) || isInside(codeRoot, outDir)
+    || inputs.some(input => isInside(outDir, input) || isInside(input, outDir))
+    || (artifactMapPath && isInside(artifactMapPath, outDir))) {
     throw new Error(`Refusing to use dangerous output dir: ${outDir}`);
   }
-  artifactMapPath = artifactMapPath ? path.resolve(artifactMapPath) : null;
 
   // Wipe the output dir BEFORE copying artifacts into it. The artifact copy
   // used to run first, so the rm() below silently deleted every report and
@@ -123,10 +129,19 @@ export async function buildStaticDashboard({
   return { outDir, payload, artifactCount: copiedArtifacts };
 }
 
+// Is `child` inside (or equal to) `parent`?
+function isInside(child, parent) {
+  const relative = path.relative(parent, child);
+  return relative === '' || (!relative.startsWith(`..${path.sep}`) && relative !== '..' && !path.isAbsolute(relative));
+}
+
 // Index report/output files without copying them. The payload is built against
 // this map, then only the files the payload actually links are published. Test
 // evidence and unrelated files in output/ would otherwise be uploaded too.
-async function indexLocalArtifacts({ rootPath, imported }) {
+// The caller passes `importedMap`; destructuring it as `imported` silently
+// dropped every --artifact-map entry, so hosted artifact links never resolved.
+async function indexLocalArtifacts({ rootPath, importedMap }) {
+  const imported = importedMap || {};
   const resolved = { ...imported };
   for (const directory of ['reports', 'output']) {
     for (const relative of await listFiles(path.join(rootPath, directory))) {

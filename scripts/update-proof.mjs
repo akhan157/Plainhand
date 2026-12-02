@@ -17,7 +17,7 @@
 //      then across the migration, and starts v1.1.2 again against its original data;
 //   7. checks the fake ~/.codex and ~/.claude credential directories were never touched.
 //
-// Usage: node scripts/update-proof.mjs [--from v1.1.2] [--to HEAD] [--work DIR] [--keep]
+// Usage: node scripts/update-proof.mjs [--from v1.1.2] [--to HEAD] [--work DIR] [--out DIR] [--keep]
 // Exit code 0 means every check passed. Output is printed and can be recorded with tee.
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -546,7 +546,7 @@ try {
   log(`  ${(summary.candidateStepsTotalMs / 1000).toFixed(1).padStart(6)} s  total, including two installs and three starts`);
   log(`\n${checks.length} checks passed in ${(summary.totalMs / 1000).toFixed(1)} s.`);
   if (flags.json) log(JSON.stringify(summary));
-  const outDir = path.join(ROOT, 'output', 'u15-update');
+  const outDir = typeof flags.out === 'string' ? path.resolve(flags.out) : path.join(ROOT, 'output', 'u15-update');
   await mkdir(outDir, { recursive: true });
   await writeFile(path.join(outDir, 'proof.json'), JSON.stringify(summary, null, 2) + '\n');
   log(`Summary written to ${path.relative(ROOT, path.join(outDir, 'proof.json'))}`);

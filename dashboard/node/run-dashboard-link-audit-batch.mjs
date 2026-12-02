@@ -35,34 +35,41 @@ let page = null;
 let headed = null;
 let getHeadedPage;
 
-if (mode === 'browser') {
-  browser = await chromium.launch({ headless: true });
-  page = await newLivenessPage(browser);
-  headed = createHeadedPageProvider(chromium);
-  getHeadedPage = () => headed.get();
-}
-
 const results = [];
-for (let index = 0; index < rows.length; index += 1) {
-  const row = rows[index];
-  const verdict = mode === 'http'
-    ? await httpCheckUrlLiveness(row.url)
-    : await checkUrlLivenessWithFallback(page, row.url, { getHeadedPage });
+try {
+  if (mode === 'browser') {
+    browser = await chromium.launch({ headless: true });
+    page = await newLivenessPage(browser);
+    headed = createHeadedPageProvider(chromium);
+    getHeadedPage = () => headed.get();
+  }
 
-  results.push({
-    ...row,
-    ...verdict,
-    actionable: ACTIONABLE_STATUSES.has(row.statusId),
-    checkedAt: new Date().toISOString(),
-    mode,
-  });
+  for (let index = 0; index < rows.length; index += 1) {
+    const row = rows[index];
+    const verdict = mode === 'http'
+      ? await httpCheckUrlLiveness(row.url)
+      : await checkUrlLivenessWithFallback(page, row.url, { getHeadedPage });
 
-  const waitMs = index < rows.length - 1 ? jitteredDelayMs(throttleBaseMs) : 0;
-  if (waitMs) await sleep(waitMs);
+    results.push({
+      ...row,
+      ...verdict,
+      actionable: ACTIONABLE_STATUSES.has(row.statusId),
+      checkedAt: new Date().toISOString(),
+      mode,
+    });
+
+    const waitMs = index < rows.length - 1 ? jitteredDelayMs(throttleBaseMs) : 0;
+    if (waitMs) await sleep(waitMs);
+  }
+} finally {
+  // Close the browsers even when a check throws; a leaked Chromium kept the
+  // process (and the scheduled audit) alive.
+  try {
+    await headed?.close();
+  } finally {
+    await browser?.close();
+  }
 }
-
-await headed?.close();
-await browser?.close();
 
 const summary = {
   generatedAt: new Date().toISOString(),

@@ -64,34 +64,8 @@ func ParseApplications(careerOpsPath string) []model.CareerApplication {
 	num := 0
 
 	for _, line := range lines {
-		line = strings.TrimSpace(line)
-		if line == "" || strings.HasPrefix(line, "# ") || strings.HasPrefix(line, "|---") || strings.HasPrefix(line, "| #") {
-			continue
-		}
-		if !strings.HasPrefix(line, "|") {
-			continue
-		}
-
-		// Detect delimiter: if line contains tabs, use tab-aware splitting
-		var fields []string
-		if strings.Contains(line, "\t") {
-			// Mixed format: starts with "| " then tab-separated
-			line = strings.TrimPrefix(line, "|")
-			line = strings.TrimSpace(line)
-			parts := strings.Split(line, "\t")
-			for _, p := range parts {
-				fields = append(fields, strings.TrimSpace(strings.Trim(p, "|")))
-			}
-		} else {
-			// Pure pipe format
-			line = strings.Trim(line, "|")
-			parts := strings.Split(line, "|")
-			for _, p := range parts {
-				fields = append(fields, strings.TrimSpace(p))
-			}
-		}
-
-		if len(fields) < 8 {
+		fields, ok := splitTrackerRow(line)
+		if !ok {
 			continue
 		}
 
@@ -562,15 +536,22 @@ func LoadReportSummary(careerOpsPath, reportPath string) (archetype, tldr, remot
 		comp = cleanTableCell(m[1])
 	}
 
-	// Truncate long fields
-	if len(tldr) > 120 {
-		tldr = tldr[:117] + "..."
+	// Truncate long fields by rune, not byte: reports are often written in
+	// Spanish, and slicing bytes split accented characters into invalid UTF-8.
+	if runes := []rune(tldr); len(runes) > 120 {
+		tldr = string(runes[:117]) + "..."
 	}
 
 	return
 }
 
 // UpdateApplicationStatus updates the status of an application in applications.md.
+//
+// The row is found by its report link ([N](...)) in the report column, or by
+// the tracker number when the application has no report. Only the Status
+// column is rewritten: a plain substring replace used to hit the first
+// occurrence anywhere in the row, so "Applied" in "Applied Materials" (the
+// company column) was rewritten instead of the status.
 func UpdateApplicationStatus(careerOpsPath string, app model.CareerApplication, newStatus string) error {
 	filePath := filepath.Join(careerOpsPath, "applications.md")
 	content, err := os.ReadFile(filePath)
@@ -586,36 +567,113 @@ func UpdateApplicationStatus(careerOpsPath string, app model.CareerApplication, 
 	found := false
 
 	for i, line := range lines {
-		if !strings.HasPrefix(strings.TrimSpace(line), "|") {
+		cells, ok := splitTrackerRow(line)
+		if !ok {
 			continue
 		}
-		// Match by report number
-		if app.ReportNumber != "" && strings.Contains(line, fmt.Sprintf("[%s]", app.ReportNumber)) {
-			// Replace the status field
-			lines[i] = replaceStatusInLine(line, app.Status, newStatus)
-			found = true
-			break
+		if !rowMatchesApplication(cells, app) {
+			continue
 		}
+		updated, ok := replaceStatusInLine(line, newStatus)
+		if !ok {
+			continue
+		}
+		lines[i] = updated
+		found = true
+		break
 	}
 
 	if !found {
+		if app.ReportNumber == "" {
+			return fmt.Errorf("application not found: #%d", app.Number)
+		}
 		return fmt.Errorf("application not found: report %s", app.ReportNumber)
 	}
 
 	return os.WriteFile(filePath, []byte(strings.Join(lines, "\n")), 0644)
 }
 
-// replaceStatusInLine replaces the old status with new status in a table line.
-func replaceStatusInLine(line, oldStatus, newStatus string) string {
-	// Case-insensitive replacement of the status field
-	return strings.Replace(line, oldStatus, newStatus, 1)
+// trackerStatusColumn is the Status column in the tracker table
+// (# | Date | Company | Role | Score | Status | PDF | Report | Notes).
+const trackerStatusColumn = 5
+
+// splitTrackerRow returns the trimmed cells of a tracker data row, using the
+// pipe or mixed-tab delimiter.
+func splitTrackerRow(line string) ([]string, bool) {
+	trimmed := strings.TrimSpace(line)
+	if !strings.HasPrefix(trimmed, "|") || strings.HasPrefix(trimmed, "|---") || strings.HasPrefix(trimmed, "| #") {
+		return nil, false
+	}
+	var cells []string
+	if strings.Contains(trimmed, "\t") {
+		for _, p := range strings.Split(strings.TrimSpace(strings.TrimPrefix(trimmed, "|")), "\t") {
+			cells = append(cells, strings.TrimSpace(strings.Trim(p, "|")))
+		}
+	} else {
+		for _, p := range strings.Split(strings.Trim(trimmed, "|"), "|") {
+			cells = append(cells, strings.TrimSpace(p))
+		}
+	}
+	if len(cells) < 8 {
+		return nil, false
+	}
+	return cells, true
+}
+
+func rowMatchesApplication(cells []string, app model.CareerApplication) bool {
+	if app.ReportNumber != "" {
+		if rm := reReportLink.FindStringSubmatch(cells[7]); rm != nil {
+			return rm[1] == app.ReportNumber
+		}
+		return false
+	}
+	if app.Number <= 0 {
+		return false
+	}
+	n, err := strconv.Atoi(cells[0])
+	return err == nil && n == app.Number
+}
+
+// replaceStatusInLine rewrites only the Status cell of a tracker row, keeping
+// the cell's surrounding padding so the markdown table stays aligned.
+func replaceStatusInLine(line, newStatus string) (string, bool) {
+	if strings.Contains(line, "\t") {
+		parts := strings.Split(line, "\t")
+		// Mixed format: "| <num>\t<date>\t..." — the first part carries the pipe.
+		if len(parts) <= trackerStatusColumn {
+			return line, false
+		}
+		parts[trackerStatusColumn] = replaceCellValue(parts[trackerStatusColumn], newStatus)
+		return strings.Join(parts, "\t"), true
+	}
+	start := strings.Index(line, "|")
+	if start < 0 {
+		return line, false
+	}
+	parts := strings.Split(line[start+1:], "|")
+	if len(parts) <= trackerStatusColumn {
+		return line, false
+	}
+	parts[trackerStatusColumn] = replaceCellValue(parts[trackerStatusColumn], newStatus)
+	return line[:start+1] + strings.Join(parts, "|"), true
+}
+
+// replaceCellValue swaps the trimmed value of a cell, keeping its padding and
+// any stray pipes around it.
+func replaceCellValue(cell, value string) string {
+	current := strings.TrimSpace(strings.Trim(strings.TrimSpace(cell), "|"))
+	if current == "" {
+		return " " + value + " "
+	}
+	at := strings.Index(cell, current)
+	return cell[:at] + value + cell[at+len(current):]
 }
 
 // cleanTableCell removes trailing pipes and whitespace from a table cell value.
+// Trailing empty cells ("Good fit |  |") are trimmed together; trimming one
+// pipe and then whitespace left "Good fit |" in the preview.
 func cleanTableCell(s string) string {
-	s = strings.TrimSpace(s)
-	s = strings.TrimRight(s, "|")
-	return strings.TrimSpace(s)
+	return strings.TrimSpace(strings.TrimRight(strings.TrimSpace(s), "| \t"))
 }
 
 // StatusPriority returns the sort priority for a status (lower = higher priority).

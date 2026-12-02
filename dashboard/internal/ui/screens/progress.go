@@ -54,46 +54,66 @@ func (m ProgressModel) Update(msg tea.Msg) (ProgressModel, tea.Cmd) {
 		case "down", "j":
 			m.scrollOffset++
 		case "up", "k":
-			if m.scrollOffset > 0 {
-				m.scrollOffset--
-			}
+			m.scrollOffset--
 		case "pgdown", "ctrl+d":
 			m.scrollOffset += m.height / 2
 		case "pgup", "ctrl+u":
 			m.scrollOffset -= m.height / 2
-			if m.scrollOffset < 0 {
-				m.scrollOffset = 0
-			}
 		}
+		// Clamp in the model, not only in View: an unbounded offset meant
+		// pressing down past the end needed as many presses up before the
+		// screen moved again.
+		m.clampScroll()
 	case tea.WindowSizeMsg:
 		m.width = msg.Width
 		m.height = msg.Height
+		m.clampScroll()
 	}
 	return m, nil
+}
+
+// bodyHeight is the number of body rows that fit between header and help.
+func (m ProgressModel) bodyHeight() int {
+	h := m.height - 4 // header + help + padding
+	if h < 3 {
+		h = 3
+	}
+	return h
+}
+
+func (m ProgressModel) renderBodyLines() []string {
+	body := lipgloss.JoinVertical(lipgloss.Left,
+		m.renderFunnel(),
+		"",
+		m.renderScoreDistribution(),
+		"",
+		m.renderRates(),
+		"",
+		m.renderWeeklyActivity(),
+	)
+	return strings.Split(body, "\n")
+}
+
+func (m *ProgressModel) clampScroll() {
+	maxScroll := len(m.renderBodyLines()) - m.bodyHeight()
+	if maxScroll < 0 {
+		maxScroll = 0
+	}
+	if m.scrollOffset > maxScroll {
+		m.scrollOffset = maxScroll
+	}
+	if m.scrollOffset < 0 {
+		m.scrollOffset = 0
+	}
 }
 
 // View renders the progress screen.
 func (m ProgressModel) View() string {
 	header := m.renderHeader()
-	funnel := m.renderFunnel()
-	scores := m.renderScoreDistribution()
-	rates := m.renderRates()
-	weekly := m.renderWeeklyActivity()
 	help := m.renderHelp()
 
-	// Combine panels
-	body := lipgloss.JoinVertical(lipgloss.Left,
-		funnel,
-		"",
-		scores,
-		"",
-		rates,
-		"",
-		weekly,
-	)
-
 	// Apply scroll
-	bodyLines := strings.Split(body, "\n")
+	bodyLines := m.renderBodyLines()
 	offset := m.scrollOffset
 	if offset >= len(bodyLines) {
 		offset = len(bodyLines) - 1
@@ -106,15 +126,12 @@ func (m ProgressModel) View() string {
 	}
 
 	// Clamp to available height
-	availHeight := m.height - 4 // header + help + padding
-	if availHeight < 3 {
-		availHeight = 3
-	}
+	availHeight := m.bodyHeight()
 	if len(bodyLines) > availHeight {
 		bodyLines = bodyLines[:availHeight]
 	}
 
-	body = strings.Join(bodyLines, "\n")
+	body := strings.Join(bodyLines, "\n")
 
 	return lipgloss.JoinVertical(lipgloss.Left, header, body, help)
 }

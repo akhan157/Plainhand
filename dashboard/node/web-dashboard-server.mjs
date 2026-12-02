@@ -17,7 +17,6 @@ const staticRoot = path.join(careerOpsPath, 'dashboard-web');
 const outputRoot = path.join(careerOpsPath, 'output');
 const reportsRoot = path.join(careerOpsPath, 'reports');
 const dataRoot = path.join(careerOpsPath, 'data');
-const cvPath = path.join(careerOpsPath, 'cv.md');
 
 const mimeTypes = new Map([
   ['.css', 'text/css; charset=utf-8'],
@@ -38,9 +37,18 @@ if (args.help) {
   process.exit(0);
 }
 
+const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '::1', '[::1]']);
+
 const server = http.createServer(async (req, res) => {
   try {
-    const url = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`);
+    // DNS rebinding guard: a page on another site can point its own hostname at
+    // 127.0.0.1 and read this server's workspace files. On a loopback bind only
+    // loopback Host headers are accepted.
+    if (LOOPBACK_HOSTS.has(host) && !isLoopbackHostHeader(req.headers.host)) {
+      return sendJson(res, 421, { error: 'Unknown host' });
+    }
+
+    const url = new URL(req.url || '/', 'http://localhost');
 
     if (req.method !== 'GET') {
       return sendJson(res, 405, { error: 'Method not allowed' });
@@ -65,18 +73,20 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (url.pathname.startsWith('/icons/')) {
-      const iconPath = safeResolve(staticRoot, url.pathname.slice(1));
-      return serveFile(res, iconPath);
+      const iconPath = await resolveServableFile(staticRoot, decodePath(url.pathname.slice(1)));
+      return iconPath ? serveFile(res, iconPath) : sendJson(res, 404, { error: 'File not found' });
     }
 
     if (url.pathname.startsWith('/assets/')) {
-      const assetPath = safeResolve(staticRoot, url.pathname.replace(/^\/assets\//, ''));
-      return serveFile(res, assetPath);
+      const assetPath = await resolveServableFile(staticRoot, decodePath(url.pathname.replace(/^\/assets\//, '')));
+      return assetPath ? serveFile(res, assetPath) : sendJson(res, 404, { error: 'File not found' });
     }
 
     if (url.pathname.startsWith('/file/')) {
-      const requested = url.pathname.replace(/^\/file\//, '');
-      const served = await resolveAllowedFile(requested);
+      // Links to files with spaces or non-ASCII names arrive percent-encoded
+      // (/file/output/My%20CV.pdf); they were looked up literally and 404'd.
+      const requested = decodePath(url.pathname.replace(/^\/file\//, ''));
+      const served = requested === null ? null : await resolveAllowedFile(requested);
       if (!served) {
         return sendJson(res, 404, { error: 'File not found' });
       }
@@ -109,8 +119,17 @@ const server = http.createServer(async (req, res) => {
   }
 });
 
+// Close active connections so Ctrl+C and service stops can exit promptly.
+for (const signal of ['SIGINT', 'SIGTERM']) {
+  process.once(signal, () => {
+    server.close(() => process.exit(0));
+    server.closeAllConnections?.();
+  });
+}
+
 server.listen(port, host, () => {
-  console.log(`Career dashboard web listening on http://${host}:${port}`);
+  // Report the bound port: with --port 0 the OS picks one.
+  console.log(`Career dashboard web listening on http://${host}:${server.address().port}`);
   console.log(`Root: ${careerOpsPath}`);
 });
 
@@ -141,31 +160,55 @@ function printHelp() {
 
 async function resolveAllowedFile(relativePath) {
   const normalized = relativePath.replace(/^[/\\]+/, '');
-  // Never serve dotfiles (.env, .git, .claude, ...) from any root.
-  if (normalized.split(/[/\\]/).some((part) => part.startsWith('.'))) {
-    return null;
-  }
-  const allowedRoots = [careerOpsPath, outputRoot, reportsRoot, dataRoot];
-  if (normalized === 'cv.md' && await pathExists(cvPath)) {
-    return cvPath;
-  }
 
-  for (const root of allowedRoots) {
-    const fullPath = safeResolve(root, normalized);
-    if (await pathExists(fullPath)) {
-      return fullPath;
-    }
+  for (const root of [careerOpsPath, outputRoot, reportsRoot, dataRoot]) {
+    const fullPath = await resolveServableFile(root, normalized, careerOpsPath);
+    if (fullPath) return fullPath;
   }
   return null;
 }
 
+async function resolveServableFile(root, requested, boundary = root) {
+  const candidate = safeResolve(root, requested);
+  if (!candidate || hasHiddenSegment(requested)) return null;
+  try {
+    const [resolved, realBoundary] = await Promise.all([fs.realpath(candidate), fs.realpath(boundary)]);
+    const relative = path.relative(realBoundary, resolved);
+    if (!safeResolve(realBoundary, relative) || hasHiddenSegment(relative)) return null;
+    return (await fs.stat(resolved)).isFile() ? resolved : null;
+  } catch {
+    return null;
+  }
+}
+
+function hasHiddenSegment(relative) {
+  return relative.split(/[/\\]/).some(part => part.startsWith('.'));
+}
+
+// Returns null for a path outside root. Throwing here turned an encoded
+// traversal attempt (/file/..%2f..%2fetc%2fpasswd) into a 500.
 function safeResolve(root, requested) {
+  if (requested === null || requested.includes('\0')) return null;
   const resolved = path.resolve(root, requested);
   const relative = path.relative(root, resolved);
-  if (relative.startsWith('..') || path.isAbsolute(relative)) {
-    throw new Error(`Path escapes root: ${requested}`);
+  if (relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) {
+    return null;
   }
   return resolved;
+}
+
+function decodePath(value) {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return null;
+  }
+}
+
+function isLoopbackHostHeader(value) {
+  if (!value) return false;
+  const match = /^(\[[^\]]+\]|[^:]+)(?::\d+)?$/.exec(String(value).trim().toLowerCase());
+  return Boolean(match && LOOPBACK_HOSTS.has(match[1]));
 }
 
 async function serveFile(res, filePath) {
@@ -188,13 +231,4 @@ function sendJson(res, statusCode, payload) {
     'Cache-Control': 'no-store',
   });
   res.end(JSON.stringify(payload));
-}
-
-async function pathExists(targetPath) {
-  try {
-    await fs.access(targetPath);
-    return true;
-  } catch {
-    return false;
-  }
 }

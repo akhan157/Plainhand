@@ -298,17 +298,19 @@ function markdown(matrix) {
   return lines.join('\n');
 }
 
-export async function writeMatrix({ root = REPO } = {}) {
+export async function writeMatrix({ root = REPO, out = null } = {}) {
   const matrix = await buildMatrix({ root });
-  const file = path.join(root, MATRIX_PATH);
+  const file = out ? path.resolve(out) : path.join(root, MATRIX_PATH);
   await mkdir(path.dirname(file), { recursive: true });
   await writeFile(file, markdown(matrix));
-  return { matrix, file: MATRIX_PATH };
+  return { matrix, file: out ? file : MATRIX_PATH };
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const write = process.argv.includes('--write');
-  const result = write ? await writeMatrix() : await buildMatrix();
+  const outFlag = process.argv.indexOf('--out');
+  const out = outFlag >= 0 && process.argv[outFlag + 1] ? process.argv[outFlag + 1] : null;
+  const result = write ? await writeMatrix({ out }) : await buildMatrix();
   if (write) console.log(`Wrote ${result.file}`);
   else {
     console.log(`${result.actions.length} actions`);

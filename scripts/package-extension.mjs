@@ -2,6 +2,7 @@
 // Builds the store upload: dist/plainhand-extension-<version>.zip, the extension/
 // folder with manifest.json at the root (what Chrome Web Store, Edge Add-ons and
 // Firefox expect). Refuses to package a stale vendor copy. Node only, no zip tool.
+//   node scripts/package-extension.mjs [--source <dir>] [--out <dir>]   (defaults: extension/, dist/)
 import { readFile, readdir, mkdir, writeFile } from 'node:fs/promises';
 import { execFileSync } from 'node:child_process';
 import { deflateRawSync, crc32 } from 'node:zlib';
@@ -9,10 +10,12 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const SOURCE = path.join(ROOT, 'extension');
+const flag = name => { const i = process.argv.indexOf(name); return i >= 0 && process.argv[i + 1] ? path.resolve(process.argv[i + 1]) : null; };
+const SOURCE = flag('--source') || path.join(ROOT, 'extension');
 const SKIP = new Set(['README.md', 'icon.svg']); // docs and the icon source stay out of the package
 
-execFileSync(process.execPath, [path.join(ROOT, 'scripts/build-extension.mjs'), '--check'], { stdio: 'inherit' });
+// The vendor copy checked is the one inside the folder being packaged.
+execFileSync(process.execPath, [path.join(ROOT, 'scripts/build-extension.mjs'), '--check', '--out', path.join(SOURCE, 'vendor/plainhand-vendor.js')], { stdio: 'inherit' });
 const manifest = JSON.parse(await readFile(path.join(SOURCE, 'manifest.json'), 'utf8'));
 
 async function list(dir) {
@@ -40,7 +43,8 @@ for (const file of await list(SOURCE)) {
 }
 const centralSize = centrals.reduce((n, b) => n + b.length, 0), count = centrals.length / 2;
 const end = Buffer.alloc(22); end.writeUInt32LE(0x06054b50, 0); end.writeUInt16LE(count, 8); end.writeUInt16LE(count, 10); end.writeUInt32LE(centralSize, 12); end.writeUInt32LE(offset, 16);
-await mkdir(path.join(ROOT, 'dist'), { recursive: true });
-const out = path.join(ROOT, 'dist', `plainhand-extension-${manifest.version}.zip`);
+const outDir = flag('--out') || path.join(ROOT, 'dist');
+await mkdir(outDir, { recursive: true });
+const out = path.join(outDir, `plainhand-extension-${manifest.version}.zip`);
 await writeFile(out, Buffer.concat([...locals, ...centrals, end]));
 console.log(`${path.relative(ROOT, out)} (${count} files)`);
