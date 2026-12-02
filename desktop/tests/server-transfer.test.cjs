@@ -32,3 +32,21 @@ test('real desktop subprocess export/import backs up data, resets approvals and 
   assert.equal(await fs.readFile(credentials, 'utf8'), 'test-only-existing-machine-secret');
   await service.stop(); await assert.rejects(fs.access(path.join(root, 'data/plainhand/local-api.json')));
 });
+
+// The Electron main process runs these two subcommands before starting the server:
+// `chromium-check` (is the browser installed? 0, else 2) and `chromium-verify` (can
+// it launch and print a PDF? 0, else 3). An empty PLAYWRIGHT_BROWSERS_PATH is a
+// machine with no browser downloaded.
+test('server-child chromium-check and chromium-verify report the browser exit codes', async t => {
+  const { spawnSync } = require('node:child_process');
+  const { createRequire } = require('node:module');
+  const entry = path.resolve(__dirname, '../src/server-child.mjs');
+  const run = (command, env = {}) => spawnSync(process.execPath, [entry, command], { cwd: runtime, encoding: 'utf8', timeout: 120_000, env: { ...process.env, PLAINHAND_RUNTIME: runtime, ...env } }).status;
+  const installed = require('node:fs').existsSync(createRequire(path.join(runtime, 'package.json'))('playwright').chromium.executablePath());
+  assert.equal(run('chromium-check'), installed ? 0 : 2);
+  assert.equal(run('chromium-verify'), installed ? 0 : 3);
+  const empty = await fs.mkdtemp(path.join(os.tmpdir(), 'ph-desktop-no-browser-'));
+  t.after(() => fs.rm(empty, { recursive: true, force: true }));
+  assert.equal(run('chromium-check', { PLAYWRIGHT_BROWSERS_PATH: empty }), 2);
+  assert.equal(run('chromium-verify', { PLAYWRIGHT_BROWSERS_PATH: empty }), 3);
+});

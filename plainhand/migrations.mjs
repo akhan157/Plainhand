@@ -18,13 +18,14 @@
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { digest, storyKey } from './store.mjs';
+import { STATE_VERSION, digest, storyKey } from './store.mjs';
 import { DEFAULT_AUTONOMY, DEFAULT_ROLE_ORDER, ROLE_ORDERS, standardIdentity } from './standard.mjs';
 
 export const STATE_FILE = 'data/plainhand/workspace.json';
-// Bumped by every release that changes the state shape. A workspace at an older version is
-// migrated on start; a workspace at a newer version is refused, never silently rewritten.
-export const STATE_VERSION = 2;
+// Bumped by every release that changes the state shape (defined in store.mjs, where new
+// workspaces are created). A workspace at an older version is migrated on start; a
+// workspace at a newer version is refused, never silently rewritten.
+export { STATE_VERSION };
 // The first release that wrote each state version. A release that changes the state shape
 // adds its entry here together with the migration; `plainhand rollback` reads this table to
 // know which state the release it returns to understands. docs/internal/RELEASE.md.

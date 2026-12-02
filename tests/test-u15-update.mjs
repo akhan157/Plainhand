@@ -354,3 +354,21 @@ test('update never downgrades a newer checkout or switches to a release without 
     assert.equal(execFileSync('git', ['rev-parse', 'HEAD'], { cwd: root, encoding: 'utf8' }).trim(), head, 'the code did not move');
   } finally { await rm(root, { recursive: true, force: true }); }
 });
+
+// Regression: a brand-new workspace was saved as state version 1, so its very next
+// start "migrated" it to the current version — writing a backup and running the
+// approval re-checks on state this release had just written.
+test('a new workspace is saved at the current state version and needs no migration', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'plainhand-u15-fresh-'));
+  try {
+    const workspace = new Workspace(root);
+    await workspace.mutate(state => { state.profile.name = 'Test Candidate'; });
+    assert.equal(JSON.parse(await workspace.read('data/plainhand/workspace.json')).version, STATE_VERSION);
+    const status = JSON.parse(execFileSync(process.execPath, [path.join(ROOT, 'lib', 'plainhand-update.mjs'), 'status', '--json', '--data-root', root], { encoding: 'utf8' }));
+    assert.equal(status.state.version, STATE_VERSION);
+    assert.deepEqual(status.state.pending, []);
+    const result = await migrateWorkspace(workspace);
+    assert.equal(result.status, 'current');
+    assert.equal(result.backup, null, 'no migration backup for a workspace this release wrote');
+  } finally { await rm(root, { recursive: true, force: true }); }
+});

@@ -176,28 +176,45 @@ The JS LCOV files are merged per line against every runtime JS file in the check
 first), a browser-only view and the Go totals and packages. Only what the selected lanes
 ran is measured: a cloud-lane summary leaves most core files untouched.
 
-Measured on 2026-12-02 (Linux, Node 22, without Postgres, so the 57 Postgres-backed
+CI on `main` (run 46853285538, Linux, Node 22; the cloud job has Postgres, so its 57
+database-backed tests run):
+
+| CI job | Merged JS lines |
+|---|---|
+| core (`--lane core`) | 91.26% (50,953/55,835) |
+| cloud (`--lane cloud --require-database`) | 55.32% (15,472/27,970) |
+
+Measured locally on 2026-12-02 after the navigation, apply-engine, setup and desktop
+readiness tests were added (Linux, Node 22, no Postgres, so the 57 Postgres-backed
 cloud tests skipped):
 
-| Run | Merged JS lines | Browser-only (V8) | Go statements |
-|---|---|---|---|
-| `--lane all` | 93.85% (53,263/56,753; 257/264 files) | 96.91% (6,267/6,467) | 97.77% (1,623/1,660) |
-| `--lane core` | 91.23% (50,656/55,528; 241/264 files) | 88.71% | 97.77% |
-| `--lane cloud` | 52.07% (14,417/27,688; 136/264 files) | 62.22% | not run |
+| Run | Merged JS lines | Go statements |
+|---|---|---|
+| `--lane core` | 91.61% (241/264 files) | 97.77% |
+| `--lane cloud` | 52.18% (136/264 files) | not run |
+| `--lane desktop` | 97.20% (12/264 files) | not run |
 
-CI locks floors a few points below these: `--min-line-coverage 87` on the core job
-and `--min-line-coverage 48` on the cloud job. The cloud floor comes from a run
-without Postgres, so CI (which has it) sits further above it. Raise a floor when
-coverage rises for good; don't lower one to pass a regression.
+Merging the CI cloud LCOV (with Postgres) with the local core and desktop LCOV gives
+95.44% (54,484/57,086 lines in 257/264 runtime files), up from 95.08% on `main`. The
+seven files still untouched are `desktop/scripts/smoke.mjs` (Electron smoke, opt-in
+`--desktop-smoke`) and six `plainhand/benchmarks/*` harness files, which the
+benchmarks lane runs without coverage. Part of what still reads as low coverage is
+code that runs inside the page through `page.evaluate`/`addInitScript`
+(`plainhand/browser-guard.mjs`, `collectHiddenText` in `plainhand/posting-integrity.mjs`):
+Chromium tests exercise it, but Node LCOV cannot attribute it.
+
+CI locks floors a few points below the CI numbers: `--min-line-coverage 88` on the core
+job and `--min-line-coverage 52` on the cloud job (which requires Postgres). Raise a
+floor when coverage rises for good; don't lower one to pass a regression.
 
 ## CI
 
 `.github/workflows/test.yml`:
 
 - **test** job: `npm audit --omit=dev --audit-level=high` (the suite's `dependencies` check for shipped runtime dependencies), then
-  `xvfb-run -a npm run benchmark:suite -- --lane core --coverage --min-line-coverage 87`, then
+  `xvfb-run -a npm run benchmark:suite -- --lane core --coverage --min-line-coverage 88`, then
   `npm run benchmark:suite -- --lane benchmarks`, and uploads `output/verification-*`.
-- **cloud** job: `npm run benchmark:suite -- --lane cloud --require-database --coverage --min-line-coverage 48`
+- **cloud** job: `npm run benchmark:suite -- --lane cloud --require-database --coverage --min-line-coverage 52`
   against the Postgres service (this already traces the hosted function and runs the
   render smoke outside Docker), uploads its evidence, then rebuilds the trace and runs
   the Docker render smoke and the encrypted backup smoke.

@@ -190,7 +190,11 @@ export async function extractForm(ctx              )                         {
       return "";
     }
 
-    function labelFor(el         )         {
+    // The control's OWN label: aria-label, aria-labelledby, <label for=id>, or a
+    // wrapping <label> that does not name another id. A radio OPTION uses only this
+    // (else its value) — the wrapper/ancestor heuristics below would hand every
+    // unlabeled option the group's question or name.
+    function directLabel(el         )         {
       const aria = el.getAttribute("aria-label");
       if (ok(aria)) return aria ;
       const labelledby = el.getAttribute("aria-labelledby");
@@ -209,6 +213,12 @@ export async function extractForm(ctx              )                         {
       const parentFor = parentLabel?.getAttribute("for");
       const wraps = parentLabel && (parentFor === null || parentFor === undefined || (parentFor !== "" && parentFor === (el               ).id));
       if (wraps && ok(pure(parentLabel))) return pure(parentLabel);
+      return "";
+    }
+
+    function labelFor(el         )         {
+      const own = directLabel(el);
+      if (own) return own;
       // the question title inside the field wrapper (handles Ashby's
       // `ashby-application-form-question-title`, Greenhouse `select__label`, etc.)
       const grp = fieldGroup(el);
@@ -246,12 +256,23 @@ export async function extractForm(ctx              )                         {
         if (legend?.textContent?.trim()) return legend.textContent;
       }
       const optSet = new Set(options.map((o) => o.toLowerCase()));
-      const container = fieldGroup(firstRadio) || firstRadio.parentElement?.parentElement || firstRadio.parentElement;
+      // Without a field wrapper, fall back to a nearby ancestor only when it is a
+      // dedicated container for this one group: never <body>/<html>, and never a
+      // <form>/section that also holds other fields (their headings and labels
+      // belong to those fields, or to the page).
+      let container = fieldGroup(firstRadio);
+      if (!container) {
+        for (const c of [rg, firstRadio.parentElement?.parentElement, firstRadio.parentElement]) {
+          if (c && c !== document.body && c !== document.documentElement && !multiField(c)) { container = c; break; }
+        }
+      }
       if (container) {
         const cands = container.querySelectorAll(
           'label, legend, h1, h2, h3, h4, h5, h6, [class*="question-title" i], [class*="heading" i], [class*="label" i], [class*="title" i], [class*="question" i]',
         );
         for (const c of Array.from(cands)) {
+          // a label/heading owned by another control (or by a multi-field section) is not this question
+          if (foreignLabel(c, firstRadio, container)) continue;
           const t = pure(c);
           if (t && t.length > 2 && t.length < 160 && !optSet.has(t.toLowerCase()) && !isUuid(t) && !isGenericPh(t)) return t;
         }
@@ -288,7 +309,7 @@ export async function extractForm(ctx              )                         {
           continue;
         }
         seenRadio.add(group);
-        const options = group.map((r) => clean(labelFor(r) || (r                    ).value)).filter(Boolean);
+        const options = group.map((r) => clean(directLabel(r) || (r                    ).value)).filter(Boolean);
         group.forEach((r, i) => {
           r.setAttribute("data-co-field", fid);
           r.setAttribute("data-co-option", options[i] ?? String(i));

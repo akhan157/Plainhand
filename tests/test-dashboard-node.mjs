@@ -151,6 +151,69 @@ process.env.DASHBOARD_PASSWORD = PASSWORD;
 process.env.DASHBOARD_SECRET = SECRET;
 const { default: middleware, config: middlewareConfig } = await import('../dashboard/node/dashboard-auth-middleware.js');
 const BASE = 'https://dash.example.test';
+
+// Every top-level await must finish before the first test() registers: node:test
+// runs a root test.after as soon as its queue drains, which happens during any
+// later top-level await (and immediately when --test-name-pattern skips the
+// earlier tests). That used to delete `scratch` and stop servers mid-run.
+const { buildStaticDashboard } = await import('../dashboard/node/build-dashboard-static.mjs');
+const { autoPublishDashboard, shouldPublishForReport, shouldPublishForOutput } = await import('../dashboard/node/dashboard-auto-publish.mjs');
+
+// Fake Vercel: `whoami` answers, `deploy <dir>` starts a loopback server that
+// runs the deployed middleware.js (the real one, copied by the static build)
+// with the --env credentials, then prints the deployment URL.
+const fakeDir = await dir('fake-vercel');
+const fakeCli = path.join(fakeDir, 'vercel');
+const fakeServer = path.join(fakeDir, 'server.mjs');
+await writeFile(fakeCli, `#!/usr/bin/env node
+import { appendFileSync, readFileSync, existsSync } from 'node:fs';
+import { spawn } from 'node:child_process';
+const args = process.argv.slice(2);
+appendFileSync(process.env.FAKE_VERCEL_LOG, JSON.stringify(args) + '\\n');
+if (process.env.FAKE_VERCEL_MODE === 'logged-out') { console.error('Not logged in'); process.exit(1); }
+if (args[0] === 'whoami') { console.log('synthetic-user'); process.exit(0); }
+if (args[0] === 'deploy') {
+  const env = {};
+  for (let i = 0; i < args.length; i++) if (args[i] === '--env') { const [k, ...v] = args[++i].split('='); env[k] = v.join('='); }
+  const portFile = args[1] + '.port';
+  const child = spawn(process.execPath, [${JSON.stringify(fakeServer)}, args[1], portFile], { env: { ...process.env, ...env }, detached: true, stdio: 'ignore' });
+  child.unref();
+  for (let i = 0; i < 200; i++) {
+    if (existsSync(portFile)) { console.log('Production: http://127.0.0.1:' + readFileSync(portFile, 'utf8')); process.exit(0); }
+    await new Promise(r => setTimeout(r, 25));
+  }
+  console.error('fake deployment did not start'); process.exit(1);
+}
+console.error('unsupported: ' + args.join(' ')); process.exit(1);
+`);
+await chmod(fakeCli, 0o755);
+await writeFile(fakeServer, `import http from 'node:http';
+import { readFile, writeFile, appendFile } from 'node:fs/promises';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+const [dir, portFile] = process.argv.slice(2);
+const { default: middleware } = await import(pathToFileURL(path.join(dir, 'middleware.js')).href);
+const server = http.createServer(async (req, res) => {
+  let body = '';
+  for await (const chunk of req) body += chunk;
+  const request = new Request('http://127.0.0.1' + req.url, { method: req.method, headers: req.headers, body: req.method === 'POST' ? body : undefined });
+  const answer = await middleware(request);
+  if (answer) { res.writeHead(answer.status, Object.fromEntries(answer.headers)); res.end(Buffer.from(await answer.arrayBuffer())); return; }
+  const url = new URL(req.url, 'http://127.0.0.1');
+  const file = path.join(dir, url.pathname.endsWith('/') ? url.pathname + 'index.html' : url.pathname);
+  try { const data = await readFile(file); res.writeHead(200); res.end(data); } catch { res.writeHead(404); res.end(); }
+});
+server.listen(0, '127.0.0.1', async () => {
+  await appendFile(process.env.FAKE_VERCEL_PIDS, process.pid + '\\n');
+  await writeFile(portFile, String(server.address().port));
+});
+`);
+const fakeLog = path.join(fakeDir, 'calls.jsonl');
+const fakePids = path.join(fakeDir, 'pids.txt');
+cleanups.push(async () => {
+  const pids = (await readFile(fakePids, 'utf8').catch(() => '')).split('\n').filter(Boolean);
+  for (const pid of pids) { try { process.kill(Number(pid)); } catch { /* already gone */ } }
+});
 const b64url = value => Buffer.from(value).toString('base64url');
 const forge = (payload, secret = SECRET) => `${b64url(payload)}.${createHmac('sha256', secret).update(payload).digest('base64url')}`;
 const withCookie = (pathname, token, extra = '') => new Request(BASE + pathname, { headers: { cookie: `${extra}career_ops_auth=${token}` } });
@@ -510,7 +573,6 @@ test('export writes the payload in local mode, or hybrid with an artifact map', 
 
 // ── Static build ──────────────────────────────────────────────────────────────
 
-const { buildStaticDashboard } = await import('../dashboard/node/build-dashboard-static.mjs');
 
 // Regression: a symlink in fonts/ exposed the file it pointed to (cv.md) under
 // /assets/fonts/, and /assets/fonts/..%2f reached sibling files. Each src source is
@@ -777,67 +839,11 @@ test('static build CLI builds, prints help and exits 2 on a refused directory', 
 
 // ── Publishing ────────────────────────────────────────────────────────────────
 
-// Fake Vercel: `whoami` answers, `deploy <dir>` starts a loopback server that
-// runs the deployed middleware.js (the real one, copied by the static build)
-// with the --env credentials, then prints the deployment URL.
-const fakeDir = await dir('fake-vercel');
-const fakeCli = path.join(fakeDir, 'vercel');
-const fakeServer = path.join(fakeDir, 'server.mjs');
-await writeFile(fakeCli, `#!/usr/bin/env node
-import { appendFileSync, readFileSync, existsSync } from 'node:fs';
-import { spawn } from 'node:child_process';
-const args = process.argv.slice(2);
-appendFileSync(process.env.FAKE_VERCEL_LOG, JSON.stringify(args) + '\\n');
-if (process.env.FAKE_VERCEL_MODE === 'logged-out') { console.error('Not logged in'); process.exit(1); }
-if (args[0] === 'whoami') { console.log('synthetic-user'); process.exit(0); }
-if (args[0] === 'deploy') {
-  const env = {};
-  for (let i = 0; i < args.length; i++) if (args[i] === '--env') { const [k, ...v] = args[++i].split('='); env[k] = v.join('='); }
-  const portFile = args[1] + '.port';
-  const child = spawn(process.execPath, [${JSON.stringify(fakeServer)}, args[1], portFile], { env: { ...process.env, ...env }, detached: true, stdio: 'ignore' });
-  child.unref();
-  for (let i = 0; i < 200; i++) {
-    if (existsSync(portFile)) { console.log('Production: http://127.0.0.1:' + readFileSync(portFile, 'utf8')); process.exit(0); }
-    await new Promise(r => setTimeout(r, 25));
-  }
-  console.error('fake deployment did not start'); process.exit(1);
-}
-console.error('unsupported: ' + args.join(' ')); process.exit(1);
-`);
-await chmod(fakeCli, 0o755);
-await writeFile(fakeServer, `import http from 'node:http';
-import { readFile, writeFile, appendFile } from 'node:fs/promises';
-import path from 'node:path';
-import { pathToFileURL } from 'node:url';
-const [dir, portFile] = process.argv.slice(2);
-const { default: middleware } = await import(pathToFileURL(path.join(dir, 'middleware.js')).href);
-const server = http.createServer(async (req, res) => {
-  let body = '';
-  for await (const chunk of req) body += chunk;
-  const request = new Request('http://127.0.0.1' + req.url, { method: req.method, headers: req.headers, body: req.method === 'POST' ? body : undefined });
-  const answer = await middleware(request);
-  if (answer) { res.writeHead(answer.status, Object.fromEntries(answer.headers)); res.end(Buffer.from(await answer.arrayBuffer())); return; }
-  const url = new URL(req.url, 'http://127.0.0.1');
-  const file = path.join(dir, url.pathname.endsWith('/') ? url.pathname + 'index.html' : url.pathname);
-  try { const data = await readFile(file); res.writeHead(200); res.end(data); } catch { res.writeHead(404); res.end(); }
-});
-server.listen(0, '127.0.0.1', async () => {
-  await appendFile(process.env.FAKE_VERCEL_PIDS, process.pid + '\\n');
-  await writeFile(portFile, String(server.address().port));
-});
-`);
-const fakeLog = path.join(fakeDir, 'calls.jsonl');
-const fakePids = path.join(fakeDir, 'pids.txt');
-cleanups.push(async () => {
-  const pids = (await readFile(fakePids, 'utf8').catch(() => '')).split('\n').filter(Boolean);
-  for (const pid of pids) { try { process.kill(Number(pid)); } catch { /* already gone */ } }
-});
 const fakeEnv = (mode = 'ok') => ({ VERCEL_CLI: fakeCli, FAKE_VERCEL_LOG: fakeLog, FAKE_VERCEL_PIDS: fakePids, FAKE_VERCEL_MODE: mode, PLAINHAND_AUTO_PUBLISH: '1', CAREER_OPS_AUTO_PUBLISH: '' });
 for (const [key, value] of Object.entries(fakeEnv())) process.env[key] = value;
 delete process.env.VERCEL_SCOPE;
 delete process.env.VERCEL_PROJECT;
 
-const { autoPublishDashboard, shouldPublishForReport, shouldPublishForOutput } = await import('../dashboard/node/dashboard-auto-publish.mjs');
 
 async function quietly(fn) {
   const original = { log: console.log, warn: console.warn };

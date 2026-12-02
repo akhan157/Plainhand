@@ -17,6 +17,7 @@ import {
 import { BrowserCheckpointStore, createBrowserCheckpoint } from '../lib/browser-checkpoints.mjs';
 import { parseTable, upsertRow } from '../lib/application-drafts.mjs';
 import { evaluateApplicationGates } from '../lib/application-gates.mjs';
+import { advanceApplicationPage, navigateApplicationPage } from '../lib/application-navigation.mjs';
 
 const tempDir = mkdtempSync(join(tmpdir(), 'career-ops-apply-fixture-'));
 const resumePath = join(tempDir, 'cv-test-candidate-acme-mechanical-engineer-2026-08-11.pdf');
@@ -282,6 +283,136 @@ try {
     assert.equal(parseTable(draftsPath)[0].draftStatus, 'saved_draft');
   } finally {
     rmSync(ledgerDir, { recursive: true, force: true });
+  }
+
+  // A real (non-dry-run) engine pass through the custom-portal adapter: it saves and
+  // verifies the draft, consumes the approval exactly once and only after a verified
+  // save, follows one unambiguous Next, and stops at the final control untouched.
+  // Ambiguity blocks before any save, and a failed page load records a recoverable
+  // failure. Every page is a local fixture served through page.route.
+  {
+    const engineBrowser = await chromium.launch({ headless: true });
+    const saveButton = `<button type="button" onclick="document.body.insertAdjacentHTML('beforeend', '<p>Draft saved</p>')">Save draft</button>`;
+    const pagesByPath = {
+      '/acme/7': `<!doctype html><form><label for="n">Full name</label><input id="n" name="full-name">${saveButton}<button type="button" onclick="location.href = '/acme/7/step-2'">Next</button></form>`,
+      '/acme/7/step-2': `<!doctype html><form onsubmit="window.submitted = true; return false"><label for="w">Why this role</label><textarea id="w"></textarea>${saveButton}<button type="submit">Submit application</button></form>`,
+      '/acme/8': '<!doctype html><form><label for="n">Full name</label><input id="n"><button type="button">Next</button><button type="button">Continue</button></form>',
+    };
+    const engine = async (url, { abort = false } = {}) => {
+      let consumed = 0;
+      const rows = [], failures = [], logs = [], opened = [];
+      const ledger = { load: () => ({ approvals: { 'approval-7': approvalRecord() } }), consume: (id) => { consumed += 1; return { id, status: 'consumed' }; } };
+      const realLog = console.log;
+      console.log = (...line) => logs.push(line.join(' '));
+      let error = null;
+      try {
+        await applyBrowserMain({
+          url, company: 'Acme', role: 'Mechanical Engineer', portal: 'custom', reportId: 'report-7', packetId: 'packet-7',
+          artifactIdentity, approvalId: 'approval-7', resume: resumePath, headed: false,
+        }, {
+          approvalLedger: ledger,
+          checkpointStore: { save: () => null, resume: () => null, recoverFailure: (failure) => failures.push(failure) },
+          assertApplicationGates: (input) => ({ ok: true, run: evaluateApplicationGates(input).run }),
+          upsertRow: (row) => rows.push(row),
+          launchBrowser: async () => ({
+            newPage: async () => {
+              const enginePage = await engineBrowser.newPage();
+              opened.push(enginePage);
+              await enginePage.route('**/*', (route) => {
+                const body = pagesByPath[new URL(route.request().url()).pathname];
+                return abort || !body ? route.abort() : route.fulfill({ contentType: 'text/html', body });
+              });
+              return enginePage;
+            },
+            close: async () => {},
+          }),
+        });
+      } catch (caught) {
+        error = caught;
+      } finally {
+        console.log = realLog;
+      }
+      const report = logs.map((line) => { try { return JSON.parse(line); } catch { return null; } }).find(Boolean) || null;
+      const submitted = opened.length ? await opened[0].evaluate(() => window.submitted).catch(() => undefined) : undefined;
+      return { consumed, rows, failures, report, error, submitted, url: opened[0]?.url() };
+    };
+    try {
+      const saved = await engine('https://apply.example.test/acme/7');
+      assert.equal(saved.error, null);
+      assert.equal(saved.report.draftStatus, 'review_ready');
+      assert.deepEqual(saved.report.pages.map((entry) => entry.save.status), ['verified']);
+      // The adapter's own continuation clicks the single Next, finds the final step
+      // and hands off there, so the engine stops after one pass.
+      assert.equal(saved.report.navigation.status, 'review_required');
+      assert.equal(saved.report.navigation.adapter.step, 'step 2');
+      assert.match(saved.report.navigation.reason, /Submit application/);
+      assert.equal(saved.consumed, 1, 'the approval is consumed exactly once, after the first verified save');
+      assert.equal(saved.submitted, undefined, 'the final control is never clicked');
+      assert.equal(new URL(saved.url).pathname, '/acme/7/step-2', 'the single non-final Next was followed');
+      assert.deepEqual(saved.rows.map((row) => row.draftStatus), ['review_ready']);
+
+      const ambiguous = await engine('https://apply.example.test/acme/8');
+      assert.equal(ambiguous.error, null);
+      assert.equal(ambiguous.report.navigation.status, 'ambiguous');
+      assert.equal(ambiguous.report.draftStatus, 'blocked_before_save');
+      assert.equal(ambiguous.consumed, 0, 'no verified save, so the approval stays unconsumed');
+      assert.match(ambiguous.rows[0].notes, /draft save blocked; values may not be persisted/);
+
+      const failed = await engine('https://apply.example.test/acme/7', { abort: true });
+      assert.ok(failed.error, 'an unreachable form fails the run');
+      assert.equal(failed.consumed, 0);
+      assert.equal(failed.failures.length, 1);
+      assert.equal(failed.failures[0].saveState.status, 'failed');
+      assert.equal(failed.failures[0].currentStep, 'pause');
+      assert.deepEqual(failed.rows.map((row) => row.draftStatus), ['blocked_before_save']);
+    } finally {
+      await engineBrowser.close();
+    }
+  }
+
+  // advanceApplicationPage clicks only one unambiguous, non-final, enabled
+  // Continue/Next control. Every other state is a handoff that clicks nothing.
+  const navPage = await browser.newPage();
+  try {
+    const step = async (body, options) => {
+      await navPage.setContent(`<!doctype html><form onsubmit="window.submitted = true; return false">${body}</form>`);
+      await navPage.evaluate(() => { window.clicked = []; document.addEventListener('click', (event) => window.clicked.push(event.target.textContent || event.target.value), true); });
+      const result = await advanceApplicationPage(navPage, options);
+      return { result, clicked: await navPage.evaluate(() => window.clicked), submitted: await navPage.evaluate(() => window.submitted) };
+    };
+    const handoff = async (body, status, reason) => {
+      const { result, clicked, submitted } = await step(body);
+      assert.equal(result.status, status, body);
+      assert.equal(result.action, status === 'manual_authentication' ? 'handoff_authentication' : 'handoff_review');
+      assert.match(result.reason, reason);
+      assert.deepEqual(clicked, [], `${status} must not click anything`);
+      assert.equal(submitted, undefined);
+      return result;
+    };
+    await handoff('<label>Password <input type="password"></label><button type="button">Next</button>', 'manual_authentication', /manually/);
+    await handoff('<p>Sign in with your one-time passcode</p><button type="button">Next</button>', 'manual_authentication', /manually/);
+    const review = await handoff('<button type="button">Next</button><button type="submit">Submit application</button>', 'review_required', /stops before candidate submission/);
+    assert.deepEqual(review.controls.map((control) => control.label), ['Submit application']);
+    await handoff('<button type="button">Review your application</button>', 'review_required', /review\/finalizing/);
+    await handoff('<button type="submit">Next</button>', 'review_required', /review\/finalizing/);
+    const ambiguous = await handoff('<button type="button">Next</button><a href="#two" role="button">Continue</a>', 'ambiguous', /multiple/);
+    assert.equal(ambiguous.controls.length, 2);
+    const blocked = await handoff('<button type="button" disabled>Next</button>', 'blocked', /disabled/);
+    assert.equal(blocked.controls[0].classification, 'disabled_continue');
+    await handoff('<button type="button">Upload a file</button>', 'checkpoint', /no unambiguous/);
+
+    const planned = await step('<button type="button">Save and continue</button><button type="button">Cancel</button>', { dryRun: true });
+    assert.equal(planned.result.status, 'planned');
+    assert.equal(planned.result.control.label, 'Save and continue');
+    assert.deepEqual(planned.clicked, [], 'a dry run plans the click without performing it');
+
+    const clicked = await step('<button type="button">Cancel</button><button type="button">Next</button>');
+    assert.deepEqual([clicked.result.status, clicked.result.action, clicked.result.control.label], ['clicked', 'continue_non_final', 'Next']);
+    assert.deepEqual(clicked.clicked, ['Next'], 'exactly the single non-final control was clicked');
+    assert.equal(clicked.submitted, undefined);
+    assert.equal(navigateApplicationPage, advanceApplicationPage);
+  } finally {
+    await navPage.close();
   }
 
   console.log('apply-browser fixture contract: passed');

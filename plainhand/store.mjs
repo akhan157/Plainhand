@@ -15,8 +15,12 @@ export const emptyProfile = () => ({ name: '', email: '', phone: '', location: '
 // for a provider prompt. This holds even when the candidate shares everything.
 export const PRIVATE_PROFILE_FIELDS = Object.freeze(['email', 'phone']);
 const PRIVATE_FIELDS = new Set(PRIVATE_PROFILE_FIELDS);
+// Bumped by every release that changes the state shape (see migrations.mjs, which
+// re-exports it with the migration chain). A new workspace starts at the current
+// version, so its next start never "migrates" state this release just wrote.
+export const STATE_VERSION = 2;
 export function initialState() {
-  return { version: 1, revision: 0, profile: emptyProfile(), provider: null, jobs: [], sources: [], tasks: [], conversation: [], understanding: null, events: [] };
+  return { version: STATE_VERSION, revision: 0, profile: emptyProfile(), provider: null, jobs: [], sources: [], tasks: [], conversation: [], understanding: null, events: [] };
 }
 
 export class Workspace {

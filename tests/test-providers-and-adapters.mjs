@@ -849,6 +849,7 @@ class FakeElement {
 function fakeDocument(snapshot) {
   const doc = { title: snapshot.title };
   doc.documentElement = new FakeElement(doc, snapshot.root, null);
+  doc.body = doc.documentElement.childNodes.find((node) => node.localName === 'body') || null;
   doc.querySelectorAll = (selector) => [doc.documentElement, ...doc.documentElement.descendants()].filter((el) => el.matches(selector));
   doc.querySelector = (selector) => doc.querySelectorAll(selector)[0] || null;
   doc.getElementById = (id) => doc.querySelector(`[id="${id}"]`);
@@ -1038,6 +1039,59 @@ test('upstream extractForm: excluded controls, multi-combobox wrappers, empty la
     }
     assert.deepEqual(inBrowser.fields.map((field) => field.id), inBrowser.fields.map((_, i) => `co${i}`));
   } finally { await page.close(); }
+});
+
+// Regression: a radio group with no field wrapper must not climb into <body>,
+// <html> or a multi-field <form> and borrow the page title or another field's label,
+// while dedicated wrappers, <fieldset><legend> and [role=radiogroup] keep resolving.
+// Unlabeled options use their own value, never the group's question or name.
+const BARE_RADIOS_BODY = `<!doctype html><title>Bare radios</title><body>
+<h1>Careers at Example Synthetic Co</h1>
+<label for="unrelated">Unrelated question</label>
+<input type="radio" name="sponsor" value="yes"><input type="radio" name="sponsor" value="no">
+</body>`;
+const BARE_RADIOS_ALONE = `<!doctype html><title>Lonely radios</title><body>
+<h1>Page heading only</h1>
+<input type="radio" name="solo" value="a"><input type="radio" name="solo" value="b">
+</body>`;
+const RADIOS_SHARED_FORM = `<!doctype html><title>Shared form radios</title>
+<form>
+  <h2>Apply now</h2>
+  <label for="email">Email address</label><input id="email" name="email">
+  <label><input type="radio" name="relocate" value="y">Yes</label><label><input type="radio" name="relocate" value="n">No</label>
+  <div><input type="radio" name="remote" value="r-yes"><input type="radio" name="remote" value="r-no"></div>
+  <div class="fields"><h3>Contact section</h3><label for="phone">Phone</label><input id="phone" name="phone"><input type="radio" name="sms" value="s-yes"><input type="radio" name="sms" value="s-no"></div>
+</form>`;
+const RADIOS_DEDICATED = `<!doctype html><title>Dedicated radios</title>
+<form>
+  <label for="email2">Email address</label><input id="email2" name="email">
+  <div><div class="prompt"><h4>Will you need visa sponsorship?</h4></div><div><input type="radio" name="visa" value="y"><input type="radio" name="visa" value="n"></div></div>
+  <fieldset><legend>Willing to travel?</legend><label><input type="radio" name="travel" value="y">Yes</label><label><input type="radio" name="travel" value="n">No</label></fieldset>
+  <div role="radiogroup"><h4>Preferred start</h4><label><input type="radio" name="start" value="now">Now</label><label><input type="radio" name="start" value="later">Later</label></div>
+  <div class="question"><div class="question-title">Work authorization</div><label for="email2">Email again</label><label><input type="radio" name="auth" value="y">Authorized</label><label><input type="radio" name="auth" value="n">Not authorized</label></div>
+</form>`;
+
+test('upstream extractForm: bare radio groups do not borrow page titles or other fields\' labels', async () => {
+  const radioLabels = async (html) => {
+    const { page, doc } = await snapshotPage(html);
+    try {
+      const inBrowser = await extractForm(page);
+      assert.deepEqual(await extractForm({ evaluate: (fn) => inFakeDom(doc, fn), url: () => page.url() }), inBrowser);
+      return Object.fromEntries(inBrowser.fields.filter((field) => field.type === 'radio').map((field) => [field.options.join('/'), field.label]));
+    } finally { await page.close(); }
+  };
+  const body = await radioLabels(BARE_RADIOS_BODY);
+  assert.deepEqual(body, { 'yes/no': 'sponsor' }, 'radios under <body> fall back to their name, not the <h1> or an unrelated <label>; unlabeled options keep their values');
+  assert.deepEqual(Object.values(await radioLabels(BARE_RADIOS_ALONE)), ['solo'], '<body> is never a group container, even when it holds only that group');
+  const shared = await radioLabels(RADIOS_SHARED_FORM);
+  assert.equal(shared['Yes/No'], 'relocate', 'radios in a shared <form> do not borrow the email label or form heading');
+  assert.equal(shared['r-yes/r-no'], 'remote', 'a bare wrapper inside a shared <form> does not climb into the form');
+  assert.equal(shared['s-yes/s-no'], 'sms', 'a multi-field [class*=field] wrapper does not lend another control\'s label or its heading');
+  const dedicated = await radioLabels(RADIOS_DEDICATED);
+  assert.equal(dedicated['y/n'], 'Will you need visa sponsorship?', 'a dedicated wrapper still resolves its question, and its unlabeled options do not borrow it');
+  assert.equal(dedicated['Yes/No'], 'Willing to travel?', 'a fieldset legend still resolves');
+  assert.equal(dedicated['Now/Later'], 'Preferred start', 'an unnamed [role=radiogroup] still resolves its heading');
+  assert.equal(dedicated['Authorized/Not authorized'], 'Work authorization', 'a field wrapper skips a <label for> owned by another control');
 });
 
 test('upstream extractForm: a flat form of 120 unlabeled controls extracts quickly', async () => {
