@@ -42,8 +42,13 @@ export async function promptInstall() {
     deferredPrompt = null;
     pwaState.canInstall = false;
     notifyPwa();
-    await promptEvent.prompt();
-    const choice = await promptEvent.userChoice.catch(() => ({ outcome: 'dismissed' }));
+    let choice;
+    try {
+      await promptEvent.prompt();
+      choice = await promptEvent.userChoice;
+    } catch {
+      return 'dismissed';
+    }
     if (choice?.outcome === 'accepted') {
       pwaState.installed = true;
       toast('Installing Plainhand on your device…');

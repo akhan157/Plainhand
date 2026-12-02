@@ -70,14 +70,26 @@ export function useStore() {
 
 // Drafts survive re-renders, tab switches, closing a panel and a reload within the session.
 const drafts = new Map(Object.entries(session.drafts && typeof session.drafts === 'object' ? session.drafts : {}).filter(([key]) => KEPT_DRAFTS.test(key)));
+const draftRevs = new Map();
+export function draftRevision(key) { return draftRevs.get(key) ?? 0; }
+function markDraftChanged(key) {
+  draftRevs.set(key, draftRevision(key) + 1);
+  saveSession();
+}
+export function clearDraftIfUnchanged(key, revision) {
+  if (draftRevision(key) !== revision) return;
+  clearDraft(key);
+  // A composer remounted during the send also needs to see the cleared draft.
+  update({});
+}
 export function useDraft(key, initial = {}) {
   const [, force] = useReducer(n => n + 1, 0);
   const value = drafts.has(key) ? drafts.get(key) : initial;
-  const set = next => { drafts.set(key, typeof next === 'function' ? next(drafts.has(key) ? drafts.get(key) : initial) : next); saveSession(); force(); };
-  const clear = () => { drafts.delete(key); saveSession(); force(); };
+  const set = next => { drafts.set(key, typeof next === 'function' ? next(drafts.has(key) ? drafts.get(key) : initial) : next); markDraftChanged(key); force(); };
+  const clear = () => { clearDraft(key); force(); };
   return [value, set, clear, drafts.has(key)];
 }
-export function clearDraft(key) { drafts.delete(key); saveSession(); }
+export function clearDraft(key) { drafts.delete(key); markDraftChanged(key); }
 
 // ---------------------------------------------------------------------------
 // Toasts live in the header's status region, which never overlaps content.
@@ -105,8 +117,14 @@ export async function api(path, data) {
     ...(data === undefined ? {} : { body: JSON.stringify(data) }),
   });
   let result;
-  try { result = await response.json(); } catch { throw new Error('Plainhand returned an unreadable response. Check that the local server is running.'); }
-  if (!response.ok) { const error = new Error(result.error || 'Something went wrong. Please try again.'); error.code = result.code; error.status = response.status; throw error; }
+  try { result = await response.json(); } catch {
+    throw Object.assign(new Error('Plainhand returned an unreadable response. Check that the local server is running.'), { status: response.status });
+  }
+  if (!response.ok) {
+    throw Object.assign(new Error(result?.error || 'Something went wrong. Please try again.'), {
+      code: result?.code, status: response.status, undoConsumed: result?.undoConsumed === true,
+    });
+  }
   return result;
 }
 

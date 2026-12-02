@@ -526,7 +526,7 @@ export async function createPlainhand({ root = APP_ROOT, workflowOptions = {}, b
         return json(res, 200, result);
       }
       return json(res, 404, { error: 'Not found.' });
-    } catch (error) { return json(res, 400, { error: error.message, ...(error.code ? { code: error.code } : {}), ...(error.panel ? { panel: error.panel } : {}) }); }
+    } catch (error) { return json(res, 400, { error: error.message, ...(error.code ? { code: error.code } : {}), ...(error.panel ? { panel: error.panel } : {}), ...(error.undoConsumed ? { undoConsumed: true } : {}) }); }
   });
   server.requestTimeout = 240000;
   // Tell a local MCP bridge where this server is. Owner-only, removed on shutdown.

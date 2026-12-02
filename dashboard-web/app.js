@@ -28,6 +28,7 @@ const detailContentEl = document.querySelector('#detailContent');
 const searchInputEl = document.querySelector('#searchInput');
 const sortSelectEl = document.querySelector('#sortSelect');
 const refreshButtonEl = document.querySelector('#refreshButton');
+const terminalShellEl = document.querySelector('.terminal-shell');
 const mobileSheetEl = document.querySelector('#mobileSheet');
 const mobileSheetContentEl = document.querySelector('#mobileSheetContent');
 const mobileSheetCloseEl = document.querySelector('#mobileSheetClose');
@@ -37,6 +38,8 @@ const mobileSheetHandleEl = document.querySelector('#mobileSheetHandle');
 const mobileSheetBackdropEl = document.querySelector('#mobileSheetBackdrop');
 const dragState = { active: false, startY: 0, currentY: 0 };
 let closeTimer = null;
+// The card that opened the sheet, so focus goes back to it when the sheet closes.
+let sheetTriggerId = null;
 
 searchInputEl.addEventListener('input', (event) => {
   state.search = event.target.value.trim().toLowerCase();
@@ -58,6 +61,20 @@ window.addEventListener('touchcancel', endSheetTouch, { passive: false });
 mobileSheetHeadEl.addEventListener('mousedown', startSheetMouse);
 window.addEventListener('mousemove', moveSheetMouse);
 window.addEventListener('mouseup', endSheetMouse);
+
+mobileSheetEl.addEventListener('keydown', (event) => {
+  if (event.key === 'Escape') {
+    closeMobileSheet();
+  } else if (event.key === 'Tab') {
+    const links = mobileSheetPanelEl.querySelectorAll('a[href]');
+    const last = links[links.length - 1] || mobileSheetCloseEl;
+    const boundary = event.shiftKey ? mobileSheetCloseEl : last;
+    if (document.activeElement === boundary) {
+      event.preventDefault();
+      (event.shiftKey ? last : mobileSheetCloseEl).focus();
+    }
+  }
+});
 
 window.addEventListener('resize', () => {
   if (!isMobile()) {
@@ -212,7 +229,7 @@ function renderTabs(payload) {
 }
 
 function tabButton(status, label, active) {
-  return `<button class="${active ? 'status-tab active' : 'status-tab'}" type="button" data-status="${escapeHtml(status)}">${escapeHtml(label)}</button>`;
+  return `<button class="${active ? 'status-tab active' : 'status-tab'}" type="button" data-status="${escapeHtml(status)}" aria-pressed="${active ? 'true' : 'false'}">${escapeHtml(label)}</button>`;
 }
 
 function filterApps(apps) {
@@ -287,7 +304,7 @@ function renderRows(apps) {
   }
 
   appRowsEl.innerHTML = apps.map((app) => `
-    <tr class="${app.id === state.selectedId ? 'selected-row' : ''}" data-id="${app.id}">
+    <tr class="${app.id === state.selectedId ? 'selected-row' : ''}" data-id="${app.id}" tabindex="0"${app.id === state.selectedId ? ' aria-current="true"' : ''}>
       <td>${app.id}</td>
       <td>
         <strong>${escapeHtml(app.company)}</strong>
@@ -301,9 +318,18 @@ function renderRows(apps) {
   `).join('');
 
   for (const row of appRowsEl.querySelectorAll('tr[data-id]')) {
-    row.addEventListener('click', () => {
+    const select = () => {
       state.selectedId = Number(row.dataset.id);
       render();
+    };
+    row.addEventListener('click', select);
+    // Rows are in the tab order; Enter or Space selects one, and focus stays on it
+    // although render() rebuilt the table.
+    row.addEventListener('keydown', (event) => {
+      if (event.target !== row || (event.key !== 'Enter' && event.key !== ' ')) return;
+      event.preventDefault();
+      select();
+      appRowsEl.querySelector(`tr[data-id="${row.dataset.id}"]`)?.focus();
     });
   }
 }
@@ -369,7 +395,7 @@ function renderMobileCards(apps) {
     return;
   }
   mobileCardsEl.innerHTML = apps.map((app) => `
-    <article class="${app.id === state.selectedId ? 'mobile-card selected-card' : 'mobile-card'}" data-id="${app.id}">
+    <article class="${app.id === state.selectedId ? 'mobile-card selected-card' : 'mobile-card'}" data-id="${app.id}" tabindex="0" aria-label="${escapeHtml(`${app.company} — ${app.role}`)}">
       <div class="mobile-card-head">
         <div class="mobile-card-title">
           <p class="eyebrow">#${app.id}</p>
@@ -387,10 +413,17 @@ function renderMobileCards(apps) {
   `).join('');
 
   for (const card of mobileCardsEl.querySelectorAll('article[data-id]')) {
-    card.addEventListener('click', () => {
+    const open = () => {
       state.selectedId = Number(card.dataset.id);
+      sheetTriggerId = card.dataset.id;
       render();
       openMobileSheet();
+    };
+    card.addEventListener('click', open);
+    card.addEventListener('keydown', (event) => {
+      if (event.target !== card || (event.key !== 'Enter' && event.key !== ' ')) return;
+      event.preventDefault();
+      open();
     });
   }
 
@@ -586,6 +619,8 @@ function openMobileSheet() {
   if (!isMobile()) return;
   clearTimeout(closeTimer);
   mobileSheetEl.hidden = false;
+  mobileSheetEl.inert = false;
+  terminalShellEl.inert = true;
   document.body.classList.add('sheet-open');
   mobileSheetEl.classList.remove('sheet-closing', 'sheet-dragging');
   mobileSheetEl.classList.add('sheet-opened');
@@ -593,6 +628,7 @@ function openMobileSheet() {
   mobileSheetPanelEl.style.transform = 'translateY(100%)';
   mobileSheetBackdropEl.style.transition = 'none';
   mobileSheetBackdropEl.style.opacity = '0';
+  mobileSheetCloseEl.focus({ preventScroll: true });
   window.requestAnimationFrame(() => {
     window.requestAnimationFrame(() => {
       mobileSheetPanelEl.style.transition = '';
@@ -604,11 +640,11 @@ function openMobileSheet() {
 }
 
 function closeMobileSheet() {
+  if (mobileSheetEl.hidden || mobileSheetEl.inert) return;
   clearTimeout(closeTimer);
   dragState.active = false;
   dragState.currentY = 0;
   mobileSheetEl.classList.remove('sheet-dragging', 'sheet-opened');
-  mobileSheetEl.classList.remove('sheet-opened');
   mobileSheetEl.classList.add('sheet-closing');
   mobileSheetPanelEl.style.transition = '';
   mobileSheetPanelEl.style.transform = 'translateY(100%)';
@@ -620,6 +656,16 @@ function closeMobileSheet() {
     mobileSheetBackdropEl.style.opacity = '';
     document.body.classList.remove('sheet-open');
   }, 260);
+  // Focus goes back to the card that opened the sheet (render() may have replaced it).
+  terminalShellEl.inert = false;
+  if (sheetTriggerId !== null && mobileSheetEl.contains(document.activeElement)) {
+    const trigger = isMobile()
+      ? mobileCardsEl.querySelector(`article[data-id="${sheetTriggerId}"]`)
+      : appRowsEl.querySelector(`tr[data-id="${sheetTriggerId}"]`);
+    trigger?.focus({ preventScroll: true });
+  }
+  mobileSheetEl.inert = true;
+  sheetTriggerId = null;
 }
 
 function isMobile() {
