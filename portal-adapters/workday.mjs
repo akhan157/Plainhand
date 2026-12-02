@@ -122,8 +122,9 @@ async function repeaterFields(context, page, filled, missing, blockers, onHost =
         missing.push(`${section}.${key}`);
       } else {
         if (!onHost()) { blockers.push(OFF_HOST); return; }
-        await fillValue(match.field.locator, value).catch(() => blockers.push(`Could not fill Workday repeater field: ${section}.${key}.`));
-        filled.push(match.field.label || `${section}.${key}`);
+        // A field that could not be filled is a blocker, never also a filled field.
+        if (await fillValue(match.field.locator, value).then(() => true, () => false)) filled.push(match.field.label || `${section}.${key}`);
+        else blockers.push(`Could not fill Workday repeater field: ${section}.${key}.`);
       }
     }
   }
@@ -131,7 +132,7 @@ async function repeaterFields(context, page, filled, missing, blockers, onHost =
 
 async function guarded(context, action, fn) {
   const url = await currentUrl(context);
-  if (!urlBelongsToWorkday(url)) return unsupportedResult(PORTAL_FAMILIES.WORKDAY, url);
+  if (!urlBelongsToWorkday(url)) return unsupportedResult(PORTAL_FAMILIES.WORKDAY, url, undefined, action);
   const safety = await safetyBlockers(context.page);
   if (safety.blockers.length) return blockedResult(PORTAL_FAMILIES.WORKDAY, action, url, safety.blockers);
   // Re-read the live page URL before every interaction: a fill or click that
@@ -184,8 +185,8 @@ const workdayAdapterDefinition = {
           missing.push(key);
         } else {
           if (!onHost()) { blockers.push(OFF_HOST); break; }
-          await fillValue(match.field.locator, value).catch(() => blockers.push(`Could not fill Workday field: ${key}.`));
-          filled.push(match.field.label || key);
+          if (await fillValue(match.field.locator, value).then(() => true, () => false)) filled.push(match.field.label || key);
+          else blockers.push(`Could not fill Workday field: ${key}.`);
         }
       }
       const resume = await fieldCandidates(context.page, ['resume', 'cv', 'curriculum vitae', ...WORKDAY_RESUME_SELECTORS]);
@@ -209,7 +210,7 @@ const workdayAdapterDefinition = {
             : 'Ambiguous Workday draft-save controls; candidate review is required.',
         ]);
       }
-      if (!onHost()) return unsupportedResult(PORTAL_FAMILIES.WORKDAY, liveUrl(context), 'The page left the Workday host; nothing was clicked.');
+      if (!onHost()) return unsupportedResult(PORTAL_FAMILIES.WORKDAY, liveUrl(context), 'The page left the Workday host; nothing was clicked.', SAFE_ACTIONS.SAVE_DRAFT);
       await candidates[0].locator.click();
       return createAdapterResult({
         status: ADAPTER_RESULT_STATUSES.SAVED_DRAFT,
@@ -235,7 +236,7 @@ const workdayAdapterDefinition = {
           ...(candidates.length > 1 ? ['Multiple Workday continuation markers were found.'] : []),
         ]);
       }
-      if (!onHost()) return unsupportedResult(PORTAL_FAMILIES.WORKDAY, liveUrl(context), 'The page left the Workday host; nothing was clicked.');
+      if (!onHost()) return unsupportedResult(PORTAL_FAMILIES.WORKDAY, liveUrl(context), 'The page left the Workday host; nothing was clicked.', SAFE_ACTIONS.CONTINUE);
       await candidates[0].locator.click();
       return createAdapterResult({
         status: ADAPTER_RESULT_STATUSES.REVIEW_READY,
