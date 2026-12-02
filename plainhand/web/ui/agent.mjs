@@ -135,8 +135,8 @@ export const agentClient = {
   },
   async undo(proposal) {
     const entry = thread.undo[proposal.id];
-    delete thread.undo[proposal.id]; changed();
     await api('agent/undo', { undoToken: entry?.token });
+    delete thread.undo[proposal.id];
     thread.proposals[proposal.id] = { ...thread.proposals[proposal.id], undone: true };
     changed(); refresh(); toast('Undone. Those changes were reversed.');
   },

@@ -328,7 +328,7 @@ function ApplyTab({ job }) {
         return html`<div class="field full" key=${f.key}><label for=${id}>${text}${f.required ? html`<small class="req-tag">Required by portal</small>` : null}</label>${f.type === 'file'
           ? html`<select id=${id} value=${value} onChange=${e => setAnswer(f.key, e.currentTarget.value)}><option value="">Do not upload</option><option value="__resume__">Upload this role’s approved resume PDF</option>${(job.artifacts || []).some(a => /cover-letter.*\.pdf$/.test(a)) ? html`<option value="__cover_letter__">Upload this role’s approved cover letter PDF</option>` : null}</select>`
           : f.type === 'select-one' ? html`<select id=${id} value=${value} onChange=${e => setAnswer(f.key, e.currentTarget.value)}><option value="">Leave for me to answer</option>${f.options.filter(o => o.value).map(o => html`<option value=${o.value}>${o.label}</option>`)}</select>`
-          : SHORT_TYPES.includes(f.type) && value.length < 120 ? html`<input id=${id} type=${f.type === 'email' ? 'email' : 'text'} value=${value} placeholder="Leave blank to answer in the browser" onInput=${e => setAnswer(f.key, e.currentTarget.value)} />`
+          : SHORT_TYPES.includes(f.type) ? html`<input id=${id} type=${f.type === 'email' ? 'email' : 'text'} value=${value} placeholder="Leave blank to answer in the browser" onInput=${e => setAnswer(f.key, e.currentTarget.value)} />`
           : html`<textarea id=${id} value=${value} placeholder="Leave blank to answer in the browser" onInput=${e => setAnswer(f.key, e.currentTarget.value)}></textarea>`}</div>`;
       })}</div>
       <button type="submit" class="button primary wide"><${Icon} name="check" />Fill these reviewed answers</button>

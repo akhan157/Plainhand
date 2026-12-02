@@ -123,10 +123,13 @@
     const scoped = lists.flatMap(list => [...list.querySelectorAll('[role="option"]')]).filter(visible);
     return scoped.length ? scoped : [...document.querySelectorAll('[role="option"]')].filter(visible);
   }
-  function comboboxShows(el, value) {
+  function comboboxSelection(el) {
     const group = el.closest('[class*="select__container"], [class*="field-entry"], [class*="form-group"], [class*="question"], label') || el.parentElement;
     const display = group?.querySelector('[class*="singleValue"], [class*="single-value"], [data-selected-value]');
-    const seen = [el.getAttribute('aria-valuetext'), el.value, el.tagName === 'INPUT' ? '' : el.textContent, display?.textContent].filter(Boolean);
+    return norm(el.getAttribute('aria-valuetext')) || norm(display?.textContent);
+  }
+  function comboboxShows(el, value) {
+    const seen = [comboboxSelection(el), el.value, el.tagName === 'INPUT' ? '' : el.textContent].filter(Boolean);
     return V.pickComboboxOption(seen, value) >= 0;
   }
   async function setCombobox(el, value) {
@@ -197,7 +200,9 @@
           outcome = el.selectedIndex > 0 && norm(el.value) ? 'kept-yours' : setSelect(el, text);
         } else if (field.type === 'combobox') {
           if (el.tagName === 'SELECT') outcome = el.selectedIndex > 0 ? 'kept-yours' : setSelect(el, text);
-          else outcome = comboboxShows(el, text) ? 'filled' : await setCombobox(el, text);
+          else if (comboboxShows(el, text)) outcome = 'filled';
+          else if (comboboxSelection(el)) outcome = 'kept-yours';
+          else outcome = await setCombobox(el, text);
         } else {
           if (current.filled && norm(el.isContentEditable ? el.textContent : el.value) !== norm(text)) outcome = 'kept-yours';
           else outcome = setText(el, text) ? 'filled' : 'failed';

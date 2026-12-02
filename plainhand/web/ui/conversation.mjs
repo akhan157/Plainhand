@@ -54,12 +54,21 @@ export function MessageList({ messages, authorFor, renderExtra, streaming, strea
 export function Composer({ draftKey, onSend, disabled, busy, running, onStop, placeholder = 'Write a message…', label = 'Your message', hint, sendLabel = 'Send' }) {
   const [value, setValue, clear] = useDraft(draftKey, '');
   const [sending, setSending] = useState(false);
+  const currentDraft = useRef(value);
+  currentDraft.current = value;
   async function send(event) {
     event?.preventDefault();
     const text = value.trim();
     if (!text || disabled || busy || running || sending) return;
     setSending(true);
-    try { await onSend(text); clear(); } catch (error) { if (!error.quiet) toast(error.message, true); } finally { setSending(false); }
+    try {
+      await onSend(text);
+      if (currentDraft.current === value) clear();
+    } catch (error) {
+      if (!error.quiet) toast(error.message, true);
+    } finally {
+      setSending(false);
+    }
   }
   function key(event) {
     if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) send(event);

@@ -6,23 +6,19 @@ const send = message => new Promise((resolve, reject) =>
   chrome.runtime.sendMessage(message, response => chrome.runtime.lastError ? reject(new Error(chrome.runtime.lastError.message)) : resolve(response)));
 const escape = value => String(value ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 
-async function api(path, options = {}) {
-  const { site = 'https://plainhand-cloud.vercel.app', token } = await chrome.storage.local.get(['site', 'token']);
-  if (!token) throw new Error('Connect Plainhand first.');
-  const response = await fetch(site + path, { ...options, headers: { Authorization: `Bearer ${token}`, ...(options.body ? { 'Content-Type': 'application/json' } : {}) } });
-  if (!response.ok) throw new Error((await response.json().catch(() => ({}))).error || `Plainhand said ${response.status}.`);
-  return response.json();
-}
-
 const busy = on => { app.classList.toggle('busy', on); const buttons = [...app.querySelectorAll('button')]; buttons.forEach(b => (b.disabled = on)); };
-const note = (kind, text) => { const box = document.createElement('div'); box.className = kind; box.textContent = text; app.appendChild(box); };
+// Each view starts interactive: .busy sets pointer-events: none on the whole popup, and a
+// sign-in or sign-out that succeeds replaces the view without calling busy(false).
+const show = markup => { app.classList.remove('busy'); app.innerHTML = markup; };
+// Errors are announced at once (alert); results politely (status).
+const note = (kind, text) => { const box = document.createElement('div'); box.className = kind; box.setAttribute('role', kind === 'error' ? 'alert' : 'status'); box.textContent = text; app.appendChild(box); };
 const clearNotes = () => [...app.querySelectorAll('.error,.ok')].forEach(n => n.remove());
 
 async function renderSignedOut() {
-  app.innerHTML = `
+  show(`
     <h1>Plainhand</h1>
     <p class="muted">Save jobs, fill applications with your approved answers, and keep your tracker up to date. It never submits for you.</p>
-    <button class="primary" id="signin">Sign in to Plainhand</button>`;
+    <button class="primary" id="signin">Sign in to Plainhand</button>`);
   app.querySelector('#signin').onclick = async () => {
     busy(true); clearNotes();
     try { await import('../background/oauth.js').then(m => m.launchSignIn()); await render(); }
@@ -30,18 +26,21 @@ async function renderSignedOut() {
   };
 }
 
+let accountShown = false;
 async function render() {
   const { token } = await chrome.storage.local.get(['token']);
   if (!token) return renderSignedOut();
+  // The options page opens popup.html#account: go straight to the account view.
+  if (location.hash === '#account' && !accountShown) { accountShown = true; return renderAccount(); }
   const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-  app.innerHTML = `
+  show(`
     <header><h1>Plainhand</h1><button class="account" id="account">Account</button></header>
     <p class="muted">${escape((tab?.url || '').slice(0, 60))}</p>
     <button class="primary" data-action="save-job">Save this job</button>
     <button data-action="fill-page">Fill this page</button>
     <button data-action="mark-submitted">I submitted this</button>
     <h2>What this does</h2>
-    <p class="muted">Fill this page enters your approved answers and leaves anything you have not approved — including the final submit — to you.</p>`;
+    <p class="muted">Fill this page enters your approved answers and leaves anything you have not approved — including the final submit — to you.</p>`);
   app.querySelector('#account').onclick = renderAccount;
   for (const button of app.querySelectorAll('button[data-action]')) {
     button.onclick = async () => {
@@ -68,6 +67,7 @@ function showResult(action, result) {
     allow.onclick = async () => {
       const granted = await chrome.permissions.request({ origins: result.needsAccess }).catch(() => false);
       if (!granted) { clearNotes(); note('error', 'Access was not allowed, so nothing was filled.'); return; }
+      allow.remove();
       busy(true); clearNotes();
       try { const again = await send({ type: 'fill-page' }); if (!again.ok) throw new Error(again.error); showResult('fill-page', again.result); }
       catch (error) { note('error', error.message); }
@@ -92,12 +92,12 @@ function showResult(action, result) {
 
 async function renderAccount() {
   const { site = 'https://plainhand-cloud.vercel.app' } = await chrome.storage.local.get(['site']);
-  app.innerHTML = `
+  show(`
     <h1>Plainhand account</h1>
     <p class="muted">Signed in to ${escape(site)}</p>
     <button class="primary" id="open">Open Plainhand</button>
     <button class="danger" id="signout">Sign out of the extension</button>
-    <button id="back">Back</button>`;
+    <button id="back">Back</button>`);
   app.querySelector('#open').onclick = () => chrome.tabs.create({ url: site });
   app.querySelector('#back').onclick = render;
   app.querySelector('#signout').onclick = async () => {
@@ -107,4 +107,4 @@ async function renderAccount() {
   };
 }
 
-render().catch(error => { app.innerHTML = `<h1>Plainhand</h1><div class="error">${escape(error.message)}</div>`; });
+render().catch(error => { show(`<h1>Plainhand</h1><div class="error" role="alert">${escape(error.message)}</div>`); });
