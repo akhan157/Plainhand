@@ -2,7 +2,7 @@ import { randomUUID, createHash } from 'node:crypto';
 import { FileStorage } from './storage.mjs';
 import yaml from 'js-yaml';
 import { trackerNote } from './application-record.mjs';
-import { v2StateDefaults } from './state-defaults.mjs';
+import { STATE_VERSION, v2StateDefaults } from './state-defaults.mjs';
 
 export const now = () => new Date().toISOString();
 export const digest = value => createHash('sha256').update(typeof value === 'string' ? value : JSON.stringify(value)).digest('hex');
@@ -21,7 +21,7 @@ const PRIVATE_FIELDS = new Set(PRIVATE_PROFILE_FIELDS);
 // version, so its next start never "migrates" state this release just wrote. It also
 // carries the same defaults the 1 → 2 migration adds (plainhand/state-defaults.mjs), so a
 // fresh workspace and a migrated one have the same shape.
-export const STATE_VERSION = 2;
+export { STATE_VERSION };
 export function initialState() {
   return { version: STATE_VERSION, revision: 0, profile: emptyProfile(), provider: null, jobs: [], sources: [], tasks: [], conversation: [], understanding: null, events: [], ...v2StateDefaults() };
 }

@@ -34,9 +34,13 @@ const until = async (condition, label, timeout = 3000) => {
 
 // ── Doubles ──────────────────────────────────────────────────────────────────
 
-// The runtime's current state version, read from the same store.mjs the service imports.
-// Read in a child process so the desktop lane's coverage measures only desktop code.
-const STATE_VERSION = Number(spawnSync(process.execPath, ['--input-type=module', '-e', 'console.log((await import(process.argv[1])).STATE_VERSION)', pathToFileURL(path.join(desktop, '..', 'plainhand', 'store.mjs')).href], { encoding: 'utf8', env: { ...process.env, NODE_V8_COVERAGE: '' } }).stdout.trim());
+// The runtime's current state version, read from dependency-free state-defaults.mjs so
+// it works in CI jobs that do not install root node_modules. Read in a child process so
+// the desktop lane's coverage measures only desktop code.
+const stateVersionRead = spawnSync(process.execPath, ['--input-type=module', '-e', 'console.log((await import(process.argv[1])).STATE_VERSION)', pathToFileURL(path.join(desktop, '..', 'plainhand', 'state-defaults.mjs')).href], { encoding: 'utf8', env: { ...process.env, NODE_V8_COVERAGE: '' } });
+assert.equal(stateVersionRead.status, 0, stateVersionRead.stderr);
+const STATE_VERSION = Number(stateVersionRead.stdout.trim());
+assert.ok(Number.isInteger(STATE_VERSION) && STATE_VERSION >= 1, `Invalid STATE_VERSION: ${stateVersionRead.stdout}`);
 
 let current = null; // the doubles for the scenario being loaded
 const originalLoad = Module._load;
