@@ -3,6 +3,7 @@ import { mkdtemp, rm, mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { tmpdir } from 'node:os';
 import { chromium } from 'playwright';
+import { attachBrowserCoverage } from './helpers/browser-coverage.mjs';
 import { createPlainhand } from '../plainhand-server.mjs';
 import { Workspace } from '../plainhand/store.mjs';
 import { AnswerBank } from '../plainhand/answer-bank.mjs';
@@ -48,7 +49,7 @@ const panel = page => page.locator('aside.context');
 // Full-page captures start from the top so the sticky header sits where a reader sees it.
 const shot = async (page, name) => { await page.evaluate(() => window.scrollTo(0, 0)); await page.screenshot({ path: path.join(shots, name), fullPage: true }); };
 try {
-  browser = await chromium.launch({ headless: true });
+  browser = attachBrowserCoverage(await chromium.launch({ headless: true }), 'plainhand-ui');
   const context = await browser.newContext({ viewport: { width: 1440, height: 1050 } });
   const page = await context.newPage();
   await page.emulateMedia({ colorScheme: 'light' });

@@ -8,6 +8,7 @@ import { mkdtemp, rm, readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { chromium } from 'playwright';
+import { attachBrowserCoverage } from './helpers/browser-coverage.mjs';
 
 const EXTENSION = new URL('../extension/', import.meta.url).pathname;
 
@@ -23,11 +24,11 @@ test('manifest is store-ready: PNG icons, toolbar popup, no unused permissions',
 
 test('the extension installs, its service worker starts and the popup renders', { timeout: 60000 }, async () => {
   const profile = await mkdtemp(path.join(tmpdir(), 'plainhand-ext-'));
-  const context = await chromium.launchPersistentContext(profile, {
+  const context = attachBrowserCoverage(await chromium.launchPersistentContext(profile, {
     headless: true,
     channel: 'chromium', // the headless shell does not run extensions
     args: [`--disable-extensions-except=${EXTENSION}`, `--load-extension=${EXTENSION}`],
-  });
+  }), 'extension-load');
   try {
     let [worker] = context.serviceWorkers();
     worker ||= await context.waitForEvent('serviceworker', { timeout: 20000 });

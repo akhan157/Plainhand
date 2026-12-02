@@ -76,6 +76,7 @@
     "test:plainhand-browser": "node --test tests/test-plainhand-browser-runtime.mjs tests/test-plainhand-browser-transfers.mjs tests/test-plainhand-browser-schema.mjs tests/test-plainhand-browser-backends.mjs tests/test-plainhand-local-solver.mjs tests/test-plainhand-browser-driver.mjs",
     "setup:captcha": "node lib/setup-captcha.mjs",
     "test:captcha-live": "node tests/test-plainhand-solver-live.mjs --live",
+    "test:captcha-models": "node --test tests/test-plainhand-solver-models-live.mjs",
     "test:navigation-live": "node tests/test-plainhand-driver-live.mjs",
     "test:records-live": "node tests/test-plainhand-records-live.mjs",
     "test:ats-observe": "node tests/test-plainhand-ats-observe.mjs",
@@ -88,9 +89,14 @@
     "benchmark:review": "node benchmarks/benchmark-review-quality.mjs",
     "benchmark:profile": "node benchmarks/benchmark-profile.mjs",
     "benchmark:calibration": "node benchmarks/benchmark-calibration.mjs",
+    "benchmark:tailoring": "node benchmarks/benchmark-tailoring.mjs",
+    "benchmark:portals": "node benchmarks/benchmark-portals.mjs",
     "benchmark:status": "node benchmarks/benchmark-status.mjs",
     "benchmark:eval": "node benchmarks/benchmark-eval.mjs",
     "benchmark:eval:live": "node benchmarks/benchmark-eval.mjs --provider claude",
+    "benchmark:suite": "node benchmarks/benchmark-suite.mjs",
+    "benchmark:suite:quick": "node benchmarks/benchmark-suite.mjs --lane core",
+    "benchmark:suite:desktop": "node benchmarks/benchmark-suite.mjs --lane desktop",
     "test:cloud-ui": "playwright test -c tests/playwright-onboarding.config.mjs",
     "test:cloud:mcp": "node --test tests/test-cloud-mcp.mjs tests/test-cloud-mcp-endpoint.mjs",
     "test:cloud:render": "node --test tests/test-cloud-runtime.mjs",
@@ -136,9 +142,14 @@
   "devDependencies": {
     "@axe-core/playwright": "4.11.1",
     "@playwright/test": "1.62.1",
-    "@vercel/nft": "1.11.1"
+    "@vercel/nft": "1.11.18"
   },
   "engines": {
     "node": ">=22.17.0"
+  },
+  "overrides": {
+    "@mapbox/node-pre-gyp": {
+      "tar": "7.5.21"
+    }
   }
 }

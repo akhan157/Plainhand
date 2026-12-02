@@ -14,11 +14,20 @@
 const ASHBY_TIMEOUT_MS = 30_000;
 const ASHBY_RETRIES = 2;
 
+// The host is parsed, so a URL that only mentions jobs.ashbyhq.com in its path or
+// query is not Ashby.
 function resolveApiUrl(entry) {
-  const url = entry.careers_url || '';
-  const match = url.match(/jobs\.ashbyhq\.com\/([^/?#]+)/);
-  if (!match) return null;
-  return `https://api.ashbyhq.com/posting-api/job-board/${match[1]}?includeCompensation=true`;
+  let parsed;
+  try { parsed = new URL(entry.careers_url || ''); } catch { return null; }
+  if (parsed.protocol !== 'https:' || parsed.hostname.toLowerCase() !== 'jobs.ashbyhq.com') return null;
+  const slug = parsed.pathname.split('/').filter(Boolean)[0];
+  if (!slug || !/^[A-Za-z0-9_.%-]+$/.test(slug)) return null;
+  return `https://api.ashbyhq.com/posting-api/job-board/${slug}?includeCompensation=true`;
+}
+
+// Job contract (providers/_types.js): a non-empty title and an absolute http(s) URL.
+function isJobUrl(value) {
+  try { return ['https:', 'http:'].includes(new URL(value).protocol); } catch { return false; }
 }
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -46,9 +55,9 @@ export default {
       try {
         const json = await ctx.fetchJson(apiUrl, { timeoutMs: ASHBY_TIMEOUT_MS });
         const jobs = Array.isArray(json?.jobs) ? json.jobs : [];
-        return jobs.map((j) => ({
-          title: j.title || '',
-          url: j.jobUrl || '',
+        return jobs.filter((j) => j?.title && isJobUrl(j.jobUrl)).map((j) => ({
+          title: j.title,
+          url: j.jobUrl,
           company: entry.name,
           location: j.location || '',
         }));

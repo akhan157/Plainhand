@@ -12,6 +12,7 @@ import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { tmpdir } from 'node:os';
 import { chromium } from 'playwright';
+import { attachBrowserCoverage } from './helpers/browser-coverage.mjs';
 import { createPlainhand } from '../plainhand-server.mjs';
 import { Workspace } from '../plainhand/store.mjs';
 import { AnswerBank } from '../plainhand/answer-bank.mjs';
@@ -50,6 +51,7 @@ const ui = (name, input) => app.registry.run(name, input);
 
 const defects = [];
 const fail = (viewport, where, kind, detail) => defects.push({ viewport, where, kind, detail });
+let browser;
 
 try {
   // ── Seed a workspace with something on every screen ───────────────────────
@@ -202,7 +204,7 @@ try {
     await page.waitForTimeout(180);
   };
 
-  const browser = await chromium.launch({ headless: true });
+  browser = attachBrowserCoverage(await chromium.launch({ headless: true }), 'u12-browser-review');
   const review = async (page, viewport, where, { expectProvenance = false } = {}) => {
     await settle(page);
     const layout = await overflow(page);
@@ -258,9 +260,20 @@ try {
     {
       const start = mark();
       await page.goto(`${base}/?job=${jobId}&tab=apply#applications`, { waitUntil: 'domcontentloaded' });
-      await page.getByRole('tab', { name: 'Apply', exact: true }).waitFor({ timeout: 20000 });
-      const opened = await page.getByRole('tab', { name: 'Apply', exact: true }).getAttribute('aria-selected');
+      const applyTab = page.getByRole('tab', { name: 'Apply', exact: true });
+      try {
+        await applyTab.waitFor({ timeout: 20000 });
+      } catch (error) {
+        await page.screenshot({ path: path.join(SHOTS, `${viewport.id}-apply-failure.png`), fullPage: true });
+        console.error(`Apply tab did not open at ${viewport.id}`, errors, await page.locator('body').innerText());
+        throw error;
+      }
+      const opened = await applyTab.getAttribute('aria-selected');
       if (opened !== 'true') fail(viewport.id, 'apply', 'deep-link', 'the agent link did not open the Apply tab');
+      const linked = new URL(page.url());
+      if (linked.searchParams.has('job') || linked.searchParams.has('tab') || linked.hash !== '#applications') {
+        fail(viewport.id, 'apply', 'deep-link', `the agent link was not consumed cleanly: ${linked.search}${linked.hash}`);
+      }
       await page.getByRole('heading', { name: 'Before you submit', exact: true }).waitFor({ timeout: 20000 });
       await review(page, viewport, 'apply-form-review', { expectProvenance: true });
       if (errors.length > start) fail(viewport.id, 'apply', 'console', errors.slice(start).join(' · '));
@@ -275,8 +288,6 @@ try {
     }
     await context.close();
   }
-  await browser.close();
-
   await writeFile(path.join(SHOTS, 'defects.json'), JSON.stringify({ at: new Date().toISOString(), defects }, null, 2));
   if (defects.length) {
     console.error(`\n${defects.length} defect(s):`);
@@ -284,6 +295,7 @@ try {
   } else console.log('No layout, focus, console or provenance defects found.');
   assert.deepEqual(defects, [], `${defects.length} browser defects (see output/u12-browser/defects.json)`);
 } finally {
+  await browser?.close();
   await app.close();
   await rm(root, { recursive: true, force: true });
 }

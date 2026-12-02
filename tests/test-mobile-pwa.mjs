@@ -9,6 +9,7 @@ import { mkdtemp, mkdir, readFile, rm } from 'node:fs/promises';
 import path from 'node:path';
 import { tmpdir } from 'node:os';
 import { chromium } from 'playwright';
+import { attachBrowserCoverage } from './helpers/browser-coverage.mjs';
 import AxeBuilder from '@axe-core/playwright';
 import { createPlainhand } from '../plainhand-server.mjs';
 import { fixtureProviders } from '../plainhand/test-fixtures.mjs';
@@ -191,7 +192,7 @@ test('Playwright mobile & PWA workflows: iPhone, Android, Share Target, install 
   const errors = [];
 
   try {
-    browser = await chromium.launch({ headless: true });
+    browser = attachBrowserCoverage(await chromium.launch({ headless: true }), 'mobile-pwa');
 
     // 1. Android mobile browser & PWA: bottom tab bar, SW registration, beforeinstallprompt,
     //    Share Target prefill, touch targets, anti-zoom inputs, offline fallback, axe.
@@ -354,7 +355,7 @@ test('phone role sheet leaves scrim to tap and closes when dragged down', async 
   const local = await createPlainhand({ root, providers: fixtureProviders });
   await new Promise(resolve => local.server.listen(0, '127.0.0.1', resolve));
   const base = `http://127.0.0.1:${local.server.address().port}`;
-  const browser = await chromium.launch({ headless: true });
+  const browser = attachBrowserCoverage(await chromium.launch({ headless: true }), 'mobile-pwa');
   try {
     // No service worker: its first-install reload would race the navigation under test.
     const context = await browser.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true, serviceWorkers: 'block' });
@@ -389,16 +390,25 @@ test('phone role sheet leaves scrim to tap and closes when dragged down', async 
 
     await openRole();
     // Measured right before each drag: the save toast leaving moves the sheet up.
+    // A person waits for the sheet to stop moving (entrance or snap-back) before grabbing it.
+    const still = () => sheet.evaluate(el => Promise.all(el.getAnimations().map(animation => animation.finished)));
     const drag = async distance => {
+      await still();
       const box = await page.locator('.sheet-handle').boundingBox();
       assert.ok(box && box.height >= 20, 'the drag handle is visible at phone width');
       await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
       await page.mouse.down();
       await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2 + distance, { steps: 8 });
+      // Mid-drag the sheet must track the pointer directly: a transition here makes it lag behind.
+      assert.deepEqual(await sheet.evaluate(el => ({ dragging: el.classList.contains('dragging'), transition: getComputedStyle(el).transitionProperty, duration: getComputedStyle(el).transitionDuration })),
+        { dragging: true, transition: 'none', duration: '0s' }, 'dragging disables the sheet transition');
       await page.mouse.up();
     };
     await drag(60);
     assert.equal(await sheet.isVisible(), true, 'a short drag snaps back');
+    await still();
+    assert.equal(await sheet.evaluate(el => getComputedStyle(el).animationName), 'none', 'releasing a drag does not replay the entrance animation');
+    assert.equal(await sheet.evaluate(el => getComputedStyle(el).transform), 'none', 'the snapped-back sheet returns to its resting place');
     await drag(400);
     await sheet.waitFor({ state: 'detached' });
     await context.close();

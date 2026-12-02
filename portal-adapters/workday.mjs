@@ -9,13 +9,16 @@ import {
 import {
   CONTINUE_RE,
   SAVE_RE,
+  bestField,
   blockedResult,
   contextUrl,
   currentUrl,
+  fieldCandidates,
+  liveUrl,
   findFinalControls,
   fillValue,
+  httpUrlHostMatches,
   finalControlLabel,
-  normalize,
   resultForFill,
   safetyBlockers,
   stepMarker,
@@ -26,7 +29,10 @@ import {
   visibleControls,
 } from './_shared.mjs';
 
-export const WORKDAY_URL_RE = /^(?:https?:\/\/)?(?:[^/]+\.)?(?:myworkdayjobs\.com|workday\.com)(?::\d+)?(?:\/|$)/i;
+// Host labels only, so a query string such as "evil.example?x.workday.com/" never
+// matches. Kept in step with urlBelongsToWorkday (the benchmark checks parity): the
+// host may be followed by a path, a query, or a fragment.
+export const WORKDAY_URL_RE = /^(?:https?:\/\/)?(?:[a-z0-9-]+\.)*(?:myworkdayjobs\.com|workday\.com)(?::\d+)?(?:[/?#]|$)/i;
 
 /** Labels used by Workday's native and data-automation-id controls. */
 export const WORKDAY_FIELD_ALIASES = Object.freeze({
@@ -69,47 +75,14 @@ export const WORKDAY_RESUME_SELECTORS = Object.freeze([
 ]);
 
 function urlBelongsToWorkday(url) {
-  if (typeof url !== 'string' || !url) return false;
-  try {
-    const { hostname } = new URL(url.includes('://') ? url : `https://${url}`);
-    const host = hostname.toLowerCase();
-    return host === 'workday.com'
-      || host.endsWith('.workday.com')
-      || host === 'myworkdayjobs.com'
-      || host.endsWith('.myworkdayjobs.com');
-  } catch {
-    return false;
-  }
+  return httpUrlHostMatches(url, (host) => host === 'workday.com'
+    || host.endsWith('.workday.com')
+    || host === 'myworkdayjobs.com'
+    || host.endsWith('.myworkdayjobs.com'));
 }
 
 function aliasesFor(key) {
   return WORKDAY_FIELD_ALIASES[key] || [key];
-}
-
-async function fieldCandidates(page, aliases) {
-  const controls = await visibleControls(page);
-  return controls.filter(({ label }) => aliases.some((alias) => {
-    const text = normalize(label);
-    const target = normalize(alias);
-    return target && (text === target || text.includes(target));
-  }));
-}
-
-async function bestField(page, aliases) {
-  const candidates = await fieldCandidates(page, aliases);
-  if (!candidates.length) return { field: null, ambiguous: false };
-  const scored = candidates.map((candidate) => {
-    const text = normalize(candidate.label);
-    const score = aliases.reduce((best, alias) => {
-      const target = normalize(alias);
-      return Math.max(best, text === target ? 3 : text.includes(target) ? 1 : 0);
-    }, 0);
-    return { ...candidate, score };
-  }).sort((a, b) => b.score - a.score);
-  return {
-    field: scored[0],
-    ambiguous: scored.length > 1 && scored[0].score === scored[1].score,
-  };
 }
 
 function resumePath(context) {
@@ -126,7 +99,9 @@ function valuesForRepeater(context) {
   ));
 }
 
-async function repeaterFields(context, page, filled, missing, blockers) {
+const OFF_HOST = 'The page left the Workday host during the fill; no further fields were touched.';
+
+async function repeaterFields(context, page, filled, missing, blockers, onHost = () => true) {
   for (const { section, row } of valuesForRepeater(context)) {
     const aliases = WORKDAY_REPEATER_ALIASES[section];
     if (!aliases || !row || typeof row !== 'object') {
@@ -146,6 +121,7 @@ async function repeaterFields(context, page, filled, missing, blockers) {
       } else if (!match.field) {
         missing.push(`${section}.${key}`);
       } else {
+        if (!onHost()) { blockers.push(OFF_HOST); return; }
         await fillValue(match.field.locator, value).catch(() => blockers.push(`Could not fill Workday repeater field: ${section}.${key}.`));
         filled.push(match.field.label || `${section}.${key}`);
       }
@@ -158,7 +134,9 @@ async function guarded(context, action, fn) {
   if (!urlBelongsToWorkday(url)) return unsupportedResult(PORTAL_FAMILIES.WORKDAY, url);
   const safety = await safetyBlockers(context.page);
   if (safety.blockers.length) return blockedResult(PORTAL_FAMILIES.WORKDAY, action, url, safety.blockers);
-  return fn(url);
+  // Re-read the live page URL before every interaction: a fill or click that
+  // navigated off the Workday host must not authorize the next one.
+  return fn(url, () => urlBelongsToWorkday(liveUrl(context)));
 }
 
 const workdayAdapterDefinition = {
@@ -190,12 +168,13 @@ const workdayAdapterDefinition = {
   },
 
   async fill(context = {}) {
-    return guarded(context, SAFE_ACTIONS.FILL, async (url) => {
+    return guarded(context, SAFE_ACTIONS.FILL, async (url, onHost) => {
       const filled = [];
       const missing = [];
       const blockers = [];
       const keys = Object.keys(WORKDAY_FIELD_ALIASES);
       for (const key of keys) {
+        if (!onHost()) { blockers.push(OFF_HOST); break; }
         const value = valueForAliases(context, [key, ...aliasesFor(key)]);
         if (value === undefined || value === null || value === '') continue;
         const match = await bestField(context.page, aliasesFor(key));
@@ -204,22 +183,23 @@ const workdayAdapterDefinition = {
         } else if (!match.field) {
           missing.push(key);
         } else {
+          if (!onHost()) { blockers.push(OFF_HOST); break; }
           await fillValue(match.field.locator, value).catch(() => blockers.push(`Could not fill Workday field: ${key}.`));
           filled.push(match.field.label || key);
         }
       }
       const resume = await fieldCandidates(context.page, ['resume', 'cv', 'curriculum vitae', ...WORKDAY_RESUME_SELECTORS]);
-      const upload = await uploadResume(resume, resumePath(context));
+      const upload = onHost() ? await uploadResume(resume, resumePath(context)) : { blocker: OFF_HOST };
       if (upload.blocker) blockers.push(upload.blocker);
       else if (upload.uploaded) filled.push(upload.label);
-      await repeaterFields(context, context.page, filled, missing, blockers);
+      if (onHost()) await repeaterFields(context, context.page, filled, missing, blockers, onHost);
       const body = await context.page.locator('body').innerText().catch(() => '');
       return resultForFill(PORTAL_FAMILIES.WORKDAY, url, filled, missing, blockers, stepMarker(body));
     });
   },
 
   async saveDraft(context = {}) {
-    return guarded(context, SAFE_ACTIONS.SAVE_DRAFT, async (url) => {
+    return guarded(context, SAFE_ACTIONS.SAVE_DRAFT, async (url, onHost) => {
       const actions = await visibleActions(context.page);
       const candidates = actions.filter(({ label }) => SAVE_RE.test(label) && !finalControlLabel(label));
       if (candidates.length !== 1) {
@@ -229,6 +209,7 @@ const workdayAdapterDefinition = {
             : 'Ambiguous Workday draft-save controls; candidate review is required.',
         ]);
       }
+      if (!onHost()) return unsupportedResult(PORTAL_FAMILIES.WORKDAY, liveUrl(context), 'The page left the Workday host; nothing was clicked.');
       await candidates[0].locator.click();
       return createAdapterResult({
         status: ADAPTER_RESULT_STATUSES.SAVED_DRAFT,
@@ -243,7 +224,7 @@ const workdayAdapterDefinition = {
   },
 
   async continue(context = {}) {
-    return guarded(context, SAFE_ACTIONS.CONTINUE, async (url) => {
+    return guarded(context, SAFE_ACTIONS.CONTINUE, async (url, onHost) => {
       const actions = await visibleActions(context.page);
       const finals = await findFinalControls(actions);
       const candidates = actions.filter(({ label }) => CONTINUE_RE.test(label) && !finalControlLabel(label));
@@ -254,6 +235,7 @@ const workdayAdapterDefinition = {
           ...(candidates.length > 1 ? ['Multiple Workday continuation markers were found.'] : []),
         ]);
       }
+      if (!onHost()) return unsupportedResult(PORTAL_FAMILIES.WORKDAY, liveUrl(context), 'The page left the Workday host; nothing was clicked.');
       await candidates[0].locator.click();
       return createAdapterResult({
         status: ADAPTER_RESULT_STATUSES.REVIEW_READY,

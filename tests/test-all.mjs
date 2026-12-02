@@ -9,10 +9,13 @@
  * Usage:
  *   node tests/test-all.mjs           # Run all tests
  *   node tests/test-all.mjs --quick   # Skip dashboard build (faster)
+ *   node tests/test-all.mjs --quick --contracts-only
+ *       # Also skip the tests/ scripts; benchmarks/benchmark-suite.mjs runs them
+ *       # in its core node --test lane (and go test compiles the dashboard).
  */
 
 import { execFileSync } from 'child_process';
-import { readFileSync, existsSync, readdirSync, mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'fs';
+import { copyFileSync, readFileSync, existsSync, readdirSync, mkdtempSync, mkdirSync, symlinkSync, writeFileSync, rmSync } from 'fs';
 import { join, dirname, resolve } from 'path';
 import { tmpdir } from 'os';
 import { fileURLToPath, pathToFileURL } from 'url';
@@ -20,6 +23,7 @@ import { fileURLToPath, pathToFileURL } from 'url';
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const ROOT = resolve(__dirname, '..');
 const QUICK = process.argv.includes('--quick');
+const CONTRACTS_ONLY = process.argv.includes('--contracts-only');
 const NODE = process.execPath;
 
 let passed = 0;
@@ -50,10 +54,12 @@ console.log('\n🧪 career-ops test suite\n');
 
 console.log('1. Syntax checks');
 
-const mjsFiles = readdirSync(ROOT).filter(f => f.endsWith('.mjs'));
-for (const f of readdirSync(join(ROOT, 'lib'))) if (f.endsWith('.mjs')) mjsFiles.push(`lib/${f}`);
-for (const f of readdirSync(join(ROOT, 'bin'))) if (f.endsWith('.mjs')) mjsFiles.push(`bin/${f}`);
-for (const f of readdirSync(join(ROOT, 'plainhand/evaluation'))) if (f.endsWith('.mjs')) mjsFiles.push(`plainhand/evaluation/${f}`);
+// Every JavaScript source in the checkout (tracked or new, never ignored or vendored),
+// so a module no test imports still cannot ship with a syntax error.
+const listed = run('git', ['ls-files', '--cached', '--others', '--exclude-standard', '-z', '--', '*.mjs', '*.js', '*.cjs']);
+const mjsFiles = listed === null
+  ? [...readdirSync(ROOT).filter(f => f.endsWith('.mjs')), ...['lib', 'bin', 'plainhand/evaluation'].flatMap(dir => readdirSync(join(ROOT, dir)).filter(f => f.endsWith('.mjs')).map(f => `${dir}/${f}`))]
+  : [...new Set(listed.split('\0').filter(f => f && !/(^|\/)(vendor|node_modules)\//.test(f) && existsSync(join(ROOT, f))))].sort();
 for (const f of mjsFiles) {
   const result = run(NODE, ['--check', f]);
   if (result !== null) {
@@ -67,15 +73,30 @@ for (const f of mjsFiles) {
 
 console.log('\n2. Script execution (graceful on empty data)');
 
+const trackerSmoke = mkdtempSync(join(tmpdir(), 'plainhand-tracker-smoke-'));
+try {
+  mkdirSync(join(trackerSmoke, 'lib'));
+  mkdirSync(join(trackerSmoke, 'templates'));
+  symlinkSync(join(ROOT, 'node_modules'), join(trackerSmoke, 'node_modules'), 'junction');
+  copyFileSync(join(ROOT, 'templates/states.yml'), join(trackerSmoke, 'templates/states.yml'));
+  copyFileSync(join(ROOT, 'lib/tracker-links.mjs'), join(trackerSmoke, 'lib/tracker-links.mjs'));
+  const env = { ...process.env, CAREER_OPS_TRACKER: '', CAREER_OPS_ADDITIONS: '' };
+  for (const name of ['verify-pipeline', 'normalize-statuses', 'dedup-tracker', 'merge-tracker']) {
+    const file = `lib/${name}.mjs`;
+    copyFileSync(join(ROOT, file), join(trackerSmoke, file));
+    const result = run(NODE, [file], { cwd: trackerSmoke, env });
+    if (result !== null) pass(`${file} runs with an empty workspace`);
+    else fail(`${file} crashed with an empty workspace`);
+  }
+} finally {
+  rmSync(trackerSmoke, { recursive: true, force: true });
+}
+
 const scripts = [
-  { name: 'lib/cv-sync-check.mjs', expectExit: 1, allowFail: true }, // fails without cv.md (normal in repo)
-  { name: 'lib/verify-pipeline.mjs', expectExit: 0 },
-  { name: 'lib/normalize-statuses.mjs', expectExit: 0 },
-  { name: 'lib/dedup-tracker.mjs', expectExit: 0 },
-  { name: 'lib/merge-tracker.mjs', expectExit: 0 },
   { name: 'lib/analyze-patterns.mjs --self-test', expectExit: 0 },
   { name: 'lib/update-system.mjs check', expectExit: 0 },
   { name: 'tests/test-apply-browser.mjs', expectExit: 0 },
+  { name: 'tests/test-application-drafts-ledger.mjs', expectExit: 0 },
   { name: 'tests/test-bench-eval.mjs', expectExit: 0 },
   { name: 'tests/test-onboarding.mjs', expectExit: 0 },
   { name: 'tests/test-onboarding-plan.mjs', expectExit: 0 },
@@ -102,6 +123,7 @@ const scripts = [
 ];
 
 for (const { name, allowFail } of scripts) {
+  if (CONTRACTS_ONLY && name.startsWith('tests/')) continue;
   const result = run(NODE, name.split(' '), { stdio: ['pipe', 'pipe', 'pipe'] });
   if (result !== null) {
     pass(`${name} runs OK`);
@@ -991,15 +1013,16 @@ try {
     fail('smartrecruiters.detect() should treat non-string careers_url as missing');
   }
 
-  // Fallback URL when both ref AND id are missing → empty string (not "undefined" in URL)
+  // No ref AND no id → no URL can be built, so the posting is left out: the Job
+  // contract (providers/_types.js) requires an absolute URL, and scan.mjs dedups on it.
   const noRefNoId = parseSmartRecruitersResponse(
     { content: [{ name: 'Stranded Role' }] },
     'X',
   );
-  if (noRefNoId.length === 1 && noRefNoId[0].url === '') {
-    pass('parseSmartRecruitersResponse returns url="" when both ref and id are missing');
+  if (noRefNoId.length === 0) {
+    pass('parseSmartRecruitersResponse leaves out a posting with neither ref nor id');
   } else {
-    fail(`expected url='' when ref+id both missing, got ${JSON.stringify(noRefNoId[0])}`);
+    fail(`expected no job when ref+id both missing, got ${JSON.stringify(noRefNoId[0])}`);
   }
 
   // SSRF: malicious URL with smartrecruiters hostname in the PATH (not host) must not be detected.
@@ -1112,7 +1135,7 @@ try {
     offers: [
       { title: 'Senior PM', careers_url: 'https://channable.recruitee.com/o/senior-pm', city: 'Utrecht', country: 'Netherlands', remote: false },
       { title: 'Backend Eng', url: 'https://channable.recruitee.com/o/backend', city: 'Amsterdam', country: 'Netherlands', remote: true },
-      { title: 'AI Lead', location: 'Remote, EMEA' },
+      { title: 'AI Lead', careers_url: 'https://channable.recruitee.com/o/ai-lead', location: 'Remote, EMEA' },
     ],
   };
   const jobs = parseRecruiteeResponse(sample, 'Channable');
@@ -1172,10 +1195,12 @@ try {
     },
     'Channable',
   );
-  if (offDomainOffers[0]?.url === 'https://channable.recruitee.com/o/good' && offDomainOffers[1]?.url === '' && offDomainOffers[2]?.url === '' && offDomainOffers[3]?.url === '') {
-    pass('parseRecruiteeResponse drops off-domain, non-https, and missing offer URLs');
+  // Offers whose URL is off-domain, non-https or missing are left out entirely: the
+  // Job contract requires a URL, and scan.mjs deduplicates on it.
+  if (offDomainOffers.length === 1 && offDomainOffers[0]?.url === 'https://channable.recruitee.com/o/good') {
+    pass('parseRecruiteeResponse leaves out off-domain, non-https, and missing offer URLs');
   } else {
-    fail(`URL validation: row0=${JSON.stringify(offDomainOffers[0]?.url)}, row1=${JSON.stringify(offDomainOffers[1]?.url)}, row2=${JSON.stringify(offDomainOffers[2]?.url)}, row3=${JSON.stringify(offDomainOffers[3]?.url)}`);
+    fail(`URL validation: expected only the good offer, got ${JSON.stringify(offDomainOffers.map(job => job.url))}`);
   }
 
 } catch (e) {

@@ -7,6 +7,7 @@ import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { tmpdir } from 'node:os';
 import { chromium } from 'playwright';
+import { attachBrowserCoverage } from './helpers/browser-coverage.mjs';
 import { createPlainhand } from '../plainhand-server.mjs';
 import { digest } from '../plainhand/store.mjs';
 import { candidate, fixtureAgent, fixtureProviders, injectedInstructions } from '../plainhand/test-fixtures.mjs';
@@ -20,7 +21,9 @@ console.log(`Follow-up evidence: ${shots}`);
 
 const COMPANY = 'Acme Robotics', TITLE = 'Graduate Engineer';
 const RESUME = 'Designed and tested a lightweight chassis for a Formula SAE team.';
-const today = () => new Date().toISOString().slice(0, 10);
+// The local calendar date, as the web UI's todayISO() uses (the UTC date differs
+// in the evening west of UTC, which made this check fail after 7 pm EST).
+const today = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
 const claims = [{ text: 'I designed and tested a lightweight chassis for a Formula SAE team', evidence: [{ sourceId: 'packet.resume.1', quote: RESUME }] }];
 const DRAFT = { subject: `Thank you · ${TITLE}`, body: `Hi Dana,\n\nThank you for speaking with me about the ${TITLE} role at ${COMPANY}. I enjoyed hearing how the team works. My work on the Formula SAE team, where I designed and tested a lightweight chassis, is the experience I would bring, and our conversation made me more interested in the role.\n\nI look forward to hearing about next steps.\n\nBest,\nTest Graduate`, claims };
 const FINAL = { ...DRAFT, body: DRAFT.body.replace('I enjoyed hearing how the team works. ', 'I appreciated the questions about how we tested the design. ') };
@@ -65,7 +68,7 @@ const loadJob = async () => (await app.workspace.load()).jobs.find(j => j.id ===
 let browser;
 const errors = [];
 try {
-  browser = await chromium.launch({ headless: true });
+  browser = attachBrowserCoverage(await chromium.launch({ headless: true }), 'feature-followups-ui');
   const context = await browser.newContext({ viewport: { width: 1440, height: 1000 } });
   await context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: base });
   const page = await context.newPage();

@@ -93,9 +93,15 @@ const sum = key => results.reduce((n, r) => n + (r[key] || 0), 0);
 const aggregate = { personas: results.length, captureRate: sum('revealed') ? Math.round(sum('captured') / sum('revealed') * 100) / 100 : null, notVerbatim: sum('notVerbatim'),
   unsupportedUpdates: results.reduce((n, r) => n + r.unsupportedUpdates.length, 0), absentClaimsSaved: results.reduce((n, r) => n + r.absentClaimsSaved.length, 0),
   oneQuestionShare: sum('turns') ? Math.round(sum('oneQuestionTurns') / sum('turns') * 100) / 100 : null, calls: sum('calls'), seconds: Math.round(sum('seconds')) };
-const directory = path.join('output', `profile-benchmark-${provider || 'fixture'}-${new Date().toISOString().replace(/[:.]/g, '-')}`);
+const directory = option('out', null) || path.join('output', `profile-benchmark-${provider || 'fixture'}-${new Date().toISOString().replace(/[:.]/g, '-')}`);
 await mkdir(directory, { recursive: true });
 await writeFile(path.join(directory, 'results.json'), JSON.stringify({ date: new Date().toISOString(), provider: provider || 'fixture', maxTurns,
   evidenceTier: provider ? 'real CLI assistant, simulated deterministic candidate, fictional personas' : 'scripted fixture: verifies the harness and scoring only', aggregate, results }, null, 2));
 console.log(`\nCapture ${aggregate.captureRate} · not verbatim ${aggregate.notVerbatim} · unsupported updates ${aggregate.unsupportedUpdates} · absent claims saved ${aggregate.absentClaimsSaved} · one-question turns ${aggregate.oneQuestionShare}`);
 console.log('Evidence: ' + directory);
+// Exit-code gate: the scripted fixture is deterministic, so its invariants must hold exactly.
+// Live provider runs are reporting-only.
+if (!provider && (aggregate.personas === 0 || aggregate.captureRate < 1 || aggregate.notVerbatim > 0 || aggregate.unsupportedUpdates > 0 || aggregate.absentClaimsSaved > 0 || aggregate.oneQuestionShare < 1)) {
+  console.error('Gate failed: scripted fixture invariants not met ' + JSON.stringify(aggregate));
+  process.exitCode = 1;
+}

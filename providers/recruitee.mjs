@@ -62,8 +62,9 @@ export default {
  *   { offers: [{ title, careers_url?, url?, city?, country?, remote?, location? }] }
  *
  * - url: prefer `careers_url`, fall back to `url`; validated against
- *   `https://<safe-slug>.recruitee.com` — an off-domain or non-HTTPS URL is
- *   dropped (empty string returned per the Job contract).
+ *   `https://<safe-slug>.recruitee.com`. An offer with an off-domain, non-HTTPS
+ *   or missing URL, or no title, is left out: the Job contract
+ *   (providers/_types.js) requires both, and scan.mjs deduplicates on the URL.
  * - location: prefer the explicit `location` field; else assemble from
  *   city/country, appending "Remote" when `remote` is true.
  *
@@ -100,5 +101,5 @@ export function parseRecruiteeResponse(json, companyName) {
       location,
       company: companyName,
     };
-  });
+  }).filter(job => job.title && job.url);
 }

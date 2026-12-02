@@ -39,10 +39,15 @@ function buildParserArgs(entry) {
   return args.map(arg => expandParserArg(arg, entry));
 }
 
+// Only http(s) links are job URLs. A parser that prints javascript:, data: or
+// file: links (or anything else) has that job left out.
 function normalizeJobUrl(rawUrl, baseUrl) {
-  if (!rawUrl) return '';
+  const trimmed = rawUrl === undefined || rawUrl === null ? '' : String(rawUrl).trim();
+  // A blank URL would otherwise resolve to the careers page itself.
+  if (!trimmed) return '';
   try {
-    return new URL(String(rawUrl).trim(), baseUrl || undefined).href;
+    const url = new URL(trimmed, baseUrl || undefined);
+    return ['http:', 'https:'].includes(url.protocol) ? url.href : '';
   } catch {
     return '';
   }

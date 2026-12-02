@@ -1,6 +1,6 @@
 // Plainhand browser app entry. Preact + htm from ./vendor, no build step.
 // Layout: header (status region) · navigation · centre column · context panel.
-import { html, render, useEffect, useLayoutEffect, useRef, store, update, useStore, useMedia, useTheme, refresh, connectEvents, loadProviders, navigate, viewFromHash, openJob, openDialog, closePanel, closeDialog, VIEWS, Icon, initials, providerNames, providerSymbol, ACTIVE, api, toast } from './ui/core.mjs';
+import { html, render, useEffect, useLayoutEffect, useRef, store, update, useStore, useMedia, useTheme, refresh, connectEvents, loadProviders, navigate, viewFromHash, openDialog, closePanel, closeDialog, VIEWS, Icon, initials, providerNames, providerSymbol, ACTIVE, api, toast } from './ui/core.mjs';
 import { Button, IconButton, Meter, trapTab } from './ui/components.mjs';
 import { GetStartedPage, ConnectPage, HelpPage, ChatRequestDialog } from './ui/onboarding.mjs';
 import { HomePage } from './ui/home.mjs';
@@ -130,7 +130,7 @@ export function dragToDismiss(event) {
   const start = event.clientY, limit = Math.min(120, sheet.offsetHeight / 4);
   let offset = 0;
   handle.setPointerCapture?.(event.pointerId);
-  sheet.classList.add('dragging');
+  sheet.classList.add('dragging', 'settled');
   const move = e => { offset = Math.max(0, e.clientY - start); sheet.style.transform = `translateY(${offset}px)`; };
   const end = () => {
     handle.removeEventListener('pointermove', move);
@@ -186,15 +186,10 @@ function App() {
     return () => document.removeEventListener('keydown', key);
   }, [docked]);
   useEffect(() => { syncWithState(); });
-  // A link from the agent or MCP opens its role: /?job=<id>&tab=<tab>#applications.
-  // The hash picks the screen; this opens that role and tab on top of it. Runs once
-  // the workspace is loaded, after the panel's own effects, so the panel is not closed
-  // again by its first render.
+  // Handle PWA launch actions once the workspace is loaded.
   useEffect(() => {
     if (!store.state) return;
     const query = new URLSearchParams(location.search);
-    const id = query.get('job');
-    if (id && store.state.jobs.some(job => job.id === id)) openJob(id, query.get('tab') || 'fit');
     const launch = extractLaunchAction(location.search);
     if (launch) {
       if (launch.openAddJob) openDialog({ type: 'add-job', prefill: launch.prefill });
