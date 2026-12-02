@@ -314,7 +314,7 @@ test('the app window can only navigate within its local origin; everything else 
     service.emit('message', { type: 'open-signin', url: 'https://claude.ai/login' });
     service.emit('message', { type: 'open-signin', url: 'https://claude.ai.evil.test/login' });
     service.emit('message', { type: 'other' });
-    await until(() => doubles.record.external.includes('https://claude.ai/login'), 'the sign-in page');
+    await until(() => doubles.record.external.some(url => url === 'https://claude.ai/login'), 'the sign-in page');
     assert.ok(!doubles.record.external.some(url => url.includes('evil')));
   } finally { doubles.restore(); }
 });
