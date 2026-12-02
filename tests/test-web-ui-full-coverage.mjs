@@ -254,11 +254,12 @@ test('plainhand/web/sw.js in a mock ServiceWorkerGlobalScope (Chromium) behaves 
 });
 
 // ── Shared local server ─────────────────────────────────────────────────────
-// Every page in these tests may talk to 127.0.0.1 only; any other request is aborted
+// Every page in these tests may talk to its fixture origin only. Other network requests are aborted
 // and recorded, so a stray real-network call fails the test instead of leaving the machine.
 async function guardNetwork(context, base) {
   const external = [];
-  await context.route(url => !url.href.startsWith(base) && !/^(data|blob|about):/.test(url.protocol), route => { external.push(route.request().url()); return route.abort(); });
+  const allowedOrigin = new URL(base).origin;
+  await context.route(url => url.origin !== allowedOrigin && !/^(data|blob|about):/.test(url.protocol), route => { external.push(route.request().url()); return route.abort(); });
   return external;
 }
 function watchErrors(page, errors, label = '') {
@@ -637,6 +638,11 @@ async function startWorkspace() {
   const conversation = scriptedAgent([
     { match: /next step for Acme/i, reply: data => ({ say: 'I can set that as your next action.', actions: [{ name: 'record.setNextAction', input: { jobId: data.digest.jobs.find(j => j.company === 'Acme Robotics').id, text: 'Send a thank-you note to Priya', due: inDays(1) } }] }) },
     { match: /note for Beta/i, reply: data => ({ say: 'Here is the reminder I would add.', actions: [{ name: 'record.setNextAction', input: { jobId: data.digest.jobs.find(j => j.company === 'Beta Labs').id, text: 'Ask Beta Labs about the timeline', due: inDays(3) } }] }) },
+    { match: /update the Beta reminder/i, reply: data => ({ say: 'I can update both reminders.', actions: [
+      { name: 'record.setNextAction', input: { jobId: data.digest.jobs.find(j => j.company === 'Acme Robotics').id, text: 'Email Acme this week', due: inDays(2) } },
+      { name: 'record.setNextAction', input: { jobId: data.digest.jobs.find(j => j.company === 'Beta Labs').id, text: 'Follow up with Beta Labs', due: inDays(3) } },
+    ] }) },
+    { match: /set the Acme reminder/i, reply: data => ({ say: 'I can set the Acme reminder.', actions: [{ name: 'record.setNextAction', input: { jobId: data.digest.jobs.find(j => j.company === 'Acme Robotics').id, text: 'Follow up with Acme', due: inDays(3) } }] }) },
     { match: /what is due/i, reply: { say: 'Only the thank-you note to Priya is due.', actions: [], stream: ['Only the thank-you ', 'note to Priya ', 'is due.'] } },
     { match: /open the acme packet/i, reply: data => ({ say: 'I opened the packet for you.', actions: [{ name: 'ui.openPanel', input: { type: 'packet', id: data.digest.jobs.find(j => j.company === 'Acme Robotics').id } }] }) },
     { match: /long essay/i, wait: signal => new Promise((resolve, reject) => { signal?.addEventListener('abort', () => reject(new Error('Canceled.'))); }), reply: { say: 'Never sent.', actions: [] } },
@@ -1003,13 +1009,22 @@ test('assistant conversation: proposals edited, saved, undone and declined; stre
     await page.goto(ws.base);
     const composer = page.getByRole('textbox', { name: 'Message Plainhand' });
     const log = page.getByRole('log', { name: 'Conversation with Plainhand' });
-    const say = async text => { await composer.fill(text); await composer.press('Enter'); };
+    const say = async text => {
+      await composer.fill(text);
+      await page.locator('.composer button[type="submit"]:enabled').waitFor();
+      await composer.press('Enter');
+    };
     await composer.waitFor();
-    // A failed undo must leave the same action available to retry.
     let undoAttempts = 0;
-    await page.route('**/api/agent/undo', route => ++undoAttempts === 1
-      ? route.fulfill({ status: 503, json: { error: 'Undo is temporarily unavailable.' } })
-      : route.fallback());
+    await page.route('**/api/agent/undo', route => {
+      undoAttempts++;
+      if (undoAttempts === 1) return route.fulfill({ status: 503, json: { error: 'Undo is temporarily unavailable.' } });
+      if (undoAttempts === 4) {
+        const { undoToken } = route.request().postDataJSON();
+        ws.app.agent.undos.get(undoToken).expires = 0;
+      }
+      return route.fallback();
+    });
     const requestStarted = gate();
     const finishRequest = gate();
     await page.route('**/api/agent/message', async route => {
@@ -1031,11 +1046,20 @@ test('assistant conversation: proposals edited, saved, undone and declined; stre
 
     // A proposal: edit it, save it, then undo it.
     await say('What is the next step for Acme?');
-    await requestStarted.promise;
-    await composer.fill('Keep this new draft while the request is starting.');
-    finishRequest.open();
+    try {
+      await requestStarted.promise;
+      await nav(page, 'Workspace').click();
+      await composer.waitFor({ state: 'detached' });
+      await nav(page, 'Home').click();
+      await composer.fill('Keep this new draft while the request is starting.');
+    } finally {
+      finishRequest.open();
+    }
     const proposal = log.locator('.proposal').first();
     await proposal.getByText('Proposed change').waitFor();
+    // Remount again to read the shared draft after the original send completes.
+    await nav(page, 'Workspace').click();
+    await nav(page, 'Home').click();
     assert.equal(await composer.inputValue(), 'Keep this new draft while the request is starting.');
     await proposal.getByRole('button', { name: /^Edit: / }).click();
     const text = proposal.getByLabel('What happens next?');
@@ -1059,12 +1083,48 @@ test('assistant conversation: proposals edited, saved, undone and declined; stre
     await second.getByRole('button', { name: /^Decline: / }).click();
     await second.getByText('Declined', { exact: false }).first().waitFor();
 
+    // A conflicting workspace edit makes one rollback unsafe and consumes the group token.
+    const acmeNextAction = (await ws.job(ws.ids.acme)).record?.nextAction;
+    await say('Please update the Beta reminder');
+    const partial = log.locator('.proposal').nth(2);
+    const saveRefresh = page.waitForResponse('**/api/state');
+    await partial.getByRole('button', { name: 'Save all 2 changes' }).click();
+    await saveRefresh;
+    const partialUndo = partial.getByRole('button', { name: /^Undo: / });
+    await partialUndo.waitFor();
+    assert.equal((await ws.job(ws.ids.acme)).record.nextAction.text, 'Email Acme this week');
+    await ws.app.registry.run('record.setNextAction', { jobId: ws.ids.beta, text: 'Keep the newer reminder', due: inDays(4) });
+    const workspaceRefresh = page.waitForResponse('**/api/state');
+    await partialUndo.click();
+    await toastSays(page, 'This application record changed since; undo is no longer safe.');
+    await partialUndo.waitFor({ state: 'detached' });
+    await partial.getByText('Partially undone', { exact: true }).waitFor();
+    assert.ok((await workspaceRefresh).ok());
+    assert.deepEqual((await ws.job(ws.ids.acme)).record?.nextAction, acmeNextAction);
+    assert.equal((await ws.job(ws.ids.beta)).record.nextAction.text, 'Keep the newer reminder');
+
+    // The server can expire a token while the browser still shows Undo.
+    await say('Please set the Acme reminder');
+    const expired = log.locator('.proposal').nth(3);
+    await expired.getByRole('button', { name: /^Save: / }).click();
+    const expiredUndo = expired.getByRole('button', { name: /^Undo: / });
+    await expiredUndo.click();
+    await toastSays(page, 'This change can no longer be undone.');
+    await expiredUndo.waitFor({ state: 'detached' });
+    await expired.getByText('Saved', { exact: true }).waitFor();
+    assert.equal((await ws.job(ws.ids.acme)).record.nextAction.text, 'Follow up with Acme');
+
     // A streamed answer with no proposal.
     await say('So what is due this week?');
-    await log.getByText('Only the thank-you note to Priya is due.').waitFor();
+    const answer = log.locator('.message.from-assistant:not(.streaming)').getByText('Only the thank-you note to Priya is due.');
+    await answer.waitFor();
 
     // The assistant opens a panel for the candidate, and the message links to it.
+    const openPacketRequest = page.waitForResponse(response => response.url().endsWith('/api/agent/message')
+      && response.request().postDataJSON().text === 'Please open the Acme packet');
     await say('Please open the Acme packet');
+    assert.equal((await openPacketRequest).status(), 202);
+    await log.getByText('I opened the packet for you.').waitFor();
     await page.locator('aside.context').getByRole('tab', { name: 'Packet', exact: true }).waitFor();
     await page.getByRole('button', { name: 'Close panel' }).click();
     await log.locator('.message-links').getByRole('button').last().click();
@@ -1090,10 +1150,9 @@ test('assistant conversation: proposals edited, saved, undone and declined; stre
     await dialog.getByRole('button', { name: /Clear/ }).last().click();
     await nav(page, 'Home').click();
     await log.locator('.message').first().waitFor({ state: 'detached' });
-    assert.equal(undoAttempts, 2);
+    assert.equal(undoAttempts, 4);
     assert.deepEqual(external, []);
-    assert.equal(errors.length, 1);
-    assert.match(errors[0], /status of 503/);
+    assert.deepEqual(errors.map(error => error.match(/status of (\d+)/)?.[1]), ['503', '400', '400']);
     await context.close();
   } finally {
     await browser.close();

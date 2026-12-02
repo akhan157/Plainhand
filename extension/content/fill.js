@@ -125,8 +125,23 @@
   }
   function comboboxSelection(el) {
     const group = el.closest('[class*="select__container"], [class*="field-entry"], [class*="form-group"], [class*="question"], label') || el.parentElement;
-    const display = group?.querySelector('[class*="singleValue"], [class*="single-value"], [data-selected-value]');
-    return norm(el.getAttribute('aria-valuetext')) || norm(display?.textContent);
+    const selector = '[class*="singleValue"], [class*="single-value"], [data-selected-value]';
+    const display = (el.matches(selector) ? el : el.querySelector(selector))
+      || (group?.querySelectorAll('[role="combobox"]').length === 1 ? group.querySelector(selector) : null);
+    const input = el.tagName === 'INPUT';
+    const expanded = el.getAttribute('aria-expanded') === 'true';
+    const placeholders = ['placeholder', 'aria-placeholder'].map(attr => norm(el.getAttribute(attr)).toLowerCase());
+    const genericPlaceholder = /^(?:(?:please )?(?:select|choose)(?:\s+an? (?:item|option))?[. …]*|-+|none)$/i;
+    const selection = value => {
+      const text = norm(value);
+      if (placeholders.includes(text.toLowerCase()) || (!input && genericPlaceholder.test(text))) return '';
+      return text;
+    };
+    const explicit = selection(el.getAttribute('aria-valuetext')) || selection(display?.textContent) || selection(display?.getAttribute('data-selected-value'));
+    if (explicit) return explicit;
+    if (input) return expanded ? '' : selection(el.value);
+    if (expanded && el.querySelector('[role="listbox"]')) return '';
+    return selection(el.innerText);
   }
   function comboboxShows(el, value) {
     const seen = [comboboxSelection(el), el.value, el.tagName === 'INPUT' ? '' : el.textContent].filter(Boolean);
@@ -200,9 +215,10 @@
           outcome = el.selectedIndex > 0 && norm(el.value) ? 'kept-yours' : setSelect(el, text);
         } else if (field.type === 'combobox') {
           if (el.tagName === 'SELECT') outcome = el.selectedIndex > 0 ? 'kept-yours' : setSelect(el, text);
-          else if (comboboxShows(el, text)) outcome = 'filled';
-          else if (comboboxSelection(el)) outcome = 'kept-yours';
-          else outcome = await setCombobox(el, text);
+          else {
+            const selected = comboboxSelection(el);
+            outcome = selected ? (V.pickComboboxOption([selected], text) >= 0 ? 'filled' : 'kept-yours') : await setCombobox(el, text);
+          }
         } else {
           if (current.filled && norm(el.isContentEditable ? el.textContent : el.value) !== norm(text)) outcome = 'kept-yours';
           else outcome = setText(el, text) ? 'filled' : 'failed';

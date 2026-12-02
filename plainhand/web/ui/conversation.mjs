@@ -3,7 +3,7 @@
 //   proposal { id, turnId, status, tainted, taintSources: [{ kind, id, label }], actions: [{ index, name, title, tier, input, summary }] }
 // The profile interview uses Message/MessageList/Composer today; the assistant
 // thread on Home uses all of them once the agent engine is available.
-import { html, useEffect, useRef, useState, Icon, ago, store, taskProgress, TASK_TITLES, ACTIVE, useDraft, openJob, toast } from './core.mjs';
+import { html, useEffect, useRef, useState, Icon, ago, store, taskProgress, TASK_TITLES, ACTIVE, useDraft, draftRevision, clearDraftIfUnchanged, openJob, toast } from './core.mjs';
 import { ActionButton, Button, Spinner } from './components.mjs';
 
 export function Message({ message, author, children }) {
@@ -52,18 +52,17 @@ export function MessageList({ messages, authorFor, renderExtra, streaming, strea
 // Text entry with a send button. Enter sends; Shift+Enter adds a line.
 // The draft is kept in the session store, so a refresh never clears it.
 export function Composer({ draftKey, onSend, disabled, busy, running, onStop, placeholder = 'Write a message…', label = 'Your message', hint, sendLabel = 'Send' }) {
-  const [value, setValue, clear] = useDraft(draftKey, '');
+  const [value, setValue] = useDraft(draftKey, '');
   const [sending, setSending] = useState(false);
-  const currentDraft = useRef(value);
-  currentDraft.current = value;
   async function send(event) {
     event?.preventDefault();
     const text = value.trim();
     if (!text || disabled || busy || running || sending) return;
+    const revision = draftRevision(draftKey);
     setSending(true);
     try {
       await onSend(text);
-      if (currentDraft.current === value) clear();
+      clearDraftIfUnchanged(draftKey, revision);
     } catch (error) {
       if (!error.quiet) toast(error.message, true);
     } finally {
@@ -136,7 +135,7 @@ export function ProposalCard({ proposal, onConfirm, onDecline, onUndo, undoToken
     return Object.keys(out).length ? out : undefined;
   };
   const head = pending ? (isTask ? 'Start this task?' : n === 1 ? 'Proposed change' : `${n} proposed changes`)
-    : proposal.undone ? 'Undone' : proposal.status === 'accepted' && isTask ? 'Started' : STATUS_TEXT[proposal.status] || proposal.status;
+    : proposal.undone === 'partial' ? 'Partially undone' : proposal.undone ? 'Undone' : proposal.status === 'accepted' && isTask ? 'Started' : STATUS_TEXT[proposal.status] || proposal.status;
   return html`<section ref=${ref} tabindex="-1" class=${'proposal status-' + proposal.status + (proposal.undone ? ' undone' : '')} aria-labelledby=${idBase + '-head'} onKeyDown=${e => { if (e.key === 'Escape' && editing) { e.stopPropagation(); cancelEdit(); } }}>
     <header class="proposal-head"><span class="proposal-icon"><${Icon} name=${pending ? 'layers' : proposal.status === 'accepted' && !proposal.undone ? 'checkCircle' : 'close'} /></span>
       <div><strong id=${idBase + '-head'}>${head}</strong><small>${pending ? (proposal.lastError ? 'Nothing was saved last time. Edit and try again, or decline.' : 'Nothing is saved until you choose.') : proposal.status === 'stale' ? 'The information changed since this was suggested. Ask again for an up-to-date version.' : proposal.edited ? 'Saved with your edits.' : proposal.status === 'accepted' ? (isTask ? 'Started by you.' : 'Confirmed by you.') : 'Nothing was changed.'}</small></div></header>

@@ -271,7 +271,8 @@ async function serve(handler) {
 }
 async function guardNetwork(context, base) {
   const external = [];
-  await context.route(url => !url.href.startsWith(base) && !/^(data|blob|about|chrome-extension):/.test(url.protocol), route => { external.push(route.request().url()); return route.abort(); });
+  const allowedOrigin = new URL(base).origin;
+  await context.route(url => url.origin !== allowedOrigin && !/^(data|blob|about|chrome-extension):/.test(url.protocol), route => { external.push(route.request().url()); return route.abort(); });
   return external;
 }
 function watchErrors(page, errors, label = '') {
@@ -1085,6 +1086,10 @@ test('content script reads job details, fills supported controls and keeps exist
           <div class="form-group"><input id="office" role="combobox" aria-expanded="false" aria-controls="offices">
           <span data-selected-value>Boston</span>
           <ul id="offices" role="listbox" hidden><li role="option">Austin</li></ul></div>
+          <button type="button" id="team" role="combobox" aria-label="Preferred team" aria-expanded="false">Hardware</button>
+          <button type="button" id="shift" role="combobox" aria-label="Preferred shift" aria-expanded="false" aria-controls="shifts">Select...</button>
+          <ul id="shifts" role="listbox" hidden><li role="option">Evening</li></ul>
+          <input id="discipline" role="combobox" aria-label="Preferred discipline" aria-expanded="false" placeholder="Type to search" value="Mechanical">
           <button type="submit">Submit application</button>
         </form></main><iframe src="/frame"></iframe>
         <script>
@@ -1092,6 +1097,18 @@ test('content script reads job details, fills supported controls and keeps exist
           window.officeClicks = 0;
           document.querySelector('form').onsubmit = e => { e.preventDefault(); window.submissions++; };
           document.querySelector('#office').onclick = () => { window.officeClicks++; };
+          window.selectedComboboxClicks = 0;
+          for (const id of ['team', 'discipline']) {
+            document.getElementById(id).onclick = () => { window.selectedComboboxClicks++; };
+          }
+          const shift = document.querySelector('#shift');
+          const shifts = document.querySelector('#shifts');
+          shift.onclick = () => { shifts.hidden = false; shift.setAttribute('aria-expanded', 'true'); };
+          shifts.firstElementChild.onclick = () => {
+            shift.textContent = shifts.firstElementChild.textContent;
+            shifts.hidden = true;
+            shift.setAttribute('aria-expanded', 'false');
+          };
           const program = document.querySelector('#program');
           const list = document.querySelector('#programs');
           program.onclick = () => { list.hidden = false; };
@@ -1143,7 +1160,14 @@ test('content script reads job details, fills supported controls and keeps exist
     assert.deepEqual(reasons(await run([['Resume/CV', '__resume__'], ['Region', 'Other']], { resume: pdf })), {
       'Resume/CV': 'kept-yours', Region: 'kept-yours',
     });
-    assert.deepEqual(await page.evaluate(() => [window.submissions, window.officeClicks]), [0, 0]);
+    const custom = await run([['Preferred team', 'Software'], ['Preferred shift', 'Evening'], ['Preferred discipline', 'Electrical']]);
+    assert.deepEqual(filledLabels(custom), ['Preferred shift'], JSON.stringify(custom));
+    assert.deepEqual(reasons(custom), { 'Preferred team': 'kept-yours', 'Preferred discipline': 'kept-yours' });
+    assert.deepEqual(custom.failed, []);
+    assert.equal(await page.locator('#team').textContent(), 'Hardware');
+    assert.equal(await page.locator('#shift').textContent(), 'Evening');
+    assert.equal(await page.inputValue('#discipline'), 'Mechanical');
+    assert.deepEqual(await page.evaluate(() => [window.submissions, window.officeClicks, window.selectedComboboxClicks]), [0, 0, 0]);
   } finally {
     await browser.close();
   }
