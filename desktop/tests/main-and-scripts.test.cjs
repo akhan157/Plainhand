@@ -385,7 +385,7 @@ test('Workspace menu: export, import, online upload and help, with errors report
 
     await menuItem(menu, 'Export workspace…').click();
     assert.deepEqual(JSON.parse(fs.readFileSync(exportPath, 'utf8')), { version: 1, jobs: [] });
-    assert.equal(fs.statSync(exportPath).mode & 0o777, 0o600, 'exports are private to the user');
+    if (process.platform !== 'win32') assert.equal(fs.statSync(exportPath).mode & 0o777, 0o600, 'exports are private to the user');
     assert.deepEqual(doubles.record.fetches[0].slice(0, 2), ['export', 'a'.repeat(64)]);
     await menuItem(menu, 'Export workspace…').click(); // cancelled
     assert.equal(doubles.record.fetches.length, 1);
