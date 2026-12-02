@@ -4,6 +4,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { canonicalPath, isInside, replaceGeneratedDirectory, statIfPresent } from '../../lib/generated-output.mjs';
 import { artifactPath, buildDashboardPayload, loadArtifactMap } from './dashboard-data.mjs';
+import { stripFontFaces } from './font-face.mjs';
 
 const APP_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 
@@ -224,12 +225,10 @@ async function writeDashboardPage({ sourcePath, destinationPath, dataUrl }) {
   await fs.writeFile(destinationPath, updated, 'utf8');
 }
 
-// The shell ships without the optional Iosevka font files. Keep the CSS usable
-// by dropping the @font-face blocks that would otherwise request 404s; the font
-// stacks below them still resolve to the system fallbacks.
+// Without the optional Iosevka font files the @font-face blocks are dropped
+// (see font-face.mjs) so the published shell requests no 404s.
 async function copyCssWithFontRewrite({ sourcePath, destinationPath, fontsAvailable }) {
-  let raw = await fs.readFile(sourcePath, 'utf8');
-  if (!fontsAvailable) raw = raw.replace(/@font-face\s*\{[^}]*\}\s*/g, '');
+  let raw = await stripFontFaces(await fs.readFile(sourcePath, 'utf8'), () => fontsAvailable);
   raw = raw.replaceAll('/file/fonts/', '/assets/fonts/');
   await fs.writeFile(destinationPath, raw, 'utf8');
 }

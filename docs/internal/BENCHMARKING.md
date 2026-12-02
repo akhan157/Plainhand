@@ -38,7 +38,10 @@ PLAINHAND_TEST_DATABASE_URL=postgres://postgres@127.0.0.1:5432/postgres \
 **core**: `tests/test-all.mjs --quick --contracts-only` (syntax-checks every
 tracked or new `.mjs`/`.js`/`.cjs` file outside `vendor/` and `node_modules/`,
 plus script smoke checks, liveness rules, data contract and personal-data checks),
-then every other non-cloud `tests/test-*.mjs` file in one `node --test` run, then
+then `extension-vendor` (`scripts/build-extension.mjs --check`: fails when
+`extension/vendor/plainhand-vendor.js` no longer matches the shared helpers it is
+built from, so a stale bundle fails `npm run test:full` and CI; fix it with
+`node scripts/build-extension.mjs`), then every other non-cloud `tests/test-*.mjs` file in one `node --test` run, then
 `go test ./...` in `dashboard/` (with `-coverprofile=<evidence>/go.cover` under `--coverage`). Go tests also compile the dashboard, which covers the
 build step that `--quick` leaves out. `--contracts-only` drops only the `tests/`
 scripts from test-all's script list, because the core `node --test` run already
@@ -171,14 +174,28 @@ The JS LCOV files are merged per line against every runtime JS file in the check
 first), a browser-only view and the Go totals and packages. Only what the selected lanes
 ran is measured: a cloud-lane summary leaves most core files untouched.
 
+Measured on 2026-12-02 (Linux, Node 22, without Postgres, so the 57 Postgres-backed
+cloud tests skipped):
+
+| Run | Merged JS lines | Browser-only (V8) | Go statements |
+|---|---|---|---|
+| `--lane all` | 93.85% (53,263/56,753; 257/264 files) | 96.91% (6,267/6,467) | 97.77% (1,623/1,660) |
+| `--lane core` | 91.23% (50,656/55,528; 241/264 files) | 88.71% | 97.77% |
+| `--lane cloud` | 52.07% (14,417/27,688; 136/264 files) | 62.22% | not run |
+
+CI locks floors a few points below these: `--min-line-coverage 87` on the core job
+and `--min-line-coverage 48` on the cloud job. The cloud floor comes from a run
+without Postgres, so CI (which has it) sits further above it. Raise a floor when
+coverage rises for good; don't lower one to pass a regression.
+
 ## CI
 
 `.github/workflows/test.yml`:
 
 - **test** job: `npm audit --omit=dev --audit-level=high` (the suite's `dependencies` check for shipped runtime dependencies), then
-  `xvfb-run -a npm run benchmark:suite -- --lane core --coverage`, then
+  `xvfb-run -a npm run benchmark:suite -- --lane core --coverage --min-line-coverage 87`, then
   `npm run benchmark:suite -- --lane benchmarks`, and uploads `output/verification-*`.
-- **cloud** job: `npm run benchmark:suite -- --lane cloud --require-database --coverage`
+- **cloud** job: `npm run benchmark:suite -- --lane cloud --require-database --coverage --min-line-coverage 48`
   against the Postgres service (this already traces the hosted function and runs the
   render smoke outside Docker), uploads its evidence, then rebuilds the trace and runs
   the Docker render smoke and the encrypted backup smoke.

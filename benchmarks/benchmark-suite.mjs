@@ -168,6 +168,8 @@ function nodeTests(id, names, extras = {}) {
 
 if (selected('core')) {
   nodeJob('repository', ['tests/test-all.mjs', '--quick', '--contracts-only']);
+  // A stale extension/vendor bundle fails the suite (and CI) before any test runs.
+  nodeJob('extension-vendor', ['scripts/build-extension.mjs', '--check'], { timeout: 2 * MINUTE });
   nodeTests('core', coreFiles.map(name => 'tests/' + name));
   const goCover = options.coverage ? ['-coverprofile=' + path.join(evidence, 'go.cover')] : [];
   jobs.push({ id: 'go', command: 'go', args: ['test', ...goCover, './...'], cwd: path.join(root, 'dashboard') });

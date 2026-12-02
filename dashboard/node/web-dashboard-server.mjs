@@ -4,6 +4,7 @@ import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { buildDashboardPayload } from './dashboard-data.mjs';
+import { stripFontFaces } from './font-face.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -77,19 +78,12 @@ const server = http.createServer(async (req, res) => {
       return iconPath ? serveFile(res, iconPath) : sendJson(res, 404, { error: 'File not found' });
     }
 
-    if (url.pathname.startsWith('/assets/')) {
-      const assetPath = await resolveServableFile(staticRoot, decodePath(url.pathname.replace(/^\/assets\//, '')));
-      return assetPath ? serveFile(res, assetPath) : sendJson(res, 404, { error: 'File not found' });
-    }
-
-    if (url.pathname.startsWith('/file/')) {
-      // Links to files with spaces or non-ASCII names arrive percent-encoded
-      // (/file/output/My%20CV.pdf); they were looked up literally and 404'd.
-      const requested = decodePath(url.pathname.replace(/^\/file\//, ''));
-      const served = requested === null ? null : await resolveAllowedFile(requested);
-      if (!served) {
-        return sendJson(res, 404, { error: 'File not found' });
-      }
+    if (url.pathname.startsWith('/assets/') || url.pathname.startsWith('/file/')) {
+      const served = await resolveUrlPath(url.pathname);
+      if (!served) return sendJson(res, 404, { error: 'File not found' });
+      // Stylesheets lose @font-face blocks whose (optional) font files are absent,
+      // so a local load does not log 404s for the Iosevka fonts.
+      if (url.pathname.startsWith('/assets/') && path.extname(served).toLowerCase() === '.css') return serveCss(res, served);
       return serveFile(res, served);
     }
 
@@ -156,6 +150,43 @@ function parseArgs(argv) {
 
 function printHelp() {
   console.log('Usage: node dashboard/node/web-dashboard-server.mjs [--path <career-ops-dir>] [--host <host>] [--port <port>]');
+}
+
+// Maps a request path to a servable file, or null. /assets/* is the dashboard-web
+// shell; /assets/fonts/* falls back to <root>/fonts like the static build's copy.
+// /file/* links to workspace files; names with spaces or non-ASCII characters
+// arrive percent-encoded (/file/output/My%20CV.pdf).
+async function resolveUrlPath(pathname) {
+  if (pathname.startsWith('/assets/')) {
+    const requested = decodePath(pathname.replace(/^\/assets\//, ''));
+    const asset = await resolveServableFile(staticRoot, requested);
+    if (asset || requested === null || !/^fonts[/\\]/.test(requested)) return asset;
+    return resolveServableFile(careerOpsPath, requested);
+  }
+  if (pathname.startsWith('/file/')) {
+    const requested = decodePath(pathname.replace(/^\/file\//, ''));
+    return requested === null ? null : resolveAllowedFile(requested);
+  }
+  return null;
+}
+
+async function serveCss(res, filePath) {
+  let css;
+  try {
+    css = await fs.readFile(filePath, 'utf8');
+  } catch {
+    return sendJson(res, 404, { error: 'File not found' });
+  }
+  const body = await stripFontFaces(css, async urls => {
+    const local = urls.filter(ref => ref.startsWith('/'));
+    if (!local.length) return true;
+    for (const ref of local) {
+      if (await resolveUrlPath(new URL(ref, 'http://localhost').pathname)) return true;
+    }
+    return false;
+  });
+  res.writeHead(200, { 'Content-Type': mimeTypes.get('.css'), 'Cache-Control': 'no-store' });
+  res.end(body);
 }
 
 async function resolveAllowedFile(relativePath) {

@@ -952,6 +952,45 @@ test('upstream extractForm: Chromium and the snapshot DOM agree on a broad synth
   } finally { await fallbacks.page.close(); }
 });
 
+// Regression: an unlabeled control sharing a <form>/section with labeled ones must
+// not borrow their labels (it falls through to placeholder/name), while single-field
+// Ashby/Greenhouse/Lever wrappers keep resolving their own question titles.
+const SHARED_CONTAINERS = `<!doctype html><title>Shared containers</title>
+<form>
+  <label for="first">First name</label><input id="first" name="first">
+  <input name="notes">
+  <section><div class="label">Team size</div><input name="size"></section>
+  <section class="fields"><label>Wraps <input name="wrapped"></label><input name="sibling" placeholder="Sibling note"></section>
+  <div class="form-group"><span class="label">Street</span><input name="street"><input name="unit"></div>
+  <fieldset><legend>Address</legend><input name="city"><input name="zip"></fieldset>
+  <div class="ashby-application-form-field-entry"><div class="ashby-application-form-question-title">Why this team?</div><textarea name="why"></textarea></div>
+  <div class="field"><label class="select__label">Country</label><div class="select__container"><input role="combobox" name="country"><input class="select__input-dummy" name="dummy"></div></div>
+  <div class="application-question"><div class="application-label">LinkedIn profile</div><div class="application-field"><input type="url" name="urls[LinkedIn]"></div></div>
+  <div><div><h4>Portfolio link</h4><div><input type="url" name="portfolio"></div></div></div>
+</form>`;
+
+test('upstream extractForm: unlabeled controls do not steal labels from other fields in a shared container', async () => {
+  const { page, doc } = await snapshotPage(SHARED_CONTAINERS);
+  try {
+    const inBrowser = await extractForm(page);
+    assert.deepEqual(await extractForm({ evaluate: (fn) => inFakeDom(doc, fn), url: () => page.url() }), inBrowser);
+    const byName = Object.fromEntries(inBrowser.fields.map((field) => [field.nativeName, field.label]));
+    assert.equal(byName.first, 'First name');
+    assert.equal(byName.notes, 'notes', 'the unlabeled input does not borrow <label for="first">');
+    assert.equal(byName.size, 'Team size', 'a single-field section still resolves its label');
+    assert.equal(byName.wrapped, 'Wraps');
+    assert.equal(byName.sibling, 'Sibling note', 'a label wrapping another control is not borrowed');
+    assert.equal(byName.street, 'street', 'a label shared by two sibling controls is ambiguous, so neither borrows it');
+    assert.equal(byName.unit, 'unit');
+    assert.equal(byName.city, 'city');
+    assert.equal(byName.zip, 'zip');
+    assert.equal(byName.why, 'Why this team?', 'Ashby question title');
+    assert.equal(byName.country, 'Country', 'Greenhouse combobox wrapper counts as one control');
+    assert.equal(byName['urls[LinkedIn]'], 'LinkedIn profile', 'Lever application-question label');
+    assert.equal(byName.portfolio, 'Portfolio link');
+  } finally { await page.close(); }
+});
+
 test('native radio choices: discovery agrees across DOMs; sensitive, unknown and drifted choices are not filled', async () => {
   const html = `<!doctype html><style>.gone{display:none}</style>
     <fieldset><legend>Preferred contact</legend><input type="radio" id="c1" name="contact" value="email" required><label for="c1">Email</label><input type="radio" id="c2" name="contact" value="phone"><label for="c2">Phone</label></fieldset>

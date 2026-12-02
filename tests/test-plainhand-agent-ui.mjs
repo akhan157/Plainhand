@@ -97,7 +97,9 @@ try {
   // Replies are matched only among messages that appeared after the last mark.
   let seen = [];
   const mark = async () => { seen = await log.locator('.entry').evaluateAll(nodes => nodes.map(n => n.dataset.id)); };
+  // Wait until the previous turn has finished: Enter on a busy composer is dropped.
   async function say(text) {
+    await idle();
     await mark();
     await composer.fill(text);
     await composer.press('Enter');

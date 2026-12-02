@@ -339,6 +339,40 @@ test('web dashboard serves the shell, PWA files and the live payload', async () 
   assert.equal((await rawGet(server.port, '/nope')).status, 404);
 });
 
+// The dashboard ships without the optional Iosevka files. Served stylesheets drop
+// @font-face blocks whose fonts are absent (no 404s on a local load) and keep the
+// ones whose files exist, under /file/fonts or /assets/fonts.
+test('web dashboard strips @font-face blocks only for font files that are absent', async () => {
+  const face = (family, src) => `@font-face {\n  font-family: "${family}";\n  src: url("${src}") format("woff2");\n}\n`;
+  const css = face('Iosevka', '/file/fonts/iosevka-400.woff2') + face('Iosevka', '/assets/fonts/iosevka-500.woff2')
+    + face('Remote', 'https://fonts.example.test/remote.woff2') + 'body { font-family: "Iosevka", monospace; }\n';
+  const workspace = await makeWorkspace();
+  await write(workspace, { 'dashboard-web/terminal.css': css });
+
+  const absent = await startDashboardServer(workspace);
+  const stripped = await rawGet(absent.port, '/assets/terminal.css');
+  assert.equal(stripped.status, 200);
+  assert.equal(stripped.headers['content-type'], 'text/css; charset=utf-8');
+  assert.equal(stripped.headers['cache-control'], 'no-store');
+  assert.doesNotMatch(stripped.body, /iosevka-400|iosevka-500/, 'absent local fonts are dropped');
+  assert.match(stripped.body, /remote\.woff2/, 'a remote font is left alone');
+  assert.match(stripped.body, /body \{ font-family: "Iosevka", monospace; \}/, 'the rest of the stylesheet is untouched');
+  assert.equal((await rawGet(absent.port, '/assets/fonts/iosevka-500.woff2')).status, 404);
+  await absent.stop();
+
+  await write(workspace, { 'fonts/iosevka-400.woff2': 'font-bytes-400', 'fonts/iosevka-500.woff2': 'font-bytes-500' });
+  const present = await startDashboardServer(workspace);
+  const kept = await rawGet(present.port, '/assets/terminal.css');
+  assert.equal(kept.body, css, 'present fonts keep the stylesheet byte-for-byte');
+  for (const pathname of ['/file/fonts/iosevka-400.woff2', '/assets/fonts/iosevka-500.woff2']) {
+    const font = await rawGet(present.port, pathname);
+    assert.equal(font.status, 200, pathname);
+    assert.equal(font.headers['content-type'], 'font/woff2', pathname);
+  }
+  assert.equal((await rawGet(present.port, '/assets/fonts/..%2f.env')).status, 404, 'the font fallback keeps the traversal guard');
+  await present.stop();
+});
+
 test('web dashboard /file serves workspace files, including percent-encoded names', async () => {
   const workspace = await makeWorkspace();
   const server = await startDashboardServer(workspace);

@@ -66,6 +66,51 @@ export async function extractForm(ctx              )                         {
       );
     }
 
+    // Distinct form fields: radios group by name and a composite widget
+    // (combobox / react-select wrapper with its dummy <input>) counts once, so a
+    // single question's wrapper is never mistaken for a multi-field container.
+    const CONTROL = 'input:not([type=hidden]):not([type=submit]):not([type=button]):not([type=image]):not([type=reset]), textarea, select, [role="combobox"], [contenteditable="true"]';
+    const COMPOSITE = '[role="combobox"], [class*="select__"], .select-shell';
+    function controlKey(ctrl         , scope                )          {
+      let key          = ctrl;
+      for (let p                 = ctrl; p; p = p.parentElement) {
+        if (p.matches(COMPOSITE)) key = p;
+        if (p === scope) break;
+      }
+      const name = (ctrl                    ).name;
+      if (key === ctrl && (ctrl                    ).type === "radio" && name) return `radio:${name}`;
+      return key;
+    }
+    const fieldKeys = (node         , scope = node)               =>
+      new Set(Array.from(node.querySelectorAll(CONTROL)).map((ctrl) => controlKey(ctrl, scope)));
+    const multiField = (scope         ) => fieldKeys(scope).size > 1;
+    // A candidate label belongs to a DIFFERENT control when it is a <label for=…>
+    // naming another id, wraps another control, or its nearest control-bearing
+    // ancestor (up to `scope`) holds some other field — e.g. an earlier field's
+    // label inside a shared <form>/section must not be borrowed by an unlabeled one.
+    function foreignLabel(lab         , el         , scope         )          {
+      if (lab.tagName === "LABEL") {
+        const f = lab.getAttribute("for");
+        if (f && f !== (el               ).id) return true;
+      }
+      const mine = controlKey(el, scope);
+      if (Array.from(lab.querySelectorAll(CONTROL)).some((ctrl) => controlKey(ctrl, scope) !== mine)) return true;
+      for (let p                 = lab.parentElement; p; p = p.parentElement) {
+        const keys = fieldKeys(p, scope);
+        if (keys.size) return keys.size > 1 || !keys.has(mine);
+        if (p === scope) break;
+      }
+      return true;
+    }
+    function ownLabel(scope         , el         , selector        )         {
+      for (const lab of Array.from(scope.querySelectorAll(selector))) {
+        if (foreignLabel(lab, el, scope)) continue;
+        const t = ok(pure(lab));
+        if (t) return t;
+      }
+      return "";
+    }
+
     function labelFor(el         )         {
       const aria = el.getAttribute("aria-label");
       if (ok(aria)) return aria ;
@@ -85,16 +130,15 @@ export async function extractForm(ctx              )                         {
       // `ashby-application-form-question-title`, Greenhouse `select__label`, etc.)
       const grp = fieldGroup(el);
       if (grp) {
-        const lab = grp.querySelector(
-          'label, legend, [class*="question-title" i], [class*="heading" i], [class*="label" i], [class*="title" i]',
-        );
-        if (lab && ok(pure(lab))) return pure(lab);
+        const t = ownLabel(grp, el, 'label, legend, [class*="question-title" i], [class*="heading" i], [class*="label" i], [class*="title" i]');
+        if (t) return t;
       }
-      // walk up a few ancestors for a nearby label/heading
+      // walk up a few ancestors for a nearby label/heading, stopping once an
+      // ancestor holds more than one field (its labels belong to other controls)
       let c                 = el.parentElement;
-      for (let i = 0; i < 4 && c; i++, c = c.parentElement) {
-        const lab = c.querySelector('label, legend, [class*="label" i], [class*="title" i], h3, h4, h5');
-        if (lab && ok(pure(lab))) return pure(lab);
+      for (let i = 0; i < 4 && c && !multiField(c); i++, c = c.parentElement) {
+        const t = ownLabel(c, el, 'label, legend, [class*="label" i], [class*="title" i], h3, h4, h5');
+        if (t) return t;
       }
       const ph = (el                    ).placeholder;
       if (ok(ph)) return ph;
