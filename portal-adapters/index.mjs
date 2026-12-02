@@ -19,11 +19,12 @@ export const PORTAL_ADAPTERS = Object.freeze([
  * returned for custom configuration and as a blocked fallback for other URLs.
  */
 export function detectPortalAdapter(context = {}) {
-  const explicit = typeof context === 'object' && context
-    ? String(context.portalFamily || context.portal || '').trim().toLowerCase()
-    : '';
+  // A null or non-object context names no page: every adapter's matches() reads
+  // properties off it, so it is treated as an empty context instead of crashing.
+  const page = typeof context === 'object' && context ? context : {};
+  const explicit = String(page.portalFamily || page.portal || '').trim().toLowerCase();
   if (explicit === PORTAL_FAMILIES.CUSTOM) return genericAdapter;
-  return PORTAL_ADAPTERS.find((candidate) => candidate !== genericAdapter && candidate.matches(context))
+  return PORTAL_ADAPTERS.find((candidate) => candidate !== genericAdapter && candidate.matches(page))
     || genericAdapter;
 }
 
