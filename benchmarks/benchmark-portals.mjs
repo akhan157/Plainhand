@@ -529,7 +529,7 @@ const gates = {
 const passed = Object.values(gates).every(Boolean);
 await mkdir(outDir, { recursive: true });
 await writeFile(path.join(outDir, 'results.json'), JSON.stringify({ generatedAt: new Date().toISOString(), synthetic: true, passed, gates, summary, browserError, networkAttempts, results: rows }, null, 2) + '\n');
-const cell = value => String(value ?? '').replace(/\|/g, '\\|').replace(/\n/g, ' ');
+const cell = value => String(value ?? '').replace(/\\/g, '\\\\').replace(/\|/g, '\\|').replace(/\r?\n/g, ' ');
 await writeFile(path.join(outDir, 'README.md'), [
   '# Portal and provider benchmark', '',
   `Controlled and offline, with fictional employers and local fixtures. **${passed ? 'Passed' : 'Failed'}**: ${summary.matched}/${summary.cases} cases matched, `

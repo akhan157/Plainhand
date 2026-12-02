@@ -400,7 +400,7 @@ const report = {
   databaseConfigured, databaseRequired, skipCount, status: !passed ? 'failed' : skipCount ? 'passed-with-skips' : 'passed',
 };
 await writeFile(path.join(evidence, 'results.json'), JSON.stringify(report, null, 2) + '\n');
-const cell = value => String(value).replace(/\|/g, '\\|').replace(/\n/g, ' ');
+const cell = value => String(value ?? '').replace(/\\/g, '\\\\').replace(/\|/g, '\\|').replace(/\r?\n/g, ' ');
 function coverageSection(summary) {
   const { js, go } = summary;
   return ['## Coverage', '',
