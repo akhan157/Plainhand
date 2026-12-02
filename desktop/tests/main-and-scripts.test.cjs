@@ -704,11 +704,11 @@ function fakeNpm(exitCode) {
   const file = path.join(bin, process.platform === 'win32' ? 'npm.cmd' : 'npm');
   const log = path.join(bin, 'args.txt');
   const script = process.platform === 'win32'
-    ? `@echo off\r\necho npm %* > "${log}"\r\ncd >> "${log}"\r\nexit /b ${exitCode}\r\n`
+    ? `@echo off\r\n> "${log}" echo npm %*\r\n>> "${log}" cd\r\nexit /b ${exitCode}\r\n`
     : `#!/bin/sh\necho "npm $*" > "${path.join(bin, 'args.txt')}"\npwd >> "${path.join(bin, 'args.txt')}"\nexit ${exitCode}\n`;
   fs.writeFileSync(file, script);
   fs.chmodSync(file, 0o755);
-  return { bin, PATH: `${bin}${path.delimiter}${process.env.PATH}`, args: () => fs.readFileSync(log, 'utf8').replaceAll('\r\n', '\n') };
+  return { bin, PATH: `${bin}${path.delimiter}${process.env.PATH}`, args: () => fs.readFileSync(log, 'utf8').replaceAll('\r\n', '\n').replace(/ +\n/g, '\n') };
 }
 
 test('stage-runtime copies tracked system source only and installs production dependencies', () => {
