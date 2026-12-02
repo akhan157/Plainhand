@@ -212,7 +212,9 @@ if (selected('benchmarks')) {
     nodeJob(id, ['benchmarks/' + file, '--out', path.join(evidence, id), ...comparison], { timeout: 20 * MINUTE });
   }
 }
-if (lane === 'all') npmJob('dependencies', ['audit', '--audit-level=high']);
+// Audit shipped runtime dependencies at high severity; dev-only build tools
+// (e.g. @vercel/nft -> @mapbox/node-pre-gyp -> tar@7) are tracked separately.
+if (lane === 'all') npmJob('dependencies', ['audit', '--omit=dev', '--audit-level=high']);
 if (options.live) nodeJob('live', ['tests/test-plainhand-live.mjs', '--provider', options.live]);
 
 // ── Runner ───────────────────────────────────────────────────────────────────

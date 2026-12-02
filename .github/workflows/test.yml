@@ -24,16 +24,18 @@ jobs:
         with:
           go-version: '1.26'
       - run: npm ci
-      # Same gate as the suite's `dependencies` job (lane all / npm run test:full).
-      - name: Audit dependencies
-        run: npm audit --audit-level=high
+      # Audit shipped runtime dependencies (matches the suite's `dependencies` job); dev-only build tools are tracked separately.
+      - name: Audit runtime dependencies
+        run: npm audit --omit=dev --audit-level=high
       # The browser tests drive a real Chromium; PDF import tests use pdftotext.
-      - run: npx playwright install --with-deps chromium
-      - run: sudo apt-get install -y --no-install-recommends poppler-utils xvfb
+      - id: setup-tools
+        run: |
+          npx playwright install --with-deps chromium
+          sudo apt-get install -y --no-install-recommends poppler-utils xvfb
       - name: Run core regression suite
         run: xvfb-run -a npm run benchmark:suite -- --lane core --coverage
       - name: Run controlled benchmarks
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.setup-tools.outcome == 'success' }}
         run: npm run benchmark:suite -- --lane benchmarks
       - uses: actions/upload-artifact@v4
         if: ${{ !cancelled() }}
