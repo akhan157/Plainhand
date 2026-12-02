@@ -366,8 +366,11 @@ try {
   // The release remote, with two synthetic releases on top of this branch. Only VERSION
   // differs, so the code under test is this branch.
   phase('Build the release remote');
-  git(work, ['clone', '--quiet', '--bare', ROOT, release]);
-  git(work, ['clone', '--quiet', release, releaseWork]);
+  git(work, ['clone', '--quiet', '--bare', '--no-hardlinks', ROOT, release]);
+  // Prevent receive-pack background gc from racing the immediate local clone on tmp_pack_* hardlinks.
+  git(release, ['config', 'gc.auto', '0']);
+  git(release, ['config', 'receive.autogc', 'false']);
+  git(work, ['clone', '--quiet', '--no-hardlinks', release, releaseWork]);
   for (const tag of RELEASES) {
     await writeFile(path.join(releaseWork, 'VERSION'), `${tag.slice(1, -6)} # x-release-please-version\n`);
     git(releaseWork, ['add', 'VERSION']);
@@ -387,7 +390,7 @@ try {
     await writeFile(path.join(home, file), contents);
   }
   const credentialsBefore = { codex: await hashTree(path.join(home, '.codex')), claude: await hashTree(path.join(home, '.claude')) };
-  git(work, ['clone', '--quiet', release, candidate]);
+  git(work, ['clone', '--quiet', '--no-hardlinks', release, candidate]);
   git(candidate, ['checkout', '--quiet', FROM]);
   check(git(candidate, ['show', 'HEAD:VERSION']).split(/\s+/)[0] === FROM.replace(/^v/, ''), `the candidate starts at ${FROM}`);
   await candidateStep(`install ${FROM} dependencies (npm ci --offline)`, () => run('npm', ['ci', '--offline', '--no-audit', '--no-fund'], { cwd: candidate, env: envFor() }));
