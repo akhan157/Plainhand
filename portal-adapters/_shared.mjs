@@ -145,9 +145,12 @@ export async function controlLabels(locator) {
     // holds several controls has a heading (e.g. "Email notifications") that
     // names none of them in particular.
     const controls = 'input:not([type="hidden" i]), textarea, select, [role="combobox"], [contenteditable="true"]';
-    const nearby = labelled ? null : element.closest('[data-automation-id], fieldset, section');
-    if (nearby && nearby !== element) {
+    // Searched from the parent: a control that carries its own data-automation-id
+    // (as Workday controls do) would otherwise match itself and never reach its wrapper.
+    const nearby = labelled ? null : element.parentElement?.closest('[data-automation-id], fieldset, section');
+    if (nearby) {
       const inside = [...nearby.querySelectorAll(controls)];
+      if (nearby.matches(controls)) inside.unshift(nearby);
       if (inside.length === 1 && inside[0] === element) fallback.push((nearby.innerText || '').slice(0, 240));
     }
     const clean = (values) => values.map((value) => String(value || '').trim()).filter(Boolean);
@@ -293,10 +296,12 @@ export async function safetyBlockers(page) {
   return { blockers, actions, finals };
 }
 
-export function unsupportedResult(family, url, message = 'URL is outside this adapter family.') {
+// `action` is the action that was refused, so a refused fill, save or continue is
+// reported as that action rather than as an inspection.
+export function unsupportedResult(family, url, message = 'URL is outside this adapter family.', action = SAFE_ACTIONS.INSPECT) {
   return createAdapterResult({
     status: ADAPTER_RESULT_STATUSES.UNSUPPORTED,
-    action: SAFE_ACTIONS.INSPECT,
+    action,
     portalFamily: family,
     url,
     blockers: [message],

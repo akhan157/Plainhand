@@ -75,7 +75,8 @@ export default {
 export function parseRecruiteeResponse(json, companyName) {
   const offers = json?.offers;
   if (!Array.isArray(offers)) return [];
-  return offers.map(j => {
+  // A null or non-object offer is skipped rather than failing the whole board.
+  return offers.filter(j => j && typeof j === 'object').map(j => {
     const city = j.city || '';
     const country = j.country || '';
     const remote = j.remote ? 'Remote' : '';

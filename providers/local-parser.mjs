@@ -97,7 +97,8 @@ async function runLocalParser(entry) {
     throw new Error('local parser returned invalid JSON');
   }
 
-  const rawJobs = Array.isArray(payload) ? payload : payload.jobs || payload.results;
+  // `null` and other non-object JSON get the shape error below, not a TypeError.
+  const rawJobs = Array.isArray(payload) ? payload : payload?.jobs || payload?.results;
   if (!Array.isArray(rawJobs)) {
     throw new Error('local parser JSON must be an array or contain jobs[]/results[]');
   }
