@@ -32,7 +32,7 @@ test('candidateSaid accepts exact words regardless of case, spacing and curly qu
 test('a new candidate builds their profile by conversation, ending in their own approval', async () => {
   const h = await harness([
     { match: /start/, reply: data => ({ say: `Welcome. You still need ${data.digest.profile.missing.join(', ')}. What result did the chassis work have, with numbers?`, actions: [] }) },
-    { match: /Formula SAE/, reply: { say: 'That is worth keeping. Save it to your story? Which employer or organisation was that at, what was the official job title, and when did it start and end?', actions: [{ name: 'profile.addStory', input: { text: STORY, topic: 'Formula SAE' } }] } },
+    { match: /Formula SAE/, reply: { say: 'That is worth keeping. Save it to your story? Which employer or organisation was that at, with your official job title and dates?', actions: [{ name: 'profile.addStory', input: { text: STORY, topic: 'Formula SAE' } }] } },
     { match: /Boston/, reply: { say: 'Shall I note your targets? Which tools, software and systems do you use?', actions: [{ name: 'profile.update', input: { location: 'Boston, MA', roles: 'Mechanical engineer, design engineer' } }] } },
     { match: /build my understanding/, reply: { say: 'I can rebuild your understanding now.', actions: [{ name: 'tasks.interview', input: {} }] } },
     { match: /approve/, reply: { say: 'Review it in your profile and approve it there.', actions: [{ name: 'understanding.approve', input: {} }, { name: 'ui.openPanel', input: { type: 'profile' } }] } },
@@ -41,6 +41,7 @@ test('a new candidate builds their profile by conversation, ending in their own 
     let reply = await h.say("Let's start my profile");
     assert.match(reply.text, /target roles, location, your story in your own words/);
     reply = await h.say(STORY);
+    assert.equal(reply.text.match(/\?/g).length, 1);
     await h.accept(reply);
     let state = await h.app.workspace.load();
     assert.deepEqual(state.conversation.filter(m => m.role === 'user').map(m => [m.text, m.via]), [[STORY, 'assistant']]);
@@ -104,7 +105,7 @@ test('sensitive profile fields are not agent-editable, and preference changes un
 // The interview's next question is enforced, not just requested in the instruction:
 // the engine reads the reply's last question and repairs one miss. A miss that the
 // repair does not fix is accepted and recorded, so a turn never loops on it.
-const ROLE_QUESTION = 'Which employer or organisation was that at, what was the official job title, and when did it start and end?';
+const ROLE_QUESTION = 'Which employer or organisation was that at, with your official job title and dates?';
 const ROLE_LABEL = "each role's employer, official job title and dates";
 // Results and tools are already in the candidate's own words, so the first open area
 // is the role heading.
@@ -184,4 +185,37 @@ test('a repeated writing-sample request after the areas are covered is repaired 
     assert.match(h.agent.calls[2].repair, /Do not ask for a writing sample again/);
     assert.equal(second.text, 'What should I do next?');
   } finally { await h.close(); }
+});
+
+test('a compound interview question gets one repair asking for one short question', async () => {
+  const compound = 'Which employer was that at, what was your title, and when did it start?';
+  const h = await harness([
+    { reply: { say: compound, actions: [] } },
+    { reply: { say: 'Which employer or organisation was that at, with your official job title and dates?', actions: [] } },
+  ], rolesOpen);
+  try {
+    const reply = await h.say('Tell me what to ask next.');
+    assert.equal(h.agent.calls.length, 2);
+    assert.match(h.agent.calls[1].repair, /Ask one short question/);
+    assert.match(reply.text, /with your official job title and dates\?$/);
+  } finally { await h.close(); }
+});
+
+test('a student is asked core areas first and never about regulated SOPs unless relevant', async () => {
+  const { interviewAreas, interviewCoverage, careerStage, compoundQuestion } = await import('../plainhand/agent.mjs');
+  const student = { profile: { resume: 'B.S. Mechanical Engineering student, Example University. Capstone project: gearbox test rig.', story: '' }, conversation: [] };
+  assert.equal(careerStage(student), 'early');
+  const ids = interviewAreas(student).map(area => area.id);
+  assert.ok(!ids.includes('regulated'), 'no SOP or audit question for a mechanical engineering student');
+  const coreFirst = ids.findIndex(id => !['results', 'roles', 'tools', 'projects', 'leadership', 'targets'].includes(id));
+  assert.ok(ids.slice(coreFirst).every(id => !['results', 'roles', 'tools', 'projects', 'leadership', 'targets'].includes(id)), 'core areas come first');
+  assert.ok(interviewCoverage(student).core.length > 0);
+  const labStudent = { profile: { resume: 'B.S. Biology student. Lab assistant writing SOPs for GMP audits.' }, conversation: [] };
+  assert.ok(interviewAreas({ profile: { resume: 'B.S. Biology student.' }, conversation: [{ role: 'user', text: 'I want to work at a pharmaceutical company next.' }] }).some(area => area.id === 'regulated'), 'regulated work they bring up is still asked about');
+  assert.equal(careerStage(labStudent), 'early');
+  const experienced = { profile: { resume: 'Example Pharma — QA Specialist — 2012 to 2024. Wrote SOPs.' }, conversation: [] };
+  assert.notEqual(careerStage(experienced), 'early');
+  assert.equal(compoundQuestion('Save it? What result did it have, with numbers?'), false);
+  assert.equal(compoundQuestion('What did you build, how did you test it, and what changed?'), true);
+  assert.equal(compoundQuestion('What project did you build? How did you test it?'), true);
 });

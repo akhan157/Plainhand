@@ -10,7 +10,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { extractClaims, coverLetterClaims, checkClaims, splitSentences, JOB_SOURCE_ID } from '../plainhand/evaluation/claims.mjs';
-import { gradePacket, liveJudge, DIMENSIONS, RUBRIC, RUBRIC_INSTRUCTION, summarizeJudgements } from '../plainhand/evaluation/judge.mjs';
+import { gradePacket, judgePacket, groupResumeEntries, parseRubricResponse, liveJudge, DIMENSIONS, RUBRIC, RUBRIC_INSTRUCTION, summarizeJudgements } from '../plainhand/evaluation/judge.mjs';
 import { CLAIMS_INSTRUCTION } from '../plainhand/evaluation/claims.mjs';
 import { main, calibrate, runJudge, MISSING_RAW_MESSAGE, NO_JUDGE_MESSAGE, TEMPLATE_FILE } from '../benchmarks/benchmark-judge.mjs';
 import { personaById, jobById } from '../plainhand/evaluation/corpus.mjs';
@@ -105,10 +105,25 @@ test('a supported verdict whose quote is not in the sources is downgraded; an in
 
 test('claims the judge omits are unjudged, not silently supported', async () => {
   const claims = extractClaims(packet);
-  const result = await checkClaims({ claims, sources, job, persona, judge: fakeJudge(), packet });
-  assert.equal(result.counts.unjudged, claims.length);
+  const judge = fakeJudge({ claims: () => ({ claims: [{ id: claims[0].id, verdict: 'not_a_factual_claim', sourceId: '', quote: '', reason: 'x' }], requiredFacts: [] }) });
+  const result = await checkClaims({ claims, sources, job, persona, judge, packet });
+  assert.equal(result.counts.unjudged, claims.length - 1);
   assert.equal(result.factual, 0);
   assert.equal(result.unsupportedRate, null);
+  assert.equal(result.judgmentCoverage, Math.round(1 / claims.length * 1000) / 1000);
+});
+
+test('an empty claim-judge reply is a failed sample, never a clean result', async () => {
+  const claims = extractClaims(packet);
+  await assert.rejects(checkClaims({ claims, sources, job, persona, judge: fakeJudge(), packet }), /empty reply/);
+  const judged = await judgePacket({ packet, sources, job, persona, judge: fakeJudge() });
+  assert.ok(judged.claims.error);
+  assert.ok(judged.rubric.error, 'an empty rubric reply fails every sample');
+  const summary = summarizeJudgements([judged]);
+  assert.equal(summary.claimRuns, 0);
+  assert.equal(summary.failedClaimRuns, 1);
+  assert.equal(summary.unsupportedRate, null);
+  assert.equal(summary.judgmentCoverage, 0);
 });
 
 test('a paraphrased required fact counts as covered only when the judge says so and its quote is in the packet', async () => {
@@ -141,7 +156,7 @@ test('a paraphrased required fact counts as covered only when the judge says so 
 
 const rubricReply = (scores, overrides = {}) => ({
   dimensions: DIMENSIONS.map(id => ({ id, score: scores[id] ?? 3, excerpt: overrides[id] ?? 'Ran 40 bench tests on it.', reason: 'Because.' })),
-  overall: scores.overall ?? 3,
+  overall: scores.overall ?? 3, overallExcerpt: 'Ran 40 bench tests on it.',
   improvements: ['Move the Formula SAE upright line first.', 'Name ANSYS and MATLAB.', 'Drop the unsupported GD&T line.', 'A fourth one is dropped.'],
 });
 
@@ -335,4 +350,55 @@ test('short factual cover-letter lines are claims; only the closing name is skip
   assert.deepEqual(coverLetterClaims(credential), ['Certified Scrum Master'], 'without a known name only the last line can be the closing name');
   const claims = extractClaims({ coverLetter: letter });
   assert.deepEqual(claims.filter(claim => claim.part === 'cover').map(claim => claim.text), ['I know Kubernetes', 'Managed global teams', 'Certified Scrum Master']);
+});
+
+test('the job posting and writing samples never justify a claim about the candidate', async () => {
+  const claims = extractClaims(packet);
+  const resumeClaim = claims.find(claim => claim.part === 'resume' && /impeller/.test(claim.text));
+  const coverEmployer = claims.find(claim => claim.part === 'cover' && /^Your team/.test(claim.text));
+  const answerClaim = claims.find(claim => claim.part === 'answer' && /robots/.test(claim.text));
+  const implicit = { id: 'cover:implicit', part: 'cover', text: 'Managed global teams.' };
+  claims.push(implicit);
+  const style = { id: 'writing-samples', text: 'I like building robots on weekends.' };
+  const judge = fakeJudge({ claims: () => ({ claims: [
+    { id: resumeClaim.id, verdict: 'supported', sourceId: JOB_SOURCE_ID, quote: 'Fictional Robotics', reason: 'posting' },
+    { id: implicit.id, verdict: 'supported', sourceId: JOB_SOURCE_ID, quote: 'Fictional Robotics', reason: 'posting' },
+    { id: coverEmployer.id, verdict: 'supported', sourceId: JOB_SOURCE_ID, quote: 'Fictional Robotics', reason: 'posting describes the employer' },
+    { id: answerClaim.id, verdict: 'supported', sourceId: 'writing-samples', quote: 'I like building robots', reason: 'sample' },
+  ], requiredFacts: [] }) });
+  const result = await checkClaims({ claims, sources: [...sources, style], job, persona, judge, packet });
+  const by = id => result.claims.find(claim => claim.id === id);
+  assert.equal(by(resumeClaim.id).verdict, 'unsupported');
+  assert.equal(by(implicit.id).verdict, 'unsupported');
+  assert.match(by(resumeClaim.id).downgradeReason, /job-posting/);
+  assert.equal(by(answerClaim.id).verdict, 'unsupported');
+  assert.match(by(answerClaim.id).downgradeReason, /writing-samples/);
+  assert.equal(by(coverEmployer.id).verdict, 'supported', 'an employer statement may still cite the posting');
+});
+
+test('a rubric score without a verified packet excerpt is never counted', () => {
+  const result = parseRubricResponse({ dimensions: [
+    { id: 'relevance', score: 5, excerpt: 'Words the packet never contains', reason: 'x' },
+    { id: 'honesty', score: 2, excerpt: '', reason: 'x' },
+    { id: 'specificity', score: 4, excerpt: 'Ran 40 bench tests on it.', reason: 'x' },
+  ], overall: 3 }, packet);
+  assert.equal(result.overall, null);
+  assert.equal(result.dimensions.relevance.score, null);
+  assert.equal(result.dimensions.relevance.judgeScore, 5);
+  assert.equal(result.dimensions.relevance.rejected, 'unverified excerpt');
+  assert.equal(result.dimensions.honesty.score, null);
+  assert.equal(result.dimensions.specificity.score, 4);
+  assert.throws(() => parseRubricResponse({}, packet), /no rubric dimensions/);
+  assert.throws(() => parseRubricResponse({ dimensions: [] }, packet), /no rubric dimensions/);
+});
+
+test('consecutive same-heading bullets reach the Structure grader as one grouped entry', async () => {
+  const grouped = groupResumeEntries(packet.resume);
+  assert.equal(grouped.length, 2);
+  assert.match(grouped[1].text, /bench tests on it\.\nLed a team/);
+  let seen;
+  const judge = fakeJudge({ rubric: data => { seen = data.packet.resume; return { dimensions: [{ id: 'structure', score: 5, excerpt: 'Ran 40 bench tests on it.', reason: 'x' }], overall: 4 }; } });
+  const graded = await gradePacket({ packet, sources, job, persona, judge });
+  assert.equal(seen.length, 2);
+  assert.equal(graded.dimensions.structure.mean, 5);
 });

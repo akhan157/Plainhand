@@ -212,3 +212,50 @@ test('real font sizes replace the line-box estimate, and a heading is never take
   // Without pdftohtml output nothing changes: the estimate is used for every line.
   assert.deepEqual(formatFromLayout(attachFontSizes(parseBboxLayout(xhtml), []), ['Times-Roman']), estimate);
 });
+
+test('heading verification binds employer, title, dates and location to one source record', () => {
+  const source = '## Experience\n### Acme Corp — Data Analyst\nBoston | 2021 to 2023\n- Built reports.\n- Ran audits.\n- Trained staff.\n### Globex — Senior Director\nChicago | 2023 to 2026\n- Ran budgets.';
+  const mixed = [{ section: 'Experience', heading: { org: 'Acme Corp', title: 'Senior Director', location: 'Boston', dates: '2021 to 2023' }, text: 'Built reports.' }];
+  assert.equal(verifyHeadings(mixed, source), 1);
+  assert.deepEqual(mixed[0].heading, { org: 'Acme Corp', title: '', location: 'Boston', dates: '2021 to 2023' });
+  const honest = [{ section: 'Experience', heading: { org: 'Globex', title: 'Senior Director', location: 'Chicago', dates: '2023 to 2026' }, text: 'Ran budgets.' }];
+  assert.equal(verifyHeadings(honest, source), 0);
+});
+
+test('heading verification rejects reversed date ranges and unverified non-Latin values', () => {
+  const reversed = [{ section: 'Experience', heading: { org: 'Acme Corp', title: 'Data Analyst', location: '', dates: '2023 to 2021' }, text: 'x' }];
+  assert.equal(verifyHeadings(reversed, 'Acme Corp, Data Analyst, 2021 to 2023 and 2023 to 2021'), 1);
+  assert.equal(reversed[0].heading.dates, '');
+  const monthReversed = [{ section: 'Experience', heading: { org: 'Acme Corp', title: '', location: '', dates: 'Dec 2024 – Jan 2024' }, text: 'x' }];
+  verifyHeadings(monthReversed, 'Acme Corp Dec 2024 Jan 2024');
+  assert.equal(monthReversed[0].heading.dates, '');
+  const numeric = [{ heading: { org: 'Acme Corp', dates: '2024-12–2024-01' } }];
+  assert.equal(verifyHeadings(numeric, 'Acme Corp, 2024-12–2024-01'), 1);
+  assert.equal(numeric[0].heading.dates, '');
+  const nonLatin = [{ section: 'Experience', heading: { org: 'Acme Corp', title: '', location: '東京', dates: '' }, text: 'x' }];
+  assert.equal(verifyHeadings(nonLatin, 'Acme Corp, Osaka'), 1, 'a non-Latin location the sources never state is dropped');
+  assert.equal(nonLatin[0].heading.location, '');
+  const stated = [{ section: 'Experience', heading: { org: 'Acme Corp', title: '', location: '東京', dates: '' }, text: 'x' }];
+  assert.equal(verifyHeadings(stated, 'Acme Corp, 東京'), 0);
+  assert.equal(stated[0].heading.location, '東京');
+});
+
+test('roles starting in January and December of the same year never tie', () => {
+  const resume = [
+    { section: 'Experience', heading: { org: 'Early', title: 'Analyst', location: '', dates: 'Jan 2024 to Nov 2024' }, text: 'a' },
+    { section: 'Experience', heading: { org: 'Late', title: 'Analyst', location: '', dates: 'Dec 2024 to Present' }, text: 'b' },
+  ];
+  assert.deepEqual(orderRolesNewestFirst(resume).map(entry => entry.heading.org), ['Late', 'Early']);
+});
+
+test('consecutive plain-text roles and distinct factual sources cannot supply each other’s headings', () => {
+  const row = () => ({ text: 'Work sample', heading: { org: 'Acme', title: 'Director', dates: '2021 to 2023', location: '東京' } });
+  for (const source of [
+    'Acme — Analyst — 2021 to 2023\nOther — Director — 2024 to 2025 — 東京',
+    [{ id: 'cv', text: 'Acme — Analyst — 2021 to 2023' }, { id: 'story', text: 'Director\nLocation: 東京' }],
+  ]) {
+    const entry = row();
+    assert.equal(verifyHeadings([entry], source), 2);
+    assert.deepEqual(entry.heading, { org: 'Acme', title: '', dates: '2021 to 2023', location: '' });
+  }
+});

@@ -14,12 +14,23 @@
 
 const MONTH = '(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\\.?';
 const YEAR = '(?:19|20)\\d{2}';
-const POINT = `(?:${MONTH}\\s*)?${YEAR}`;
+const NUMERIC_MONTH = '(?:0?[1-9]|1[0-2])';
+const POINT = `(?:(?:${MONTH}\\s+|${NUMERIC_MONTH}[/.])?${YEAR}|${YEAR}[/-]${NUMERIC_MONTH})`;
 const ONGOING = '(?:present|current|now|ongoing|today)';
 const POINT_VALUE = new RegExp(`^${POINT}$`, 'i');
+const MONTH_VALUE = new RegExp(`^${MONTH}$`, 'i');
 const ONGOING_VALUE = new RegExp(`^${ONGOING}$`, 'i');
 
 const clean = value => String(value ?? '').trim().toLowerCase().replace(/\s+/g, ' ');
+const MONTHS = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
+// 1-12 when the point names a month, null for a bare year.
+const monthOf = text => {
+  const numeric = /^(\d{1,2})[/.]\d{4}$|^\d{4}[/-](\d{1,2})$/.exec(text);
+  if (numeric) return Number(numeric[1] || numeric[2]);
+  const match = /^\s*([a-z]{3})[a-z]*\.?\s/i.exec(String(text ?? ''));
+  const index = match ? MONTHS.indexOf(match[1].toLowerCase()) : -1;
+  return index >= 0 ? index + 1 : null;
+};
 const yearOf = text => {
   const match = /((?:19|20)\d{2})/.exec(String(text ?? ''));
   return match ? Number(match[1]) : null;
@@ -28,33 +39,38 @@ const yearOf = text => {
 // A heading's date field, as the product writes it from the sources:
 //   "2019 to 2026", "2014 - 2018", "Jun 2026 to Aug 2026", "May 2019 – Present",
 //   "2020-2026", "2025" (a single date, as an internship or a project states it).
-// Returns years, because role order is a year question; the month only disambiguates
-// nothing a resume needs. `null` means "this heading states no date I can read", and
+// Returns the stated year and, when present, its month. `null` means "this heading states no date I can read", and
 // the caller reports it instead of inventing an order.
-export function parseDates(value) {
+export function parseDates(value, { allowReversed = false } = {}) {
   const raw = String(value ?? '').replace(/\s+/g, ' ').trim().replace(/^\(+/, '').replace(/\)+$/, '');
   if (!raw) return null;
   // Every dash form the sources use is the same separator ("2014–2018" is a range),
   // and the range may be written with a word instead of a dash.
   const normalized = raw.toLowerCase()
-    .replace(/[–—]/g, '-')
-    .replace(/\s*-\s*/g, ' to ')
+    .replace(new RegExp(`\\b(${YEAR})-(${NUMERIC_MONTH})(?![0-9])`, 'g'), '$1/$2')
+    .replace(/\s*[-–—]\s*/g, ' to ')
     .replace(/\b(?:until|through|thru)\b/g, 'to')
     .replace(/\s+/g, ' ')
     .trim();
   const parts = normalized.split(/\s+to\s+/);
+  if (parts.length === 2 && MONTH_VALUE.test(parts[0]) && POINT_VALUE.test(parts[1]) && monthOf(parts[1])) parts[0] += ` ${yearOf(parts[1])}`;
   if (parts.length > 2) return null;
   if (!POINT_VALUE.test(parts[0])) return null;
   const start = yearOf(parts[0]);
   if (start === null) return null;
-  if (parts.length === 1) return { start, end: start, ongoing: false, source: raw };
-  const [startPart, endPart] = parts;
-  if (ONGOING_VALUE.test(endPart)) return { start, end: null, ongoing: true, source: raw };
+  const startMonth = monthOf(parts[0]);
+  if (parts.length === 1) return { start, end: start, startMonth, endMonth: startMonth, ongoing: false, source: raw };
+  const [, endPart] = parts;
+  if (ONGOING_VALUE.test(endPart)) return { start, end: null, startMonth, endMonth: null, ongoing: true, source: raw };
   if (!POINT_VALUE.test(endPart)) return null;
   const end = yearOf(endPart);
-  if (end === null || end < start) return null;
-  return { start, end, ongoing: false, source: raw };
+  const endMonth = monthOf(endPart);
+  const range = { start, end, startMonth, endMonth, ongoing: false, source: raw };
+  return allowReversed || !isReversedRange(range) ? range : null;
 }
+
+export const isReversedRange = dates => Boolean(dates && dates.end !== null && (dates.end < dates.start
+  || (dates.end === dates.start && dates.startMonth && dates.endMonth && dates.endMonth < dates.startMonth)));
 
 // "Org — Title — Location — dates": only what the heading states, so an empty slot
 // never shows up as a stray comma.
@@ -105,11 +121,15 @@ export function packetRoles(packet) {
 }
 
 // True when the roles are already in newest-first order by their start dates. Two
-// roles that start in the same year are in either order: a resume may put the more
-// relevant of two concurrent roles first.
+// roles that start at the same stated point are in either order: a resume may put
+// the more relevant of two concurrent roles first.
 export function newestFirstOrder(roles) {
-  for (let index = 1; index < roles.length; index += 1) {
-    if (roles[index].start > roles[index - 1].start) return false;
+  let lastYear = Infinity, lastMonth = Infinity;
+  for (const { start, startMonth } of roles) {
+    if (start > lastYear || (start === lastYear && startMonth > lastMonth)) return false;
+    if (start !== lastYear) lastMonth = Infinity;
+    lastYear = start;
+    if (startMonth) lastMonth = startMonth;
   }
   return true;
 }
@@ -140,7 +160,7 @@ export function personaRoles(persona) {
     if (parsed) {
       // The date field keeps its own text (that is what a packet heading carries);
       // the parsed years sit beside it for ordering.
-      current = { label: parts.join(' — '), org: parts[0], title: parts.length >= 3 ? parts[1] : '', dates: parts.at(-1), start: parsed.start, end: parsed.end, ongoing: parsed.ongoing, body: [] };
+      current = { label: parts.join(' — '), org: parts[0], title: parts.length >= 3 ? parts[1] : '', dates: parts.at(-1), start: parsed.start, end: parsed.end, startMonth: parsed.startMonth, endMonth: parsed.endMonth, ongoing: parsed.ongoing, body: [] };
       roles.push(current);
       continue;
     }

@@ -4,7 +4,7 @@
 // change wording only: an item whose numbers or {company}/{role} slots change keeps
 // its original text.
 import { readFileSync } from 'node:fs';
-import { numbersIn } from './claim-calibration.mjs';
+import { numberOccurrences } from './claim-calibration.mjs';
 import { voiceDrift } from './voice-target.mjs';
 import { voiceFeatures } from './voice-metrics.mjs';
 
@@ -28,12 +28,27 @@ export function aiTells(text) {
 }
 
 const slots = text => (String(text).match(/\{(company|role)\}/g) || []).sort().join();
-const sameNumbers = (a, b) => numbersIn(a).sort().join() === numbersIn(b).sort().join();
+// Numbers compare with their currency and unit: "$40" to "40" or "40%" to "40" is a
+// changed fact, not a rewording.
+const MEASUREMENT_UNIT = /^\s*(mm|cm|km|m²|m³|kg|mg|g|mL|L|kWh|kW|MHz|GHz|kHz|Hz|psi|MPa|kPa|Pa|rpm|°[CF]|°)(?![\p{L}\p{N}])/u;
+const numericSequence = text => numberOccurrences(text).map(number => {
+  const unit = MEASUREMENT_UNIT.exec(text.slice(number.index + number.raw.length))?.[1] || '';
+  return number.token + unit;
+}).join('|');
+const sameNumbers = (a, b) => numericSequence(a) === numericSequence(b);
+// Negation polarity: "never managed payroll" must not become "managed payroll".
+const NEGATION = /\b(?:not|never|no|none|nor|neither|without|cannot)\b|n['\u2019]t\b/gi;
+// "not just X but Y" is an AI tell the pass removes, not a negated fact.
+const negations = text => String(text ?? '').replace(/\bnot (?:just|only|merely)\b/gi, ' ')
+  .split(/(?<!\d)[.!?;]|\b(?:but|whereas)\b/i).filter(clause => clause.trim())
+  .map(clause => (clause.match(NEGATION) || []).length);
 
 // Whether a rewrite only changed wording.
 export function safeRewrite(original, rewritten) {
   if (typeof rewritten !== 'string' || !rewritten.trim()) return 'empty';
   if (!sameNumbers(original, rewritten)) return 'numbers changed';
+  const before = negations(original), after = negations(rewritten);
+  if ((before.some(Boolean) || after.some(Boolean)) && before.join(',') !== after.join(',')) return 'negation changed';
   if (slots(original) !== slots(rewritten)) return 'slots changed';
   if (rewritten.length > original.length * 1.5 + 80) return 'grew too long';
   return null;
@@ -43,7 +58,9 @@ export function humanizeItems(packet) {
   return [
     ...(packet.resume || []).map((e, i) => ({ id: `resume:${i}`, text: e.text })),
     ...(packet.coverLetter ? [{ id: 'cover', text: packet.coverLetter }] : []),
-    ...(packet.answers || []).map((a, i) => ({ id: `answer:${i}`, text: a.answer })),
+    // An accepted reusable answer is the candidate's approved wording: kept verbatim,
+    // never sent for a rewrite.
+    ...(packet.answers || []).map((a, i) => (a?.reuse ? null : { id: `answer:${i}`, text: a.answer })).filter(Boolean),
   ];
 }
 
@@ -55,14 +72,23 @@ export function humanizeItems(packet) {
 // prose surface the pre-registered voice measure scores.
 export function applyHumanized(packet, result, { voiceTarget = null, voiceSamples = [] } = {}) {
   const items = humanizeItems(packet);
-  const byId = new Map((Array.isArray(result?.items) ? result.items : []).filter(i => i && typeof i.id === 'string').map(i => [i.id, i.text]));
+  // Each returned item must be a string rewrite of one known id. null, a non-string,
+  // an empty text or an id returned twice is rejected (the draft is kept), so a null is
+  // never written as the literal text "null".
+  const returned = (Array.isArray(result?.items) ? result.items : []).filter(i => i && typeof i.id === 'string');
+  const counts = new Map();
+  for (const item of returned) counts.set(item.id, (counts.get(item.id) || 0) + 1);
+  const byId = new Map(returned.map(i => [i.id, i.text]));
   const next = { ...packet, resume: (packet.resume || []).map(e => ({ ...e })), answers: (packet.answers || []).map(a => ({ ...a })) };
   const originalCover = typeof packet.coverLetter === 'string' && packet.coverLetter.trim() ? packet.coverLetter : null;
   const kept = [];
   let changed = 0, coverChanged = false;
   for (const item of items) {
     if (!byId.has(item.id)) { kept.push({ id: item.id, reason: 'not returned' }); continue; }
-    const text = String(byId.get(item.id)).trim(), problem = safeRewrite(item.text, text);
+    if (counts.get(item.id) > 1) { kept.push({ id: item.id, reason: 'duplicate' }); continue; }
+    const value = byId.get(item.id);
+    if (typeof value !== 'string') { kept.push({ id: item.id, reason: value === null || value === undefined ? 'empty' : 'not text' }); continue; }
+    const text = value.trim(), problem = safeRewrite(item.text, text);
     if (problem) { kept.push({ id: item.id, reason: problem }); continue; }
     if (text !== item.text) { changed++; if (item.id === 'cover') coverChanged = true; }
     if (item.id === 'cover') next.coverLetter = text;

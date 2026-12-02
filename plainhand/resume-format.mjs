@@ -5,7 +5,7 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { tmpdir } from 'node:os';
 import { runProcess } from './agents.mjs';
-import { parseDates } from './evaluation/roles.mjs';
+import { parseDates, newestFirstOrder, isReversedRange } from './evaluation/roles.mjs';
 
 export const DEFAULT_FORMAT = {
   source: 'default',
@@ -289,7 +289,7 @@ const ACCOMPLISHMENT_SECTION = /accomplishments?|achievements?|responsibilit|hig
 const OTHER_CATEGORY = /contact|progress|exam|course|study|studies|membership|affiliation/i;
 const repeatOfTitle = entry => Boolean(entry?.heading && typeof entry.heading === 'object' && String(entry.heading.title || '').trim())
   && headingValue(entry.text) === headingValue(entry.heading.title);
-export function repairMisplacedAccomplishments(resume) {
+export function repairMisplacedAccomplishments(resume, { canAttach = () => true } = {}) {
   const entries = Array.isArray(resume) ? resume.filter(entry => entry && typeof entry === 'object') : [];
   const experience = entries.filter(entry => EXPERIENCE_LIKE.test(sectionName(entry.section)));
   const roles = [], seen = new Set();
@@ -308,11 +308,12 @@ export function repairMisplacedAccomplishments(resume) {
   if (roles.length > 1) return { resume: entries, moved: 0, dropped: 0, ambiguous: loose.length > 0, roles, sections: [...new Set(loose.map(entry => String(entry?.section ?? '')))] };
   if (!roles.length || (!loose.length && !experience.some(repeatOfTitle))) return { resume: entries, moved: 0, dropped: 0, ambiguous: false, roles, sections: [] };
   const heading = roles[0];
-  const moved = loose.map(entry => ({ ...entry, section: experience[0].section, heading }));
+  const linked = loose.filter(entry => canAttach(entry, heading));
+  const moved = linked.map(entry => ({ ...entry, section: experience[0].section, heading }));
   const dropped = experience.filter(repeatOfTitle);
   return {
-    resume: [...entries.filter(entry => !loose.includes(entry) && !dropped.includes(entry)), ...moved],
-    moved: moved.length, dropped: dropped.length, ambiguous: false, roles, sections: [...new Set(loose.map(entry => String(entry?.section ?? '')))],
+    resume: [...entries.filter(entry => !linked.includes(entry) && !dropped.includes(entry)), ...moved],
+    moved: moved.length, dropped: dropped.length, ambiguous: linked.length < loose.length, roles, sections: [...new Set(loose.map(entry => String(entry?.section ?? '')))],
   };
 }
 
@@ -380,8 +381,9 @@ function header(profile, format) {
 // "liquidhandling", so the line no longer matches what the candidate approved.
 const HYPHENATED = /[A-Za-z0-9]+(?:-[A-Za-z0-9]+)+/g;
 const prose = text => esc(text).replace(HYPHENATED, word => `<span class="nobreak">${word}</span>`);
-// Newest role first, by start date, the definition the rest of Plainhand uses (two
-// roles that start the same year may go either way). A draft already in that order
+// Newest role first, by start date at month precision when both roles name a month,
+// the definition the rest of Plainhand uses (two roles that start at the same stated
+// point may go either way). A draft already in that order
 // is left exactly as drafted. Otherwise dated roles are sorted among the slots dated
 // roles occupy; a role whose dates cannot be read keeps its slot; a line with no
 // heading travels with the role above it. Every employment section counts
@@ -421,11 +423,12 @@ export function orderRolesNewestFirst(resume) {
     else groups.push({ key, rows: [entry], dates: key ? parseDates(entry.heading.dates) : null });
   }
   const dated = groups.filter(group => group.dates && Number.isFinite(Number(group.dates.start)));
-  const inOrder = dated.every((group, index) => !index || Number(group.dates.start) <= Number(dated[index - 1].dates.start));
+  const inOrder = newestFirstOrder(dated.map(group => group.dates));
   const sameSection = slots.every(index => entries[index].section === sectionName);
   if (inOrder && sameSection) return entries;
-  const sorted = inOrder ? dated : [...dated].sort((a, b) => (Number(b.dates.start) - Number(a.dates.start))
-    || ((b.dates.ongoing ? Infinity : Number(b.dates.end ?? b.dates.start)) - (a.dates.ongoing ? Infinity : Number(a.dates.end ?? a.dates.start))));
+  const endKey = dates => dates.ongoing ? Infinity : Number(dates.end ?? dates.start) * 12 + (dates.endMonth || 0);
+  const sorted = inOrder ? dated : [...dated].sort((a, b) => b.dates.start - a.dates.start
+    || (b.dates.startMonth || 0) - (a.dates.startMonth || 0) || endKey(b.dates) - endKey(a.dates));
   let next = 0;
   const ordered = groups.map(group => (dated.includes(group) ? sorted[next++] : group)).flatMap(group => group.rows);
   const out = entries.filter((entry, index) => !slots.includes(index));
@@ -456,19 +459,78 @@ export function renderLetterHtml(format, profile, job, letter) {
 }
 
 // A heading's organization, title, location and dates are verifiable facts: each must
-// appear (word for word, any case) in the candidate's sources, or it is left out.
+// appear (word for word, any case, any script) in the candidate's sources, or it is
+// left out. They must also appear together: employer, title, dates and location are
+// bound to one source record (a line and the few lines after it, never across a
+// Markdown heading), so a title from one role is never recombined with another role's
+// employer. When no record holds every field, the record that keeps the most (the
+// employer first) wins and the rest are dropped. A reversed date range ("2026 to
+// 2024") is never a heading.
+const WORD = /[\p{L}\p{M}\p{N}]+/gu;
+const headingWords = value => (String(value ?? '').normalize('NFKC').toLowerCase().match(WORD) || []).join(' ');
+const RECORD_BREAK = /^(?:#{1,6}\s|[-*•]\s)|\s[—–|]\s/;
+function sourceRecords(sources) {
+  const records = [];
+  for (const source of Array.isArray(sources) ? sources : [{ text: sources }]) {
+    let record = null;
+    for (const line of String(source.text ?? '').split(/\r?\n|(?<!\b\p{Lu}\.)(?<=\.)\s+(?=\p{Lu})/u).map(line => line.trim())) {
+      if (!line) { record = null; continue; }
+      const metadata = /^(?:title|role|position|location|dates?|start(?:_date)?|end(?:_date)?)\s*:/i.test(line)
+        || (!RECORD_BREAK.test(line) && !!parseDates(line))
+        || /^[\p{L}\p{M}\s,.]+\s+\|\s+\d/u.test(line);
+      if (record && metadata) record.push(line);
+      else { record = [line]; records.push(record); }
+    }
+  }
+  return records.map(record => record.map(line => ` ${headingWords(line)} `));
+}
+const VERIFIED_FIELDS = ['org', 'title', 'dates', 'location'];
+export function headingLinkedToEvidence(heading, quote, sourceText) {
+  const org = headingWords(heading?.org), title = headingWords(heading?.title);
+  if (!org || !title || !quote) return false;
+  const includes = (text, field) => ` ${headingWords(text)} `.includes(` ${field} `);
+  const namesRole = line => includes(line, org) && includes(line, title);
+  if (namesRole(quote)) return true;
+  const dates = headingWords(heading?.dates);
+  if (!dates) return false;
+  // A quoted line is linked when it sits inside an explicitly headed source block.
+  // Blank lines, section headings, and new dated role lines end that block.
+  let inRole = false;
+  for (const line of String(sourceText || '').split(/\r?\n/)) {
+    if (namesRole(line) && includes(line, dates)) inRole = true;
+    else if (!line.trim() || /^\s*#{1,6}\s/.test(line) || /(?:\s[—–|]\s|,\s+)(?:[a-z]{3,9}\s+)?(?:19|20)\d{2}\b/i.test(line)) inRole = false;
+    if (inRole && line.includes(quote)) return true;
+  }
+  return false;
+}
 export function verifyHeadings(resume, sourceText) {
-  const words = new Set(String(sourceText).toLowerCase().match(/[a-z0-9]+/g) || []);
-  const found = value => (String(value).toLowerCase().match(/[a-z0-9]+/g) || []).every(w => words.has(w));
+  const records = sourceRecords(sourceText);
+  const inRecord = (record, value) => { const need = headingWords(value); return Boolean(need) && record.some(line => line.includes(` ${need} `)); };
   let dropped = 0;
   for (const entry of resume) {
     const h = entry.heading;
     if (!h || typeof h !== 'object') { entry.heading = null; continue; }
-    const clean = {};
-    for (const key of ['org', 'title', 'location', 'dates']) {
+    const values = {};
+    for (const key of VERIFIED_FIELDS) {
       const value = typeof h[key] === 'string' ? h[key].trim().slice(0, 200) : '';
-      if (value && !found(value)) { dropped++; continue; }
-      clean[key] = value;
+      if (!value) { values[key] = ''; continue; }
+      if (key === 'dates' && isReversedRange(parseDates(value, { allowReversed: true }))) { dropped++; values[key] = ''; continue; }
+      values[key] = value;
+    }
+    const present = VERIFIED_FIELDS.filter(key => values[key]);
+    // The record that holds the most fields, preferring the employer, then the title.
+    let best = [];
+    const anchored = values.org && records.some(record => inRecord(record, values.org));
+    for (const record of records) {
+      if (anchored && !inRecord(record, values.org)) continue;
+      const kept = present.filter(key => inRecord(record, values[key]));
+      const rank = list => list.length * 10 + (list.includes('org') ? 2 : 0) + (list.includes('title') ? 1 : 0);
+      if (rank(kept) > rank(best)) best = kept;
+      if (best.length === present.length) break;
+    }
+    const clean = {};
+    for (const key of VERIFIED_FIELDS) {
+      if (values[key] && !best.includes(key)) { dropped++; clean[key] = ''; } else clean[key] = values[key];
     }
     entry.heading = Object.values(clean).some(Boolean) ? { org: clean.org || '', title: clean.title || '', location: clean.location || '', dates: clean.dates || '' } : null;
   }

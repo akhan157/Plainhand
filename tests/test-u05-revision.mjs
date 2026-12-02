@@ -10,10 +10,11 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { tmpdir } from 'node:os';
 import { createPlainhand } from '../plainhand-server.mjs';
-import { digest, hasEvidence } from '../plainhand/store.mjs';
+import { Workspace, digest, hasEvidence } from '../plainhand/store.mjs';
 import { AGENT_INSTRUCTION } from '../plainhand/agent.mjs';
 import { PACKET_INSTRUCTION, REVIEW_INSTRUCTION, STANDARD_INSTRUCTION } from '../plainhand/agents.mjs';
 import { HUMANIZE_INSTRUCTION } from '../plainhand/humanize.mjs';
+import { Workflow, renderPacket, verifyPacketFiles, packetIdentity, interviewEvidence } from '../plainhand/workflow.mjs';
 import { standardStatus } from '../plainhand/standard.mjs';
 import { candidate, fixtureAgent, fixtureProviders, scriptedAgent } from '../plainhand/test-fixtures.mjs';
 import { voiceAttribution, voiceDistance, voiceFeatures } from '../plainhand/voice-metrics.mjs';
@@ -487,4 +488,127 @@ test('voice metrics rank terse and formal samples deterministically; the contras
   const unknown = spawn(['--provider', 'not-a-provider']);
   assert.equal(unknown.status, 2, 'an unknown provider is refused before any workspace or call');
   assert.match(unknown.stderr, /Unknown provider/);
+});
+
+test('a letter-only revision keeps the approved resume and answers even if the drafter changes them', async () => {
+  const h = await harness();
+  try {
+    const jobId = await h.addJob();
+    const before = await h.approvedJob(jobId);
+    h.ctl.packet = data => ({
+      ...data.previousPacket, headline: 'UNREQUESTED', resume: [], answers: [],
+      coverLetter: SHORT_COVER,
+    });
+    await h.ui('tasks.revise', { jobId, request: 'Keep the cover letter under 120 words.' });
+    await h.settle();
+    assert.equal((await h.lastTask()).status, 'complete', (await h.lastTask()).message);
+    const current = (await h.load()).jobs.find(job => job.id === jobId);
+    assert.deepEqual(current.packet.resume, before.packet.resume);
+    assert.deepEqual(current.packet.answers, before.packet.answers);
+    assert.equal(current.packet.headline, before.packet.headline);
+    assert.equal(current.packet.coverLetter, SHORT_COVER);
+  } finally { await h.close(); }
+});
+
+test('a factual retry receives the exact bad heading and the approved unheaded master line', async () => {
+  const h = await harness();
+  try {
+    const sourceLine = 'Example Pumps — Engineering Intern — Boston — 2026.';
+    const state = await h.load();
+    await h.app.workspace.saveProfile({ ...state.profile, resume: state.profile.resume + '\n' + sourceLine }, state.revision);
+    h.ctl.standard = () => basePacket();
+    await h.ui('tasks.standard', {});
+    await h.settle();
+    assert.equal((await h.lastTask()).status, 'complete', (await h.lastTask()).message);
+    await h.ui('standard.approve', {});
+    const jobId = await h.addJob();
+    await h.evaluate(jobId);
+    h.ctl.packet = data => {
+      const packet = basePacket();
+      if (!data.reviewRepair) packet.resume[0].heading = { org: 'Example Pumps', title: 'Engineering Intern', location: 'Boston', dates: '2026' };
+      return packet;
+    };
+    h.ctl.review = data => {
+      const index = data.packet.resume.findIndex(row => row.text === CHASSIS && row.heading?.org === 'Example Pumps');
+      return { passed: index === -1, issues: index < 0 ? [] : [`resume:${index} is a standalone project and does not belong to Example Pumps.`] };
+    };
+    assert.equal((await h.prepare(jobId)).status, 'complete', (await h.lastTask()).message);
+    const drafts = h.tags('packet');
+    assert.equal(drafts.length, 2, JSON.stringify(h.tags('review').at(-1).data.packet.resume));
+    const repair = drafts[1].data.reviewRepair;
+    assert.match(repair.issues[0], /standalone project/);
+    assert.equal(repair.entries[0].id, repair.issues[0].split(' ')[0]);
+    assert.equal(repair.entries[0].heading.org, 'Example Pumps');
+    assert.ok(repair.approvedHeadings.some(group => !group.heading && group.lines.includes(CHASSIS)));
+    assert.match(drafts[0].data.groundingRules.join(' '), /recurring.*enterprise-wide.*last summer/);
+    assert.equal((await h.load()).jobs.find(job => job.id === jobId).packet.resume.find(row => row.text === CHASSIS).heading, null);
+  } finally { await h.close(); }
+});
+
+test('versioned artifacts isolate slug collisions and failed writes from an approved packet', async () => {
+  const h = await harness();
+  try {
+    const renderDocuments = async ([resume, cover]) => [Buffer.from(resume), Buffer.from(cover)];
+    h.app.workflow.renderer = (...args) => renderPacket(...args, { renderDocuments });
+    const jobId = await h.addJob();
+    const otherId = await h.addJob();
+    await h.app.workspace.mutate(state => {
+      state.jobs.find(job => job.id === jobId).title = 'C++ Engineer';
+      state.jobs.find(job => job.id === otherId).title = 'C# Engineer';
+    });
+    const before = await h.approvedJob(jobId);
+    const other = await h.approvedJob(otherId);
+    const ws = h.app.workspace;
+    assert.notEqual(before.pdf, other.pdf);
+    assert.notEqual(before.coverPdf, other.coverPdf);
+    const resume = await ws.readBinary(before.pdf), cover = await ws.readBinary(before.coverPdf);
+    await verifyPacketFiles(ws, before);
+    assert.equal(before.coverPdfHash, digest(cover));
+    assert.notEqual(packetIdentity(before), packetIdentity({ ...before, coverPdfHash: 'different' }));
+    let incomplete;
+    h.app.workflow.renderer = async (...args) => {
+      incomplete = await renderPacket(...args, { renderDocuments });
+      await ws.write(incomplete.coverPdf, 'damaged cover');
+      return incomplete;
+    };
+    await h.ui('tasks.revise', { jobId, request: 'Make the cover letter shorter.' });
+    await h.settle();
+    assert.equal((await h.lastTask()).status, 'failed');
+    assert.match((await h.lastTask()).message, /cover letter file changed/);
+    assert.notEqual(incomplete.pdf, before.pdf);
+    const current = (await h.load()).jobs.find(job => job.id === jobId);
+    assert.equal(current.approvedHash, before.approvedHash);
+    assert.equal(current.pdf, before.pdf);
+    assert.equal(current.coverPdf, before.coverPdf);
+    assert.deepEqual(await ws.readBinary(current.pdf), resume);
+    assert.deepEqual(await ws.readBinary(current.coverPdf), cover);
+  } finally { await h.close(); }
+});
+
+test('preflight read errors fail retryably and release the controller', async () => {
+  for (const method of ['load', 'context']) {
+    const root = await mkdtemp(path.join(tmpdir(), 'plainhand-preflight-'));
+    try {
+      const workspace = new Workspace(root);
+      const workflow = new Workflow(workspace, { agent: () => assert.fail('preflight must fail before calling the agent') });
+      const id = `preflight-${method}`;
+      await workspace.mutate(state => { state.tasks.push({ id, kind: 'interview', status: 'queued' }); });
+      const original = workspace[method].bind(workspace);
+      workspace[method] = (...args) => { workspace[method] = original; throw new Error(`temporary ${method} failure`); };
+      await workflow.run(id);
+      const task = (await workspace.load()).tasks[0];
+      assert.equal(task.status, 'failed');
+      assert.equal(task.retryable, true);
+      assert.match(task.message, /temporary (load|context) failure/);
+      assert.equal(workflow.controllers.has(id), false);
+    } finally { await rm(root, { recursive: true, force: true }); }
+  }
+});
+
+test('interview evidence excludes tagged summaries and summaries written by older versions', () => {
+  const user = { role: 'user', text: 'I built a test stand.' };
+  const question = { role: 'assistant', text: 'Which tools did you use?' };
+  const old = { role: 'assistant', text: 'Derived summary.\n\nWhich roles are you targeting?' };
+  const tagged = { role: 'assistant', kind: 'summary', text: 'Another derived summary.' };
+  assert.deepEqual(interviewEvidence([user, old, question, tagged]), [user]);
 });

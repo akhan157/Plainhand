@@ -347,9 +347,13 @@ test('master grading never borrows a posting’s numbers', async () => {
   try {
     await h.app.workspace.mutate(s => { s.jobs = [{ id: 'posting-with-28', company: 'Test Company', title: 'Graduate Engineer', url: 'https://jobs.lever.co/test/posting-28', description: 'The company operates in 28 countries. Design and test hardware with CAD and prototypes. '.repeat(3), createdAt: new Date().toISOString(), stage: 'inbox' }]; });
     await h.ui('tasks.standard', {}); await h.settle();
-    assert.equal((await h.lastTask()).status, 'complete', (await h.lastTask()).message);
-    const std = (await h.app.workspace.load()).standard;
-    assert.ok(std.calibration.claims.some(claim => claim.part === 'cover' && claim.rating === 'unsupported' && /28/.test(claim.text)), 'a posting number never justifies a claim about the candidate');
+    assert.equal((await h.lastTask()).status, 'failed');
+    assert.match((await h.lastTask()).message, /cover:0.*28 is not in any factual source/);
+    const drafts = h.inputs.filter(input => input.instruction === STANDARD_INSTRUCTION);
+    assert.equal(drafts.length, 2);
+    assert.equal(drafts[1].data.reviewRepair.entries[0].id, 'cover:0');
+    assert.match(drafts[1].data.reviewRepair.entries[0].text, /28 countries/);
+    await assert.rejects(h.ui('standard.approve', {}), /write your master resume/i);
   } finally { await h.close(); }
 });
 
@@ -368,9 +372,15 @@ test('calibration reads the sanitized posting, so an injected number cannot exem
     await h.ui('tasks.evaluate', { jobId }); await h.settle();
     await h.ui('jobs.select', { jobId, selected: true });
     await h.ui('tasks.prepare', { jobId }); await h.settle();
-    assert.equal((await h.lastTask()).status, 'complete', (await h.lastTask()).message);
+    // The invented number is a deterministic unsupported finding: it blocks the packet
+    // until resolved instead of shipping as advice.
+    assert.equal((await h.lastTask()).status, 'failed');
     const job = (await h.app.workspace.load()).jobs.find(j => j.id === jobId);
-    assert.ok(job.calibration.claims.some(claim => claim.part === 'cover' && claim.rating === 'unsupported' && /28/.test(claim.text)), 'a sentence addressed to AI tools cannot whitelist a number');
+    assert.equal(job.stage, 'review-blocked');
+    assert.ok(job.review.issues.some(issue => /^cover:\d+ .*28/.test(issue)), 'a sentence addressed to AI tools cannot whitelist a number');
+    assert.equal(job.reviewAttempts.at(-1).passed, false, 'the final draft still had it');
+    assert.ok(job.reviewAttempts.at(-1).blockingCalibration.some(id => id.startsWith('cover:')));
+    assert.equal(job.approvedHash ?? null, null);
   } finally { await h.close(); }
 });
 
@@ -415,4 +425,45 @@ test('review 6650e7b: "credits exhausted" reads as a usage limit', async () => {
   const { exitReason } = await import('../plainhand/agents.mjs');
   assert.match(exitReason('Error: credits exhausted for this account', 1), /usage or billing limit/);
   assert.doesNotMatch(exitReason('Accredited by ABET; 401(k) match', 1), /usage or billing limit|sign/i);
+});
+
+test('auto-prepare compares the unrounded score and refuses explicit hard blockers', async () => {
+  const { fitScore, hardBlockers } = await import('../plainhand/standard.mjs');
+  const draft = { headline: 'h', resume: [{ section: 's', text: 't' }], coverLetter: 'c' };
+  const state = { settings: { autonomy: { enabled: true, perDay: 2, minScore: 4 } }, standard: { kind: 'master', draft, contextHash: 'x', approvedHash: null }, jobs: [] };
+  approveStandard(state, '2026-10-26');
+  const matches = [{ text: 'Built chassis', evidence: [{ sourceId: 'cv', quote: 'Designed and tested' }] }];
+  const job = evaluation => ({ evaluation: { recommendation: 'Apply', matches, ...evaluation } });
+  assert.equal(fitScore({ score: 4, rawScore: 3.96 }), 3.96);
+  assert.equal(autoPrepareDecision(state, job({ score: 4, rawScore: 3.96 }), 'x', '2026-10-26').reason, 'below threshold');
+  assert.equal(autoPrepareDecision(state, job({ score: 4.1, rawScore: 4.1 }), 'x', '2026-10-26').prepare, true);
+  assert.equal(autoPrepareDecision(state, job({ score: 4.5, matches: [] }), 'x', '2026-10-26').reason, 'hard blocker');
+  const closed = { ...job({ score: 4.5 }), verification: { state: 'closed' } };
+  assert.deepEqual(autoPrepareDecision(state, closed, 'x', '2026-10-26').blockers, ['posting closed']);
+  assert.deepEqual(hardBlockers({ ...job({ score: 4.5, hardBlockers: ['Requires an active PE license'] }), integrity: { findings: [{ severity: 'warn' }] } }), ['posting flagged', 'blocker: Requires an active PE license']);
+});
+
+test('evaluating and re-evaluating preserves the raw fit score and never recommends an uncited Apply', async () => {
+  let evaluations = 0;
+  const agent = (id, instruction, data, options) => {
+    const result = fixtureAgent(id, instruction, data, options);
+    if (!instruction.startsWith('Evaluate this')) return result;
+    evaluations++;
+    return data.job.title.endsWith('1') ? { ...result, score: 3.96 } : { ...result, matches: [] };
+  };
+  const h = await harness(agent);
+  try {
+    const lower = await h.addJob(), uncited = await h.addJob();
+    for (const jobId of [lower, lower, uncited]) {
+      await h.ui('tasks.evaluate', { jobId });
+      await h.settle();
+      assert.equal((await h.lastTask()).status, 'complete', (await h.lastTask()).message);
+    }
+    const state = await h.app.workspace.load();
+    assert.equal(evaluations, 2);
+    const lowFit = state.jobs.find(job => job.id === lower).evaluation;
+    assert.deepEqual([lowFit.rawScore, lowFit.recommendation, lowFit.modelRecommendation], [3.96, 'Investigate', 'Apply']);
+    const noMatch = state.jobs.find(job => job.id === uncited).evaluation;
+    assert.deepEqual([noMatch.matches.length, noMatch.recommendation], [0, 'Investigate']);
+  } finally { await h.close(); }
 });
