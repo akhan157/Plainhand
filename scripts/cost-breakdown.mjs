@@ -102,7 +102,13 @@ async function fromResults(file) {
   const summary = [...paths.entries()].map(([group, entries]) => {
     const calls = entries.reduce((sum, e) => sum + (e.usage.calls || 0), 0);
     const promptChars = entries.reduce((sum, e) => sum + (e.usage.promptChars || 0), 0);
-    const tokens = tokenMean(entries.map(e => ({ inputTokens: e.usage.inputTokens, calls: e.usage.calls })));
+    // Each entry is a whole scenario run, not one call: divide the reported
+    // input tokens by the calls of the scenarios that reported them. Averaging
+    // per scenario put tokens-per-scenario in the "input tokens/call" column.
+    const reported = entries.filter(e => Number.isFinite(e.usage.inputTokens) && e.usage.calls > 0);
+    const reportedTokens = reported.reduce((sum, e) => sum + e.usage.inputTokens, 0);
+    const reportedCalls = reported.reduce((sum, e) => sum + e.usage.calls, 0);
+    const tokens = { mean: reportedCalls ? Math.round(reportedTokens / reportedCalls) : null, calls: reportedCalls };
     return {
       path: group,
       applications: entries.some(e => e.application) ? entries.filter(e => e.application).length : null,
@@ -148,7 +154,9 @@ async function reproduce(argv) {
   } finally {
     process.env.TMPDIR = previous;
     if (previous === undefined) delete process.env.TMPDIR;
-    if (!has(argv, 'keep')) await rm(evidence, { recursive: true, force: true });
+    // Remove the whole scratch directory, not only the evidence inside it:
+    // every run without --keep used to leave an empty plainhand-u14-cost-* behind.
+    if (!has(argv, 'keep')) await rm(scratch, { recursive: true, force: true });
   }
 }
 
@@ -166,7 +174,7 @@ async function main() {
       console.log(table(['purpose', 'calls', 'prompt chars/call', 'input tokens/call'], run.purposes.map(p => [p.purpose, p.calls, p.promptCharsPerCall, p.inputTokensPerCall])));
       console.log('');
     }
-    console.log(`evidence: ${evidence}${has(argv, 'keep') ? '' : ' (removed)'}  scratch: ${scratch}`);
+    console.log(has(argv, 'keep') ? `evidence: ${evidence}  scratch: ${scratch}` : `evidence and scratch removed (${scratch})`);
     return;
   }
   const results = option(argv, 'results');

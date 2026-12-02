@@ -3,9 +3,13 @@ package main
 import (
 	"flag"
 	"fmt"
+	"io"
+	"net/url"
 	"os"
 	"os/exec"
 	"runtime"
+	"strings"
+	"unicode"
 
 	tea "github.com/charmbracelet/bubbletea"
 
@@ -93,8 +97,10 @@ func (m appModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case screens.PipelineOpenProgressMsg:
+		// Use the session theme: a hardcoded dark palette made the progress
+		// screen unreadable on light terminals.
 		m.progress = screens.NewProgressModel(
-			theme.NewTheme("catppuccin-mocha"),
+			m.theme,
 			m.progressMetrics,
 			m.pipeline.Width(), m.pipeline.Height(),
 		)
@@ -108,18 +114,7 @@ func (m appModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case screens.PipelineOpenURLMsg:
 		url := msg.URL
 		return m, func() tea.Msg {
-			var cmd *exec.Cmd
-			switch runtime.GOOS {
-			case "darwin":
-				cmd = exec.Command("open", url)
-			case "linux":
-				cmd = exec.Command("xdg-open", url)
-			case "windows":
-				cmd = exec.Command("cmd", "/c", "start", "", url)
-			default:
-				cmd = exec.Command("xdg-open", url)
-			}
-			_ = cmd.Run()
+			_ = openURL(url)
 			return nil
 		}
 
@@ -151,27 +146,47 @@ func (m appModel) View() string {
 	}
 }
 
-func main() {
-	pathFlag := flag.String("path", ".", "Path to the Plainhand workspace directory")
-	flag.Parse()
+// urlCommand validates the URL and builds the platform browser command.
+func urlCommand(goos, rawURL string) (*exec.Cmd, error) {
+	parsed, err := url.Parse(rawURL)
+	_, escapeErr := url.QueryUnescape(rawURL)
+	if err != nil || escapeErr != nil || parsed.Hostname() == "" ||
+		(parsed.Scheme != "http" && parsed.Scheme != "https") ||
+		strings.ContainsRune(rawURL, '\\') ||
+		strings.ContainsFunc(rawURL, func(r rune) bool { return unicode.IsControl(r) || unicode.IsSpace(r) }) {
+		return nil, fmt.Errorf("expected a valid HTTP or HTTPS URL")
+	}
+	switch goos {
+	case "darwin":
+		return exec.Command("open", rawURL), nil
+	case "windows":
+		return exec.Command("rundll32.exe", "url.dll,FileProtocolHandler", rawURL), nil
+	default:
+		return exec.Command("xdg-open", rawURL), nil
+	}
+}
 
-	careerOpsPath := *pathFlag
+// openURL launches the browser; a variable so tests never start a real one.
+var openURL = func(rawURL string) error {
+	command, err := urlCommand(runtime.GOOS, rawURL)
+	if err != nil {
+		return err
+	}
+	return command.Run()
+}
 
-	// Load applications
+// newAppModel loads the tracker at careerOpsPath and builds the initial model.
+func newAppModel(careerOpsPath string, t theme.Theme) (appModel, error) {
 	apps := data.ParseApplications(careerOpsPath)
 	if apps == nil {
-		fmt.Fprintf(os.Stderr, "Error: could not find applications.md in %s or %s/data/\n", careerOpsPath, careerOpsPath)
-		os.Exit(1)
+		return appModel{}, fmt.Errorf("could not find applications.md in %s or %s/data/", careerOpsPath, careerOpsPath)
 	}
 
-	// Compute metrics
 	metrics := data.ComputeMetrics(apps)
 	progressMetrics := data.ComputeProgressMetrics(apps)
-
-	// Batch-load all report summaries
-	t := theme.NewTheme("auto")
 	pm := screens.NewPipelineModel(t, apps, metrics, careerOpsPath, 120, 40)
 
+	// Batch-load all report summaries
 	for _, app := range apps {
 		if app.ReportPath == "" {
 			continue
@@ -182,16 +197,41 @@ func main() {
 		}
 	}
 
-	m := appModel{
+	return appModel{
 		pipeline:        pm,
 		careerOpsPath:   careerOpsPath,
 		theme:           t,
 		progressMetrics: progressMetrics,
+	}, nil
+}
+
+// run parses args, builds the model and hands it to start. It returns the exit code.
+func run(args []string, stderr io.Writer, start func(tea.Model) error) int {
+	flags := flag.NewFlagSet("dashboard", flag.ContinueOnError)
+	flags.SetOutput(stderr)
+	pathFlag := flags.String("path", ".", "Path to the Plainhand workspace directory")
+	if err := flags.Parse(args); err != nil {
+		if err == flag.ErrHelp {
+			return 0
+		}
+		return 2
 	}
 
-	p := tea.NewProgram(m, tea.WithAltScreen())
-	if _, err := p.Run(); err != nil {
-		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
-		os.Exit(1)
+	m, err := newAppModel(*pathFlag, theme.NewTheme("auto"))
+	if err != nil {
+		fmt.Fprintf(stderr, "Error: %v\n", err)
+		return 1
 	}
+	if err := start(m); err != nil {
+		fmt.Fprintf(stderr, "Error: %v\n", err)
+		return 1
+	}
+	return 0
+}
+
+func main() {
+	os.Exit(run(os.Args[1:], os.Stderr, func(m tea.Model) error {
+		_, err := tea.NewProgram(m, tea.WithAltScreen()).Run()
+		return err
+	}))
 }

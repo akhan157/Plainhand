@@ -53,6 +53,8 @@ routine/*.md
 .env
 .env.dashboard-local
 .dashboard-publish.lock
+.dashboard-publish.lock.reap/
+.dashboard-publish.lock.reap-*/
 
 # Generated
 .dashboard-last-publish.json

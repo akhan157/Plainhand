@@ -1,12 +1,16 @@
 #!/usr/bin/env node
 // Generates crisp raster PWA & Apple touch icons from Plainhand's official brand mark.
 // Run once whenever the brand mark changes: node scripts/generate-pwa-icons.mjs
+// --out-root <dir> writes the same relative paths under <dir> instead of the checkout.
 import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
 
-const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const outRootFlag = process.argv.indexOf('--out-root');
+const ROOT = outRootFlag >= 0 && process.argv[outRootFlag + 1]
+  ? path.resolve(process.argv[outRootFlag + 1])
+  : path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
 // Standard rounded icon ("any"): deep forest green rounded square with sage "p" glyph.
 function standardSvg(size) {

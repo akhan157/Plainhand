@@ -42,13 +42,17 @@ export async function autoPublishDashboard({
   }
 }
 
-export function shouldPublishForReport(reportPath) {
-  const relative = toRelativeProjectPath(reportPath);
+// `root` defaults to this checkout; pass the workspace root when it differs
+// (--data-root installs keep data outside the code directory).
+export function shouldPublishForReport(reportPath, { root = ROOT } = {}) {
+  const relative = toRelativeProjectPath(reportPath, root);
   if (!relative || !relative.startsWith('reports/')) return false;
   const reportLink = relative.replace(/\\/g, '/');
-  const appsContent = safeRead(path.join(ROOT, 'data', 'applications.md'));
-  if (appsContent.includes(`](${reportLink})`)) return true;
-  const additionsDir = path.join(ROOT, 'batch', 'tracker-additions');
+  const appsContent = safeRead(path.join(root, 'data', 'applications.md'));
+  // The tracker lives in data/, so its links are normally ../reports/...;
+  // only root-relative links were recognised before.
+  if (appsContent.includes(`](${reportLink})`) || appsContent.includes(`](../${reportLink})`)) return true;
+  const additionsDir = path.join(root, 'batch', 'tracker-additions');
   if (!existsSync(additionsDir)) return false;
   for (const file of readdirSync(additionsDir)) {
     if (!file.endsWith('.tsv')) continue;
@@ -58,8 +62,8 @@ export function shouldPublishForReport(reportPath) {
   return false;
 }
 
-export function shouldPublishForOutput(outputPath) {
-  const relative = toRelativeProjectPath(outputPath);
+export function shouldPublishForOutput(outputPath, { root = ROOT } = {}) {
+  const relative = toRelativeProjectPath(outputPath, root);
   return Boolean(relative && relative.startsWith('output/'));
 }
 
@@ -68,11 +72,11 @@ function isEnabled() {
   return !['0', 'false', 'off', 'no'].includes(raw);
 }
 
-function toRelativeProjectPath(targetPath) {
+function toRelativeProjectPath(targetPath, root = ROOT) {
   if (!targetPath) return null;
-  const absolute = path.resolve(ROOT, targetPath);
-  const relative = path.relative(ROOT, absolute);
-  if (relative.startsWith('..') || path.isAbsolute(relative)) return null;
+  const absolute = path.resolve(root, targetPath);
+  const relative = path.relative(root, absolute);
+  if (relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) return null;
   return relative.replace(/\\/g, '/');
 }
 

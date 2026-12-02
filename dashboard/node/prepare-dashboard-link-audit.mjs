@@ -28,8 +28,14 @@ const payload = await buildDashboardPayload({ rootPath, linkMode: 'local' });
 const rows = selectRows(payload.apps, statuses);
 const batches = partitionRows(rows, agentCount);
 
-await fs.rm(outDir, { recursive: true, force: true });
+// Clear only what a previous run generated. A recursive delete of --out wiped
+// whatever directory it named: `--out .` or `--out data` removed the tracker.
 await fs.mkdir(outDir, { recursive: true });
+for (const name of await fs.readdir(outDir)) {
+  if (name === 'manifest.json' || /^batch-\d+\.(?:json|prompt\.md|urls\.txt|results\.json)$/.test(name)) {
+    await fs.rm(path.join(outDir, name), { force: true });
+  }
+}
 
 const manifest = {
   generatedAt: new Date().toISOString(),

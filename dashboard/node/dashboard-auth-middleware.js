@@ -75,7 +75,8 @@ async function handleLogin(request, url) {
   const remember = form.get('remember') === 'on';
   const next = readSafeNext(String(form.get('next') || '/'));
 
-  if (password !== PASSWORD) {
+  // Compare fixed-length HMACs without a data-dependent early return.
+  if (!timingSafeEqual(await sign(`password:${password}`), await sign(`password:${PASSWORD}`))) {
     await new Promise((resolve) => setTimeout(resolve, FAILED_LOGIN_DELAY_MS));
     const loginUrl = new URL('/login/', url);
     loginUrl.searchParams.set('next', next);
@@ -121,6 +122,9 @@ function readSafeNext(next) {
   // Browsers treat backslashes as slashes in URLs, so "/\evil.com" becomes
   // a protocol-relative redirect to evil.com. Reject any backslash.
   if (next.includes('\\')) return '/';
+  // The URL parser drops tabs and newlines, so "/\t/evil.com" passed the "//"
+  // check above and then resolved to https://evil.com. Reject control characters.
+  if (/[\u0000-\u001f\u007f]/.test(next)) return '/';
   return next;
 }
 
