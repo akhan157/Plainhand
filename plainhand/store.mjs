@@ -39,10 +39,14 @@ export function redactPrivateText(text, profile = {}) {
     const variants = new Set([digits]);
     if (digits.length === 11 && digits.startsWith('1')) variants.add(digits.slice(1));
     else if (basePhone.startsWith('+')) {
-      for (let drop = 1; drop <= 3 && digits.length - drop >= 7; drop++) variants.add(digits.slice(drop));
+      for (let drop = 1; drop <= 3 && digits.length - drop >= 7; drop++) {
+        const local = digits.slice(drop);
+        variants.add(local);
+        variants.add('0' + local);
+      }
     }
     for (const variant of [...variants].sort((a, b) => b.length - a.length)) {
-      const pattern = new RegExp(`(?<![\\d])\\+?\\(?${variant.split('').join('[\\s()./\\p{Pd}]*')}(?![\\d])`, 'gu');
+      const pattern = new RegExp(`(?<![\\d])\\(?\\+?\\(?${variant.split('').join('[\\s()./\\p{Pd}]*')}(?![\\d])`, 'gu');
       out = out.replace(pattern, REDACTED_PHONE);
     }
   }

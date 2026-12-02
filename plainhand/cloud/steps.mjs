@@ -347,7 +347,8 @@ export function createStepRunner({ workspace, makeWorkflow, now = () => Date.now
       return (await expired(record)) || (await stopped(record)) || await settle(record, await pass(record));
     } catch (error) {
       if (error instanceof StaleRecord) return reconcile(taskId);
-      await saveRecord(record);
+      try { await saveRecord(record); }
+      catch (commitError) { if (commitError instanceof StaleRecord) return reconcile(taskId); throw commitError; }
       throw error;
     }
   }
