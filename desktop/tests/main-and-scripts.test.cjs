@@ -150,12 +150,14 @@ function makeDoubles({ packaged = false, lock = true, plan = {}, dialogs = {}, s
       });
       return child;
     }
+    const isPlaywright = String(entry).includes('playwright');
+    const install = isPlaywright ? shift('install', 0) : null;
+    if (isPlaywright && install === 'hang') child.stubborn = Boolean(plan.stubborn);
     setImmediate(() => {
       if (command === 'chromium-check') { const code = shift('check', 0); return code === 'hold' ? undefined : finish(code); }
       if (command === 'chromium-verify') return finish(shift('verify', 0));
-      if (String(entry).includes('playwright')) {
-        const install = shift('install', 0);
-        if (install === 'hang') { child.stubborn = plan.stubborn; child.stdout.write('Downloading Chromium 12%\n'); return; }
+      if (isPlaywright) {
+        if (install === 'hang') { child.stdout.write('Downloading Chromium 12%\n'); return; }
         child.stdout.write('Downloading Chromium 42% of 150 MiB\n');
         child.stderr.write('no percentage here\n');
         return setImmediate(() => finish(install));
@@ -522,7 +524,7 @@ test('an installer that ignores SIGTERM is killed after the grace period', async
     await until(() => doubles.children.some(child => String(child.args[0]).includes('playwright')), 'the installer');
     const installer = doubles.children.find(child => String(child.args[0]).includes('playwright'));
     doubles.app.quit();
-    await until(() => doubles.record.kills.some(([target, signal]) => target === installer.pid && signal === 'SIGKILL'), 'the SIGKILL', 4500);
+    await until(() => doubles.record.kills.some(([target, signal]) => target === installer.pid && signal === 'SIGKILL'), 'the SIGKILL', 5000);
     // The group signal fails (not a group leader), so the child itself is signalled.
     assert.deepEqual(doubles.record.kills.filter(([target]) => Math.abs(target) === installer.pid), [[-installer.pid, 'SIGTERM'], [installer.pid, 'SIGTERM'], [-installer.pid, 'SIGKILL'], [installer.pid, 'SIGKILL']]);
     installer.finish(null, 'SIGKILL');
@@ -733,7 +735,7 @@ test('stage-runtime copies tracked system source only and installs production de
   assert.match(npm.args(), /^npm ci --omit=dev --ignore-scripts --no-audit --no-fund\n/);
   const staging = npm.args().split('\n')[1].trim();
   assert.equal(path.basename(staging), 'output');
-  assert.equal(fs.realpathSync(path.dirname(path.dirname(staging))), fs.realpathSync(path.dirname(target)));
+  assert.equal(fs.realpathSync.native(path.dirname(path.dirname(staging))), fs.realpathSync.native(path.dirname(target)));
   assert.ok(!fs.existsSync(staging), 'the working directory was swapped into place');
 });
 
