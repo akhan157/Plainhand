@@ -231,22 +231,19 @@ export function dropSuggestionIssues(packet, review) {
   packet.suggestions = [];
   return { dropped: suggestions, reviewerIssues: [...issues] };
 }
-// Grounding rules every drafting and review call receives in its INPUT, beside the
-// product instruction: which heading a line may sit under, posting words that may not
-// be grafted onto the candidate's work, and dates that stay concrete.
-export const GROUNDING_RULES = Object.freeze([
-  'Heading binding: a line sits under an organization\'s heading only when its source says the work happened in that role. Never attach an unheaded line (for example a standalone team, sub-team, club or project line in the master resume) to another organization\'s heading unless the source explicitly links them; keep it as its own entry with its own heading copied from the source, or with heading null.',
-  'Never graft the posting\'s cadence or scope words (such as "recurring", "daily", "weekly", "monthly", "ongoing", "enterprise-wide", "company-wide", "organization-wide", "global", "end-to-end", "at scale") onto the candidate\'s work, projects or results when no candidate source says them about that work.',
-  'Keep concrete dates exactly as the sources state them (for example "June–August 2026"); never replace a concrete source date with a vague relative one such as "last summer", "this past summer", "recently", "last year" or "this year".',
-]);
-export const REVIEW_GROUNDING_RULES = Object.freeze([
-  ...GROUNDING_RULES,
-  'As the reviewer, report every line that breaks one of these rules as an issue naming its id (resume:<index>, answer:<index> or cover), even when the words themselves appear in some source.',
-]);
 const GRAFT_WORDS = ['recurring', 'daily', 'weekly', 'monthly', 'quarterly', 'ongoing', 'enterprise-wide', 'company-wide', 'organization-wide', 'organisation-wide', 'firm-wide', 'global', 'end-to-end', 'at scale', 'cross-functional'];
-const RELATIVE_DATE = /\b(?:(?:last|this past|this|past|previous|next) (?:summer|spring|fall|autumn|winter|year|semester|quarter)|recently|a few (?:months|years) ago)\b/gi;
+const RELATIVE_DATE = /\b(?:(?:last|this past|this|past|previous) (?:summer|spring|fall|autumn|winter|year|semester|quarter)|recently|a few (?:months|years) ago)\b/gi;
+const EMPLOYER_REF = /\b(?:your|at\s+[a-z0-9]|join(?:ing)?\s+(?:your|the)|the\s+(?:company|team|role|position|org|organization|platform|department))\b/gi;
+const CANDIDATE_PRONOUN = /\b(?:i|my|me|we|our)\b/i;
 const graftText = value => String(value ?? '').toLowerCase();
-const hasPhrase = (text, phrase) => new RegExp(`(^|[^a-z])${phrase.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/-/g, '[-\\s]')}([^a-z]|$)`).test(text);
+const phrasePattern = (phrase, flags = '') => new RegExp(`(?:^|[^a-z])(${phrase.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/-/g, '[-\\s]')})(?=[^a-z]|$)`, flags);
+const hasPhrase = (text, phrase) => phrasePattern(phrase).test(text);
+const employerCoverGraft = (text, idx) => {
+  const clause = text.slice(Math.max(0, idx - 60), idx).split(/[.!?;:\n]/).at(-1) || '';
+  const refs = [...clause.matchAll(EMPLOYER_REF)];
+  const lastRef = refs.at(-1);
+  return Boolean(lastRef && !CANDIDATE_PRONOUN.test(clause.slice(lastRef.index + lastRef[0].length)));
+};
 // Deterministic findings for the grounding rules: a posting cadence or scope word on a
 // candidate line that no factual source uses, and a relative date no source uses.
 export function groundingIssues(packet, { sources = [], jobText = '' } = {}) {
@@ -260,7 +257,15 @@ export function groundingIssues(packet, { sources = [], jobText = '' } = {}) {
   const issues = [];
   for (const item of items) {
     const text = graftText(item.text);
-    for (const word of GRAFT_WORDS) if (hasPhrase(text, word) && hasPhrase(posting, word) && !hasPhrase(factual, word)) issues.push({ id: item.id, kind: 'posting-graft', word, text: String(item.text ?? '') });
+    for (const word of GRAFT_WORDS) {
+      if (!hasPhrase(posting, word) || hasPhrase(factual, word)) continue;
+      for (const match of text.matchAll(phrasePattern(word, 'g'))) {
+        const idx = match.index + match[0].length - match[1].length;
+        if (item.id === 'cover' && employerCoverGraft(text, idx)) continue;
+        issues.push({ id: item.id, kind: 'posting-graft', word, text: String(item.text ?? '') });
+        break;
+      }
+    }
     for (const match of String(item.text ?? '').matchAll(RELATIVE_DATE)) if (!hasPhrase(factual, match[0].toLowerCase())) issues.push({ id: item.id, kind: 'relative-date', word: match[0], text: String(item.text ?? '') });
   }
   return issues;
@@ -276,11 +281,6 @@ export const groundingSuggestions = issues => [...new Set(issues.map(issue => is
 // entries they name (by id, with their heading and text), and the approved master's
 // headings with the lines each one holds, so the redraft can put every line back under
 // the heading its source gives instead of guessing again.
-const reviewEntryIds = packet => ({
-  resume: packet.resume.map((_, index) => `resume:${index}`),
-  answers: (packet.answers || []).map((_, index) => `answer:${index}`),
-  coverLetter: 'cover',
-});
 function enforceCalibration(packet, review, sources, line, jobText = '') {
   const blocking = blockingFindings(gradePacket(packet, sources, review.calibration, line, { jobText }));
   if (!blocking.length) return review;
@@ -293,7 +293,7 @@ export function reviewRepair({ review, packet, standard = null, extra = [] } = {
   const ids = new Set();
   for (const issue of issues) for (const match of issue.matchAll(ENTRY_ID)) ids.add(match[3] ? (match[4] ? `cover:${match[4]}` : 'cover') : `${match[1].toLowerCase()}:${match[2]}`);
   for (const rating of Array.isArray(review?.calibration) ? review.calibration : []) if (['unsupported', 'stretched'].includes(rating?.rating) && typeof rating?.id === 'string' && /^(?:resume|answer):\d+$/.test(rating.id)) ids.add(rating.id);
-  if (!ids.size && issues.length) for (const id of reviewEntryIds(packet).resume) ids.add(id);
+  if (!ids.size && issues.length) for (let index = 0; index < (packet?.resume?.length || 0); index++) ids.add(`resume:${index}`);
   const entries = [...ids].map(id => {
     if (id === 'cover' || id.startsWith('cover:')) return { id, text: condensed(packet?.coverLetter, 2000) };
     const [kind, index] = id.split(':');
@@ -535,7 +535,7 @@ export class Workflow {
       await this.progress(id, task.kind === 'discover' ? 'Reading your saved job sources' : 'Assembling your candidate context');
       if (task.kind === 'interview') {
         // The profile conversation stores candidate statements and generated summaries.
-        const result = await run(INTERVIEW_INSTRUCTION, { conversation: interviewEvidence(state.conversation), questionLimit: 1, interviewGuidance: 'Ask one concise follow-up about a single missing core area. Use the candidate’s career stage and target roles to choose it.' });
+        const result = await run(INTERVIEW_INSTRUCTION, { conversation: interviewEvidence(state.conversation) });
         requireText(result.summary, 'profile summary'); requireText(result.voice, 'voice'); requireText(result.sampleAnswer, 'sample answer');
         for (const key of ['strengths', 'questions', 'gaps']) result[key] = strings(result[key], key);
         result.questions = result.questions.slice(0, 1);
@@ -581,13 +581,13 @@ export class Workflow {
         // The profile context hash and the sanitized posting are that question's
         // identity; a hit skips the provider call and keeps the stored, validated result.
         const provider = state.provider || this.defaultProvider;
-        const evaluationData = { job: providerJob(job), fitPolicy: 'Apply requires at least one cited candidate match. List explicit disqualifying requirements or candidate deal-breakers in hardBlockers (an array of strings).' };
+        const evaluationData = { job: providerJob(job) };
         const cache = new AgentCache(this.workspace);
         // Key on what the judgment actually depends on: the profile context and the
         // sanitized posting. The rest of providerJob is bookkeeping (verification time,
         // stage, the previous evaluation) that this task itself changes, so including it
         // would make an otherwise identical re-evaluation miss its own cache entry.
-        const cacheKey = cache.key({ provider, instruction: EVALUATE_INSTRUCTION, data: { fitPolicy: evaluationData.fitPolicy, contextHash: context.hash, job: { url: job.url, company: job.company, title: job.title, description: providerDescription(job.description || '') } } });
+        const cacheKey = cache.key({ provider, instruction: EVALUATE_INSTRUCTION, data: { contextHash: context.hash, job: { url: job.url, company: job.company, title: job.title, description: providerDescription(job.description || '') } } });
         const cached = await cache.get(cacheKey);
         const result = cached || await run(EVALUATE_INSTRUCTION, evaluationData);
         if (!Number.isFinite(result.score) || result.score < 0 || result.score > 5 || !['Apply', 'Investigate', 'Skip'].includes(result.recommendation)) throw new Error('The agent returned an invalid evaluation. Retry.');
@@ -642,7 +642,7 @@ export class Workflow {
         for (let attempt = 0; attempt < 2; attempt++) {
           const base = attempt ? draft : previous;
           try {
-            draft = await run(STANDARD_INSTRUCTION, { ...lineData, groundingRules: GROUNDING_RULES, ...(attempt && review && !review.passed ? { reviewRepair: reviewRepair({ review, packet: draft, standard: standardInput(state, context.hash) }) } : {}), ...foldInput(folded), ...(voiceTarget ? { voiceTarget } : {}), ...(request || attempt ? { previous: base } : {}), ...(request ? { revisionRequest: request } : {}), ...(attempt ? { reviewFeedback: [...evidencePrompt, ...(review?.issues || [])] } : {}), ...(attempt && missing.length ? { missingFromResume: missing } : {}) });
+            draft = await run(STANDARD_INSTRUCTION, { ...lineData, ...(attempt && review && !review.passed ? { reviewRepair: reviewRepair({ review, packet: draft, standard: standardInput(state, context.hash) }) } : {}), ...foldInput(folded), ...(voiceTarget ? { voiceTarget } : {}), ...(request || attempt ? { previous: base } : {}), ...(request ? { revisionRequest: request } : {}), ...(attempt ? { reviewFeedback: [...evidencePrompt, ...(review?.issues || [])] } : {}), ...(attempt && missing.length ? { missingFromResume: missing } : {}) });
             requireText(draft.headline, 'headline'); requireText(draft.coverLetter, 'cover letter', 25000); list(draft.resume, 'resume', MASTER_RESUME_LIMIT);
             draft.suggestions = strings(draft.suggestions || [], 'optional suggestions');
             draft.resume = normalizeResume(dedupeResume(draft.resume.filter(keepMasterRow)), { sections: formatSections });
@@ -683,7 +683,7 @@ export class Workflow {
             for (const index of blankRows) if (draft.resume[index]) draft.resume[index].text = '';
             draft.suggestions = guardSuggestions(draft.suggestions, draft.resume, draft.coverLetter);
             await this.progress(id, 'Checking factual claims against the original sources');
-            review = await run(REVIEW_INSTRUCTION, { job: STANDARD_JOB, packet: { ...draft, answers: [] }, groundingRules: REVIEW_GROUNDING_RULES, entryIds: reviewEntryIds(draft), ...lineData });
+            review = await run(REVIEW_INSTRUCTION, { job: STANDARD_JOB, packet: { ...draft, answers: [] }, ...lineData });
             if (typeof review.passed !== 'boolean') throw new Error('The reviewer returned an invalid result. Retry.');
             review.issues = strings(review.issues, 'review issues');
             review = enforceCalibration(draft, review, context.sources, candidateLine(state));
@@ -762,7 +762,7 @@ export class Workflow {
         for (let attempt = 0; attempt < 2; attempt++) {
           carriedRows = [];
           // roleOrder is the candidate's own order for experience; on a revision their request wins over it.
-          packet = await run(PACKET_INSTRUCTION, { job: providerJob(job), roleAnswers: job.roleAnswers || '', ...lineData, groundingRules: GROUNDING_RULES, ...foldInput(folded), ...(voiceTarget ? { voiceTarget } : {}), roleOrder: roleOrderOf(state), ...(standard && !revising ? { master: standard } : {}),
+          packet = await run(PACKET_INSTRUCTION, { job: providerJob(job), roleAnswers: job.roleAnswers || '', ...lineData, ...foldInput(folded), ...(voiceTarget ? { voiceTarget } : {}), roleOrder: roleOrderOf(state), ...(standard && !revising ? { master: standard } : {}),
             ...(revising ? { revisionRequest: request, revisionScope: scope, previousPacket: attempt ? packet : job.packet } : attempt ? { previousPacket: packet } : {}), ...(attempt ? { reviewFeedback: [...evidencePrompt, ...(review?.issues || [])] } : {}),
             ...(attempt && repair ? { reviewRepair: repair } : {}),
             ...(attempt && credentialGaps.length ? { missingFromResume: credentialGaps.map(item => `Keep the relevant credential: ${item.label || item.text}`) } : {}) });
@@ -920,7 +920,7 @@ export class Workflow {
           if (finalGrounding.length) packet.suggestions = [...groundingSuggestions(finalGrounding), ...packet.suggestions].slice(0, 40);
           if (finalCredentials.length) packet.suggestions = [...finalCredentials.map(credentialSuggestion), ...dropCredentialInclusionClaims(packet.suggestions, finalCredentials)].slice(0, 40);
           await this.progress(id, 'Checking factual claims against the original sources');
-          review = await run(REVIEW_INSTRUCTION, { job: providerJob(job), packet, groundingRules: REVIEW_GROUNDING_RULES, entryIds: reviewEntryIds(packet), ...lineData });
+          review = await run(REVIEW_INSTRUCTION, { job: providerJob(job), packet, ...lineData });
           if (typeof review.passed !== 'boolean') throw new Error('The reviewer returned an invalid result. Retry.');
           review.issues = strings(review.issues, 'review issues');
           // A number no factual source states is a deterministic unsupported finding: it

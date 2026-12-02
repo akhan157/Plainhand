@@ -205,6 +205,9 @@ test('a student is asked core areas first and never about regulated SOPs unless 
   const { interviewAreas, interviewCoverage, careerStage, compoundQuestion } = await import('../plainhand/agent.mjs');
   const student = { profile: { resume: 'B.S. Mechanical Engineering student, Example University. Capstone project: gearbox test rig.', story: '' }, conversation: [] };
   assert.equal(careerStage(student), 'early');
+  const datedUndergrad = { profile: { resume: 'B.S. Computer Science student\nState University — B.S. Computer Science (2022–2026)', story: '' }, conversation: [] };
+  assert.equal(careerStage(datedUndergrad), 'early');
+  assert.ok(!interviewAreas(datedUndergrad).some(area => area.id === 'regulated' || area.id === 'credentials'));
   const ids = interviewAreas(student).map(area => area.id);
   assert.ok(!ids.includes('regulated'), 'no SOP or audit question for a mechanical engineering student');
   const coreFirst = ids.findIndex(id => !['results', 'roles', 'tools', 'projects', 'leadership', 'targets'].includes(id));

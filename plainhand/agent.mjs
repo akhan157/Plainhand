@@ -31,13 +31,15 @@ export const CORE_AREAS = ['results', 'roles', 'tools', 'projects', 'leadership'
 const EARLY_CAREER = /\b(?:student|undergrad\w*|sophomore|junior year|senior year|freshman|new grad\w*|recent grad\w*|graduating|expected (?:graduation|\w+ (?:19|20)\d{2})|class of|b\.?s\.? (?:candidate|expected)|bachelor'?s? (?:candidate|expected)|intern(?:ship)?s?|co-?op|capstone|coursework)\b/i;
 const REGULATED_CONTEXT = /\b(?:sops?|standard operating|audit\w*|compliance|regulat\w*|gmp|glp|fda|iso|sox|hipaa|quality (?:assurance|control)|qa|qc|validation|clinical|pharma\w*|biotech\w*|laborator\w*|accounting|cpa|nurs\w*|licen[cs]\w*)\b/i;
 const dated = text => /\b(?:19|20)\d{2}\s*(?:-|\u2013|\u2014|to|until|through)\s*(?:(?:19|20)\d{2}|present|now|current)\b/i.test(text);
+const EDUCATION_LINE = /\b(?:university|college|school|institute|academy|b\.?s\.?|b\.?a\.?|m\.?s\.?|m\.?a\.?|bachelor'?s?|master'?s?|ph\.?d\.?|degree|diploma|gpa|graduat\w*|coursework|major|minor|education)\b/i;
 export function careerStage(snapshot = {}, history = []) {
   const profile = snapshot.profile || {};
   const own = [profile.resume, profile.story, profile.roles, ...[...(snapshot.conversation || []), ...history].filter(m => m?.role === 'user').map(m => m.text)].filter(Boolean).join('\n');
   const graduation = Number(/((?:19|20)\d{2})/.exec(String(profile.graduation || ''))?.[1]);
   const today = new Date().getUTCFullYear();
   const early = EARLY_CAREER.test(own) || (Number.isFinite(graduation) && graduation >= today - 1);
-  const roleYears = [...String(profile.resume || '').matchAll(/\b((?:19|20)\d{2})\s*(?:-|\u2013|\u2014|to|until|through)\s*((?:19|20)\d{2}|present|now|current)\b/gi)]
+  const workLines = String(profile.resume || '').split(/\r?\n/).filter(line => !EDUCATION_LINE.test(line)).join('\n');
+  const roleYears = [...workLines.matchAll(/\b((?:19|20)\d{2})\s*(?:-|\u2013|\u2014|to|until|through)\s*((?:19|20)\d{2}|present|now|current)\b/gi)]
     .reduce((n, m) => n + Math.max(0, (/^\d/.test(m[2]) ? Number(m[2]) : today) - Number(m[1])), 0);
   return early && roleYears < 3 ? 'early' : dated(own) ? 'experienced' : 'unknown';
 }

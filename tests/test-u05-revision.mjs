@@ -14,7 +14,7 @@ import { Workspace, digest, hasEvidence } from '../plainhand/store.mjs';
 import { AGENT_INSTRUCTION } from '../plainhand/agent.mjs';
 import { PACKET_INSTRUCTION, REVIEW_INSTRUCTION, STANDARD_INSTRUCTION } from '../plainhand/agents.mjs';
 import { HUMANIZE_INSTRUCTION } from '../plainhand/humanize.mjs';
-import { Workflow, renderPacket, verifyPacketFiles, packetIdentity, interviewEvidence } from '../plainhand/workflow.mjs';
+import { Workflow, renderPacket, verifyPacketFiles, packetIdentity, interviewEvidence, groundingIssues } from '../plainhand/workflow.mjs';
 import { standardStatus } from '../plainhand/standard.mjs';
 import { candidate, fixtureAgent, fixtureProviders, scriptedAgent } from '../plainhand/test-fixtures.mjs';
 import { voiceAttribution, voiceDistance, voiceFeatures } from '../plainhand/voice-metrics.mjs';
@@ -540,7 +540,9 @@ test('a factual retry receives the exact bad heading and the approved unheaded m
     assert.equal(repair.entries[0].id, repair.issues[0].split(' ')[0]);
     assert.equal(repair.entries[0].heading.org, 'Example Pumps');
     assert.ok(repair.approvedHeadings.some(group => !group.heading && group.lines.includes(CHASSIS)));
-    assert.match(drafts[0].data.groundingRules.join(' '), /recurring.*enterprise-wide.*last summer/);
+    for (const instruction of [PACKET_INSTRUCTION, STANDARD_INSTRUCTION, REVIEW_INSTRUCTION]) {
+      assert.match(instruction, /recurring.*enterprise-wide.*last summer/);
+    }
     assert.equal((await h.load()).jobs.find(job => job.id === jobId).packet.resume.find(row => row.text === CHASSIS).heading, null);
   } finally { await h.close(); }
 });
@@ -611,4 +613,22 @@ test('interview evidence excludes tagged summaries and summaries written by olde
   const old = { role: 'assistant', text: 'Derived summary.\n\nWhich roles are you targeting?' };
   const tagged = { role: 'assistant', kind: 'summary', text: 'Another derived summary.' };
   assert.deepEqual(interviewEvidence([user, old, question, tagged]), [user]);
+});
+
+test('groundingIssues spares future dates and employer-attributed cover-letter clauses while catching candidate grafts', () => {
+  const sources = [{ id: 'cv', text: 'June-August 2026: Built automated test bench.' }];
+  const jobText = 'Join our cross-functional global team running recurring enterprise-wide audits.';
+  assert.deepEqual(
+    groundingIssues({ resume: [], answers: [], coverLetter: 'I would love to join your cross-functional global team next summer.' }, { sources, jobText }),
+    [],
+  );
+  const flagged = groundingIssues({ resume: [], answers: [], coverLetter: 'I ran recurring enterprise-wide audits last summer.' }, { sources, jobText });
+  assert.deepEqual(
+    flagged.map(issue => ({ id: issue.id, kind: issue.kind, word: issue.word })),
+    [
+      { id: 'cover', kind: 'posting-graft', word: 'recurring' },
+      { id: 'cover', kind: 'posting-graft', word: 'enterprise-wide' },
+      { id: 'cover', kind: 'relative-date', word: 'last summer' },
+    ],
+  );
 });
