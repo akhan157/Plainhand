@@ -5,6 +5,7 @@ import { lookup } from 'node:dns/promises';
 import { BlockList, isIP } from 'node:net';
 import { readFile } from 'node:fs/promises';
 import { canonicalValue } from './presubmit.mjs';
+import { pickComboboxOption } from './adapters/upstream/option-match.mjs';
 import { isResumeLabel } from './adapters/upstream/resume-label.mjs';
 import { setSubmissionGuard } from './browser-guard.mjs';
 import { navigationSnapshot, executeNavigation } from './browser-driver.mjs';
@@ -200,15 +201,23 @@ export function applicationFields(fields) {
 export const populatedField = field => field.attached === true || field.filled === true || Boolean(String(field.value ?? '').trim());
 
 export function validFieldAnswer(field, answer) {
-  return typeof answer === 'string' && Boolean(answer.trim()) &&
-    (!['select-one', 'radio', 'combobox'].includes(field.type) ||
-      field.options?.some(option => (typeof option === 'string' ? option : option.value) === answer));
+  if (typeof answer !== 'string' || !answer.trim()) return false;
+  const listedChoice = field.type === 'select-one' || field.type === 'radio' ||
+    (field.type === 'combobox' && Array.isArray(field.options) && field.options.length > 0);
+  return !listedChoice || Boolean(field.options?.some(option => (typeof option === 'string' ? option : option.value) === answer));
 }
 
 // Serialized into the page for both inspection and post-fill readback.
 function controlValue(node) {
   if (node.type === 'file') return node.files?.length ? node.files[0].name : '';
-  if (node.tagName === 'SELECT') return node.selectedOptions[0]?.disabled ? '' : node.value;
+  if (node.tagName === 'SELECT') {
+    const selected = node.selectedOptions[0];
+    if (!selected || selected.disabled || !node.value) return '';
+    const label = selected.textContent?.trim() || '';
+    const placeholder = /^(?:(?:please\s+)?(?:select|choose)(?:\s+an?\s+(?:item|option))?|none)$/i;
+    if (node.selectedIndex === 0 && (/^--+$/.test(label) || placeholder.test(label.replace(/^(?:--+\s*)|(?:\s*--+)$/g, '')))) return '';
+    return node.value;
+  }
   if (node.getAttribute('role') === 'combobox') {
     const selectedId = node.getAttribute('aria-activedescendant');
     const active = selectedId && document.getElementById(selectedId);
@@ -727,7 +736,6 @@ export class ApplicationBrowser {
           if (!validFieldAnswer(field, value)) throw new Error(`Choose an available option for ${field.label}.`);
           await locator.selectOption(value);
         } else if (field.type === 'combobox') {
-          if (field.options.length && !validFieldAnswer(field, value)) { skipped.push(field.label); continue; }
           await locator.click();
           const { tag, owner } = await locator.evaluate(el => ({
             tag: el.tagName, owner: el.getAttribute('aria-controls') || el.getAttribute('aria-owns'),
@@ -737,7 +745,10 @@ export class ApplicationBrowser {
           const options = menu.getByRole('option').filter({ visible: true });
           await options.first().waitFor({ timeout: 2000 }).catch(() => {});
           const labels = await options.allTextContents();
-          const option = labels.findIndex(label => canonicalValue(label) === canonicalValue(value));
+          let option = pickComboboxOption(labels, value);
+          const negation = /\b(?:not|no|never|non)\b/i;
+          if (option >= 0 && canonicalValue(labels[option]) !== canonicalValue(value) &&
+              negation.test(labels[option]) !== negation.test(value)) option = -1;
           if (option < 0) {
             if (tag === 'INPUT') await locator.fill('');
             skipped.push(field.label);
@@ -811,7 +822,7 @@ export function defaultFieldAnswers(fields, profile) {
   const answers = {};
   const links = profileLinks(profile);
   const personal = /prefer|pronunc|pronoun|nick/;
-  const thirdParty = /\b(?:references?|referees?|supervisors?|managers?|emergency\s*contacts?)\b/i;
+  const thirdParty = /\b(?:references?|referrals?|referees?|supervisors?|managers?|emergency\s*contacts?)\b/i;
   for (const field of fields) {
     const label = field.label.toLowerCase();
     const contactContext = [field.label, field.name, field.nativeName, field.sectionContext?.label].join(' ')

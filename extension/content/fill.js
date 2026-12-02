@@ -27,6 +27,22 @@
   // The extractor's types, in the names the server (presubmit, suggestFormAnswers) uses.
   const typeOf = field => field.combobox ? 'combobox' : field.type === 'select' ? 'select-one' : field.type;
 
+  const sectionSelector = 'fieldset,[role="group"],[data-section]';
+  function sectionLabel(section) {
+    const heading = section.querySelector(':scope > legend,:scope > h2,:scope > h3,:scope > h4');
+    return (section.getAttribute('aria-label') || heading?.textContent || section.getAttribute('data-section') || '').trim().slice(0, 160);
+  }
+
+  function sectionContext(field) {
+    const node = document.querySelector(`[data-co-field="${CSS.escape(field.id)}"]`);
+    const section = node?.closest(sectionSelector);
+    if (!section) return null;
+    const label = sectionLabel(section);
+    if (!label) return null;
+    const peers = [...document.querySelectorAll(sectionSelector)].filter(el => sectionLabel(el) === label);
+    return { label, index: peers.indexOf(section), count: peers.length };
+  }
+
   async function read() {
     const form = await V.extractForm(ctx);
     const fields = form.fields.map(field => ({
@@ -36,6 +52,7 @@
       required: Boolean(field.required),
       options: Array.isArray(field.options) ? field.options.map(norm).filter(Boolean).slice(0, 200) : [],
       maxLength: field.maxLength || undefined,
+      sectionContext: sectionContext(field),
       filled: field.type === 'file' ? false : Boolean(norm(field.value)),
     }));
     // Frames that may hold the form: the popup asks for access to known

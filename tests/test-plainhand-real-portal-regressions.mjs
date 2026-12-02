@@ -14,6 +14,7 @@ async function setup(html, captchaBody = '<p>captcha</p>') {
       const newPage = context.newPage.bind(context);
       context.newPage = async () => {
         const page = await newPage();
+        await page.route('**/*', route => route.abort());
         await page.route('https://jobs.lever.co/**', route => route.request().method() === 'GET' ? route.fulfill({ contentType: 'text/html; charset=utf-8', body: html }) : route.abort());
         await page.route('https://newassets.hcaptcha.com/**', route => route.fulfill({ contentType: 'text/html', body: captchaBody }));
         return page;
@@ -97,6 +98,65 @@ test('live form inspection resolves Lever card headings, Ashby titles, and Green
     assert.deepEqual(fill.kept, [by['Preferred shift'].key, by.Email.key]);
     const check = presubmitCheck({ fields, answers, fill });
     assert.equal(check.items.find(item => item.label === 'Email').reason, 'kept-yours');
+  } finally { await runtime.closeAll(); }
+});
+
+test('an enabled first-option placeholder is filled and a real existing selection is kept', async () => {
+  const { runtime, job, fields } = await setup(form(`
+    <label for="team">Preferred team</label>
+    <select id="team"><option value="select">-- Select --</option><option value="platform">Platform</option></select>
+    <label for="shift">Preferred shift</label>
+    <select id="shift"><option value="day" selected>Day</option><option value="night">Night</option></select>`));
+  try {
+    const team = fields.find(field => field.label === 'Preferred team');
+    const shift = fields.find(field => field.label === 'Preferred shift');
+    assert.equal(team.value, '');
+    assert.equal(shift.value, 'day');
+    const answers = { [team.key]: 'platform', [shift.key]: 'night' };
+    const fill = await runtime.fill(job, answers, null);
+    assert.deepEqual(fill.filled, [team.label]);
+    assert.equal(fill.readback[team.key], 'platform');
+    assert.equal(fill.readback[shift.key], 'day');
+    assert.equal(presubmitCheck({ fields, answers, fill }).items.find(item => item.key === shift.key).reason, 'kept-yours');
+  } finally { await runtime.closeAll(); }
+});
+
+test('combobox fill matches a live suffix and refuses a negated option', async () => {
+  const { runtime, job, fields } = await setup(form(`
+    <label for="region">Preferred region</label>
+    <input id="region" role="combobox" aria-controls="regions" data-option="United States +1">
+    <label for="level">Program status</label>
+    <input id="level" role="combobox" aria-controls="levels" data-option="Not eligible">
+    <script>
+      for (const input of document.querySelectorAll('[role="combobox"]')) {
+        input.addEventListener('click', () => {
+          const menu = document.createElement('div');
+          menu.id = input.getAttribute('aria-controls');
+          menu.setAttribute('role', 'listbox');
+          const option = document.createElement('div');
+          option.setAttribute('role', 'option');
+          option.textContent = input.dataset.option;
+          option.addEventListener('click', () => { input.value = option.textContent; menu.remove(); });
+          input.addEventListener('keydown', event => { if (event.key === 'Escape') menu.remove(); });
+          menu.append(option);
+          input.after(menu);
+        });
+      }
+    </script>`));
+  try {
+    const region = fields.find(field => field.label === 'Preferred region');
+    const status = fields.find(field => field.label === 'Program status');
+    assert.deepEqual(region.options, []);
+    assert.deepEqual(status.options, []);
+    const answers = { [region.key]: 'United States', [status.key]: 'Eligible' };
+    const fill = await runtime.fill(job, answers, null);
+    assert.deepEqual(fill.filled, [region.label]);
+    assert.ok(fill.skipped.includes(status.label));
+    assert.deepEqual(fill.failed, []);
+    assert.equal(fill.expected[region.key], 'United States +1');
+    assert.equal(fill.readback[region.key], 'United States +1');
+    assert.equal(fill.readback[status.key], '');
+    assert.equal(presubmitCheck({ fields, answers, fill }).items.find(item => item.key === region.key).status, 'filled');
   } finally { await runtime.closeAll(); }
 });
 

@@ -246,6 +246,9 @@ test('recruitee provider: per-tenant host guard, location assembly and null offe
   assert.equal(ctx.calls[0].opts.redirect, 'error');
   assert.deepEqual(parseRecruiteeResponse({}, 'X'), []);
   assert.deepEqual(parseRecruiteeResponse(null, 'X'), []);
+  assert.deepEqual(parseRecruiteeResponse({ offers: [
+    { title: 'Custom port', careers_url: 'https://acme.recruitee.com:8443/o/pm' },
+  ] }, 'X'), []);
 });
 
 test('real-site Workday discovery tries another tenant after a rate limit or empty board', async () => {

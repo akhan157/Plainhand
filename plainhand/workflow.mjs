@@ -907,7 +907,7 @@ export function suggestFormAnswers(fields, profile, packet, options = {}) {
     // Document uploads and canonical identity values are control instructions,
     // never prose answers, even when the model uses a matching question title.
     if (field.type === 'file' || field.type === 'select-one' || Object.hasOwn(answers, field.key)) continue;
-    if (field.sectionContext && /education|employment|experience|project/i.test(field.sectionContext.label)) continue;
+    if (field.sectionContext && /education|employment|experience|project|\breferences?\b/i.test(field.sectionContext.label)) continue;
     const match = packet.answers.find(a => a.question.trim().toLowerCase() === field.label.trim().toLowerCase());
     if (match && !isSensitiveLabel(field.label)) { answers[field.key] = match.answer; continue; }
     // Reusable, reviewed answers only fill what this packet did not answer.

@@ -92,7 +92,7 @@ export function parseRecruiteeResponse(json, companyName) {
         // Special-use suffixes and literal addresses are not public careers domains.
         const publicDomain = host.includes('.') && !isIP(host) &&
           !host.startsWith('[') && !/(?:^|\.)(?:localhost|local|internal|home\.arpa|example|invalid|test|onion)$/i.test(host);
-        if (parsed.protocol === 'https:' && !parsed.username && !parsed.password && publicDomain) {
+        if (parsed.protocol === 'https:' && !parsed.username && !parsed.password && !parsed.port && publicDomain) {
           url = parsed.href;
         }
       } catch {

@@ -23,8 +23,8 @@ test('standard fields map from the profile; names a person chooses and legal que
 });
 
 test('third-party contact fields never receive the candidate identity', () => {
-  const labels = ['Reference first name', 'Reference email', 'Supervisor email', 'Manager name', 'Emergency contact', 'Emergency contact phone'];
-  const fields = labels.map((label, i) => field(`third-party-${i}`, label, { type: i === 1 || i === 2 ? 'email' : 'text' }));
+  const labels = ['Reference first name', 'Reference email', 'Referral name', 'Referral first name', 'Referral email', 'Supervisor email', 'Manager name', 'Emergency contact', 'Emergency contact phone'];
+  const fields = labels.map((label, i) => field(`third-party-${i}`, label, { type: /email/i.test(label) ? 'email' : 'text' }));
   fields.push(field('internal', 'Email', { type: 'email', name: 'reference_email' }));
   fields.push(field('candidate', 'Email', { type: 'email' }));
   assert.deepEqual(defaultFieldAnswers(fields, profile), { candidate: profile.email });
@@ -81,7 +81,10 @@ test('the local API projects unfilled fields to the agent and checks actual outc
     field('existing', 'Previous notes', { value: secret, required: true }),
     field('radio', 'Choose a shift', { type: 'radio', options: [{ value: 'day', label: 'Day', index: 27 }] }),
     field('combo', 'Preferred program', { type: 'combobox', options: ['Platform'], selector: '#program', sectionContext: sections }),
+    field('lazy', 'Preferred office', { type: 'combobox', options: [] }),
     field('bad', 'Preferred team', { type: 'combobox', options: ['Not eligible'] }),
+    field('status', 'Status', { type: 'radio', options: [{ label: 'U.S. citizen', value: 'domestic' }] }),
+    field('category', 'Category', { type: 'radio', options: ['U.S. citizen'] }),
     field('resume', 'Resume', { type: 'file', required: true }),
   ];
   let sent;
@@ -91,7 +94,9 @@ test('the local API projects unfilled fields to the agent and checks actual outc
     const evidence = [{ sourceId: 'cv', quote: 'Designed and tested a lightweight chassis' }];
     return { suggestions: [
       { key: 'existing', answer: 'overwrite', evidence }, { key: 'radio', answer: 'night', evidence },
-      { key: 'combo', answer: 'Platform', evidence }, { key: 'bad', answer: 'Eligible', evidence },
+      { key: 'combo', answer: 'Platform', evidence }, { key: 'lazy', answer: 'Boston', evidence },
+      { key: 'bad', answer: 'Eligible', evidence }, { key: 'status', answer: 'domestic', evidence },
+      { key: 'category', answer: 'U.S. citizen', evidence },
     ], questions: [] };
   };
   const browser = {
@@ -129,7 +134,10 @@ test('the local API projects unfilled fields to the agent and checks actual outc
     await app.workflow.queue;
     await call('packet/approve', { id });
     const plan = await call('browser/open', { id });
-    assert.deepEqual(plan.answers, { combo: 'Platform', resume: '__resume__' });
+    assert.deepEqual(plan.answers, { combo: 'Platform', lazy: 'Boston', resume: '__resume__' });
+    assert.deepEqual(sent.fields.find(item => item.key === 'lazy').options, []);
+    assert.ok(sent.fields.some(item => item.key === 'bad'));
+    assert.equal(sent.fields.some(item => ['status', 'category'].includes(item.key)), false);
     assert.equal(plan.check.items.find(item => item.key === 'existing').reason, 'kept-yours');
     assert.doesNotMatch(JSON.stringify(sent), /existing answer for the candidate only|#program|"index":27/);
     assert.deepEqual(sent.fields.find(item => item.key === 'combo').sectionContext, sections);

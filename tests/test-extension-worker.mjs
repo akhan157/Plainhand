@@ -45,6 +45,7 @@ async function worker({ read = READ, granted = true } = {}) {
   };
   globalThis.fetch = async (url, options = {}) => {
     const { pathname, search } = new URL(url);
+    if (pathname === '/api/extension/plan') calls.push({ plan: JSON.parse(options.body) });
     const result = await callApi(deps, options.method || 'GET', pathname + search, options.body, { authorization: options.headers?.Authorization });
     return new Response(result.raw, { status: result.status, headers: { 'content-type': result.headers['content-type'] || 'application/json' } });
   };
@@ -61,12 +62,21 @@ test('Save this job saves the posting instead of throwing on the frame list', as
 });
 
 test('Fill this page plans with the fields the API understands and fills them', async () => {
-  const { send } = await worker();
+  const grouped = ['Education', 'Employment', 'Reference'].map((label, index) => ({
+    id: `group${index}`, label: 'Email', type: 'email', required: false, options: [], filled: false,
+    sectionContext: { label, index: 0, count: 1 },
+  }));
+  const { send, calls } = await worker({ read: { ...READ, fields: [...READ.fields, ...grouped] } });
   const response = await send('fill-page');
   assert.equal(response.ok, true, response.error);
+  const { fields } = calls.find(call => call.plan).plan;
+  assert.equal(fields.some(field => field.key === 'co3'), false);
   const ids = response.result.filled.map(f => f.id);
   assert.ok(ids.includes('co0') && ids.includes('co1'), `filled ${ids}`);
-  assert.equal(ids.includes('co3'), false, 'a password field is never sent or filled');
+  for (const field of grouped) {
+    assert.deepEqual(fields.find(item => item.key === field.id).sectionContext, field.sectionContext);
+    assert.equal(ids.includes(field.id), false, field.sectionContext.label);
+  }
 });
 
 test('I submitted this records the matched role', async () => {
