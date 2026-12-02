@@ -16,6 +16,9 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v6
+        with:
+          # The update and rollback proof starts from a tagged release.
+          fetch-depth: 0
       - uses: actions/setup-node@v6
         with:
           node-version: '22'
