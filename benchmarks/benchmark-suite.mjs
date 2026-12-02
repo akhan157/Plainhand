@@ -110,17 +110,17 @@ const inventory = {
     },
   },
 };
-if (options.list) {
-  console.log(JSON.stringify(inventory, null, 2));
-  process.exit(0);
-}
-
 // ── Jobs ─────────────────────────────────────────────────────────────────────
-await mkdir(path.join(root, 'output'), { recursive: true });
-const evidence = await mkdtemp(path.join(root, 'output', 'verification-' + new Date().toISOString().slice(0, 10) + '-'));
+// --list defines the same jobs (so it can print them) but creates no evidence
+// directory and runs nothing.
+const listing = Boolean(options.list);
+if (!listing) await mkdir(path.join(root, 'output'), { recursive: true });
+const evidence = listing
+  ? path.join(root, 'output', 'verification-list')
+  : await mkdtemp(path.join(root, 'output', 'verification-' + new Date().toISOString().slice(0, 10) + '-'));
 const browser = name => path.join(evidence, 'browser', name);
 const browserCoverage = options.coverage ? path.join(evidence, 'browser-coverage') : null;
-if (browserCoverage) await mkdir(browserCoverage, { recursive: true });
+if (browserCoverage && !listing) await mkdir(browserCoverage, { recursive: true });
 const env = {
   ...process.env,
   ...(browserCoverage ? { PLAINHAND_BROWSER_COVERAGE: browserCoverage } : {}),
@@ -132,14 +132,16 @@ const env = {
 };
 const MINUTE = 60_000;
 const jobs = [];
+// The lane each job below belongs to, for --list.
+let jobLane = 'all';
 // Run once when the suite ends, even when a job or its setup failed.
 const cleanups = [];
 function nodeJob(id, args, extras = {}) {
-  jobs.push({ id, command: process.execPath, args, ...extras });
+  jobs.push({ id, lane: jobLane, command: process.execPath, args, ...extras });
 }
 function npmJob(id, args, extras = {}) {
   // On Windows this runs npm-cli.js with this Node, not the .cmd shim (see suite-tools.mjs).
-  jobs.push({ id, ...npmCommand(args), ...extras });
+  jobs.push({ id, lane: jobLane, ...npmCommand(args), ...extras });
 }
 // Runtime sources Node measures with --coverage. Browser files (web UI, dashboard,
 // extension) are also measured in Chromium through tests/helpers/browser-coverage.mjs;
@@ -167,12 +169,17 @@ function nodeTests(id, names, extras = {}) {
 }
 
 if (selected('core')) {
+  jobLane = 'core';
   nodeJob('repository', ['tests/test-all.mjs', '--quick', '--contracts-only']);
+  // A stale extension/vendor bundle fails this job and so the suite result (and CI);
+  // the remaining jobs still run.
+  nodeJob('extension-vendor', ['scripts/build-extension.mjs', '--check'], { timeout: 2 * MINUTE });
   nodeTests('core', coreFiles.map(name => 'tests/' + name));
   const goCover = options.coverage ? ['-coverprofile=' + path.join(evidence, 'go.cover')] : [];
-  jobs.push({ id: 'go', command: 'go', args: ['test', ...goCover, './...'], cwd: path.join(root, 'dashboard') });
+  jobs.push({ id: 'go', lane: jobLane, command: 'go', args: ['test', ...goCover, './...'], cwd: path.join(root, 'dashboard') });
 }
 if (selected('cloud')) {
+  jobLane = 'cloud';
   nodeTests('cloud', cloudFiles.map(name => 'tests/' + name), { database: true });
   const cli = fileURLToPath(import.meta.resolve('@playwright/test/cli'));
   for (const [config, spec] of Object.entries(configs)) {
@@ -198,6 +205,7 @@ if (selected('cloud')) {
   });
 }
 if (selected('desktop')) {
+  jobLane = 'desktop';
   // Mirrors CI desktop-check.yml: install the pinned Electron toolchain, stage the
   // runtime and build the unpacked app so the package checks run instead of skipping.
   npmJob('desktop-install', ['ci', '--prefix', 'desktop', '--no-audit', '--no-fund']);
@@ -207,6 +215,7 @@ if (selected('desktop')) {
   if (desktopSmoke) npmJob('desktop-smoke', ['--prefix', 'desktop', 'run', 'smoke'], { timeout: 5 * MINUTE });
 }
 if (selected('benchmarks')) {
+  jobLane = 'benchmarks';
   for (const [id, file] of Object.entries(benchmarkRuns)) {
     const comparison = id === 'evaluation' && options.baseline ? ['--baseline', path.resolve(options.baseline)] : [];
     nodeJob(id, ['benchmarks/' + file, '--out', path.join(evidence, id), ...comparison], { timeout: 20 * MINUTE });
@@ -214,8 +223,16 @@ if (selected('benchmarks')) {
 }
 // Audit shipped runtime dependencies at high severity; dev-only build tools
 // (e.g. @vercel/nft -> @mapbox/node-pre-gyp -> tar@7) are tracked separately.
+jobLane = 'all';
 if (lane === 'all') npmJob('dependencies', ['audit', '--omit=dev', '--audit-level=high']);
 if (options.live) nodeJob('live', ['tests/test-plainhand-live.mjs', '--provider', options.live]);
+
+if (listing) {
+  // The inventory plus every job the selected lane runs, in order (a stale
+  // extension vendor bundle fails the `extension-vendor` job; the rest still run).
+  console.log(JSON.stringify({ ...inventory, jobs: jobs.map(job => ({ id: job.id, lane: job.lane })) }, null, 2));
+  process.exit(0);
+}
 
 // ── Runner ───────────────────────────────────────────────────────────────────
 async function run(job) {

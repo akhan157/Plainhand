@@ -43,7 +43,7 @@ jobs:
           npx playwright install --with-deps chromium
           sudo apt-get install -y --no-install-recommends poppler-utils xvfb
       - name: Run core regression suite
-        run: xvfb-run -a npm run benchmark:suite -- --lane core --coverage
+        run: xvfb-run -a npm run benchmark:suite -- --lane core --coverage --min-line-coverage 87
       - name: Run controlled benchmarks
         if: ${{ !cancelled() && steps.setup-tools.outcome == 'success' }}
         run: npm run benchmark:suite -- --lane benchmarks
@@ -81,7 +81,7 @@ jobs:
       # suites run against MemoryStorage workspaces. The extension suite needs Chromium.
       - run: npx playwright install --with-deps chromium
       - name: Run cloud, mobile, extension and hosted browser regression suite
-        run: npm run benchmark:suite -- --lane cloud --require-database --coverage
+        run: npm run benchmark:suite -- --lane cloud --require-database --coverage --min-line-coverage 48
         env:
           PLAINHAND_TEST_DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/postgres
       - uses: actions/upload-artifact@v4

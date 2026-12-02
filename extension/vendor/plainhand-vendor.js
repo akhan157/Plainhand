@@ -9,9 +9,9 @@ const __modules = {};
 __modules["plainhand/field-policy.mjs"] = (() => {
 // One policy for questions a machine must never answer on the candidate's behalf.
 function isSensitiveLabel(label) {
-  // Large-employer portals also ask for age, conviction history and pay rate in
-  // their own words; those are the candidate's to answer too.
-  return /sponsor|authoriz|eligible|gender|race|veteran|disabil|salary|compens|consent|agree|legal|citizen|relocat|privacy|country|ethnic|\bage\b|years of age|date of birth|birth ?date|\bdob\b|convict|felony|criminal|background check|desired pay|pay rate|pay expectation|\bwages?\b|hourly rate/i.test(String(label || ''));
+  // Large-employer portals also ask for age, national identifiers, conviction
+  // history and pay rate in their own words; those are the candidate's to answer too.
+  return /sponsor|authoriz|eligible|gender|race|veteran|disabil|salary|compens|consent|agree|legal|citizen|relocat|privacy|country|ethnic|\bage\b|years of age|date of birth|birth ?date|\bdob\b|\bssn\b|social security|convict|felony|criminal|background check|desired pay|pay rate|pay expectation|\bwages?\b|hourly rate/i.test(String(label || ''));
 }
 
 return { isSensitiveLabel };
@@ -604,6 +604,130 @@ async function extractForm(ctx              )                         {
       );
     }
 
+    // Which controls count as fields. The main loop and the label heuristics share
+    // this rule, so a control the extractor drops (password, hidden, autofill helper,
+    // react-select dummy) never competes with a real field for its label.
+    const SELECTOR = 'input, textarea, select, [role="combobox"], [contenteditable="true"]';
+    const EXCLUDED_TYPES = ["hidden", "password", "submit", "button", "image", "reset"];
+    const typeOf = (el         ) => String((el                    ).type || "").toLowerCase();
+    function isEligibleControl(ctrl         )          {
+      const tag = ctrl.tagName.toLowerCase();
+      const itype = typeOf(ctrl);
+      if (tag === "input" && EXCLUDED_TYPES.includes(itype)) return false;
+      if ((ctrl               ).offsetParent === null && itype !== "radio" && itype !== "checkbox" && itype !== "file") return false;
+      // skip ATS "autofill from resume / parse my CV" helper widgets (Ashby) — these
+      // are convenience uploaders, not real application fields.
+      if (ctrl.closest('[class*="autofill" i]')) return false;
+      // react-select widgets render an extra internal/autosize <input> next to the
+      // real role=combobox input. Keep ONLY the combobox; drop the dummy (it's the
+      // "Untitled field" noise). The combobox carries the question's aria label.
+      if (tag === "input" && ctrl.getAttribute("role") !== "combobox" && ctrl.closest('[class*="select__"], .select-shell')) return false;
+      return true;
+    }
+    const els = Array.from(document.querySelectorAll(SELECTOR));
+    const eligible = new Set(els.filter(isEligibleControl));
+
+    // Radios group by (form owner, name); an unnamed radio is its own group.
+    const radioGroups = new Map                    ();
+    {
+      const byOwner = new Map                                        ();
+      for (const r of els) {
+        if (r.tagName.toLowerCase() !== "input" || typeOf(r) !== "radio") continue;
+        const name = (r                    ).name;
+        if (!name) { radioGroups.set(r, [r]); continue; }
+        const owner = (r                    ).form || null;
+        let names = byOwner.get(owner);
+        if (!names) byOwner.set(owner, (names = new Map()));
+        let group = names.get(name);
+        if (!group) names.set(name, (group = []));
+        group.push(r);
+        radioGroups.set(r, group);
+      }
+    }
+
+    // Distinct form fields: a radio group counts once, and a composite widget
+    // (combobox / react-select wrapper with its dummy <input>) counts once, so a
+    // single question's wrapper is never mistaken for a multi-field container. A
+    // composite wrapper only merges controls when it holds at most one combobox:
+    // a broad `select__` section around two comboboxes keeps them distinct.
+    const COMPOSITE = '[role="combobox"], [class*="select__"], .select-shell';
+    const comboCount = new Map                 ();
+    const combos = (p         ) => {
+      let n = comboCount.get(p);
+      if (n === undefined) {
+        n = p.querySelectorAll('[role="combobox"]').length + (p.getAttribute("role") === "combobox" ? 1 : 0);
+        comboCount.set(p, n);
+      }
+      return n;
+    };
+    const keyCache = new Map                                        ();
+    function controlKey(ctrl         , scope                )          {
+      let perScope = keyCache.get(ctrl);
+      if (!perScope) keyCache.set(ctrl, (perScope = new Map()));
+      if (perScope.has(scope)) return perScope.get(scope)         ;
+      let key          = ctrl;
+      for (let p                 = ctrl; p; p = p.parentElement) {
+        if (p.matches(COMPOSITE) && combos(p) <= 1) key = p;
+        if (p === scope) break;
+      }
+      if (key === ctrl && radioGroups.has(ctrl)) key = (radioGroups.get(ctrl)            )[0];
+      perScope.set(scope, key);
+      return key;
+    }
+    const inside = new Map                     ();
+    const controlsIn = (node         )            => {
+      let list = inside.get(node);
+      if (!list) {
+        list = Array.from(node.querySelectorAll(SELECTOR)).filter((ctrl) => eligible.has(ctrl));
+        inside.set(node, list);
+      }
+      return list;
+    };
+    // Distinct field keys under `node`, stopping at two: callers only ask whether
+    // there is none, one (and which), or more than one.
+    const keysCache = new Map                                            ();
+    function fieldKeys(node         , scope = node)               {
+      let perScope = keysCache.get(node);
+      if (!perScope) keysCache.set(node, (perScope = new Map()));
+      const hit = perScope.get(scope);
+      if (hit) return hit;
+      const keys = new Set         ();
+      for (const ctrl of controlsIn(node)) {
+        keys.add(controlKey(ctrl, scope));
+        if (keys.size > 1) break;
+      }
+      perScope.set(scope, keys);
+      return keys;
+    }
+    const multiField = (scope         ) => fieldKeys(scope).size > 1;
+    // A candidate label belongs to a DIFFERENT control when it is a <label for=…>
+    // naming another id (an empty for="" labels nothing), wraps another control, or
+    // its nearest control-bearing ancestor (up to `scope`) holds some other field —
+    // e.g. an earlier field's label inside a shared <form>/section must not be
+    // borrowed by an unlabeled one.
+    function foreignLabel(lab         , el         , scope         )          {
+      if (lab.tagName === "LABEL") {
+        const f = lab.getAttribute("for");
+        if (f !== null && (f === "" || f !== (el               ).id)) return true;
+      }
+      const mine = controlKey(el, scope);
+      if (controlsIn(lab).some((ctrl) => controlKey(ctrl, scope) !== mine)) return true;
+      for (let p                 = lab.parentElement; p; p = p.parentElement) {
+        const keys = fieldKeys(p, scope);
+        if (keys.size) return keys.size > 1 || !keys.has(mine);
+        if (p === scope) break;
+      }
+      return true;
+    }
+    function ownLabel(scope         , el         , selector        )         {
+      for (const lab of Array.from(scope.querySelectorAll(selector))) {
+        if (foreignLabel(lab, el, scope)) continue;
+        const t = ok(pure(lab));
+        if (t) return t;
+      }
+      return "";
+    }
+
     function labelFor(el         )         {
       const aria = el.getAttribute("aria-label");
       if (ok(aria)) return aria ;
@@ -617,22 +741,25 @@ async function extractForm(ctx              )                         {
         const l = document.querySelector(`label[for="${CSS.escape(id)}"]`);
         if (l && ok(pure(l))) return pure(l);
       }
+      // A wrapping <label> whose for= names another id (or is empty) labels that
+      // other control, not this one.
       const parentLabel = el.closest("label");
-      if (parentLabel && ok(pure(parentLabel))) return pure(parentLabel);
+      const parentFor = parentLabel?.getAttribute("for");
+      const wraps = parentLabel && (parentFor === null || parentFor === undefined || (parentFor !== "" && parentFor === (el               ).id));
+      if (wraps && ok(pure(parentLabel))) return pure(parentLabel);
       // the question title inside the field wrapper (handles Ashby's
       // `ashby-application-form-question-title`, Greenhouse `select__label`, etc.)
       const grp = fieldGroup(el);
       if (grp) {
-        const lab = grp.querySelector(
-          'label, legend, [class*="question-title" i], [class*="heading" i], [class*="label" i], [class*="title" i]',
-        );
-        if (lab && ok(pure(lab))) return pure(lab);
+        const t = ownLabel(grp, el, 'label, legend, [class*="question-title" i], [class*="heading" i], [class*="label" i], [class*="title" i]');
+        if (t) return t;
       }
-      // walk up a few ancestors for a nearby label/heading
+      // walk up a few ancestors for a nearby label/heading, stopping once an
+      // ancestor holds more than one field (its labels belong to other controls)
       let c                 = el.parentElement;
-      for (let i = 0; i < 4 && c; i++, c = c.parentElement) {
-        const lab = c.querySelector('label, legend, [class*="label" i], [class*="title" i], h3, h4, h5');
-        if (lab && ok(pure(lab))) return pure(lab);
+      for (let i = 0; i < 4 && c && !multiField(c); i++, c = c.parentElement) {
+        const t = ownLabel(c, el, 'label, legend, [class*="label" i], [class*="title" i], h3, h4, h5');
+        if (t) return t;
       }
       const ph = (el                    ).placeholder;
       if (ok(ph)) return ph;
@@ -671,25 +798,14 @@ async function extractForm(ctx              )                         {
     }
 
     const fields                                 = [];
-    const seenRadio = new Set        ();
-    const els = Array.from(document.querySelectorAll('input, textarea, select, [role="combobox"], [contenteditable="true"]'));
+    const seenRadio = new Set          ();
     let n = 0;
 
     for (const el of els) {
+      if (!eligible.has(el)) continue;
       const tag = el.tagName.toLowerCase();
-      const itype = ((el                    ).type || "").toLowerCase();
-      if (tag === "input" && ["hidden", "password", "submit", "button", "image", "reset"].includes(itype)) continue;
-      if ((el               ).offsetParent === null && itype !== "radio" && itype !== "checkbox" && itype !== "file") continue;
-      // skip ATS "autofill from resume / parse my CV" helper widgets (Ashby) — these
-      // are convenience uploaders, not real application fields.
-      if ((el           ).closest('[class*="autofill" i]')) continue;
-
-      // react-select widgets render an extra internal/autosize <input> next to the
-      // real role=combobox input. Keep ONLY the combobox; drop the dummy (it's the
-      // "Untitled field" noise). The combobox carries the question's aria label.
-      const inReactSelect = (el           ).closest('[class*="select__"], .select-shell');
+      const itype = typeOf(el);
       const isCombobox = el.getAttribute("role") === "combobox";
-      if (inReactSelect && tag === "input" && !isCombobox) continue;
 
       const required = (el                    ).required || el.getAttribute("aria-required") === "true";
       const nativeId = (el               ).id || undefined;
@@ -704,12 +820,12 @@ async function extractForm(ctx              )                         {
 
       if (itype === "radio") {
         const name = (el                    ).name;
-        if (name && seenRadio.has(name)) {
+        const group = radioGroups.get(el) || [el];
+        if (seenRadio.has(group)) {
           n--;
           continue;
         }
-        if (name) seenRadio.add(name);
-        const group = Array.from(document.querySelectorAll(`input[type=radio][name="${CSS.escape(name)}"]`));
+        seenRadio.add(group);
         const options = group.map((r) => clean(labelFor(r) || (r                    ).value)).filter(Boolean);
         group.forEach((r, i) => {
           r.setAttribute("data-co-field", fid);

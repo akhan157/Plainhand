@@ -97,9 +97,15 @@ try {
   // Replies are matched only among messages that appeared after the last mark.
   let seen = [];
   const mark = async () => { seen = await log.locator('.entry').evaluateAll(nodes => nodes.map(n => n.dataset.id)); };
+  // Wait until the previous turn has finished: Enter on a busy composer is dropped.
   async function say(text) {
+    await idle();
     await mark();
     await composer.fill(text);
+    // Enter is ignored until the composer enables Send for the new text.
+    const send = thread.getByRole('button', { name: 'Send', exact: true });
+    await send.waitFor();
+    await page.waitForFunction(button => !button.disabled && button.getAttribute('aria-disabled') !== 'true', await send.elementHandle());
     await composer.press('Enter');
     await log.getByText(text, { exact: true }).waitFor();
   }

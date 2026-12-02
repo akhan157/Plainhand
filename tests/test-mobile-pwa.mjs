@@ -374,7 +374,11 @@ test('phone role sheet leaves scrim to tap and closes when dragged down', async 
       await page.locator('.job-title', { hasText: 'Robotics Engineer' }).first().evaluate(el => el.click());
       await sheet.waitFor();
     };
+    // A person waits for the sheet to stop moving (entrance or snap-back) before
+    // tapping or grabbing it; measuring mid-entrance aims the tap at the sheet itself.
+    const still = () => sheet.evaluate(el => Promise.all(el.getAnimations().map(animation => animation.finished)));
     await openRole();
+    await still();
 
     const geometry = await page.evaluate(() => {
       const sheet = document.querySelector('.sheet').getBoundingClientRect();
@@ -390,8 +394,6 @@ test('phone role sheet leaves scrim to tap and closes when dragged down', async 
 
     await openRole();
     // Measured right before each drag: the save toast leaving moves the sheet up.
-    // A person waits for the sheet to stop moving (entrance or snap-back) before grabbing it.
-    const still = () => sheet.evaluate(el => Promise.all(el.getAnimations().map(animation => animation.finished)));
     const drag = async distance => {
       await still();
       const box = await page.locator('.sheet-handle').boundingBox();

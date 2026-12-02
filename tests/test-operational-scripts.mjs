@@ -219,6 +219,11 @@ test('build-extension wraps the shared helpers into a classic script', async () 
   const upToDate = await runNode([script('build-extension.mjs'), '--check', '--out', out]);
   assert.equal(upToDate.code, 0);
   assert.match(upToDate.stdout, /up to date/);
+  // A CRLF checkout (Windows core.autocrlf) of an up-to-date copy still passes.
+  await writeFile(out, vendor.replace(/\n/g, '\r\n'));
+  const crlf = await runNode([script('build-extension.mjs'), '--check', '--out', out]);
+  assert.equal(crlf.code, 0, crlf.stderr);
+  assert.match(crlf.stdout, /up to date/);
   await writeFile(out, vendor + '\n// edited');
   const stale = await runNode([script('build-extension.mjs'), '--check', '--out', out]);
   assert.equal(stale.code, 1);
