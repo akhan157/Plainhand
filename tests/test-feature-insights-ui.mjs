@@ -7,6 +7,7 @@ import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { tmpdir } from 'node:os';
 import { chromium } from 'playwright';
+import { attachBrowserCoverage } from './helpers/browser-coverage.mjs';
 import { createPlainhand } from '../plainhand-server.mjs';
 import { candidate, fixtureAgent, fixtureProviders } from '../plainhand/test-fixtures.mjs';
 import { syntheticJob, dateAgo, many, sufficientJobs, TRACKER_HEADER } from './test-feature-insights-fixtures.mjs';
@@ -26,7 +27,7 @@ const sources = async () => Object.fromEntries(await Promise.all(['config/profil
 let browser;
 const errors = [];
 try {
-  browser = await chromium.launch({ headless: true });
+  browser = attachBrowserCoverage(await chromium.launch({ headless: true }), 'feature-insights-ui');
   const context = await browser.newContext({ viewport: { width: 1440, height: 1000 } });
   const page = await context.newPage();
   await page.emulateMedia({ colorScheme: 'light' });

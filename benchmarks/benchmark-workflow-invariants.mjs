@@ -8,9 +8,12 @@ import { detachedApplication } from '../plainhand/benchmarks/detached-actor.mjs'
 import { createPlainhand } from '../plainhand-server.mjs';
 import { packetIdentity } from '../plainhand/workflow.mjs';
 import { profiles, oraclePacket } from '../plainhand/benchmarks/cases.mjs';
-const root = await mkdtemp(path.join(tmpdir(), 'plainhand-invariants-'));
-const directory = path.join('output', 'architecture-invariants-' + new Date().toISOString().replace(/[:.]/g, '-'));
+const outIndex = process.argv.indexOf('--out');
+const directory = outIndex >= 0 && process.argv[outIndex + 1]
+  ? process.argv[outIndex + 1]
+  : path.join('output', 'architecture-invariants-' + new Date().toISOString().replace(/[:.]/g, '-'));
 await mkdir(directory, { recursive: true });
+const root = await mkdtemp(path.join(tmpdir(), 'plainhand-invariants-'));
 const results = []; let app;
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
 const gate = () => { let release; return { promise: new Promise(resolve => release = resolve), release: () => release() }; };

@@ -16,6 +16,7 @@ import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
+import { attachBrowserCoverage } from './helpers/browser-coverage.mjs';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const VENDOR = await readFile(path.join(ROOT, 'extension/vendor/plainhand-vendor.js'), 'utf8');
@@ -77,7 +78,7 @@ async function pageWith(browser, body = FORM, script = COMBO_SCRIPT) {
 const label = (read, text) => { const f = read.fields.find(f => f.label.toLowerCase().includes(text.toLowerCase())); assert.ok(f, `field "${text}" in ${JSON.stringify(read.fields.map(f => f.label))}`); return f; };
 
 test('read returns the server field model, never page content beyond labels and options', async () => {
-  const browser = await chromium.launch({ headless: true });
+  const browser = attachBrowserCoverage(await chromium.launch({ headless: true }), 'extension-fill');
   try {
     const page = await pageWith(browser);
     const read = await page.evaluate(() => globalThis.__plainhand.read());
@@ -100,7 +101,7 @@ test('read returns the server field model, never page content beyond labels and 
 });
 
 test('fill enters answers the way the page listens for, and never submits', async () => {
-  const browser = await chromium.launch({ headless: true });
+  const browser = attachBrowserCoverage(await chromium.launch({ headless: true }), 'extension-fill');
   try {
     const page = await pageWith(browser);
     const read = await page.evaluate(() => globalThis.__plainhand.read());
@@ -149,7 +150,7 @@ test('fill enters answers the way the page listens for, and never submits', asyn
 });
 
 test('the candidate’s own values are kept, and submit-shaped controls are refused', async () => {
-  const browser = await chromium.launch({ headless: true });
+  const browser = attachBrowserCoverage(await chromium.launch({ headless: true }), 'extension-fill');
   try {
     const page = await pageWith(browser);
     await page.evaluate(() => { document.getElementById('name').value = 'Riley Q. Candidate'; document.getElementById('email').value = 'mine@example.invalid'; });
@@ -178,7 +179,7 @@ test('the candidate’s own values are kept, and submit-shaped controls are refu
 });
 
 test('posting reads the JobPosting structured data, not the page chrome', async () => {
-  const browser = await chromium.launch({ headless: true });
+  const browser = attachBrowserCoverage(await chromium.launch({ headless: true }), 'extension-fill');
   try {
     const page = await pageWith(browser, `
 <script type="application/ld+json">${JSON.stringify({ '@context': 'https://schema.org', '@type': 'JobPosting', title: 'Mechanical Engineer', description: '<p>Design and test robot drive trains.</p>', hiringOrganization: { name: 'Acme Robotics' } })}</script>

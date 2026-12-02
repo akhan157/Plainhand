@@ -9,13 +9,16 @@ import {
 import {
   CONTINUE_RE,
   SAVE_RE,
+  bestField,
   blockedResult,
   contextUrl,
   currentUrl,
+  fieldCandidates,
+  liveUrl,
   findFinalControls,
   fillValue,
+  httpUrlHostMatches,
   finalControlLabel,
-  normalize,
   resultForFill,
   safetyBlockers,
   stepMarker,
@@ -26,7 +29,8 @@ import {
   visibleControls,
 } from './_shared.mjs';
 
-export const ASHBY_URL_RE = /^(?:https?:\/\/)?(?:jobs\.)?(?:[a-z0-9-]+\.)?ashbyhq\.com(?::\d+)?(?:\/|$)/i;
+// Kept in step with urlBelongsToAshby (the benchmark checks parity).
+export const ASHBY_URL_RE = /^(?:https?:\/\/)?(?:[a-z0-9-]+\.)*ashbyhq\.com(?::\d+)?(?:[/?#]|$)/i;
 
 export const ASHBY_FIELD_ALIASES = Object.freeze({
   fullName: ['full name', 'legal name', 'first and last name'],
@@ -69,44 +73,11 @@ export const ASHBY_RESUME_SELECTORS = Object.freeze([
 ]);
 
 function urlBelongsToAshby(url) {
-  if (typeof url !== 'string' || !url) return false;
-  try {
-    const { hostname } = new URL(url.includes('://') ? url : `https://${url}`);
-    const host = hostname.toLowerCase();
-    return host === 'ashbyhq.com' || host.endsWith('.ashbyhq.com');
-  } catch {
-    return false;
-  }
+  return httpUrlHostMatches(url, (host) => host === 'ashbyhq.com' || host.endsWith('.ashbyhq.com'));
 }
 
 function aliasesFor(key) {
   return ASHBY_FIELD_ALIASES[key] || [key];
-}
-
-async function fieldCandidates(page, aliases) {
-  const controls = await visibleControls(page);
-  return controls.filter(({ label }) => aliases.some((alias) => {
-    const text = normalize(label);
-    const target = normalize(alias);
-    return target && (text === target || text.includes(target));
-  }));
-}
-
-async function bestField(page, aliases) {
-  const candidates = await fieldCandidates(page, aliases);
-  if (!candidates.length) return { field: null, ambiguous: false };
-  const scored = candidates.map((candidate) => {
-    const text = normalize(candidate.label);
-    const score = aliases.reduce((best, alias) => {
-      const target = normalize(alias);
-      return Math.max(best, text === target ? 3 : text.includes(target) ? 1 : 0);
-    }, 0);
-    return { ...candidate, score };
-  }).sort((a, b) => b.score - a.score);
-  return {
-    field: scored[0],
-    ambiguous: scored.length > 1 && scored[0].score === scored[1].score,
-  };
 }
 
 function resumePath(context) {
@@ -116,7 +87,9 @@ function resumePath(context) {
     || null;
 }
 
-async function repeaterFields(context, page, filled, missing, blockers) {
+const OFF_HOST = 'The page left the Ashby host during the fill; no further fields were touched.';
+
+async function repeaterFields(context, page, filled, missing, blockers, onHost = () => true) {
   const repeaters = context.repeaters || context.repeaterValues || {};
   for (const [section, rows] of Object.entries(repeaters)) {
     const aliases = ASHBY_REPEATER_ALIASES[section];
@@ -140,7 +113,8 @@ async function repeaterFields(context, page, filled, missing, blockers) {
         if (match.ambiguous) blockers.push(`Ambiguous Ashby repeater control: ${section}.${key}.`);
         else if (!match.field) missing.push(`${section}.${key}`);
         else {
-          await fillValue(match.field.locator, value).catch(() => blockers.push(`Could not fill Ashby repeater field: ${section}.${key}.`));
+          if (!onHost()) { blockers.push(OFF_HOST); return; }
+        await fillValue(match.field.locator, value).catch(() => blockers.push(`Could not fill Ashby repeater field: ${section}.${key}.`));
           filled.push(match.field.label || `${section}.${key}`);
         }
       }
@@ -153,7 +127,9 @@ async function guarded(context, action, fn) {
   if (!urlBelongsToAshby(url)) return unsupportedResult(PORTAL_FAMILIES.ASHBY, url);
   const safety = await safetyBlockers(context.page);
   if (safety.blockers.length) return blockedResult(PORTAL_FAMILIES.ASHBY, action, url, safety.blockers);
-  return fn(url);
+  // Re-read the live page URL before every interaction: a fill or click that
+  // navigated off the Ashby host must not authorize the next one.
+  return fn(url, () => urlBelongsToAshby(liveUrl(context)));
 }
 
 const ashbyAdapterDefinition = {
@@ -185,33 +161,35 @@ const ashbyAdapterDefinition = {
   },
 
   async fill(context = {}) {
-    return guarded(context, SAFE_ACTIONS.FILL, async (url) => {
+    return guarded(context, SAFE_ACTIONS.FILL, async (url, onHost) => {
       const filled = [];
       const missing = [];
       const blockers = [];
       for (const key of Object.keys(ASHBY_FIELD_ALIASES)) {
+        if (!onHost()) { blockers.push(OFF_HOST); break; }
         const value = valueForAliases(context, [key, ...aliasesFor(key)]);
         if (value === undefined || value === null || value === '') continue;
         const match = await bestField(context.page, aliasesFor(key));
         if (match.ambiguous) blockers.push(`Ambiguous Ashby field control: ${key}.`);
         else if (!match.field) missing.push(key);
         else {
+          if (!onHost()) { blockers.push(OFF_HOST); break; }
           await fillValue(match.field.locator, value).catch(() => blockers.push(`Could not fill Ashby field: ${key}.`));
           filled.push(match.field.label || key);
         }
       }
       const resume = await fieldCandidates(context.page, ['resume', 'cv', 'curriculum vitae', ...ASHBY_RESUME_SELECTORS]);
-      const upload = await uploadResume(resume, resumePath(context));
+      const upload = onHost() ? await uploadResume(resume, resumePath(context)) : { blocker: OFF_HOST };
       if (upload.blocker) blockers.push(upload.blocker);
       else if (upload.uploaded) filled.push(upload.label);
-      await repeaterFields(context, context.page, filled, missing, blockers);
+      if (onHost()) await repeaterFields(context, context.page, filled, missing, blockers, onHost);
       const body = await context.page.locator('body').innerText().catch(() => '');
       return resultForFill(PORTAL_FAMILIES.ASHBY, url, filled, missing, blockers, stepMarker(body));
     });
   },
 
   async saveDraft(context = {}) {
-    return guarded(context, SAFE_ACTIONS.SAVE_DRAFT, async (url) => {
+    return guarded(context, SAFE_ACTIONS.SAVE_DRAFT, async (url, onHost) => {
       const actions = await visibleActions(context.page);
       const candidates = actions.filter(({ label }) => SAVE_RE.test(label) && !finalControlLabel(label));
       if (candidates.length !== 1) {
@@ -221,6 +199,7 @@ const ashbyAdapterDefinition = {
             : 'Ambiguous Ashby draft-save controls; candidate review is required.',
         ]);
       }
+      if (!onHost()) return unsupportedResult(PORTAL_FAMILIES.ASHBY, liveUrl(context), 'The page left the Ashby host; nothing was clicked.');
       await candidates[0].locator.click();
       return createAdapterResult({
         status: ADAPTER_RESULT_STATUSES.SAVED_DRAFT,
@@ -235,7 +214,7 @@ const ashbyAdapterDefinition = {
   },
 
   async continue(context = {}) {
-    return guarded(context, SAFE_ACTIONS.CONTINUE, async (url) => {
+    return guarded(context, SAFE_ACTIONS.CONTINUE, async (url, onHost) => {
       const actions = await visibleActions(context.page);
       const finals = await findFinalControls(actions);
       const candidates = actions.filter(({ label }) => CONTINUE_RE.test(label) && !finalControlLabel(label));
@@ -246,6 +225,7 @@ const ashbyAdapterDefinition = {
           ...(candidates.length > 1 ? ['Multiple Ashby continuation markers were found.'] : []),
         ]);
       }
+      if (!onHost()) return unsupportedResult(PORTAL_FAMILIES.ASHBY, liveUrl(context), 'The page left the Ashby host; nothing was clicked.');
       await candidates[0].locator.click();
       return createAdapterResult({
         status: ADAPTER_RESULT_STATUSES.REVIEW_READY,

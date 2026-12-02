@@ -68,10 +68,11 @@ export default {
       const apiUrl = buildPostingsUrl(slug, page * SR_PAGE_SIZE);
       assertSmartRecruitersUrl(apiUrl);
       const json = await ctx.fetchJson(apiUrl, { redirect: 'error' });
-      const parsed = parseSmartRecruitersResponse(json, entry.name);
-      if (parsed.length === 0) break;
-      all.push(...parsed);
-      if (parsed.length < SR_PAGE_SIZE) break;  // last page (short)
+      const items = Array.isArray(json?.content) ? json.content.length : 0;
+      all.push(...parseSmartRecruitersResponse(json, entry.name, slug));
+      // Paging follows the raw page size, so postings left out for a missing URL
+      // never end the scan early.
+      if (items < SR_PAGE_SIZE) break;  // last page (short or empty)
     }
     return all;
   },
@@ -87,13 +88,17 @@ export default {
  *   parts (skipping empties); append "Remote" when `location.remote` is true.
  * - url: `j.ref` is an `api.smartrecruiters.com/v1/companies/<slug>/postings/<id>`
  *   URL — rewrite to the public `jobs.smartrecruiters.com/<slug>/postings/<id>`.
- *   If `ref` is missing, synthesise a URL from the company slug + posting id.
+ *   If `ref` is missing, synthesise a URL from the SmartRecruiters company slug
+ *   (the careers URL's first path segment) + posting id; the display name is only
+ *   a fallback because it often differs from the slug. A posting with no title or
+ *   no URL is left out (Job contract, providers/_types.js).
  *
  * @param {any} json
  * @param {string} companyName
+ * @param {string} [companySlug]  SmartRecruiters company identifier
  * @returns {Array<{title: string, url: string, company: string, location: string}>}
  */
-export function parseSmartRecruitersResponse(json, companyName) {
+export function parseSmartRecruitersResponse(json, companyName, companySlug = '') {
   const items = json?.content;
   if (!Array.isArray(items)) return [];
   return items.map(j => {
@@ -115,11 +120,13 @@ export function parseSmartRecruitersResponse(json, companyName) {
       }
     }
     if (!url && j.id) {
-      const companySlug = (companyName || '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
-      if (companySlug) {
-        url = `https://jobs.smartrecruiters.com/${companySlug}/${j.id}-${slugified}`;
+      const slug = companySlug && /^[A-Za-z0-9_-]+$/.test(companySlug)
+        ? companySlug
+        : (companyName || '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+      if (slug) {
+        url = `https://jobs.smartrecruiters.com/${slug}/${encodeURIComponent(String(j.id))}-${slugified}`;
       }
     }
     return { title: j.name || '', url, location, company: companyName };
-  });
+  }).filter(job => job.title && job.url);
 }

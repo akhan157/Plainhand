@@ -117,9 +117,15 @@ try {
   const result = { date: new Date().toISOString(), provider: provider || 'rules-only', cases: rows.length, lines,
     rules: agreement(rows, 'rules'), model: provider ? agreement(rows, 'model') : null, combined: provider ? agreement(rows, 'combined') : null,
     drafts, usage: provider ? (await ledger.summary({ jobs: [] })).totals : null, rows };
-  const directory = path.join('output', `calibration-benchmark-${provider || 'rules'}-${new Date().toISOString().replace(/[:.]/g, '-')}`);
+  const directory = option('out') || path.join('output', `calibration-benchmark-${provider || 'rules'}-${new Date().toISOString().replace(/[:.]/g, '-')}`);
   await mkdir(directory, { recursive: true });
   await writeFile(path.join(directory, 'results.json'), JSON.stringify(result, null, 2));
   for (const key of ['rules', 'model', 'combined']) if (result[key]) console.log(`${key.padEnd(8)} exact ${result[key].exact}/${result[key].graded} · right direction ${result[key].directionRate} · missed inflation ${result[key].missedInflation} · false alarms ${result[key].falseAlarms} · missed undersell ${result[key].missedUndersell}`);
   console.log('Evidence: ' + directory);
+  // Exit-code gate (rules-only mode): every case graded and no fair claim called inflated.
+  // Model and combined agreement are reporting-only.
+  if (!provider && (!result.rules || result.rules.graded !== result.cases || result.rules.falseAlarms > 0)) {
+    console.error(`Gate failed: rules graded ${result.rules?.graded ?? 0}/${result.cases}, false alarms ${result.rules?.falseAlarms ?? 'n/a'}`);
+    process.exitCode = 1;
+  }
 } finally { await rm(root, { recursive: true, force: true }); }

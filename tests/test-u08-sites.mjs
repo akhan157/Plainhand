@@ -31,7 +31,7 @@ import { textPdf } from './helpers/hosted-onboarding.mjs';
 import { startSiteFixtures, fixtureBrowserLaunch, fixtureUrl, FIXTURE_HOSTS, FIXTURE_PATHS, ACCESS_TIER } from '../plainhand/test-site-fixtures.mjs';
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const EVIDENCE = path.join(REPO, 'output/u08');
+const EVIDENCE = process.env.PLAINHAND_U08_EVIDENCE || path.join(REPO, 'output/u08');
 const EVIDENCE_FILE = path.join(EVIDENCE, 'u08-sites.json');
 const DESCRIPTION = `LOCAL FIXTURE, NOT A REAL EMPLOYER. Acme Robotics seeks a Graduate Mechanical Engineer in Boston to design lightweight chassis components, run physical tests, and explain design tradeoffs. ${'The role is entry level and reports to the vehicle engineering lead. '.repeat(3)}`;
 const PROFILE = { ...candidate, phone: '+1 617 555 0107', links: 'https://www.linkedin.com/in/test-graduate, https://github.com/test-graduate' };

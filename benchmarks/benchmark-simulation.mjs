@@ -11,7 +11,8 @@ const strategy = argument('strategy') || 'durable-hybrid';
 if (!strategies.includes(strategy)) throw new Error(`Unknown strategy. Choose ${strategies.join(', ')}`);
 const only = argument('case');
 const selected = cases.filter(spec => !only || spec.id === only);
-const directory = path.join('output', 'simulation-' + new Date().toISOString().replace(/[:.]/g, '-'));
+if (!selected.length) throw new Error('No matching simulation case.');
+const directory = argument('out') || path.join('output', 'simulation-' + new Date().toISOString().replace(/[:.]/g, '-'));
 await mkdir(directory, { recursive: true });
 
 const results = [];
@@ -88,4 +89,4 @@ await writeFile(path.join(directory, 'SUMMARY.md'), [
 ].join('\n'));
 console.log(`\n${summary.passed}/${summary.total} passed, ${summary.falseReady} false-ready, ${summary.automatedSubmissions} submissions, p95 ${summary.durationSeconds.p95}s`);
 console.log(`Report: ${directory}`);
-process.exitCode = summary.failed ? 1 : 0;
+process.exitCode = summary.failed || summary.falseReady || summary.automatedSubmissions ? 1 : 0;

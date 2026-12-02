@@ -40,6 +40,11 @@ function resolveApiUrl(entry) {
   return null;
 }
 
+function isJobUrl(value) {
+  if (typeof value !== 'string' || !value) return false;
+  try { return ['https:', 'http:'].includes(new URL(value).protocol); } catch { return false; }
+}
+
 /** @type {Provider} */
 export default {
   id: 'greenhouse',
@@ -61,8 +66,9 @@ export default {
     // assertGreenhouseUrl above it guarantees the final hostname stays in the allowlist.
     const json = await ctx.fetchJson(apiUrl, { redirect: 'error' });
     const jobs = Array.isArray(json?.jobs) ? json.jobs : [];
-    return jobs.filter(j => j.absolute_url).map(j => ({
-      title: j.title || '',
+    // Job contract (providers/_types.js): a non-empty title and an absolute http(s) URL.
+    return jobs.filter(j => j?.title && isJobUrl(j.absolute_url)).map(j => ({
+      title: j.title,
       url: j.absolute_url,
       company: entry.name,
       location: j.location?.name || '',

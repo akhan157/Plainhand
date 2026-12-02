@@ -6,6 +6,7 @@ import {
   SAFE_ACTIONS,
   createAdapterResult,
 } from '../lib/apply-adapter-contract.mjs';
+import { EFFECTIVE_TYPE_SCRIPT, liveUrl, optionTexts, pinElement } from '../portal-adapters/_shared.mjs';
 
 export const FINAL_CONTROL_RE = /\b(?:submit|apply|send|finish|complete|finali[sz]e)\b|\breview\s+(?:and|&)\s+submit\b/i;
 export const RESUME_FIELD_RE = /(?:resume|curriculum\s+vitae|\bcv\b)/i;
@@ -113,11 +114,27 @@ export function valueForControl(control, context = {}) {
   return undefined;
 }
 
+// The live page URL once the page has navigated; context.url/roleUrl only for a
+// blank page. See portal-adapters/_shared.mjs liveUrl.
 export function currentUrl(context = {}) {
-  if (context.page && typeof context.page.url === 'function') {
-    try { return context.page.url(); } catch { /* use supplied URL */ }
-  }
-  return typeof context.url === 'string' ? context.url : null;
+  return liveUrl(context);
+}
+
+// True while the live page still belongs to the adapter's family. An adapter that
+// passes no `allowUrl` predicate is not host-restricted.
+function stillAllowed(context) {
+  return typeof context.allowUrl !== 'function' || context.allowUrl(currentUrl(context));
+}
+
+function offHostResult(context, portalFamily, action) {
+  const url = currentUrl(context);
+  return createAdapterResult({
+    status: ADAPTER_RESULT_STATUSES.UNSUPPORTED,
+    action,
+    portalFamily,
+    url,
+    blockers: [`The page left the ${portalFamily} host; nothing further was touched.`],
+  });
 }
 
 async function visible(locator) {
@@ -178,8 +195,10 @@ export async function visibleControls(page) {
   const locator = page.locator('input, textarea, select');
   const controls = [];
   for (let index = 0; index < await locator.count(); index += 1) {
-    const item = locator.nth(index);
-    if (!(await visible(item))) continue;
+    // Pinned to the current document, so a navigation mid-fill can never redirect a
+    // later fill onto another page.
+    const item = await pinElement(locator.nth(index));
+    if (!item || !(await visible(item))) continue;
     controls.push(await controlInfo(item, index));
   }
   return controls;
@@ -201,6 +220,15 @@ export function artifactPath(context = {}) {
   return null;
 }
 
+// The browser's own reading of the control type: a <button> whose type is missing,
+// blank, or unknown inside a form, and <input type="image">, submit the form, so
+// they are reported as type "submit" and treated as finalizing controls. A type
+// that cannot be read is reported as "submit" (fail closed).
+export async function effectiveButtonType(locator) {
+  if (typeof locator?.evaluate !== 'function') return 'submit';
+  return locator.evaluate(EFFECTIVE_TYPE_SCRIPT).catch(() => 'submit');
+}
+
 async function buttonInfo(locator, index) {
   const [inner, textContent, ariaLabel, value, name, type] = await Promise.all([
     locator.innerText().catch(() => ''),
@@ -208,7 +236,7 @@ async function buttonInfo(locator, index) {
     attribute(locator, 'aria-label'),
     attribute(locator, 'value'),
     attribute(locator, 'name'),
-    attribute(locator, 'type'),
+    effectiveButtonType(locator),
   ]);
   return {
     index,
@@ -220,18 +248,20 @@ async function buttonInfo(locator, index) {
 }
 
 export async function visibleButtons(page) {
-  const locator = page.locator('button, input[type="button"], input[type="submit"]');
+  const locator = page.locator('button, [role="button"], input[type="button" i], input[type="submit" i], input[type="image" i]');
   const buttons = [];
   for (let index = 0; index < await locator.count(); index += 1) {
-    const item = locator.nth(index);
-    if (!(await visible(item))) continue;
+    const item = await pinElement(locator.nth(index));
+    if (!item || !(await visible(item))) continue;
     buttons.push(await buttonInfo(item, index));
   }
   return buttons;
 }
 
 export function isSafeSaveControl(button) {
-  return SAVE_RE.test(normalize(button.label || button.ariaLabel));
+  const normalized = normalize(button.label || button.ariaLabel);
+  // A submit-type "Save" button posts the form; it is never clicked as a draft save.
+  return SAVE_RE.test(normalized) && !isFinalControl(normalized, button.type);
 }
 
 export function isSafeContinueControl(button) {
@@ -275,7 +305,7 @@ async function fillControl(control, value) {
     return true;
   }
   if (control.type === 'select-one' || await locator.evaluate((element) => element.tagName.toLowerCase()).catch(() => '') === 'select') {
-    const options = await locator.locator('option').allTextContents();
+    const options = await optionTexts(locator);
     const normalizedValue = normalize(value);
     const option = options.find((candidate) => normalize(candidate) === normalizedValue)
       || options.find((candidate) => normalize(candidate).includes(normalizedValue));
@@ -287,6 +317,25 @@ async function fillControl(control, value) {
   return true;
 }
 
+const OFF_HOST_FILL = 'The page left the portal host during the fill; no further fields were touched.';
+
+function offHost(blockers, hardBlockers) {
+  blockers.push(OFF_HOST_FILL);
+  hardBlockers.push(OFF_HOST_FILL);
+}
+
+// Run one fill. A failure on a page that has left the allowed host reports false
+// (stop filling); any other failure is rethrown as before.
+async function guardedFill(context, action) {
+  try {
+    await action();
+  } catch (error) {
+    if (!stillAllowed(context)) return false;
+    throw error;
+  }
+  return stillAllowed(context) || false;
+}
+
 export async function fillPortalPage(context, portalFamily) {
   const { page } = context;
   const blockers = await finalControlBlockers(page);
@@ -295,6 +344,10 @@ export async function fillPortalPage(context, portalFamily) {
   const missingFields = [];
   for (const control of await visibleControls(page)) {
     const label = control.label || control.name || control.id || `unnamed ${control.type} field`;
+    if (!stillAllowed(context)) {
+      offHost(blockers, hardBlockers);
+      break;
+    }
     if (control.disabled) continue;
     if (isFinalControl(label, control.type)) continue;
 
@@ -317,7 +370,10 @@ export async function fillPortalPage(context, portalFamily) {
         blockers.push(blocker);
         hardBlockers.push(blocker);
       } else {
-        await control.locator.setInputFiles(resumePath);
+        if (!(await guardedFill(context, () => control.locator.setInputFiles(resumePath)))) {
+          offHost(blockers, hardBlockers);
+          break;
+        }
         filledFields.push(label);
       }
       continue;
@@ -333,7 +389,12 @@ export async function fillPortalPage(context, portalFamily) {
       }
       continue;
     }
-    if (await fillControl(control, value)) filledFields.push(label);
+    let filledValue = false;
+    if (!(await guardedFill(context, async () => { filledValue = await fillControl(control, value); }))) {
+      offHost(blockers, hardBlockers);
+      break;
+    }
+    if (filledValue) filledFields.push(label);
     else if (control.required) {
       const blocker = `approved value does not match an option: ${label}`;
       blockers.push(blocker);
@@ -386,6 +447,7 @@ export async function savePortalDraft(context, portalFamily) {
   if (candidates.length > 1) {
     return createAdapterResult({ status: ADAPTER_RESULT_STATUSES.BLOCKED, action: SAFE_ACTIONS.SAVE_DRAFT, portalFamily, url: currentUrl(context), step: await stepMarker(page), blockers: [`Multiple safe draft-save controls found: ${candidates.map((candidate) => candidate.label).join(', ')}`], message: 'Draft save was not attempted because the control was ambiguous.' });
   }
+  if (!stillAllowed(context)) return offHostResult(context, portalFamily, SAFE_ACTIONS.SAVE_DRAFT);
   await candidates[0].locator.click();
   const url = currentUrl(context);
   return createAdapterResult({ status: ADAPTER_RESULT_STATUSES.SAVED_DRAFT, action: SAFE_ACTIONS.SAVE_DRAFT, portalFamily, url, resumableUrl: url, step: await stepMarker(page, url), saved: true, blockers: finalBlockers, message: `Draft saved using ${candidates[0].label}; final submission remains candidate-only.` });
@@ -404,6 +466,7 @@ export async function continuePortalStep(context, portalFamily) {
   if (candidates.length > 1) {
     return createAdapterResult({ status: ADAPTER_RESULT_STATUSES.BLOCKED, action: SAFE_ACTIONS.CONTINUE, portalFamily, url: currentUrl(context), step: await stepMarker(page), blockers: [`Multiple continuation controls found: ${candidates.map((candidate) => candidate.label).join(', ')}`], message: 'Continuation was not attempted because the next control was ambiguous.' });
   }
+  if (!stillAllowed(context)) return offHostResult(context, portalFamily, SAFE_ACTIONS.CONTINUE);
   await candidates[0].locator.click();
   const url = currentUrl(context);
   const postClickBlockers = await finalControlBlockers(page);

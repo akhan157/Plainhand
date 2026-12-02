@@ -145,13 +145,33 @@ export async function refresh(force = false) {
     if (text === lastText && !wasOffline) return;
     lastText = text;
     const next = JSON.parse(text);
-    // Only the first workspace read after a reload reopens the role that was open, if it
-    // still exists; a later read never reopens a panel the candidate has since closed.
-    const wanted = !store.state && !store.demo ? restoreFocus : null;
-    if (!store.state) restoreFocus = null;
-    const reopen = wanted && !store.focus && next.jobs?.some(job => job.id === wanted.id) ? { focus: { type: 'job', id: wanted.id, tab: JOB_TABS.includes(wanted.tab) ? wanted.tab : 'fit' } } : {};
-    if (store.demo) update({ live: next, offline: false, offlineReason: '' });
-    else update({ state: next, offline: false, offlineReason: '', ...reopen });
+    if (store.demo) {
+      update({ live: next, offline: false, offlineReason: '' });
+      return;
+    }
+    let focus = store.focus;
+    if (!store.state) {
+      // Resolve a role deep link (/?job=<id>&tab=<tab>#view, from the agent or MCP) and
+      // the session restore on the first successful read, so the link cannot race the
+      // workspace load. The link is consumed: a later reload restores whichever role the
+      // candidate has open by then, not the link's role again. Other query parameters
+      // (PWA launch actions) stay for their own handler.
+      const query = new URLSearchParams(typeof location === 'undefined' ? '' : location.search);
+      const linkedId = query.get('job');
+      const linked = linkedId ? next.jobs?.find(job => job.id === linkedId) : null;
+      const wanted = linked ? { id: linked.id, tab: query.get('tab') } : restoreFocus;
+      restoreFocus = null;
+      if (query.has('job') || query.has('tab')) {
+        query.delete('job');
+        query.delete('tab');
+        const search = query.toString();
+        try { history.replaceState(history.state, '', location.pathname + (search ? '?' + search : '') + location.hash); } catch {}
+      }
+      if (wanted && next.jobs?.some(job => job.id === wanted.id)) {
+        focus = { type: 'job', id: wanted.id, tab: JOB_TABS.includes(wanted.tab) ? wanted.tab : 'fit' };
+      }
+    }
+    update({ state: next, focus, offline: false, offlineReason: '' });
   } catch (error) {
     if (!store.offline) update({ offline: true, offlineReason: error.status === 403 ? 'expired' : 'offline' });
   }

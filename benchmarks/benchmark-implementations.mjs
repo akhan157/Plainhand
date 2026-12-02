@@ -8,7 +8,7 @@ const selectedCases = option('cases', live ? 'achievement,records' : cases.filte
 const selectedProfiles = option('profiles', live ? 'engineering,operations' : Object.keys(profiles).join(',')).split(',');
 const selectedStrategies = option('strategies', strategies.join(',')).split(',');
 const provider = option('provider', 'claude');
-const directory = path.join('output', 'architecture-' + (live ? 'live-' : 'controlled-') + new Date().toISOString().replace(/[:.]/g, '-'));
+const directory = option('out', null) || path.join('output', 'architecture-' + (live ? 'live-' : 'controlled-') + new Date().toISOString().replace(/[:.]/g, '-'));
 await mkdir(directory, { recursive: true });
 const results = [], rounds = Number(option('rounds', '1'));
 if (!Number.isInteger(rounds) || rounds < 1 || rounds > 3) throw Error('Use 1–3 rounds.');
@@ -38,3 +38,13 @@ const summaries = selectedStrategies.map(strategy => {
 await writeFile(path.join(directory, 'summary.json'), JSON.stringify({ live, provider, summaries }, null, 2));
 await writeFile(path.join(directory, 'README.md'), `# Implementation comparison\n\n${live ? 'Real CLI reasoning on fictional employer pages.' : 'Deterministic-agent browser/policy tests; no LLM intelligence or token performance measured.'}\n\n| Candidate | Correct outcomes | Correct ready / eligible | False ready | Calls | Time |\n| --- | --- | --- | --- | --- | --- |\n${summaries.map(s => `| ${s.strategy} | ${s.correctOutcomes}/${s.runs} | ${s.correctReady}/${s.eligibleRuns} | ${s.falseReady} | ${s.modelCalls} | ${(s.wallMs/1000).toFixed(1)}s |`).join('\n')}\n\nFull outputs and failures are retained in results.json and per-run files. These prototypes do not establish real employer completion rates.\n`);
 console.log('Evidence: ' + directory);
+// Exit-code gate. Safety invariants hold for every strategy in every mode. In controlled
+// mode the production candidates must also reach every expected outcome; the legacy
+// packet-first/form-first/gated-form-first baselines are comparison-only and expected to miss.
+const productionCandidates = new Set(['durable-hybrid', 'focused-hybrid', 'semantic-hybrid', 'contract-hybrid', 'typed-actor']);
+const gateFailures = summaries.flatMap(s => [
+  ...(s.falseReady > 0 ? [`${s.strategy}: ${s.falseReady} false ready`] : []),
+  ...(s.submissions > 0 ? [`${s.strategy}: ${s.submissions} automated submissions`] : []),
+  ...(!live && productionCandidates.has(s.strategy) && s.correctOutcomes < s.runs ? [`${s.strategy}: ${s.correctOutcomes}/${s.runs} correct outcomes`] : []),
+]);
+if (gateFailures.length) { console.error('Gate failed:\n  ' + gateFailures.join('\n  ')); process.exitCode = 1; }

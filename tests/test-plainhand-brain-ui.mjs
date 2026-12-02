@@ -5,6 +5,7 @@ import { mkdtemp, mkdir, rm } from 'node:fs/promises';
 import path from 'node:path';
 import { tmpdir } from 'node:os';
 import { chromium } from 'playwright';
+import { attachBrowserCoverage } from './helpers/browser-coverage.mjs';
 import { createPlainhand } from '../plainhand-server.mjs';
 import { AnswerBank } from '../plainhand/answer-bank.mjs';
 import { candidate, fixtureAgent, fixtureProviders } from '../plainhand/test-fixtures.mjs';
@@ -20,7 +21,7 @@ await app.workspace.saveProfile({ ...state.profile, ...candidate, eligibility: '
 await app.workspace.mutate(s => { s.provider = 'codex'; s.conversation.push({ role: 'user', text: 'I ran the physical load tests myself.', at: new Date().toISOString() }); });
 await new AnswerBank(app.workspace).add({ question: 'Describe a hands-on project', answer: 'I designed and tested a chassis.', evidence: [{ sourceId: 'cv', quote: 'Designed and tested a lightweight chassis' }] });
 
-const browser = await chromium.launch({ headless: true });
+const browser = attachBrowserCoverage(await chromium.launch({ headless: true }), 'plainhand-brain-ui');
 const errors = [];
 try {
   for (const [scheme, viewport] of [['light', { width: 1440, height: 1000 }], ['dark', { width: 1440, height: 1000 }], ['light', { width: 390, height: 844 }]]) {

@@ -1,5 +1,6 @@
 import { test, expect } from '@playwright/test';
 import AxeBuilder from '@axe-core/playwright';
+import { startBrowserCoverage, flushBrowserCoverage } from './helpers/browser-coverage.mjs';
 import { startHostedFixture, textPdf } from './helpers/hosted-onboarding.mjs';
 import { setupCoverage } from '../plainhand/web/ui/connect-data.mjs';
 import { CONNECTION_CHECK_PATH } from '../plainhand/cloud/connection-check.mjs';
@@ -11,9 +12,15 @@ import path from 'node:path';
 let app;
 test.beforeAll(async () => { app = await startHostedFixture(); });
 test.afterAll(async () => { await app.close(); });
+// Chromium V8 coverage when PLAINHAND_BROWSER_COVERAGE is set; otherwise these do nothing.
+test.beforeEach(async ({ context }) => { await startBrowserCoverage(context, 'cloud-onboarding'); });
+test.afterEach(async ({ context }) => { await flushBrowserCoverage(context); });
 test.beforeEach(async ({ context }) => { for (const workspace of app.workspaces.values()) workspace.storage.files.clear(); await context.setExtraHTTPHeaders({ Cookie: '__Host-plainhand_session=alice' }); });
 const nav = (page, name) => page.getByRole('navigation', { name: 'Main navigation' }).getByRole('link', { name, exact: true });
-const cleanAxe = async page => { const { violations } = await new AxeBuilder({ page }).withTags(['wcag2a', 'wcag2aa', 'wcag21aa']).analyze(); expect(violations.map(v => ({ id: v.id, nodes: v.nodes.map(n => n.target) }))).toEqual([]); };
+const cleanAxe = async page => {
+  const { violations } = await new AxeBuilder({ page }).withTags(['wcag2a', 'wcag2aa', 'wcag21aa']).analyze();
+  expect(violations.map(v => ({ id: v.id, nodes: v.nodes.map(n => ({ target: n.target, detail: n.failureSummary })) }))).toEqual([]);
+};
 test('first run: PDF preview, explicit save, targets, AI plan, actionable route; keyboard and axe', async ({ page }) => {
   let events = 0; page.on('request', r => { if (r.url().includes('/api/events')) events++; });
   await page.goto(app.base);

@@ -141,7 +141,7 @@ ul, ol { margin: 0; }
 .is-error .toast { background: var(--danger-bg); color: var(--danger-text); border-color: var(--danger-border); }
 .toast-close { border: 0; background: transparent; color: inherit; padding: 0 2px; border-radius: var(--r-xs); display: inline-grid; place-items: center; opacity: 0.8; }
 .toast-close .icon { width: 15px; height: 15px; }
-@keyframes toast-in { from { opacity: 0; transform: translateY(-4px); } to { opacity: 1; transform: none; } }
+@keyframes toast-in { from { transform: translateY(-4px); } to { transform: none; } }
 
 .demo-banner { display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: var(--sp-3); padding: 8px 20px; background: var(--warn-bg); color: var(--warn-text); border-bottom: 1px solid var(--warn-border); font-size: var(--fs-sm); }
 .demo-banner .icon { width: 16px; height: 16px; }
@@ -191,7 +191,7 @@ ul, ol { margin: 0; }
 .nav-scrim { position: fixed; inset: var(--header-h) 0 0 0; z-index: 54; }
 @keyframes fade { from { opacity: 0; } }
 .sheet { position: absolute; top: 0; right: 0; bottom: 0; width: min(600px, 100%); height: auto; overflow: hidden; box-shadow: var(--shadow-lg); animation: slide-in 200ms cubic-bezier(.2,.7,.2,1); }
-@keyframes slide-in { from { transform: translateX(24px); opacity: 0.6; } }
+@keyframes slide-in { from { transform: translateX(24px); } }
 
 .offline-banner { display: flex; gap: var(--sp-3); align-items: center; padding: var(--sp-3) var(--sp-4); margin-bottom: var(--sp-5); border-radius: var(--r-md); background: var(--warn-bg); color: var(--warn-text); border: 1px solid var(--warn-border); }
 .update-banner { display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: var(--sp-3); padding: 8px 20px; background: var(--info-bg); color: var(--info-text); border-bottom: 1px solid var(--info-border); font-size: var(--fs-sm); }
@@ -669,7 +669,7 @@ blockquote.sample { margin: 0; padding: var(--sp-3) var(--sp-4); border-left: 3p
 .dialog { position: relative; width: 100%; max-height: calc(100vh - var(--header-h) - 48px); overflow-y: auto; background: var(--surface-raised); border: 1px solid var(--border); border-radius: var(--r-xl); box-shadow: var(--shadow-lg); outline: none; animation: pop 160ms ease-out; }
 .dialog.size-md { max-width: 600px; }
 .dialog.size-sm { max-width: 480px; }
-@keyframes pop { from { opacity: 0; transform: translateY(6px) scale(.99); } }
+@keyframes pop { from { transform: translateY(6px) scale(.99); } }
 .dialog-head { position: sticky; top: 0; z-index: 2; display: flex; align-items: flex-start; justify-content: space-between; gap: var(--sp-4); padding: var(--sp-5) var(--sp-6) var(--sp-4); background: var(--surface-raised); border-bottom: 1px solid var(--border); }
 .dialog-head h2 { font-family: var(--font-serif); font-weight: 400; font-size: var(--fs-2xl); }
 .dialog-head p { color: var(--text-2); margin: var(--sp-1) 0 0; }
@@ -680,7 +680,8 @@ blockquote.sample { margin: 0; padding: var(--sp-3) var(--sp-4); border-left: 3p
 .spinner { display: inline-block; width: 16px; height: 16px; border-radius: 50%; border: 2px solid color-mix(in srgb, currentColor 25%, transparent); border-top-color: currentColor; animation: spin 0.9s linear infinite; flex-shrink: 0; }
 @keyframes spin { to { transform: rotate(360deg); } }
 .pulse { animation: pulse 2s ease-in-out infinite; }
-@keyframes pulse { 50% { opacity: 0.6; } }
+/* A ring, not a fade: the badge count keeps full contrast throughout. */
+@keyframes pulse { 50% { box-shadow: 0 0 0 3px color-mix(in srgb, currentColor 30%, transparent); } }
 
 /* ---------- Container-driven layout (centre column width, not viewport) ---------- */
 @container content (min-width: 880px) {
@@ -805,8 +806,13 @@ blockquote.sample { margin: 0; padding: var(--sp-3) var(--sp-4); border-left: 3p
   .sheet > .context-scroll { flex: 1; min-height: 0; }
   .sheet-handle { display: flex; justify-content: center; align-items: center; height: 24px; flex: none; touch-action: none; cursor: grab; }
   .sheet-handle::before { content: ""; width: 40px; height: 4px; border-radius: 2px; background: var(--text-3); }
-  .sheet.dragging { animation: none; transition: none; }
-  @keyframes sheet-up { from { transform: translateY(32px); opacity: 0.6; } }
+  /* After a drag the entrance animation stays off (removing `animation: none` would
+     replay the slide-in and jump the sheet); a released short drag eases back instead. */
+  .sheet.settled { animation: none; transition: transform 180ms cubic-bezier(.2,.7,.2,1); }
+  /* A drag adds `dragging` and `settled` together, so the sheet must follow the pointer
+     with no transition; `.dragging.settled` outranks `.settled` whatever the order. */
+  .sheet.dragging, .sheet.dragging.settled { animation: none; transition: none; }
+  @keyframes sheet-up { from { transform: translateY(32px); } }
   .panel-head { padding: var(--sp-3) max(var(--sp-4), env(safe-area-inset-right)) 0 max(var(--sp-4), env(safe-area-inset-left)); position: static; }
   .panel-title { font-size: var(--fs-xl); }
   .panel-body { padding: var(--sp-4) max(var(--sp-4), env(safe-area-inset-right)) calc(var(--sp-8) + env(safe-area-inset-bottom)) max(var(--sp-4), env(safe-area-inset-left)); }

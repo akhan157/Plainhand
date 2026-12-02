@@ -7,12 +7,16 @@ import { tmpdir } from 'os';
 import { chromium } from 'playwright';
 import {
   consumeVerifiedDraftSave,
+  draftLedgerWriter,
   fillApplicationPage,
+  main as applyBrowserMain,
   parseAnswerBank,
   saveDraft,
   verifyDraftSaveApproval,
 } from '../lib/apply-browser.mjs';
 import { BrowserCheckpointStore, createBrowserCheckpoint } from '../lib/browser-checkpoints.mjs';
+import { parseTable, upsertRow } from '../lib/application-drafts.mjs';
+import { evaluateApplicationGates } from '../lib/application-gates.mjs';
 
 const tempDir = mkdtempSync(join(tmpdir(), 'career-ops-apply-fixture-'));
 const resumePath = join(tempDir, 'cv-test-candidate-acme-mechanical-engineer-2026-08-11.pdf');
@@ -234,6 +238,51 @@ try {
   const saveWithFinalControl = await saveDraft(page);
   assert.deepEqual(saveWithFinalControl, { status: 'clicked', label: 'Save draft' });
   assert.equal(await page.evaluate(() => window.submitted), undefined);
+
+  // A dry run never writes the drafts ledger, so a recoverable saved_draft row
+  // survives it unchanged (it used to be overwritten with filled_not_saved).
+  assert.equal(draftLedgerWriter({ dryRun: true }, { upsertRow: () => { throw new Error('ledger written'); } })(), null);
+  const ledgerDir = mkdtempSync(join(tmpdir(), 'career-ops-apply-dry-run-'));
+  try {
+    const draftsPath = join(ledgerDir, 'application-drafts.md');
+    const roleUrl = 'https://boards.greenhouse.io/acme/jobs/7';
+    upsertRow({ draftsPath, silent: true, company: 'Acme', role: 'Mechanical Engineer', draftStatus: 'saved_draft',
+      resume: 'output/cv-saved.pdf', resumeUrl: `${roleUrl}/draft`, roleUrl, notes: 'saved draft' });
+    const before = parseTable(draftsPath);
+    const ledgerCalls = [];
+    const dryRunBrowser = await chromium.launch({ headless: true });
+    const realLog = console.log;
+    console.log = () => {};
+    try {
+      await applyBrowserMain({
+        url: roleUrl, company: 'Acme', role: 'Mechanical Engineer', portal: 'greenhouse', reportId: 'report-7', packetId: 'packet-7',
+        artifactIdentity, approvalId: 'approval-7', resume: resumePath, dryRun: true,
+      }, {
+        approvalLedger: fakeLedger(approvalRecord()),
+        checkpointStore: { save: () => null, resume: () => null },
+        assertApplicationGates: (input) => ({ ok: true, run: evaluateApplicationGates(input).run }),
+        upsertRow: (row) => { ledgerCalls.push(row); return upsertRow({ ...row, draftsPath, silent: true }); },
+        launchBrowser: async () => ({
+          newPage: async () => {
+            const dryRunPage = await dryRunBrowser.newPage();
+            await dryRunPage.route('**/*', (route) => route.request().url() === roleUrl
+              ? route.fulfill({ contentType: 'text/html', body: applicationFixture() })
+              : route.abort());
+            return dryRunPage;
+          },
+          close: async () => {},
+        }),
+      });
+    } finally {
+      console.log = realLog;
+      await dryRunBrowser.close();
+    }
+    assert.deepEqual(ledgerCalls, [], 'dry run must not write the drafts ledger');
+    assert.deepEqual(parseTable(draftsPath), before);
+    assert.equal(parseTable(draftsPath)[0].draftStatus, 'saved_draft');
+  } finally {
+    rmSync(ledgerDir, { recursive: true, force: true });
+  }
 
   console.log('apply-browser fixture contract: passed');
 } finally {

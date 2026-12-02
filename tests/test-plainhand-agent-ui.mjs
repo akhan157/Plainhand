@@ -6,6 +6,7 @@ import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { tmpdir } from 'node:os';
 import { chromium } from 'playwright';
+import { attachBrowserCoverage } from './helpers/browser-coverage.mjs';
 import { createPlainhand } from '../plainhand-server.mjs';
 import { digest } from '../plainhand/store.mjs';
 import { candidate, fixtureProviders, scriptedAgent } from '../plainhand/test-fixtures.mjs';
@@ -73,7 +74,7 @@ const loadJob = async () => (await app.workspace.load()).jobs.find(j => j.compan
 let browser;
 const errors = [];
 try {
-  browser = await chromium.launch({ headless: true });
+  browser = attachBrowserCoverage(await chromium.launch({ headless: true }), 'plainhand-agent-ui');
   const context = await browser.newContext({ viewport: { width: 1440, height: 1000 } });
   const page = await context.newPage();
   await page.emulateMedia({ colorScheme: 'light' });

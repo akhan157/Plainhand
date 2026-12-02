@@ -9,6 +9,7 @@ import { homedir, tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
+import { attachBrowserCoverage } from './helpers/browser-coverage.mjs';
 import { buildDashboardPayload } from '../dashboard/node/dashboard-data.mjs';
 import { runLifecycle } from '../lib/lifecycle-runner.mjs';
 import { validateOnboarding } from '../lib/onboarding.mjs';
@@ -235,7 +236,7 @@ async function main() {
 
   await namedCheck('browser rendering', async () => {
     const url = `http://127.0.0.1:${port}/terminal`;
-    browser = await chromium.launch({ headless: true });
+    browser = attachBrowserCoverage(await chromium.launch({ headless: true }), 'sandbox-dashboard');
     const page = await browser.newPage();
     await page.goto(url, { waitUntil: 'domcontentloaded' });
     await page.waitForSelector('#appRows tr', { timeout: 10_000 });
