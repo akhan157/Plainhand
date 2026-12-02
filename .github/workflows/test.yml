@@ -27,6 +27,13 @@ jobs:
         with:
           go-version: '1.26'
       - run: npm ci
+      - name: Cache dependencies for the offline release proof
+        run: |
+          release_cache_dir=$(mktemp -d)
+          trap 'rm -rf -- "$release_cache_dir"' EXIT
+          git show v1.1.2:package.json > "$release_cache_dir/package.json"
+          git show v1.1.2:package-lock.json > "$release_cache_dir/package-lock.json"
+          npm ci --prefix "$release_cache_dir" --ignore-scripts --no-audit --no-fund
       # Audit shipped runtime dependencies (matches the suite's `dependencies` job); dev-only build tools are tracked separately.
       - name: Audit runtime dependencies
         run: npm audit --omit=dev --audit-level=high
