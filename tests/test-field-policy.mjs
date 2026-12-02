@@ -19,6 +19,12 @@ test('questions reserved for the candidate are sensitive, in any field', () => {
     'Minimum wage you would accept',
     'Social Security Number',
     'SSN',
+    'Hispanic', 'Latino', 'Latina', 'Latinx',
+    'Do you have the unrestricted right to work here?',
+    'Right to work',
+    'Will you need visa support?',
+    'Work permit',
+    'Country of citizenship', 'Country of birth', 'Nationality',
   ]) assert.equal(isSensitiveLabel(label), true, label);
 });
 
@@ -33,5 +39,6 @@ test('ordinary application questions are not sensitive', () => {
     'Manage a team? Tell us how.',
     'Average daily patient load',
     'Percentage of travel you can accept',
+    'Country', 'Country of residence',
   ]) assert.equal(isSensitiveLabel(label), false, label);
 });

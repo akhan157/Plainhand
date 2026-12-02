@@ -20,6 +20,7 @@ test('manifest is store-ready: PNG icons, toolbar popup, no unused permissions',
   assert.equal(manifest.action.default_popup, 'popup/popup.html');
   assert.deepEqual([...manifest.permissions].sort(), ['activeTab', 'identity', 'scripting', 'storage']);
   assert.equal(manifest.host_permissions, undefined, 'site access is optional and requested when needed');
+  assert.ok(manifest.optional_host_permissions.includes('https://*.myworkdayjobs.com/*'));
 });
 
 test('the extension installs, its service worker starts and the popup renders', { timeout: 60000 }, async () => {

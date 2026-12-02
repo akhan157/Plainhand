@@ -3,6 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { chromium } from 'playwright';
 import { ApplicationBrowser, defaultFieldAnswers } from '../plainhand/jobs.mjs';
+import { presubmitCheck } from '../plainhand/presubmit.mjs';
 
 async function setup(html, captchaBody = '<p>captcha</p>') {
   const runtime = new ApplicationBrowser({ launch: async options => {
@@ -13,7 +14,7 @@ async function setup(html, captchaBody = '<p>captcha</p>') {
       const newPage = context.newPage.bind(context);
       context.newPage = async () => {
         const page = await newPage();
-        await page.route('https://jobs.lever.co/**', route => route.request().method() === 'GET' ? route.fulfill({ contentType: 'text/html', body: html }) : route.abort());
+        await page.route('https://jobs.lever.co/**', route => route.request().method() === 'GET' ? route.fulfill({ contentType: 'text/html; charset=utf-8', body: html }) : route.abort());
         await page.route('https://newassets.hcaptcha.com/**', route => route.fulfill({ contentType: 'text/html', body: captchaBody }));
         return page;
       };
@@ -61,7 +62,41 @@ test('hidden status text is not part of a field label (Lever resume)', async () 
     const resume = fields.find(f => f.type === 'file');
     assert.ok(resume, 'resume field found');
     assert.doesNotMatch(resume.label, /auto-read|Analyzing/);
-    assert.match(resume.label, /^Resume\/CV/);
+    assert.equal(resume.label, 'Resume/CV');
+  } finally { await runtime.closeAll(); }
+});
+
+test('live form inspection resolves Lever card headings, Ashby titles, and Greenhouse file labels', async () => {
+  const lever = 'cards[7578c1df-c57f-460d-ae72-49310875c4ea]';
+  const { runtime, job, fields } = await setup(form(`
+    <ul>
+      <li class="application-question"><div class="application-label"><span class="text">Preferred team ✱</span></div><div class="application-field"><select name="${lever}[field1]" required><option value="">Choose</option><option value="platform">Platform</option></select></div></li>
+      <li class="application-question"><div class="application-label"><span class="text">Preferred shift *</span></div><div class="application-field"><label><input type="radio" name="${lever}[field2]" value="day">Day</label><label><input type="radio" name="${lever}[field2]" value="night" checked>Night</label></div></li>
+    </ul>
+    <div class="ashby-application-form-field-entry"><div class="ashby-application-form-question-title">Gender ✱</div><div class="question-options"><label><input type="radio" name="eeo__systemfield_eeoc_gender" value="woman">Woman</label><label><input type="radio" name="eeo__systemfield_eeoc_gender" value="other">Other</label></div></div>
+    <div class="ashby-application-form-field-entry"><div class="ashby-application-form-question-title">Preferred schedule</div><div class="question-options"><label><input type="radio" name="ashby-custom-schedule" value="part">Part time</label><label><input type="radio" name="ashby-custom-schedule" value="full">Full time</label></div></div>
+    <div class="ashby-application-form-field-entry"><div class="extra-question-title">Preferred program *</div><div class="question-selector"><input role="combobox" aria-controls="programs"><div role="listbox" id="programs"><div role="option">Platform</div></div></div></div>
+    <div class="field"><label>Resume/CV *</label><label for="file1">Attach</label><input id="file1" type="file"></div>
+    <div class="field"><label>Cover Letter *</label><label for="file2">Attach</label><input id="file2" type="file"></div>
+    <label>Email<input type="email" value="my-edited-address@example.invalid"></label>`));
+  try {
+    const by = Object.fromEntries(fields.map(field => [field.label, field]));
+    assert.deepEqual(by['Preferred team'].options.map(option => option.value), ['', 'platform']);
+    assert.deepEqual(by['Preferred shift'].options.map(option => option.label), ['Day', 'Night']);
+    assert.deepEqual(by.Gender.options.map(option => option.label), ['Woman', 'Other']);
+    assert.deepEqual(by['Preferred schedule'].options.map(option => option.label), ['Part time', 'Full time']);
+    assert.deepEqual(by['Preferred program'].options, ['Platform']);
+    assert.equal(fields.find(field => field.nativeId === 'file1').label, 'Resume/CV');
+    assert.equal(fields.find(field => field.nativeId === 'file2').label, 'Cover Letter');
+
+    const answers = { [by.Email.key]: 'profile@example.invalid', [by.Gender.key]: 'woman', [by['Preferred shift'].key]: 'day' };
+    const fill = await runtime.fill(job, answers, null);
+    assert.equal(fill.readback[by.Email.key], 'my-edited-address@example.invalid');
+    assert.equal(fill.readback[by['Preferred shift'].key], 'night');
+    assert.equal(fill.readback[by.Gender.key], '');
+    assert.deepEqual(fill.kept, [by['Preferred shift'].key, by.Email.key]);
+    const check = presubmitCheck({ fields, answers, fill });
+    assert.equal(check.items.find(item => item.label === 'Email').reason, 'kept-yours');
   } finally { await runtime.closeAll(); }
 });
 

@@ -55,8 +55,8 @@ export default {
       try {
         const json = await ctx.fetchJson(apiUrl, { timeoutMs: ASHBY_TIMEOUT_MS });
         const jobs = Array.isArray(json?.jobs) ? json.jobs : [];
-        return jobs.filter((j) => j?.title && isJobUrl(j.jobUrl)).map((j) => ({
-          title: j.title,
+        return jobs.filter(j => typeof j?.title === 'string' && j.title.trim() && isJobUrl(j.jobUrl)).map((j) => ({
+          title: j.title.trim(),
           url: j.jobUrl,
           company: entry.name,
           location: j.location || '',

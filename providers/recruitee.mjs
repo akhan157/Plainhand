@@ -1,4 +1,6 @@
 // @ts-check
+import { isIP } from 'node:net';
+
 /** @typedef {import('./_types.js').Provider} Provider */
 
 // Recruitee provider — hits the public per-tenant offers API.
@@ -32,7 +34,7 @@ function resolveApiUrl(entry) {
   } catch {
     return null;
   }
-  if (parsed.protocol !== 'https:') return null;
+  if (parsed.protocol !== 'https:' || parsed.username || parsed.password || parsed.port) return null;
   if (!RECRUITEE_HOST_RE.test(parsed.hostname)) return null;
   return `https://${parsed.hostname}/api/offers/`;
 }
@@ -61,9 +63,8 @@ export default {
  * Recruitee returns:
  *   { offers: [{ title, careers_url?, url?, city?, country?, remote?, location? }] }
  *
- * - url: prefer `careers_url`, fall back to `url`; validated against
- *   `https://<safe-slug>.recruitee.com`. An offer with an off-domain, non-HTTPS
- *   or missing URL, or no title, is left out: the Job contract
+ * - url: prefer `careers_url`, fall back to `url`. The tenant API can publish
+ *   offers on the employer's custom HTTPS careers domain. The Job contract
  *   (providers/_types.js) requires both, and scan.mjs deduplicates on the URL.
  * - location: prefer the explicit `location` field; else assemble from
  *   city/country, appending "Remote" when `remote` is true.
@@ -82,13 +83,16 @@ export function parseRecruiteeResponse(json, companyName) {
     const remote = j.remote ? 'Remote' : '';
     const location = j.location || [city, country, remote].filter(Boolean).join(', ');
 
-    // Validate offer URL: must parse as https://<safe-slug>.recruitee.com/...
     let url = '';
     const rawUrl = j.careers_url || j.url || '';
     if (typeof rawUrl === 'string' && rawUrl) {
       try {
         const parsed = new URL(rawUrl);
-        if (parsed.protocol === 'https:' && RECRUITEE_HOST_RE.test(parsed.hostname)) {
+        const host = parsed.hostname.replace(/\.$/, '');
+        // Special-use suffixes and literal addresses are not public careers domains.
+        const publicDomain = host.includes('.') && !isIP(host) &&
+          !host.startsWith('[') && !/(?:^|\.)(?:localhost|local|internal|home\.arpa|example|invalid|test|onion)$/i.test(host);
+        if (parsed.protocol === 'https:' && !parsed.username && !parsed.password && publicDomain) {
           url = parsed.href;
         }
       } catch {

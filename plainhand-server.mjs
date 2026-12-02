@@ -31,7 +31,7 @@ import { providerById, inspectProviders, installProvider, providerCommand, runPr
 import { createLocalChatgpt } from './plainhand/chatgpt-local.mjs';
 import { NAVIGATION_INSTRUCTION } from './plainhand/browser-driver.mjs';
 import { configuredBrowserLaunch } from './plainhand/browser-backends.mjs';
-import { ApplicationBrowser, applicationTarget, isBoardUrl } from './plainhand/jobs.mjs';
+import { ApplicationBrowser, applicationTarget, isBoardUrl, populatedField, validFieldAnswer } from './plainhand/jobs.mjs';
 import { remoteStatus, beginVercelLogin, cancelVercelLogin, publishDashboard, updateRemoteSettings, forgetRemote, rotateRemotePassword, startAutoPublish } from './plainhand/remote.mjs';
 
 const APP_ROOT = path.dirname(fileURLToPath(import.meta.url));
@@ -101,22 +101,40 @@ export async function createPlainhand({ root = APP_ROOT, workflowOptions = {}, b
     return file ? workspace.safe(file) : null;
   }
   async function formPlan(state, job, fields) {
-    const plan = { id: job.id, fields, observation: browser.status ? await browser.status(job.id) : { state: 'ready' }, answers: suggestFormAnswers(fields, state.profile, job.packet, { bank: await new AnswerBank(workspace).load(), job }), approval: job.approvedHash };
-    const unanswered = fields.filter(f => !plan.answers[f.key] && f.type !== 'file' && !isSensitiveLabel(f.label));
+    const empty = fields.filter(field => !populatedField(field));
+    const answers = suggestFormAnswers(empty, state.profile, job.packet, { bank: await new AnswerBank(workspace).load(), job });
+    for (const field of empty) {
+      const listedChoice = field.type === 'select-one' || field.type === 'radio' || (field.type === 'combobox' && field.options?.length);
+      if (listedChoice && !validFieldAnswer(field, answers[field.key])) delete answers[field.key];
+    }
+    const plan = { id: job.id, fields, observation: browser.status ? await browser.status(job.id) : { state: 'ready' }, answers, approval: job.approvedHash };
+    const unanswered = empty.filter(f => !answers[f.key] && f.type !== 'file' && !isSensitiveLabel(f.label));
     if (unanswered.length) {
       try {
         const context = await workspace.context(state);
-        const result = await workflow.agent(state.provider, FORM_INSTRUCTION, { context, job: { company: job.company, title: job.title, description: providerDescription(job.description || '') }, packet: job.packet, fields: unanswered }, { usageContext: { jobId: job.id, purpose: 'form-answers' } });
+        const descriptors = unanswered.map(({ key, label, type, required, maxLength, options, sectionContext }) => ({
+          key, label, type, required, maxLength, sectionContext,
+          options: options?.map(option => typeof option === 'string' ? { value: option, label: option } : { value: option.value, label: option.label }),
+        }));
+        const instruction = FORM_INSTRUCTION + '\nFor radios and comboboxes also return an available option value verbatim.';
+        const result = await workflow.agent(state.provider, instruction, { context, job: { company: job.company, title: job.title, description: providerDescription(job.description || '') }, packet: job.packet, fields: descriptors }, { usageContext: { jobId: job.id, purpose: 'form-answers' } });
         if (!Array.isArray(result.suggestions) || !Array.isArray(result.questions)) throw new Error('Invalid form suggestions.');
         for (const suggestion of result.suggestions) {
           const field = unanswered.find(f => f.key === suggestion.key);
-          if (field && hasEvidence(suggestion, context) && typeof suggestion.answer === 'string' && (field.type !== 'select-one' || field.options.some(option => option.value === suggestion.answer))) plan.answers[suggestion.key] = suggestion.answer.slice(0, 15000);
+          if (field && hasEvidence(suggestion, context) && validFieldAnswer(field, suggestion.answer)) plan.answers[suggestion.key] = suggestion.answer.slice(0, 15000);
         }
         plan.questions = result.questions.filter(q => unanswered.some(f => f.key === q.key) && typeof q.question === 'string').map(q => ({ key: q.key, question: q.question.slice(0, 2000) }));
       } catch { plan.warning = 'Your agent could not finish the remaining answers. Common fields are ready; add your own answers below or retry inspection.'; }
     }
     plan.check = presubmitCheck({ fields: plan.fields, answers: plan.answers, questions: plan.questions || [], profile: state.profile, atsCheck: job.atsCheck });
     appBrowserPlans.set(job.id, plan); return plan;
+  }
+  async function fillPage(state, job, plan, answers) {
+    const fill = await browser.fill(job, answers, await workspace.safe(job.pdf), await coverLetterPath(job));
+    const check = presubmitCheck({ fields: plan.fields, answers, questions: plan.questions || [], fill, profile: state.profile, atsCheck: job.atsCheck });
+    // Readback is only needed for the check. Candidate-entered values stay out of checkpoints.
+    const { expected, readback, attachments, ...result } = fill;
+    return { result, check };
   }
   const server = http.createServer(async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
@@ -468,13 +486,13 @@ export async function createPlainhand({ root = APP_ROOT, workflowOptions = {}, b
                 if (resolution.solver) plan.observation.solver = resolution.solver;
               }
               if (plan.observation.state !== 'ready' || plan.warning || plan.questions?.length) return { ...plan, steps, navigation };
-              const result = await browser.fill(job, plan.answers, await workspace.safe(job.pdf), await coverLetterPath(job));
+              const { result, check } = await fillPage(state, job, plan, plan.answers);
               steps.push({ at: now(), filled: result.filled, skipped: result.skipped });
-              job.browserCheckpoint = { at: now(), packetHash: job.approvedHash, result, steps, navigation, check: presubmitCheck({ fields, answers: plan.answers, questions: plan.questions || [], fill: result, profile: state.profile, atsCheck: job.atsCheck }) };
+              job.browserCheckpoint = { at: now(), packetHash: job.approvedHash, result, steps, navigation, check };
               // Persist each finished page before navigating; a process interruption
               // must not erase evidence just because this request has not returned.
               await workspace.saveBrowserCheckpoint(job);
-              if (result.failed?.length || result.validation?.length) return { ...plan, steps, navigation, observation: { state: 'needs-answers', message: 'Some fields did not retain their answers or reported validation errors. Review them before continuing.' } };
+              if (result.failed?.length || result.validation?.length || (!result.formChanged && check.summary.mismatched)) return { ...plan, check, steps, navigation, observation: { state: 'needs-answers', message: 'Some fields did not retain their answers or reported validation errors. Review them before continuing.' } };
               if (result.formChanged) { fields = await browser.inspect(job); continue; }
               job.stage = 'awaiting-user-submit';
               await syncTracker(workspace, state);
@@ -483,9 +501,9 @@ export async function createPlainhand({ root = APP_ROOT, workflowOptions = {}, b
                 if (next.state === 'review' && browser.navigate) {
                   const driven = await browser.navigate(job, planner, { requireTransition: true }); navigation.push(...driven.trace);
                   if (driven.state === 'ready') { fields = await browser.inspect(job); continue; }
-                  return { ...plan, observation: driven, steps, navigation };
+                  return { ...plan, check, observation: driven, steps, navigation };
                 }
-                return { ...plan, observation: next, steps, navigation };
+                return { ...plan, check, observation: next, steps, navigation };
               }
               fields = await browser.inspect(job);
             }
@@ -507,9 +525,7 @@ export async function createPlainhand({ root = APP_ROOT, workflowOptions = {}, b
           if (url.pathname === '/api/browser/fill') {
             if (digest(await workspace.readBinary(job.pdf)) !== job.pdfHash) throw new Error('The resume file changed. Regenerate and review the packet.');
             if (!input.answers || typeof input.answers !== 'object' || Array.isArray(input.answers)) throw new Error('Review the form answers first.');
-            const result = await browser.fill(job, input.answers, await workspace.safe(job.pdf), await coverLetterPath(job));
-            const plan = appBrowserPlans.get(job.id);
-            const check = presubmitCheck({ fields: plan?.fields || [], answers: input.answers, questions: plan?.questions || [], fill: result, profile: state.profile, atsCheck: job.atsCheck });
+            const { result, check } = await fillPage(state, job, plan, input.answers);
             job.browserCheckpoint = { at: now(), packetHash: job.approvedHash, result, check, navigation: job.browserCheckpoint?.navigation || [] }; job.stage = 'awaiting-user-submit'; await syncTracker(workspace, state);
             await workspace.saveBrowserCheckpoint(job);
             // Answers the candidate typed are offered for reuse; they reach the answer bank only after approval.

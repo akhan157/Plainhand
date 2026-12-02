@@ -346,12 +346,13 @@ test('false-ready detector: a required question Plainhand cannot answer is not r
     assert.equal(missing.required, true);
     assert.equal(plan.check.summary.requiredFlagged >= 1, true);
 
-    // Mutation 1: provide the missing answer; the same check becomes ready.
-    const mutated = presubmitCheck({ fields: plan.fields, answers: { ...plan.answers, [missing.key]: 'https://portfolio.example' }, questions: plan.questions || [], profile: PROFILE });
+    // Provide and actually enter the missing answer so the live check can confirm it.
+    const answers = { ...plan.answers, [missing.key]: 'https://portfolio.example' };
+    const { check: mutated } = await h.request('browser/fill', { id: job.id, answers });
     assert.equal(mutated.ready, true, 'ready follows the input, not a constant');
     // Mutation 2: a DOM value that disagrees with the plan is a mismatch, not ready.
     const email = plan.fields.find(field => /email/i.test(field.label));
-    const disagreed = presubmitCheck({ fields: plan.fields, answers: { ...plan.answers, [missing.key]: 'https://portfolio.example' }, readback: { [email.key]: 'someone-else@example.invalid' }, profile: PROFILE });
+    const disagreed = presubmitCheck({ fields: plan.fields, answers, readback: { [email.key]: 'someone-else@example.invalid' }, profile: PROFILE });
     assert.equal(disagreed.ready, false);
     assert.equal(disagreed.items.find(item => item.key === email.key).reason, 'changed-on-page');
     assert.equal(h.sites.postsFor(FIXTURE_HOSTS.greenhouse).length, 0);

@@ -65,7 +65,9 @@ function showResult(action, result) {
     const allow = document.createElement('button');
     allow.textContent = 'Allow access to the form';
     allow.onclick = async () => {
-      const granted = await chrome.permissions.request({ origins: result.needsAccess }).catch(() => false);
+      let granted;
+      try { granted = await chrome.permissions.request({ origins: result.needsAccess }); }
+      catch (error) { clearNotes(); note('error', `Could not request access to the form. ${error.message}`); return; }
       if (!granted) { clearNotes(); note('error', 'Access was not allowed, so nothing was filled.'); return; }
       allow.remove();
       busy(true); clearNotes();
