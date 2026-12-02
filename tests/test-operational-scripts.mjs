@@ -62,7 +62,16 @@ const key = process.argv.slice(2).join(' ');
 ${log ? `require('node:fs').appendFileSync(${JSON.stringify(log)}, key + '\\n');` : ''}
 const entry = table[key];
 if (!entry) { console.error('unexpected npm ' + key); process.exit(1); }
-if (entry[2] === 'link-node-modules') require('node:fs').symlinkSync(${JSON.stringify(path.join(ROOT, 'node_modules'))}, 'node_modules');
+if (entry[2] === 'link-node-modules') {
+  const fs = require('node:fs');
+  const source = ${JSON.stringify(path.join(ROOT, 'node_modules'))};
+  try {
+    fs.symlinkSync(source, 'node_modules', process.platform === 'win32' ? 'junction' : 'dir');
+  } catch (error) {
+    if (process.platform !== 'win32' || !['EPERM', 'EACCES'].includes(error.code)) throw error;
+    fs.cpSync(source, 'node_modules', { recursive: true, dereference: true });
+  }
+}
 console.log(entry[1]);
 process.exit(entry[0]);
 `);

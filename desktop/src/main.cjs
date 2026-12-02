@@ -122,12 +122,22 @@ function shutdown() {
     if (activeInstaller?.pid && activeInstaller.exitCode === null && activeInstaller.signalCode === null) {
       await new Promise(resolve => {
         const terminate = signal => {
-          if (process.platform === 'win32') spawn('taskkill', ['/pid', String(activeInstaller.pid), '/t', '/f'], { windowsHide: true, stdio: 'ignore' });
-          else { try { process.kill(-activeInstaller.pid, signal); } catch { activeInstaller.kill(signal); } }
+          if (process.platform === 'win32') {
+            const taskkill = spawn('taskkill', ['/pid', String(activeInstaller.pid), '/t', '/f'], { windowsHide: true, stdio: 'ignore' });
+            const killInstaller = () => {
+              if (activeInstaller.exitCode === null && activeInstaller.signalCode === null) activeInstaller.kill(signal);
+            };
+            taskkill.once('error', killInstaller);
+            taskkill.once('exit', code => { if (code !== 0) killInstaller(); });
+          } else {
+            try { process.kill(-activeInstaller.pid, signal); } catch { activeInstaller.kill(signal); }
+          }
         };
         const timer = setTimeout(() => terminate('SIGKILL'), 3000);
+        const deadline = setTimeout(() => finish(), 4000);
         const finish = () => {
           clearTimeout(timer);
+          clearTimeout(deadline);
           activeInstaller.removeListener('exit', finish);
           activeInstaller.removeListener('error', finish);
           resolve();

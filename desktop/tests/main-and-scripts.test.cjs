@@ -58,7 +58,7 @@ function navigation(url) {
 }
 
 function makeDoubles({ packaged = false, lock = true, plan = {}, dialogs = {}, stateVersion = 1, isolated = true } = {}) {
-  const record = { quits: 0, exits: [], external: [], messages: [], saveDialogs: 0, openDialogs: 0, menu: null, kills: [], spawned: [], fetches: [] };
+  const record = { quits: 0, exits: [], external: [], messages: [], saveDialogs: 0, openDialogs: 0, menu: null, kills: [], taskkills: [], spawned: [], fetches: [] };
   const windows = [];
   const paths = { userData: tempDir('user-data') };
   const app = new EventEmitter();
@@ -140,6 +140,16 @@ function makeDoubles({ packaged = false, lock = true, plan = {}, dialogs = {}, s
     children.push(child);
     record.spawned.push(args);
     const [entry, command] = args;
+    if (executable === 'taskkill') {
+      record.taskkills.push({ args, options });
+      setImmediate(() => {
+        if (plan.taskkill === 'error') return child.emit('error', new Error('taskkill ENOENT'));
+        const installer = children.find(candidate => candidate.pid === Number(command));
+        installer?.finish(null, 'SIGTERM');
+        finish(0);
+      });
+      return child;
+    }
     setImmediate(() => {
       if (command === 'chromium-check') { const code = shift('check', 0); return code === 'hold' ? undefined : finish(code); }
       if (command === 'chromium-verify') return finish(shift('verify', 0));
@@ -174,7 +184,7 @@ function makeDoubles({ packaged = false, lock = true, plan = {}, dialogs = {}, s
 }
 
 // Loads main.cjs once with fresh doubles. Restores process state afterwards.
-async function loadMain(options = {}, { argv = [], env = {}, resourcesPath } = {}) {
+async function loadMain(options = {}, { argv = [], env = {}, resourcesPath, platform } = {}) {
   const doubles = makeDoubles(options);
   current = doubles;
   const signals = { SIGINT: process.listeners('SIGINT'), SIGTERM: process.listeners('SIGTERM') };
@@ -183,6 +193,8 @@ async function loadMain(options = {}, { argv = [], env = {}, resourcesPath } = {
     previous.env[key] = process.env[key];
     if (value === undefined) delete process.env[key]; else process.env[key] = value;
   }
+  const platformDescriptor = Object.getOwnPropertyDescriptor(process, 'platform');
+  if (platform) Object.defineProperty(process, 'platform', { ...platformDescriptor, value: platform });
   process.argv = [...process.argv, ...argv];
   globalThis.fetch = doubles.fetch;
   // Signal process groups through the fake children, never the real system.
@@ -199,6 +211,7 @@ async function loadMain(options = {}, { argv = [], env = {}, resourcesPath } = {
   require(MAIN);
   doubles.restore = () => {
     process.argv = previous.argv;
+    if (platform) Object.defineProperty(process, 'platform', platformDescriptor);
     globalThis.fetch = previous.fetch;
     process.kill = previous.kill;
     process.resourcesPath = previous.resourcesPath;
@@ -477,7 +490,7 @@ test('SIGINT and SIGTERM quit the app through the same shutdown', async () => {
 });
 
 test('quitting during the initial Chromium check never starts another process', async () => {
-  const doubles = await loadMain({ plan: { check: 'hold' } });
+  const doubles = await loadMain({ plan: { check: 'hold' } }, { platform: 'linux' });
   try {
     await until(() => doubles.children.length === 1, 'the Chromium check');
     const [check] = doubles.children;
@@ -490,7 +503,7 @@ test('quitting during the initial Chromium check never starts another process', 
 });
 
 test('quitting during the Chromium download stops the installer process group', async () => {
-  const doubles = await loadMain({ plan: { check: [1], install: 'hang' } });
+  const doubles = await loadMain({ plan: { check: [1], install: 'hang' } }, { platform: 'linux' });
   try {
     await until(() => doubles.children.some(child => String(child.args[0]).includes('playwright')), 'the installer');
     const installer = doubles.children.find(child => String(child.args[0]).includes('playwright'));
@@ -504,7 +517,7 @@ test('quitting during the Chromium download stops the installer process group', 
 });
 
 test('an installer that ignores SIGTERM is killed after the grace period', async () => {
-  const doubles = await loadMain({ plan: { check: [1], install: 'hang', stubborn: true } });
+  const doubles = await loadMain({ plan: { check: [1], install: 'hang', stubborn: true } }, { platform: 'linux' });
   try {
     await until(() => doubles.children.some(child => String(child.args[0]).includes('playwright')), 'the installer');
     const installer = doubles.children.find(child => String(child.args[0]).includes('playwright'));
@@ -515,6 +528,32 @@ test('an installer that ignores SIGTERM is killed after the grace period', async
     installer.finish(null, 'SIGKILL');
     await until(() => doubles.record.quitted, 'the quit');
   } finally { doubles.restore(); }
+});
+
+test('Windows shutdown terminates Chromium with taskkill and bounds the wait if it cannot start', async () => {
+  for (const taskkill of ['success', 'error']) {
+    const doubles = await loadMain({ plan: { check: [1], install: 'hang', stubborn: taskkill === 'error', taskkill } }, { platform: 'win32' });
+    try {
+      const findInstaller = () => doubles.children.find(child => String(child.args[0]).includes('playwright'));
+      await until(findInstaller, 'the installer');
+      const installer = findInstaller();
+      doubles.app.quit();
+      await until(() => doubles.record.quitted, `shutdown after taskkill ${taskkill}`, 5500);
+      const invocation = {
+        args: ['/pid', String(installer.pid), '/t', '/f'],
+        options: { windowsHide: true, stdio: 'ignore' },
+      };
+      if (taskkill === 'success') {
+        assert.deepEqual(doubles.record.taskkills, [invocation]);
+        assert.equal(installer.signalCode, 'SIGTERM');
+        assert.deepEqual(doubles.record.kills, []);
+      } else {
+        assert.deepEqual(doubles.record.taskkills, [invocation, invocation]);
+        assert.deepEqual(doubles.record.kills, [[installer.pid, 'SIGTERM'], [installer.pid, 'SIGKILL']]);
+        assert.equal(installer.signalCode, null, 'an installer that never emits exit does not hold shutdown open');
+      }
+    } finally { doubles.restore(); }
+  }
 });
 
 test('desktop smoke mode checks readiness and renderer isolation, then quits', async () => {
@@ -663,18 +702,25 @@ function stagingSource() {
 function fakeNpm(exitCode) {
   const bin = tempDir('npm-bin');
   const file = path.join(bin, process.platform === 'win32' ? 'npm.cmd' : 'npm');
-  fs.writeFileSync(file, `#!/bin/sh\necho "npm $*" > "${path.join(bin, 'args.txt')}"\npwd >> "${path.join(bin, 'args.txt')}"\nexit ${exitCode}\n`);
+  const log = path.join(bin, 'args.txt');
+  const script = process.platform === 'win32'
+    ? `@echo off\r\necho npm %* > "${log}"\r\ncd >> "${log}"\r\nexit /b ${exitCode}\r\n`
+    : `#!/bin/sh\necho "npm $*" > "${path.join(bin, 'args.txt')}"\npwd >> "${path.join(bin, 'args.txt')}"\nexit ${exitCode}\n`;
+  fs.writeFileSync(file, script);
   fs.chmodSync(file, 0o755);
-  return { bin, PATH: `${bin}${path.delimiter}${process.env.PATH}`, args: () => fs.readFileSync(path.join(bin, 'args.txt'), 'utf8') };
+  return { bin, PATH: `${bin}${path.delimiter}${process.env.PATH}`, args: () => fs.readFileSync(log, 'utf8').replaceAll('\r\n', '\n') };
 }
 
-test('stage-runtime copies tracked system source only and installs production dependencies', { skip: process.platform === 'win32' }, () => {
+test('stage-runtime copies tracked system source only and installs production dependencies', () => {
   const { source } = stagingSource();
   const target = path.join(tempDir('stage-target'), 'runtime');
-  fs.mkdirSync(target, { recursive: true });
-  fs.writeFileSync(path.join(target, 'stale.txt'), 'from an older stage');
+  fs.mkdirSync(target);
   const npm = fakeNpm(0);
-  const result = runScript('stage-runtime.mjs', ['--source', source, '--target', target], { env: { PATH: npm.PATH } });
+  const stage = () => runScript('stage-runtime.mjs', ['--source', source, '--target', target], { env: { PATH: npm.PATH } });
+  const first = stage();
+  assert.equal(first.status, 0, first.stderr);
+  fs.writeFileSync(path.join(target, 'stale.txt'), 'from an older stage');
+  const result = stage();
   assert.equal(result.status, 0, result.stderr);
   assert.match(result.stdout, /Staged system runtime at /);
   for (const name of ['plainhand/web/index.html', 'plainhand/store.mjs', 'lib/tool.mjs', 'providers/p.mjs', 'dashboard/node/server.mjs', 'dashboard-web/app.js', 'templates/states.yml', 'modes/oferta.md', 'plainhand-server.mjs', 'plainhand-mcp.mjs', 'LICENSE', 'VERSION', 'package.json', 'package-lock.json', 'desktop/server-child.mjs']) {
@@ -685,16 +731,33 @@ test('stage-runtime copies tracked system source only and installs production de
   }
   assert.equal(fs.readFileSync(path.join(target, 'package.json'), 'utf8'), fs.readFileSync(path.join(desktop, 'runtime', 'package.json'), 'utf8'));
   assert.match(npm.args(), /^npm ci --omit=dev --ignore-scripts --no-audit --no-fund\n/);
-  assert.equal(fs.realpathSync(npm.args().split('\n')[1]), fs.realpathSync(target), 'npm runs inside the staged runtime');
+  const staging = npm.args().split('\n')[1].trim();
+  assert.equal(path.basename(staging), 'output');
+  assert.equal(fs.realpathSync(path.dirname(path.dirname(staging))), fs.realpathSync(path.dirname(target)));
+  assert.ok(!fs.existsSync(staging), 'the working directory was swapped into place');
 });
 
-test('stage-runtime refuses symlinks, a failed install and a target that overlaps the checkout', { skip: process.platform === 'win32' }, () => {
+test('stage-runtime refuses unsafe targets and preserves a previous runtime on input or install failure', t => {
   const { source, git } = stagingSource();
   const failingNpm = fakeNpm(1);
   const target = path.join(tempDir('stage-target'), 'runtime');
-  const failed = runScript('stage-runtime.mjs', ['--source', source, '--target', target], { env: { PATH: failingNpm.PATH } });
+  const passingNpm = fakeNpm(0);
+  const stage = (destination = target, npm = passingNpm) =>
+    runScript('stage-runtime.mjs', ['--source', source, '--target', destination], { env: { PATH: npm.PATH } });
+  const ready = stage();
+  assert.equal(ready.status, 0, ready.stderr);
+  const runtimeServer = path.join(target, 'plainhand-server.mjs');
+  fs.writeFileSync(runtimeServer, 'previous runtime');
+  const failed = stage(target, failingNpm);
   assert.notEqual(failed.status, 0);
   assert.match(failed.stderr, /Runtime dependency installation failed/);
+  assert.equal(fs.readFileSync(runtimeServer, 'utf8'), 'previous runtime');
+  const userDir = tempDir('personal');
+  fs.writeFileSync(path.join(userDir, 'plainhand-server.mjs'), 'personal');
+  const unrelated = stage(userDir);
+  assert.notEqual(unrelated.status, 0);
+  assert.match(unrelated.stderr, /Refusing to replace a directory without generated output/);
+  assert.equal(fs.readFileSync(path.join(userDir, 'plainhand-server.mjs'), 'utf8'), 'personal');
 
   for (const unsafe of [source, path.dirname(source), path.parse(source).root, path.join(source, 'data')]) {
     const refused = runScript('stage-runtime.mjs', ['--source', source, '--target', unsafe]);
@@ -703,10 +766,35 @@ test('stage-runtime refuses symlinks, a failed install and a target that overlap
   }
   assert.ok(fs.existsSync(path.join(source, 'plainhand', 'store.mjs')), 'the checkout survives a refused target');
 
-  fs.symlinkSync('tool.mjs', path.join(source, 'lib', 'link.mjs'));
-  git(['add', 'lib/link.mjs']);
-  git(['commit', '--quiet', '-m', 'symlink']);
-  const symlinked = runScript('stage-runtime.mjs', ['--source', source, '--target', target], { env: { PATH: fakeNpm(0).PATH } });
-  assert.notEqual(symlinked.status, 0);
-  assert.match(symlinked.stderr, /Refusing non-file runtime source: lib\/link\.mjs/);
+  const link = (source, destination, type) => {
+    try {
+      fs.symlinkSync(source, destination, type);
+      return true;
+    } catch (error) {
+      if (process.platform !== 'win32' || !['EPERM', 'EACCES'].includes(error.code)) throw error;
+      t.diagnostic(`Could not create symlink ${path.basename(destination)} on Windows`);
+      return false;
+    }
+  };
+  const alias = path.join(tempDir('alias'), 'checkout');
+  if (link(source, alias, 'junction')) {
+    const refused = stage(path.join(alias, 'lib', 'new-target'));
+    assert.notEqual(refused.status, 0);
+    assert.match(refused.stderr, /it overlaps the source checkout/);
+    assert.ok(!fs.existsSync(path.join(source, 'lib', 'new-target')));
+  }
+  const tool = path.join(source, 'lib', 'tool.mjs');
+  if (link(tool, path.join(source, 'lib', 'link.mjs'), 'file')) {
+    assert.equal(git(['add', 'lib/link.mjs']).status, 0);
+    const symlinked = stage();
+    assert.notEqual(symlinked.status, 0);
+    assert.match(symlinked.stderr, /Refusing non-file runtime source: lib\/link\.mjs/);
+    fs.unlinkSync(path.join(source, 'lib', 'link.mjs'));
+    assert.equal(git(['reset', '--quiet', 'HEAD', '--', 'lib/link.mjs']).status, 0);
+  }
+  fs.unlinkSync(tool);
+  const missing = stage();
+  assert.notEqual(missing.status, 0);
+  assert.match(missing.stderr, /ENOENT/);
+  assert.equal(fs.readFileSync(runtimeServer, 'utf8'), 'previous runtime');
 });

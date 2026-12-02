@@ -4,9 +4,12 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"os/exec"
 	"runtime"
+	"strings"
+	"unicode"
 
 	tea "github.com/charmbracelet/bubbletea"
 
@@ -143,21 +146,33 @@ func (m appModel) View() string {
 	}
 }
 
-// urlCommand builds the platform command that opens url in the default browser.
-func urlCommand(goos, url string) *exec.Cmd {
+// urlCommand validates the URL and builds the platform browser command.
+func urlCommand(goos, rawURL string) (*exec.Cmd, error) {
+	parsed, err := url.Parse(rawURL)
+	_, escapeErr := url.QueryUnescape(rawURL)
+	if err != nil || escapeErr != nil || parsed.Hostname() == "" ||
+		(parsed.Scheme != "http" && parsed.Scheme != "https") ||
+		strings.ContainsRune(rawURL, '\\') ||
+		strings.ContainsFunc(rawURL, func(r rune) bool { return unicode.IsControl(r) || unicode.IsSpace(r) }) {
+		return nil, fmt.Errorf("expected a valid HTTP or HTTPS URL")
+	}
 	switch goos {
 	case "darwin":
-		return exec.Command("open", url)
+		return exec.Command("open", rawURL), nil
 	case "windows":
-		return exec.Command("cmd", "/c", "start", "", url)
+		return exec.Command("rundll32.exe", "url.dll,FileProtocolHandler", rawURL), nil
 	default:
-		return exec.Command("xdg-open", url)
+		return exec.Command("xdg-open", rawURL), nil
 	}
 }
 
 // openURL launches the browser; a variable so tests never start a real one.
-var openURL = func(url string) error {
-	return urlCommand(runtime.GOOS, url).Run()
+var openURL = func(rawURL string) error {
+	command, err := urlCommand(runtime.GOOS, rawURL)
+	if err != nil {
+		return err
+	}
+	return command.Run()
 }
 
 // newAppModel loads the tracker at careerOpsPath and builds the initial model.

@@ -56,6 +56,17 @@ function runNode(args, { cwd = scratch, env = {}, timeout = 120_000 } = {}) {
   });
 }
 
+async function optionalSymlink(t, target, link, type = 'file') {
+  try {
+    await symlink(target, link, type);
+    return true;
+  } catch (error) {
+    if (process.platform !== 'win32' || !['EPERM', 'EACCES'].includes(error.code)) throw error;
+    t.diagnostic(`Could not create symlink ${path.basename(link)} on Windows`);
+    return false;
+  }
+}
+
 const STATES = await readFile(path.join(ROOT, 'templates', 'states.yml'), 'utf8');
 const PNG = Buffer.from('89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000d4944415478da63f8ffff3f0005fe02fea7d6a4c10000000049454e44ae426082', 'hex');
 
@@ -348,18 +359,41 @@ test('web dashboard /file serves workspace files, including percent-encoded name
   assert.match((await rawGet(server.port, '/file/output/Fictional%20Labs%20Platform%20Engineer%20CV.pdf')).body, /^%PDF/);
 });
 
+test('web dashboard serves artifact routes with literal percent characters', async () => {
+  const { toFileRoute } = await import('../dashboard/node/dashboard-data.mjs');
+  const workspace = await makeWorkspace();
+  const server = await startDashboardServer(workspace);
+  const fixtures = [
+    ['CV 100%.pdf', '/file/output/CV%20100%25.pdf', '%PDF-1.4 percentage'],
+    ['CV %20.pdf', '/file/output/CV%20%2520.pdf', '%PDF-1.4 literal escape'],
+  ];
+  for (const [file, route, bytes] of fixtures) {
+    await writeFile(path.join(workspace, 'output', file), bytes);
+    const fileRoute = toFileRoute(path.join('output', file));
+    assert.equal(fileRoute, route);
+    const response = await rawGet(server.port, fileRoute);
+    assert.equal(response.status, 200);
+    assert.equal(response.body, bytes);
+  }
+});
+
 // Regression: an encoded traversal threw inside safeResolve and came back as a
 // 500; dotfiles, directories and traversal must all be plain 404s.
-test('web dashboard blocks traversal, dotfiles, directories and malformed paths', async () => {
+test('web dashboard blocks traversal, dotfiles, directories and malformed paths', async t => {
   const workspace = await makeWorkspace();
   await write(path.dirname(workspace), { 'outside-secret.txt': 'outside the workspace' });
-  await symlink('../outside-secret.txt', path.join(workspace, 'outside-link.txt'));
-  await symlink('.env', path.join(workspace, 'hidden-link.txt'));
-  await symlink('../../outside-secret.txt', path.join(workspace, 'dashboard-web', 'outside-link.txt'));
+  const linkRoutes = [];
+  for (const [source, destination, route] of [
+    [path.resolve(workspace, '../outside-secret.txt'), 'outside-link.txt', '/file/outside-link.txt'],
+    [path.join(workspace, '.env'), 'hidden-link.txt', '/file/hidden-link.txt'],
+    [path.resolve(workspace, '../outside-secret.txt'), 'dashboard-web/outside-link.txt', '/assets/outside-link.txt'],
+  ]) {
+    if (await optionalSymlink(t, source, path.join(workspace, destination))) linkRoutes.push(route);
+  }
   const server = await startDashboardServer(workspace);
   for (const pathname of [
     '/file/.env', '/file/config/.hidden.yml', '/file/%2eenv', '/file/..%2foutside-secret.txt',
-    '/file/outside-link.txt', '/file/hidden-link.txt', '/assets/outside-link.txt',
+    ...linkRoutes,
     '/file/reports/..%2f..%2foutside-secret.txt', '/file/%E0%A4%A', '/file/output', '/file/cv.md%00.txt', '/file/does-not-exist.md',
     '/assets/..%2f..%2foutside-secret.txt', '/assets/%E0%A4%A', '/icons/..%2f..%2f..%2foutside-secret.txt', '/icons/missing.png',
   ]) {
@@ -448,6 +482,7 @@ test('static build publishes the shell, the middleware and only linked artifacts
   const workspace = await makeWorkspace();
   const codeRoot = await makeCodeRoot();
   const outDir = path.join(await dir('static'), 'site');
+  await buildStaticDashboard({ rootPath: workspace, codeRoot, outDir, log: () => {} });
   await write(outDir, { 'stale.txt': 'from a previous build' });
   const logs = [];
   const result = await buildStaticDashboard({ rootPath: workspace, codeRoot, outDir, log: line => logs.push(line) });
@@ -482,10 +517,14 @@ test('static build applies the imported artifact map and copies fonts when prese
   const mapPath = path.join(await dir('map'), 'map.json');
   await writeFile(mapPath, JSON.stringify({
     'reports/005-hosted.md': 'https://cdn.example.test/reports/005-hosted.md',
+    'reports/001-fictional-labs.md': 'https://cdn.example.test/reports/001-fictional-labs.md',
     'reports/gone.md': '/reports/gone.md',
   }));
   const { payload } = await buildStaticDashboard({ rootPath: workspace, codeRoot, outDir, artifactMapPath: mapPath, log: () => {} });
   assert.equal(payload.apps.find(app => app.company === 'Hosted Only').reportUrl, 'https://cdn.example.test/reports/005-hosted.md');
+  assert.equal(payload.apps.find(app => app.company === 'Fictional Labs').reportUrl, 'https://cdn.example.test/reports/001-fictional-labs.md');
+  assert.ok(!existsSync(path.join(outDir, 'reports', '001-fictional-labs.md')), 'remote mapping overrides an existing local artifact');
+  assert.ok(!existsSync(path.join(outDir, 'reports', 'gone.md')), 'unindexed local entries are never copied');
   assert.ok(existsSync(path.join(outDir, 'assets', 'fonts', 'iosevka.woff2')));
   const css = await readFile(path.join(outDir, 'assets', 'terminal.css'), 'utf8');
   assert.match(css, /@font-face/);
@@ -503,6 +542,73 @@ test('static build refuses output directories that would delete the workspace or
     await assert.rejects(buildStaticDashboard({ rootPath: workspace, codeRoot, outDir, log: () => {} }), /Refusing to use dangerous output dir/, outDir);
   }
   assert.ok(existsSync(path.join(workspace, 'data', 'applications.md')), 'the workspace survives');
+});
+
+test('static build rejects invalid artifact map keys and preserves previous output', async () => {
+  const workspace = await makeWorkspace();
+  const codeRoot = await makeCodeRoot();
+  const folder = await dir('map-validation');
+  const mapPath = path.join(folder, 'map.json');
+  const outDir = path.join(folder, 'site');
+  const options = { rootPath: workspace, codeRoot, outDir, log: () => {} };
+  await buildStaticDashboard(options);
+  const previous = await readFile(path.join(outDir, 'dashboard-data.json'), 'utf8');
+  for (const key of ['reports/../cv.md', 'output/nested/../../cv.md', 'reports/./file.md',
+    '/reports/001-fictional-labs.md', 'C:/reports/example.md', 'reports//file.md',
+    'reports\\..\\cv.md', 'config/profile.yml']) {
+    await writeFile(mapPath, JSON.stringify({ [key]: 'https://cdn.example.test/report.md' }));
+    await assert.rejects(buildStaticDashboard({ ...options, artifactMapPath: mapPath }), /Invalid artifact map path/, key);
+    assert.equal(await readFile(path.join(outDir, 'dashboard-data.json'), 'utf8'), previous);
+  }
+});
+
+test('static build copies neither symlinked files nor files from a redirected artifact root', async t => {
+  const workspace = await makeWorkspace();
+  const codeRoot = await makeCodeRoot();
+  const folder = await dir('artifact-symlinks');
+  const outDir = path.join(folder, 'site');
+  const mapPath = path.join(folder, 'map.json');
+  await write(folder, {
+    'outside.md': '**TL;DR:** private content',
+    'outside-output/Fictional Labs Platform Engineer CV.pdf': '%PDF-1.4 private',
+  });
+  const linked = await optionalSymlink(t, path.join(folder, 'outside.md'), path.join(workspace, 'reports', '005-hosted.md'));
+  await rm(path.join(workspace, 'output'), { recursive: true });
+  await optionalSymlink(t, path.join(folder, 'outside-output'), path.join(workspace, 'output'), 'junction');
+  await writeFile(mapPath, JSON.stringify({ 'reports/005-hosted.md': '/reports/005-hosted.md' }));
+  const { payload } = await buildStaticDashboard({ rootPath: workspace, codeRoot, outDir, artifactMapPath: mapPath, log: () => {} });
+  assert.equal(payload.apps.find(app => app.company === 'Hosted Only').reportUrl, null);
+  assert.ok(!existsSync(path.join(outDir, 'reports', '005-hosted.md')));
+  assert.ok(!existsSync(path.join(outDir, 'output', 'Fictional Labs Platform Engineer CV.pdf')));
+  if (linked) assert.doesNotMatch(JSON.stringify(payload), /private content/);
+});
+
+test('static build preserves unrelated directories and keeps the previous build when inputs fail', async t => {
+  const workspace = await makeWorkspace();
+  const codeRoot = await makeCodeRoot();
+  const folder = await dir('protected-output');
+  const outDir = path.join(folder, 'site');
+  const options = { rootPath: workspace, codeRoot, log: () => {} };
+  const build = target => buildStaticDashboard({ ...options, outDir: target });
+  const userDir = path.join(folder, 'user-files');
+  const sourceDir = path.join(codeRoot, 'lib');
+  await write(userDir, { 'keep.txt': 'user data' });
+  await write(sourceDir, { 'index.html': 'source', 'dashboard-data.json': '{}', 'keep.txt': 'source' });
+  await assert.rejects(build(userDir), /Refusing to replace a directory without generated output/);
+  await assert.rejects(build(sourceDir), /Refusing to use dangerous output dir/);
+  const alias = path.join(folder, 'checkout-alias');
+  if (await optionalSymlink(t, codeRoot, alias, 'junction')) {
+    await assert.rejects(build(path.join(alias, 'lib')), /Refusing to use dangerous output dir/);
+    await assert.rejects(build(path.join(alias, 'tests', 'new-output')), /Refusing to use dangerous output dir/);
+  }
+  assert.equal(await readFile(path.join(userDir, 'keep.txt'), 'utf8'), 'user data');
+  assert.equal(await readFile(path.join(sourceDir, 'keep.txt'), 'utf8'), 'source');
+  await build(outDir);
+  const previous = await readFile(path.join(outDir, 'dashboard-data.json'), 'utf8');
+  await rm(path.join(codeRoot, 'dashboard-web', 'app.js'));
+  await assert.rejects(build(outDir), /ENOENT/);
+  assert.equal(await readFile(path.join(outDir, 'dashboard-data.json'), 'utf8'), previous);
+  assert.ok(existsSync(path.join(outDir, 'assets', 'app.js')));
 });
 
 test('static build CLI builds, prints help and exits 2 on a refused directory', async () => {
@@ -742,14 +848,74 @@ test('publish watcher honours a fresh lock, takes over a stale one and rejects u
 
   const old = new Date(Date.now() - 31 * 60 * 1000);
   await utimes(lock, old, old);
+  const deadProcess = await runNode(['-p', 'process.pid']);
+  assert.equal(deadProcess.code, 0);
+  const orphanedReaper = `${lock}.reap`;
+  const deadToken = `${deadProcess.stdout.trim()}-3212a7aa-c27d-4be0-b2ef-24f210a0d650`;
+  await write(orphanedReaper, { [deadToken]: '' });
   const takeover = await runNode([script('dashboard-publish-watcher.mjs'), '--root', workspace, '--dry-run'], { env: fakeEnv() });
   assert.equal(takeover.code, 0, takeover.stderr);
   assert.match(takeover.stdout, /Would publish/);
   assert.ok(!existsSync(lock), 'the stale lock is replaced and released');
+  assert.ok(!existsSync(orphanedReaper), 'a guard left by a crashed reaper is also cleared');
 
   const unknown = await runNode([script('dashboard-publish-watcher.mjs'), '--root', workspace, '--bogus']);
   assert.equal(unknown.code, 2);
   assert.match(unknown.stderr, /Unknown arg\(s\): --bogus/);
+});
+
+test('publish watcher serializes stale-lock recovery and preserves a successor lock', async () => {
+  const workspace = await makeWorkspace();
+  const lock = path.join(workspace, '.dashboard-publish.lock');
+  const fixture = await dir('lock-race');
+  const preloader = path.join(fixture, 'hold.cjs');
+  const ready = path.join(fixture, 'ready');
+  const resume = path.join(fixture, 'resume');
+  const successor = { pid: process.pid, owner: 'successor', startedAt: new Date().toISOString() };
+  await writeFile(lock, '99999 stale publisher\n');
+  const old = new Date(Date.now() - 31 * 60 * 1000);
+  await utimes(lock, old, old);
+  await writeFile(preloader, `
+    const fs = require('node:fs');
+    const rename = fs.renameSync;
+    fs.renameSync = (source, target) => {
+      if (source === ${JSON.stringify(lock)}) {
+        fs.writeFileSync(${JSON.stringify(ready)}, '');
+        const deadline = Date.now() + 8000;
+        while (!fs.existsSync(${JSON.stringify(resume)})) {
+          if (Date.now() >= deadline) throw new Error('test lock was never released');
+          Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
+        }
+      }
+      return rename(source, target);
+    };
+    require('node:module').syncBuiltinESMExports();
+    process.on('exit', () => {
+      const lock = ${JSON.stringify(lock)};
+      const acquired = JSON.parse(fs.readFileSync(lock, 'utf8'));
+      if (acquired.pid !== process.pid || !acquired.owner || !acquired.startedAt) throw new Error('missing ownership record');
+      fs.writeFileSync(lock, ${JSON.stringify(JSON.stringify(successor))});
+    });
+  `);
+  const args = [script('dashboard-publish-watcher.mjs'), '--root', workspace, '--dry-run'];
+  const first = runNode(['--require', preloader, ...args], { env: fakeEnv() });
+  // Keep both contenders alive at the stale-lock decision, without timing
+  // assumptions about loading the watcher's dependencies.
+  let contender;
+  try {
+    for (let i = 0; i < 250 && !existsSync(ready); i++) await new Promise(resolve => setTimeout(resolve, 20));
+    assert.ok(existsSync(ready), 'first watcher reached stale-lock rename');
+    contender = await runNode(args, { env: fakeEnv() });
+  } finally {
+    await writeFile(resume, '');
+    const result = await first;
+    assert.equal(result.code, 0, result.stderr);
+    assert.match(result.stdout, /Would publish/);
+  }
+  assert.equal(contender.code, 0, contender.stderr);
+  assert.match(contender.stdout, /Another publish is in progress/);
+  assert.deepEqual(JSON.parse(await readFile(lock, 'utf8')), successor);
+  assert.ok(!(await readdir(workspace)).some(name => name.startsWith('.dashboard-publish.lock.reap')));
 });
 
 // ── Link audit ───────────────────────────────────────────────────────────────

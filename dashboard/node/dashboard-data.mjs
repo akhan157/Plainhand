@@ -33,6 +33,7 @@ export async function buildDashboardPayload(options) {
     port = null,
     linkMode = 'local',
     artifactMap = {},
+    localArtifacts = null,
     asOf = null,
   } = options;
 
@@ -53,7 +54,10 @@ export async function buildDashboardPayload(options) {
 
   const enrichedApps = [];
   for (const app of apps) {
-    const summary = app.reportPath ? await loadReportSummary(rootPath, app.reportPath) : emptySummary();
+    const reportSource = localArtifacts
+      ? localArtifacts.get(normalizeRelativePath(app.reportPath))?.file
+      : app.reportPath && safeResolve(rootPath, app.reportPath);
+    const summary = reportSource ? await loadReportSummary(reportSource) : emptySummary();
     const matchedOutputFiles = matchOutputFiles(app, outputFiles);
     const timeline = timelineByKey.get(applicationKey(app.company, app.role));
     stateCounts[app.statusId] = (stateCounts[app.statusId] || 0) + 1;
@@ -148,13 +152,25 @@ export async function loadArtifactMap(mapPath) {
   return Object.fromEntries(
     Object.entries(parsed)
       .filter(([, value]) => typeof value === 'string' && value.trim())
-      .map(([key, value]) => [normalizeRelativePath(key), value.trim()]),
+      .map(([key, value]) => {
+        const normalized = artifactPath(key.trim());
+        if (!normalized) throw new Error(`Invalid artifact map path: ${JSON.stringify(key)}`);
+        return [normalized, value.trim()];
+      }),
   );
+}
+
+export function artifactPath(value) {
+  const normalized = value.replaceAll('\\', '/');
+  const segments = normalized.split('/');
+  if (!['reports', 'output'].includes(segments[0]) || segments.length < 2
+    || segments.some(segment => !segment.replace(/[. ]+$/, '') || /[:\x00-\x1f]/.test(segment))) return null;
+  return normalized;
 }
 
 function resolveLinkedPath(relativePath, artifactMap, linkMode) {
   const normalized = normalizeRelativePath(relativePath);
-  if (artifactMap[normalized]) {
+  if (Object.hasOwn(artifactMap, normalized)) {
     return artifactMap[normalized];
   }
   if (linkMode === 'hybrid') {
@@ -267,8 +283,7 @@ function parseScore(scoreRaw) {
   return match ? Number.parseFloat(match[1]) : 0;
 }
 
-async function loadReportSummary(rootPath, reportPath) {
-  const fullPath = safeResolve(rootPath, reportPath);
+async function loadReportSummary(fullPath) {
   let raw = '';
   try {
     raw = await fs.readFile(fullPath, 'utf8');
@@ -478,8 +493,8 @@ function safeResolve(root, requested) {
   return resolved;
 }
 
-function toFileRoute(relativePath) {
-  return `/file/${normalizeRelativePath(relativePath)}`;
+export function toFileRoute(relativePath) {
+  return `/file/${normalizeRelativePath(relativePath).split('/').map(encodeURIComponent).join('/')}`;
 }
 
 async function pathExists(targetPath) {

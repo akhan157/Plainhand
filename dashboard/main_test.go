@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -245,16 +246,34 @@ func TestOpenURLUsesThePlatformCommandWithoutLaunchingABrowser(t *testing.T) {
 		t.Fatalf("opened %v", opened)
 	}
 
+	const jobURL = "https://x.test/?a=one&b=two"
 	for goos, want := range map[string][]string{
-		"darwin":  {"open", "https://x.test"},
-		"linux":   {"xdg-open", "https://x.test"},
-		"windows": {"cmd", "/c", "start", "", "https://x.test"},
-		"plan9":   {"xdg-open", "https://x.test"},
+		"darwin":  {"open", jobURL},
+		"linux":   {"xdg-open", jobURL},
+		"windows": {"rundll32.exe", "url.dll,FileProtocolHandler", jobURL},
+		"plan9":   {"xdg-open", jobURL},
 	} {
-		cmd := urlCommand(goos, "https://x.test")
-		got := append([]string{filepath.Base(cmd.Path)}, cmd.Args[1:]...)
-		if filepath.Base(cmd.Args[0]) != want[0] || strings.Join(got[1:], " ") != strings.Join(want[1:], " ") {
+		cmd, err := urlCommand(goos, jobURL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(cmd.Args, want) {
 			t.Errorf("%s: args %v, want %v", goos, cmd.Args, want)
+		}
+	}
+}
+
+func TestOpenURLRejectsInvalidURLs(t *testing.T) {
+	for _, rawURL := range []string{
+		"file:///tmp/example", "javascript:alert(1)", "//example.com", "https:/example.com", "http://",
+		"https://example.com/space here", "https://example.com/?q=%ZZ",
+		"https://example.com/\r", "https://example.com/\n", "https://example.com/\x00", "https://example.com/\t",
+	} {
+		if command, err := urlCommand("windows", rawURL); err == nil || command != nil {
+			t.Errorf("urlCommand accepted %q", rawURL)
+		}
+		if err := openURL(rawURL); err == nil {
+			t.Errorf("openURL accepted %q", rawURL)
 		}
 	}
 }

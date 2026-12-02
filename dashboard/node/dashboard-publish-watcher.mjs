@@ -10,8 +10,8 @@
 // State marker: .dashboard-last-publish.json (gitignored), in the workspace root.
 // Manual run:   node dashboard/node/dashboard-publish-watcher.mjs [--force] [--dry-run] [--root <dir>]
 
-import { createHash } from 'node:crypto';
-import { existsSync, readFileSync, writeFileSync, readdirSync, statSync, rmSync } from 'node:fs';
+import { createHash, randomUUID } from 'node:crypto';
+import { existsSync, readFileSync, writeFileSync, readdirSync, statSync, rmSync, mkdtempSync, renameSync, rmdirSync } from 'node:fs';
 import path, { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { autoPublishDashboard } from './dashboard-auto-publish.mjs';
@@ -105,28 +105,126 @@ const MARKER = join(ROOT, '.dashboard-last-publish.json');
 // snapshots concurrently and the OLDER one may win production.
 const LOCK = join(ROOT, '.dashboard-publish.lock');
 const LOCK_STALE_MS = 30 * 60 * 1000;
-// Take the lock atomically ('wx' fails if it exists). Checking for the file
-// and then writing it let two runs that started together both proceed.
+const lockOwner = { pid: process.pid, owner: randomUUID(), startedAt: new Date().toISOString() };
+const REAP_DIR = `${LOCK}.reap`;
+
 function takeLock() {
   try {
-    writeFileSync(LOCK, `${process.pid} ${new Date().toISOString()}\n`, { encoding: 'utf8', flag: 'wx' });
+    writeFileSync(LOCK, `${JSON.stringify(lockOwner)}\n`, { encoding: 'utf8', flag: 'wx' });
     return true;
   } catch (error) {
     if (error.code !== 'EEXIST') throw error;
     return false;
   }
 }
-if (!takeLock()) {
-  let stale = false;
-  try { stale = Date.now() - statSync(LOCK).mtimeMs >= LOCK_STALE_MS; } catch { stale = true; }
-  // A stale lock is from a crashed run: remove it and race for it once more.
-  if (!stale || (rmSync(LOCK, { force: true }), !takeLock())) {
-    console.log('ℹ️  Another publish is in progress — skipping this run');
-    process.exit(0);
+
+function readLockOwner() {
+  let record;
+  try {
+    record = readFileSync(LOCK, 'utf8');
+  } catch (error) {
+    if (error.code === 'ENOENT') return null;
+    throw error;
+  }
+  try {
+    return JSON.parse(record);
+  } catch (error) {
+    if (!(error instanceof SyntaxError)) throw error;
+    const legacy = /^(\d+) /.exec(record);
+    return legacy ? { pid: Number(legacy[1]) } : null;
   }
 }
+
+function ownerIsRunning(pid) {
+  if (!Number.isSafeInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    if (error.code === 'ESRCH') return false;
+    if (error.code === 'EPERM') return true;
+    throw error;
+  }
+}
+
+function removeReaper(token) {
+  if (token) {
+    rmSync(join(REAP_DIR, `stale-${token}`), { force: true });
+    rmSync(join(REAP_DIR, token), { force: true });
+  }
+  try {
+    rmdirSync(REAP_DIR);
+    return true;
+  } catch (error) {
+    if (error.code === 'ENOENT') return true;
+    if (error.code === 'ENOTEMPTY' || error.code === 'EEXIST') return false;
+    throw error;
+  }
+}
+
+function clearDeadReaper() {
+  let entries;
+  try {
+    entries = readdirSync(REAP_DIR);
+  } catch (error) {
+    if (error.code === 'ENOENT') return true;
+    throw error;
+  }
+  if (!entries.length) return removeReaper();
+  const token = entries.find(name => /^\d+-[0-9a-f-]{36}$/.test(name));
+  if (!token || ownerIsRunning(Number(token.split('-')[0]))) return false;
+  return removeReaper(token);
+}
+
+function staleLockExists() {
+  try {
+    return Date.now() - statSync(LOCK).mtimeMs >= LOCK_STALE_MS && !ownerIsRunning(readLockOwner()?.pid);
+  } catch (error) {
+    if (error.code === 'ENOENT') return false;
+    throw error;
+  }
+}
+
+function recoverStaleLock() {
+  if (!staleLockExists()) return takeLock();
+  // Publish a nonempty guard directory atomically. An abandoned guard can be
+  // retired by removing only its unique token before attempting rmdir.
+  const token = `${lockOwner.pid}-${lockOwner.owner}`;
+  const candidate = mkdtempSync(`${REAP_DIR}-`);
+  try {
+    writeFileSync(join(candidate, token), '');
+    try {
+      renameSync(candidate, REAP_DIR);
+    } catch (error) {
+      if (!['EEXIST', 'ENOTEMPTY', 'EPERM'].includes(error.code)) throw error;
+      if (!clearDeadReaper()) return false;
+      try {
+        renameSync(candidate, REAP_DIR);
+      } catch (retryError) {
+        if (['EEXIST', 'ENOTEMPTY', 'EPERM'].includes(retryError.code) && existsSync(REAP_DIR)) return false;
+        throw retryError;
+      }
+    }
+    try {
+      // The stale observation must be repeated under the recovery guard.
+      if (staleLockExists()) renameSync(LOCK, join(REAP_DIR, `stale-${token}`));
+      return takeLock();
+    } finally {
+      removeReaper(token);
+    }
+  } finally {
+    rmSync(candidate, { recursive: true, force: true });
+  }
+}
+
+if (!takeLock() && !recoverStaleLock()) {
+  console.log('ℹ️  Another publish is in progress — skipping this run');
+  process.exit(0);
+}
 process.on('exit', () => {
-  try { rmSync(LOCK, { force: true }); } catch { /* best effort */ }
+  try {
+    if (readLockOwner()?.owner === lockOwner.owner) rmSync(LOCK, { force: true });
+  } catch { /* best effort */ }
 });
 
 const currentHash = computeStateHash();

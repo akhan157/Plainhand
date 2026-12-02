@@ -2,7 +2,8 @@ import { existsSync, promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { buildDashboardPayload, loadArtifactMap } from './dashboard-data.mjs';
+import { canonicalPath, isInside, replaceGeneratedDirectory, statIfPresent } from '../../lib/generated-output.mjs';
+import { artifactPath, buildDashboardPayload, loadArtifactMap } from './dashboard-data.mjs';
 
 const APP_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 
@@ -17,39 +18,67 @@ export async function buildStaticDashboard({
   artifactMapPath = null,
   log = console.log,
 } = {}) {
-  rootPath = path.resolve(rootPath);
-  codeRoot = path.resolve(codeRoot);
+  rootPath = await canonicalPath(path.resolve(rootPath));
+  codeRoot = await canonicalPath(path.resolve(codeRoot));
   outDir = path.resolve(outDir);
 
   artifactMapPath = artifactMapPath ? path.resolve(artifactMapPath) : null;
-  // Preserve workspace inputs and the dashboard code when replacing the build.
-  const inputs = [
-    ...['data', 'reports', 'output', 'jds', 'batch', 'config', 'modes', 'interview-prep', 'writing-samples']
+  const checkoutRoots = await Promise.all([codeRoot, canonicalPath(APP_ROOT)]);
+  const sourceDirectories = ['dashboard', 'dashboard-web', 'fonts', 'lib', 'plainhand', 'templates', 'tests'];
+  const inputPaths = [
+    ...['data', 'reports', 'output', 'jds', 'batch', 'config', 'modes', 'interview-prep', 'writing-samples', ...sourceDirectories]
       .map(name => path.join(rootPath, name)),
-    ...['dashboard', 'dashboard-web', 'fonts', 'templates'].map(name => path.join(codeRoot, name)),
+    ...sourceDirectories.map(name => path.join(codeRoot, name)),
   ];
-  if (outDir === os.homedir() || isInside(rootPath, outDir) || isInside(codeRoot, outDir)
-    || inputs.some(input => isInside(outDir, input) || isInside(input, outDir))
-    || (artifactMapPath && isInside(artifactMapPath, outDir))) {
-    throw new Error(`Refusing to use dangerous output dir: ${outDir}`);
-  }
+  if (artifactMapPath) inputPaths.push(artifactMapPath);
+  const canonicalInputs = await Promise.all(inputPaths.map(input => canonicalPath(input).catch(error => {
+    if (error.code !== 'ENOENT') throw error;
+    return input;
+  })));
+  const inputs = [...inputPaths, ...canonicalInputs];
+  const home = await canonicalPath(path.resolve(os.homedir()));
+  const workspaceOutput = path.join(rootPath, 'dashboard-static');
 
-  // Wipe the output dir BEFORE copying artifacts into it. The artifact copy
-  // used to run first, so the rm() below silently deleted every report and
-  // output file from the deploy — all artifact links 404'd in production.
-  await fs.rm(outDir, { recursive: true, force: true });
-  await fs.mkdir(outDir, { recursive: true });
-  await fs.mkdir(path.join(outDir, 'assets'), { recursive: true });
+  const overlapsInputs = target => isInside(home, target) || isInside(rootPath, target)
+    || checkoutRoots.some(checkout => isInside(checkout, target)
+      || (target !== workspaceOutput && isInside(target, checkout)))
+    || inputs.some(input => isInside(target, input) || isInside(input, target));
 
+  const { payload, artifactCount } = await replaceGeneratedDirectory(outDir, {
+    validatePath(target) {
+      if (overlapsInputs(outDir) || overlapsInputs(target)) {
+        throw new Error(`Refusing to use dangerous output dir: ${outDir}`);
+      }
+    },
+    async isGenerated(target) {
+      return (await statIfPresent(path.join(target, 'index.html')))?.isFile()
+        && (await statIfPresent(path.join(target, 'dashboard-data.json')))?.isFile();
+    },
+    build: staged => prepareDashboard({ rootPath, codeRoot, outDir: staged, artifactMapPath }),
+  });
+
+  log(`Built static dashboard in ${outDir}`);
+  log(`Apps: ${payload.counts.all}`);
+  log(`Artifacts copied: ${artifactCount}`);
+  return { outDir, payload, artifactCount };
+}
+
+async function prepareDashboard({ rootPath, codeRoot, outDir, artifactMapPath }) {
   const importedMap = await loadArtifactMap(artifactMapPath);
-  const availableMap = await indexLocalArtifacts({ rootPath, importedMap });
+  const localArtifacts = await indexLocalArtifacts(rootPath);
+  const remoteArtifacts = Object.entries(importedMap).filter(([, url]) => /^https?:\/\//i.test(url));
+  const availableMap = Object.fromEntries([
+    ...Array.from(localArtifacts.keys(), key => [key, `/${key.split('/').map(encodeURIComponent).join('/')}`]),
+    ...remoteArtifacts,
+  ]);
   const payload = await buildDashboardPayload({
     rootPath,
     codeRoot,
     linkMode: 'hybrid',
     artifactMap: availableMap,
+    localArtifacts,
   });
-  const copiedArtifacts = await copyReferencedArtifacts({ rootPath, outDir, payload, availableMap });
+  const artifactCount = await copyReferencedArtifacts({ outDir, payload, availableMap, localArtifacts });
 
   await writeDashboardPage({
     sourcePath: path.join(codeRoot, 'dashboard-web', 'terminal.html'),
@@ -123,48 +152,52 @@ export async function buildStaticDashboard({
     'utf8',
   );
 
-  log(`Built static dashboard in ${outDir}`);
-  log(`Apps: ${payload.counts.all}`);
-  log(`Artifacts copied: ${copiedArtifacts}`);
-  return { outDir, payload, artifactCount: copiedArtifacts };
+  return { payload, artifactCount };
 }
 
-// Is `child` inside (or equal to) `parent`?
-function isInside(child, parent) {
-  const relative = path.relative(parent, child);
-  return relative === '' || (!relative.startsWith(`..${path.sep}`) && relative !== '..' && !path.isAbsolute(relative));
-}
-
-// Index report/output files without copying them. The payload is built against
-// this map, then only the files the payload actually links are published. Test
-// evidence and unrelated files in output/ would otherwise be uploaded too.
-// The caller passes `importedMap`; destructuring it as `imported` silently
-// dropped every --artifact-map entry, so hosted artifact links never resolved.
-async function indexLocalArtifacts({ rootPath, importedMap }) {
-  const imported = importedMap || {};
-  const resolved = { ...imported };
+// Only regular files resolved inside their original workspace artifact root
+// can become local publication sources.
+async function indexLocalArtifacts(rootPath) {
+  const localArtifacts = new Map();
   for (const directory of ['reports', 'output']) {
-    for (const relative of await listFiles(path.join(rootPath, directory))) {
-      const normalized = normalizeRelativePath(path.join(directory, relative));
-      resolved[normalized] = `/${normalized}`;
+    const root = path.join(rootPath, directory);
+    if (!(await statIfPresent(root))?.isDirectory()) continue;
+    for (const relative of await listFiles(root)) {
+      const segments = [directory, ...relative.split(path.sep)];
+      if (segments.some(segment => segment.includes('\\'))) continue;
+      const key = artifactPath(segments.join('/'));
+      if (!key) continue;
+      const file = path.join(root, relative);
+      const resolved = await resolveLocalArtifact(file, root);
+      if (resolved) localArtifacts.set(key, { file: resolved, root });
     }
   }
-  return resolved;
+  return localArtifacts;
 }
 
-async function copyReferencedArtifacts({ rootPath, outDir, payload, availableMap }) {
-  const text = JSON.stringify(payload);
+async function resolveLocalArtifact(file, root) {
+  const resolved = await fs.realpath(file).catch(error => {
+    if (error.code !== 'ENOENT') throw error;
+    return null;
+  });
+  if (resolved && isInside(resolved, root) && (await statIfPresent(resolved))?.isFile()) return resolved;
+  return null;
+}
+
+async function copyReferencedArtifacts({ outDir, payload, availableMap, localArtifacts }) {
+  const referenced = new Set(payload.apps.flatMap(app => [
+    app.reportUrl,
+    ...app.outputFiles.map(file => file.url),
+    ...(app.timeline?.artifacts.map(artifact => artifact.url) ?? []),
+  ]));
   let copied = 0;
-  for (const [relative, url] of Object.entries(availableMap)) {
-    if (!relative.startsWith('reports/') && !relative.startsWith('output/')) continue;
-    if (!text.includes(url)) continue;
-    const sourcePath = path.join(rootPath, relative);
-    try {
-      await copyFile(sourcePath, path.join(outDir, relative));
-      copied++;
-    } catch {
-      // The payload can keep a link to a file the candidate moved after the tracker edit.
-    }
+  for (const [relative, { file, root }] of localArtifacts) {
+    const url = availableMap[relative];
+    if (!url.startsWith('/') || !referenced.has(url)) continue;
+    const source = await resolveLocalArtifact(file, root);
+    if (!source) continue;
+    await copyFile(source, path.join(outDir, relative));
+    copied++;
   }
   return copied;
 }
@@ -204,13 +237,6 @@ async function copyCssWithFontRewrite({ sourcePath, destinationPath, fontsAvaila
 async function copyFile(sourcePath, destinationPath) {
   await fs.mkdir(path.dirname(destinationPath), { recursive: true });
   await fs.copyFile(sourcePath, destinationPath);
-}
-
-function normalizeRelativePath(value) {
-  return String(value || '')
-    .replace(/\\/g, '/')
-    .replace(/^\/+/, '')
-    .trim();
 }
 
 function parseArgs(argv) {
