@@ -361,7 +361,7 @@ export class AgentEngine {
     const proposal = (await this.proposals()).find(p => p.id === entry.proposalId);
     if (proposal) await this.saveProposal({ ...proposal, undone: failures.length ? 'partial' : true, undoneAt: now() });
     await this.append({ id: randomUUID(), turnId: null, role: 'assistant', text: failures.length ? `Undid what I could. ${failures[0]}` : 'Undone.', at: now(), status: failures.length ? 'failed' : 'complete' });
-    if (failures.length) throw new ActionError('failed', failures[0]);
+    if (failures.length) throw new ActionError('failed', failures[0], { undoConsumed: true });
     return { ok: true };
   }
 }

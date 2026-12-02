@@ -6,8 +6,13 @@ import { startDemo } from './home.mjs';
 import { agentClient } from './agent.mjs';
 import { MobileAppCard } from './pwa.mjs';
 
-function copy(text) {
-  return navigator.clipboard.writeText(text).then(() => toast('Copied to clipboard.'), () => toast('Copy failed. Select the command and copy it yourself.', true));
+async function copy(text) {
+  try {
+    await navigator.clipboard.writeText(text);
+    toast('Copied to clipboard.');
+  } catch {
+    toast('Copy failed. Select the command and copy it yourself.', true);
+  }
 }
 
 const ACCOUNT = { chatgpt: 'your ChatGPT plan (Plus or Pro)', codex: 'your ChatGPT account through the Codex app', claude: 'your Claude account (Pro or Max)', antigravity: 'your Google account' };

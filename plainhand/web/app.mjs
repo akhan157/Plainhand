@@ -116,7 +116,11 @@ function ContextPanel({ docked }) {
     return () => { if (!docked && previous?.isConnected) previous.focus({ preventScroll: true }); };
   }, [focusKey]);
   useEffect(() => { ref.current?.scrollTo?.(0, 0); }, [store.focus?.tab]);
-  useEffect(() => { if (store.focus && !job && store.state && (!store.state.cloud || !store.state.jobs.some(j => j.id === store.focus.id))) closePanel(); });
+  useEffect(() => {
+    // A panel request can change focus before an earlier render's effect runs.
+    const { focus, state } = store;
+    if (focus && state && !state.jobs.some(j => j.id === focus.id)) closePanel();
+  });
   if (!job) return docked ? html`<aside class="context" aria-label="Workspace context"><div class="context-scroll">${html`<${DefaultContext} />`}</div></aside>` : null;
   const content = html`<div class="context-scroll" ref=${ref}><${JobPanel} key=${job.id} job=${job} tab=${store.focus.tab} headingRef=${headingRef} /></div>`;
   if (docked) return html`<aside class="context has-focus" aria-label=${`${job.title} at ${job.company}`}>${content}</aside>`;
