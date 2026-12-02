@@ -150,6 +150,7 @@ export async function controlLabels(locator) {
     const nearby = labelled ? null : element.parentElement?.closest('[data-automation-id], fieldset, section');
     if (nearby) {
       const inside = [...nearby.querySelectorAll(controls)];
+      if (nearby.matches(controls)) inside.unshift(nearby);
       if (inside.length === 1 && inside[0] === element) fallback.push((nearby.innerText || '').slice(0, 240));
     }
     const clean = (values) => values.map((value) => String(value || '').trim()).filter(Boolean);

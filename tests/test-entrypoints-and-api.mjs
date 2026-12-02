@@ -14,6 +14,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -45,14 +46,76 @@ ${body}
   chmodSync(file, 0o755);
   return file;
 }
+const lines = (output) => output.trim().split(/\r?\n/);
 const readLog = (file) => (existsSync(file) ? readFileSync(file, 'utf8').trim().split('\n').filter(Boolean).map((line) => JSON.parse(line)) : []);
 
-async function freePort() {
-  const server = net.createServer();
-  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
-  const { port } = server.address();
-  await new Promise((resolve) => server.close(resolve));
-  return port;
+async function listenOnLoopback(server) {
+  await new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', () => {
+      server.off('error', reject);
+      resolve();
+    });
+  });
+  return server.address().port;
+}
+
+function closeListener(server) {
+  return new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+}
+
+function startLauncher(args, overrides = {}) {
+  const env = { ...process.env, ...overrides };
+  for (const key of Object.keys(env)) {
+    if (/^(?:(?:npm_config_|npm_package_config_)?playwright_(?:chromium_)?download_host|(?:http|https|all|no)_proxy)$/i.test(key)) {
+      delete env[key];
+    }
+  }
+  // Playwright installs in a subprocess, so stubbing global fetch is insufficient.
+  env.PLAYWRIGHT_DOWNLOAD_HOST = 'http://127.0.0.1:9';
+  env.PLAYWRIGHT_DOWNLOAD_CONNECTION_TIMEOUT = '1000';
+  env.NO_PROXY = '*';
+
+  const child = spawn(process.execPath, [BIN, ...args], {
+    cwd: temp, env, detached: process.platform !== 'win32', stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true,
+  });
+  const state = { stdout: '', stderr: '', result: null };
+  child.stdout.on('data', (chunk) => { state.stdout += chunk; });
+  child.stderr.on('data', (chunk) => { state.stderr += chunk; });
+  child.on('error', (error) => { state.stderr += error.message; });
+  const exited = new Promise((resolve) => child.once('close', (code, signal) => {
+    state.result = { code, signal };
+    resolve(state.result);
+  }));
+  const exitWithin = async (ms) => {
+    const timer = new AbortController();
+    try {
+      return await Promise.race([exited, delay(ms, null, { signal: timer.signal })]);
+    } finally {
+      timer.abort();
+    }
+  };
+
+  return {
+    state,
+    exitWithin,
+    async stop() {
+      if (state.result) return state.result;
+      if (process.platform === 'win32') {
+        // Windows terminates the launcher on SIGTERM without invoking its signal handler.
+        spawnSync('taskkill', ['/pid', String(child.pid), '/t', '/f'], { timeout: 5000, windowsHide: true });
+      } else {
+        child.kill('SIGTERM');
+        const stopped = await exitWithin(5000);
+        if (stopped) return stopped;
+        try { process.kill(-child.pid, 'SIGKILL'); }
+        catch (error) { if (error.code !== 'ESRCH') throw error; }
+      }
+      const stopped = await exitWithin(5000);
+      assert.ok(stopped, 'the launcher process must exit during cleanup');
+      return stopped;
+    },
+  };
 }
 
 // ── api/index.mjs ────────────────────────────────────────────────────────────
@@ -158,6 +221,12 @@ test('launcher: help, port validation and exit codes', () => {
     assert.equal(bad.stderr.trim(), 'Choose a port between 1 and 65535.', args.join(' '));
   }
   assert.equal(run(BIN, ['--check', '--data-root', temp], { env: { PLAINHAND_PORT: '99999' } }).code, 1);
+  for (const args of [['--data-root'], ['--data-root', '--no-open']]) {
+    // Prevent a parsing regression from starting the launcher in the default workspace.
+    const bad = run(BIN, args, { env: { PLAINHAND_PORT: '0' } });
+    assert.equal(bad.code, 1);
+    assert.equal(bad.stderr.trim(), 'Pass a folder after --data-root.');
+  }
 });
 
 test('launcher: --check reports Node, the workspace state version and Chromium', async () => {
@@ -165,10 +234,11 @@ test('launcher: --check reports Node, the workspace state version and Chromium',
   const workspace = path.join(temp, 'check-workspace');
   const fresh = run(BIN, ['--check', '--data-root', workspace]);
   assert.equal(fresh.code, 0, fresh.output);
-  assert.match(fresh.stdout, new RegExp(`^Node\\.js ${process.versions.node.replaceAll('.', '\\.')}$`, 'm'));
-  assert.match(fresh.stdout, new RegExp(`^Workspace ${workspace.replaceAll('/', '\\/')} \\(new workspace\\)$`, 'm'));
-  assert.match(fresh.stdout, /^Chromium \/.+$/m);
-  assert.match(fresh.stdout, new RegExp(`^Plainhand ${path.join(ROOT, 'plainhand-server.mjs').replaceAll('/', '\\/')}$`, 'm'));
+  const output = lines(fresh.stdout);
+  assert.equal(output[0], `Node.js ${process.versions.node}`);
+  assert.equal(output[1], `Workspace ${workspace} (new workspace)`);
+  assert.ok(output[2].startsWith('Chromium ') && path.isAbsolute(output[2].slice('Chromium '.length)));
+  assert.equal(output[3], `Plainhand ${path.join(ROOT, 'plainhand-server.mjs')}`);
   assert.ok(existsSync(workspace), 'the workspace folder is created');
 
   const stateFile = path.join(workspace, 'data/plainhand/workspace.json');
@@ -197,72 +267,76 @@ test('launcher: update commands go to the updater; option values are never comma
   const workspace = path.join(temp, 'status');
   const asFolder = run(BIN, ['--data-root', 'status', '--check'], { cwd: temp });
   assert.equal(asFolder.code, 0, asFolder.output);
-  assert.match(asFolder.stdout, new RegExp(`^Workspace ${workspace.replaceAll('/', '\\/')} \\(new workspace\\)$`, 'm'));
+  assert.ok(lines(asFolder.stdout).includes(`Workspace ${workspace} (new workspace)`));
 
-  const status = run(BIN, ['status', '--data-root', workspace]);
+  const status = run(BIN, ['--data-root', 'status', 'status'], { cwd: temp });
   assert.equal(status.code, 0, status.output);
   assert.match(status.stdout, /^Plainhand \S+ \((checkout|installer)\) at /m);
-  assert.match(status.stdout, new RegExp(`^Workspace ${workspace.replaceAll('/', '\\/')}$`, 'm'));
-  const json = run(BIN, ['--data-root', workspace, 'status', '--json']);
+  assert.ok(lines(status.stdout).includes(`Workspace ${workspace}`));
+  const json = run(BIN, ['--data-root=status', 'status', '--json'], { cwd: temp });
+  assert.equal(json.code, 0, json.output);
   assert.equal(JSON.parse(json.stdout.trim()).workspace, workspace);
 });
 
-test('launcher: starts the server, opens the browser once and forwards SIGTERM', async () => {
-  const port = await freePort();
+test('launcher: starts the server, opens the browser once on Linux and shuts down', async () => {
+  const canStubOpener = process.platform === 'linux';
   const fakeBin = path.join(temp, 'open-bin');
   const opened = path.join(temp, 'opened.log');
-  stubBin(fakeBin, 'xdg-open');
+  if (canStubOpener) stubBin(fakeBin, 'xdg-open');
   const workspace = path.join(temp, 'served-workspace');
-  const child = spawn(process.execPath, [BIN, '--port', String(port), '--data-root', workspace], {
-    cwd: temp, env: { ...process.env, PATH: `${fakeBin}${path.delimiter}${process.env.PATH}`, STUB_LOG: opened }, stdio: ['ignore', 'pipe', 'pipe'],
-  });
-  let stdout = '';
-  child.stdout.on('data', (chunk) => { stdout += chunk; });
-  child.stderr.on('data', (chunk) => { stdout += chunk; });
-  const exited = new Promise((resolve) => child.on('exit', (code, signal) => resolve({ code, signal })));
-  try {
-    const deadline = Date.now() + 60_000;
-    while (!readLog(opened).length && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 100));
-    assert.match(stdout, new RegExp(`Plainhand is ready → http://127\\.0\\.0\\.1:${port}`));
-    assert.deepEqual(readLog(opened).map((entry) => entry.args), [[`http://127.0.0.1:${port}`]]);
-    assert.equal((await fetch(`http://127.0.0.1:${port}/`)).ok, true, 'the local app answers');
-  } finally {
-    child.kill('SIGTERM');
+  const openerArgs = canStubOpener ? [] : ['--no-open'];
+  const env = canStubOpener ? { PATH: `${fakeBin}${path.delimiter}${process.env.PATH}`, STUB_LOG: opened } : {};
+
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const reservation = net.createServer();
+    const port = await listenOnLoopback(reservation);
+    await closeListener(reservation);
+    const launcher = startLauncher([...openerArgs, '--port', String(port), '--data-root', workspace], env);
+    const { state } = launcher;
+    const url = `http://127.0.0.1:${port}`;
+    let stopped;
+    try {
+      const ready = () => state.stdout.includes(`Plainhand is ready → ${url}`);
+      const deadline = Date.now() + 30_000;
+      while (!state.result && Date.now() < deadline && (!ready() || (canStubOpener && !existsSync(opened)))) {
+        await delay(50);
+      }
+      if (state.result && state.stderr.includes('EADDRINUSE') && attempt < 2) continue;
+
+      assert.ok(ready(), state.stdout + state.stderr);
+      assert.equal((await fetch(url, { signal: AbortSignal.timeout(5000) })).ok, true, 'the local app answers');
+    } finally {
+      stopped = await launcher.stop();
+    }
+    if (process.platform !== 'win32') assert.deepEqual(stopped, { code: 0, signal: null });
+    if (canStubOpener) assert.deepEqual(readLog(opened).map((entry) => entry.args), [[url]]);
+    return;
   }
-  const { code, signal } = await exited;
-  // The launcher forwards the signal and exits with the server's own (clean) code.
-  assert.deepEqual({ code, signal }, { code: 0, signal: null });
-  assert.equal(readLog(opened).length, 1);
 });
 
 test('launcher: a busy port and a failed Chromium setup are both explained', async () => {
   const blocker = net.createServer();
-  await new Promise((resolve) => blocker.listen(0, '127.0.0.1', resolve));
-  const { port } = blocker.address();
-  const browsers = path.join(temp, 'empty-browsers');
-  mkdirSync(browsers, { recursive: true });
+  const port = await listenOnLoopback(blocker);
   try {
-    // PLAYWRIGHT_DOWNLOAD_HOST points the one-time Chromium download at a closed
-    // loopback port, so the setup fails fast and offline.
-    const result = await new Promise((resolve) => {
-      const child = spawn(process.execPath, [BIN, '--no-open', '--port', String(port), '--data-root', path.join(temp, 'busy-workspace')], {
-        cwd: temp, env: { ...process.env, PLAYWRIGHT_BROWSERS_PATH: browsers, PLAYWRIGHT_DOWNLOAD_HOST: 'http://127.0.0.1:9' }, stdio: ['ignore', 'pipe', 'pipe'],
-      });
-      let stdout = '';
-      let stderr = '';
-      child.stdout.on('data', (chunk) => { stdout += chunk; });
-      child.stderr.on('data', (chunk) => { stderr += chunk; });
-      const timer = setTimeout(() => child.kill('SIGKILL'), 120_000);
-      child.on('exit', (code) => { clearTimeout(timer); resolve({ code, stdout, stderr }); });
+    const browsers = path.join(temp, 'empty-browsers');
+    mkdirSync(browsers, { recursive: true });
+    const launcher = startLauncher(['--no-open', '--port', String(port), '--data-root', path.join(temp, 'busy-workspace')], {
+      PLAYWRIGHT_BROWSERS_PATH: browsers,
     });
-    assert.notEqual(result.code, 0);
-    assert.match(result.stdout, /Setting up Chromium once for PDFs and form assistance/);
-    assert.match(result.stderr, /Chromium did not install\. Plainhand can still run/);
-    assert.match(result.stderr, /npx playwright install chromium/);
-    assert.match(result.stderr, new RegExp(`Port ${port} is already in use\\. Try --port ${port + 1}\\.`));
-    assert.deepEqual(readdirSync(browsers).filter((name) => name.startsWith('chromium')), [], 'nothing was downloaded');
+    try {
+      const result = await launcher.exitWithin(30_000);
+      const { stdout, stderr } = launcher.state;
+      assert.deepEqual(result, { code: 1, signal: null }, stdout + stderr);
+      assert.match(stdout, /Setting up Chromium once for PDFs and form assistance/);
+      assert.match(stderr, /Chromium did not install\. Plainhand can still run/);
+      assert.match(stderr, /npx playwright install chromium/);
+      assert.ok(lines(stderr).includes(`Port ${port} is already in use. Try --port ${port + 1}.`));
+      assert.deepEqual(readdirSync(browsers).filter((name) => name.startsWith('chromium')), [], 'nothing was downloaded');
+    } finally {
+      await launcher.stop();
+    }
   } finally {
-    await new Promise((resolve) => blocker.close(resolve));
+    await closeListener(blocker);
   }
 });
 
@@ -341,7 +415,7 @@ test('scaffolder: release lookup failures fall back to the default branch; sever
     const bins = scaffoldBins(mode, { cli: index === 1 ? ['codex', 'gemini'] : [] });
     const result = run(SCAFFOLDER, ['init', target], { preload: fetchPreload, env: { PATH: bins, STUB_LOG: log, SCAFFOLD_FETCH: mode } });
     assert.equal(result.code, 0, result.output);
-    assert.match(result.stdout, new RegExp(`→ Cloning career-ops into ${target.replaceAll('/', '\\/')} \\.\\.\\.`), 'absolute targets are shown as given');
+    assert.ok(lines(result.stdout).includes(`→ Cloning career-ops into ${target} ...`), 'absolute targets are shown as given');
     assert.deepEqual(readLog(log)[1].args, ['clone', '--depth=1', 'https://github.com/santifer/career-ops.git', target]);
     if (index === 1) assert.match(result.stdout, /Open your workspace with any of: {2}gemini, codex {3}\(detected\)/);
     else assert.match(result.stdout, /Open your AI coding tool here, e\.g\.: {2}claude, gemini, codex, qwen, opencode, copilot/);
@@ -373,7 +447,7 @@ test('demo: seed-sample copies the fictional candidate to --data-root or the tem
   const root = path.join(temp, 'sample');
   const seeded = run(SEED, ['--data-root', root]);
   assert.equal(seeded.code, 0, seeded.output);
-  assert.match(seeded.stdout, new RegExp(`Sample candidate seeded at ${root.replaceAll('/', '\\/')}`));
+  assert.ok(lines(seeded.stdout).includes(`Sample candidate seeded at ${root}`));
   assert.equal(readFileSync(path.join(root, 'config/profile.yml'), 'utf8'), readFileSync(path.join(ROOT, 'demo/sample-candidate/profile.yml'), 'utf8'));
   // Bug fixed: .gitignore's `cv.md` rule kept demo/sample-candidate/cv.md out of the
   // repository, so seeding crashed with ENOENT on every fresh clone. The CV is now
@@ -386,12 +460,8 @@ test('demo: seed-sample copies the fictional candidate to --data-root or the tem
 
   const tmpRoot = path.join(temp, 'tmpdir');
   mkdirSync(tmpRoot, { recursive: true });
-  assert.equal(run(SEED, [], { env: { TMPDIR: tmpRoot } }).code, 0);
+  assert.equal(run(SEED, [], { env: { TMPDIR: tmpRoot, TMP: tmpRoot, TEMP: tmpRoot } }).code, 0);
   assert.ok(existsSync(path.join(tmpRoot, 'plainhand-sample/cv.md')));
-  // Bug fixed: a bare --data-root threw a TypeError from path.resolve(undefined).
-  const bare = run(SEED, ['--data-root']);
-  assert.equal(bare.code, 1);
-  assert.equal(bare.stderr.trim(), 'Pass a folder after --data-root.');
 });
 
 test('demo: run-sample assembles context, discovers and verifies against a synthetic board', () => {
@@ -409,10 +479,19 @@ test('demo: run-sample assembles context, discovers and verifies against a synth
   const empty = run(RUN_SAMPLE, ['--data-root', root], { preload: leverPreload, env: { SAMPLE_BOARD: 'empty' } });
   assert.equal(empty.code, 0, empty.output);
   assert.match(empty.stdout, /^Discovery: 0 roles; nothing to verify\.$/m);
-  assert.equal(run(RUN_SAMPLE, ['--data-root'], { preload: leverPreload }).code, 1);
 
   const tmpRoot = path.join(temp, 'run-tmpdir');
   mkdirSync(tmpRoot, { recursive: true });
-  assert.equal(run(SEED, [], { env: { TMPDIR: tmpRoot } }).code, 0);
-  assert.equal(run(RUN_SAMPLE, [], { preload: leverPreload, env: { TMPDIR: tmpRoot } }).code, 0);
+  assert.equal(run(SEED, [], { env: { TMPDIR: tmpRoot, TMP: tmpRoot, TEMP: tmpRoot } }).code, 0);
+  assert.equal(run(RUN_SAMPLE, [], { preload: leverPreload, env: { TMPDIR: tmpRoot, TMP: tmpRoot, TEMP: tmpRoot } }).code, 0);
+});
+
+test('demo: both scripts reject missing and flag-like --data-root values', () => {
+  for (const script of [SEED, RUN_SAMPLE]) {
+    for (const args of [['--data-root'], ['--data-root', '--no-open']]) {
+      const bad = run(script, args, { preload: leverPreload });
+      assert.equal(bad.code, 1);
+      assert.equal(bad.stderr.trim(), 'Pass a folder after --data-root.');
+    }
+  }
 });

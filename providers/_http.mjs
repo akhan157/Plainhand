@@ -18,7 +18,10 @@ async function fetchWithTimeout(url, { timeoutMs = DEFAULT_TIMEOUT_MS, headers =
       signal: controller.signal,
     });
     if (!res.ok) {
-      const responseText = await res.text().catch(() => '');
+      const responseText = await res.text().catch(error => {
+        if (controller.signal.aborted || error?.name === 'AbortError') throw error;
+        return '';
+      });
       const snippet = responseText.replace(/\s+/g, ' ').trim().slice(0, 300);
       const err = new Error(snippet ? `HTTP ${res.status}: ${snippet}` : `HTTP ${res.status}`);
       err.status = res.status;

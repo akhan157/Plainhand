@@ -2,17 +2,19 @@
 // The sample is fictional: jsonresume/resume-schema sample.resume.json (MIT).
 import { existsSync } from 'node:fs';
 import { cp, mkdir, readFile, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import yaml from 'js-yaml';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const index = process.argv.indexOf('--data-root');
-if (index >= 0 && !process.argv[index + 1]) {
+const explicitRoot = process.argv[index + 1];
+if (index >= 0 && (!explicitRoot || explicitRoot.startsWith('--'))) {
   console.error('Pass a folder after --data-root.');
   process.exit(1);
 }
-const root = path.resolve(index < 0 ? path.join(process.env.TMPDIR || '/tmp', 'plainhand-sample') : process.argv[index + 1]);
+const root = path.resolve(index < 0 ? path.join(tmpdir(), 'plainhand-sample') : explicitRoot);
 const profileFile = path.join(here, 'sample-candidate/profile.yml');
 const cvFile = path.join(here, 'sample-candidate/cv.md');
 

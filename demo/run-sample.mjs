@@ -1,15 +1,17 @@
 // Exercise the read-only parts of the pipeline with the sample candidate:
 // context assembly, live posting verification, and live discovery.
+import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { Workspace } from '../plainhand/store.mjs';
 import { discover, verifyJob } from '../plainhand/jobs.mjs';
 
 const index = process.argv.indexOf('--data-root');
-if (index >= 0 && !process.argv[index + 1]) {
+const explicitRoot = process.argv[index + 1];
+if (index >= 0 && (!explicitRoot || explicitRoot.startsWith('--'))) {
   console.error('Pass a folder after --data-root.');
   process.exit(1);
 }
-const root = path.resolve(index < 0 ? path.join(process.env.TMPDIR || '/tmp', 'plainhand-sample') : process.argv[index + 1]);
+const root = path.resolve(index < 0 ? path.join(tmpdir(), 'plainhand-sample') : explicitRoot);
 const workspace = new Workspace(root);
 const state = await workspace.load();
 const context = await workspace.context(state);

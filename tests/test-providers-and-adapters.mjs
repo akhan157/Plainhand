@@ -94,20 +94,20 @@ test('_http: HTTP errors carry status, a collapsed 300-char snippet and the full
   } finally { await server.close(); }
 });
 
-test('_http: the timeout bounds a stalled response and a stalled body', async () => {
-  // Bug fixed: the timer was cleared once headers arrived, so a server that sent
-  // headers and then stalled the body hung res.json()/res.text() forever.
+test('_http: the timeout bounds stalled headers and both success and error bodies', async () => {
   const server = await loopback((req, res) => {
+    const socket = req.socket;
+    const deadline = setTimeout(() => socket.destroy(), 2000);
+    socket.once('close', () => clearTimeout(deadline));
     if (req.url === '/headers') return; // never answers
-    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.writeHead(req.url === '/error' ? 503 : 200, { 'Content-Type': 'application/json' });
     res.write('{"jobs": ['); // and never finishes
   });
   try {
-    const started = Date.now();
     await assert.rejects(fetchJson(`${server.base}/headers`, { timeoutMs: 100 }), { name: 'AbortError' });
     await assert.rejects(fetchJson(`${server.base}/body`, { timeoutMs: 100 }), { name: 'AbortError' });
     await assert.rejects(fetchText(`${server.base}/body`, { timeoutMs: 100 }), { name: 'AbortError' });
-    assert.ok(Date.now() - started < 5000);
+    await assert.rejects(fetchText(`${server.base}/error`, { timeoutMs: 100 }), { name: 'AbortError' });
   } finally { await server.close(); }
 });
 
@@ -1016,10 +1016,11 @@ test('_shared controlLabels: Chromium and the snapshot DOM agree on explicit and
     <input id="d" aria-label="Phone">
     <section data-automation-id="phoneSection"><h3>Mobile number</h3><input id="e" data-automation-id="phone" data-testid="tel"></section>
     <fieldset><legend>Emails</legend><input id="f"><input id="g"></fieldset>
-    <input id="h" placeholder="Only placeholder">`;
+    <input id="h" placeholder="Only placeholder">
+    <div data-automation-id="combo" role="combobox"><span>Shared widget text</span><input id="i"></div>`;
   const { page, doc } = await snapshotPage(html);
   try {
-    for (const id of ['a', 'b', 'c', 'd', 'e', 'f', 'h']) {
+    for (const id of ['a', 'b', 'c', 'd', 'e', 'f', 'h', 'i']) {
       const inBrowser = await shared.controlLabels(page.locator(`#${id}`));
       const element = doc.querySelector(`[id="${id}"]`);
       const inNode = await shared.controlLabels({ evaluate: (fn) => inFakeDom(doc, () => fn(element)) });
@@ -1033,6 +1034,7 @@ test('_shared controlLabels: Chromium and the snapshot DOM agree on explicit and
     // so its one-control wrapper's text ("Mobile number") was never used.
     assert.deepEqual((await shared.controlLabels(page.locator('#e'))).fallback, ['phone', 'tel', 'Mobile number']);
     assert.deepEqual(await shared.controlLabels(page.locator('#f')), { explicit: [], fallback: [] }, 'a shared fieldset heading names no single control');
+    assert.deepEqual(await shared.controlLabels(page.locator('#i')), { explicit: [], fallback: [] }, 'the combobox wrapper and its input are two controls');
     assert.deepEqual(await shared.controlLabels({ evaluate: async () => { throw new Error('detached'); } }), { explicit: [], fallback: [] });
     const actions = [{ label: 'Next', locator: { evaluate: async () => 'button' } }, { label: 'Go', locator: { evaluate: async () => 'submit' } }];
     assert.deepEqual((await shared.finalControls(actions)).map((action) => action.label), ['Go']);

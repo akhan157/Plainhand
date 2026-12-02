@@ -12,29 +12,49 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const APP_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const argv = process.argv.slice(2);
-// Options that take a value. Their values are never read as commands or as other
-// options: `--data-root update` is a folder named "update", not an update.
+// Update commands run in a separate process so they can replace the launcher.
+const COMMANDS = { update: 'apply', rollback: 'rollback', 'update-check': 'check', migrate: 'migrate', status: 'status' };
 const VALUE_OPTIONS = new Set(['--port', '--data-root', '--version']);
-const value = name => {
-  const index = argv.indexOf('--' + name);
-  const next = index < 0 ? undefined : argv[index + 1];
-  return next === undefined || next.startsWith('--') ? null : next;
-};
-const help = argv.includes('--help') || argv.includes('-h');
-const check = argv.includes('--check');
-const noOpen = argv.includes('--no-open');
-// A --port without a usable value is an error, not a silent fall back to the default.
-const port = Number(argv.includes('--port') ? value('port') : process.env.PLAINHAND_PORT || 3210);
-const explicitRoot = value('data-root');
+const flags = new Set();
+const updaterArgs = [];
+let portValue = process.env.PLAINHAND_PORT || '3210';
+let explicitRoot;
+let command;
+
+for (let index = 0; index < argv.length; index++) {
+  const item = argv[index];
+  const equals = item.indexOf('=');
+  const option = equals < 0 ? item : item.slice(0, equals);
+  if (VALUE_OPTIONS.has(option)) {
+    // Consume option values before looking for a command such as "status".
+    const next = argv[index + 1];
+    const separateValue = equals < 0 && next && !next.startsWith('-');
+    const value = equals >= 0 ? item.slice(equals + 1) : separateValue ? next : '';
+    if (separateValue) index++;
+    if (option === '--data-root') {
+      if (!value || value.startsWith('-')) {
+        console.error('Pass a folder after --data-root.');
+        process.exit(1);
+      }
+      explicitRoot = value;
+      continue;
+    }
+    if (option === '--port') portValue = value;
+    updaterArgs.push(item);
+    if (separateValue) updaterArgs.push(value);
+  } else if (!command && Object.hasOwn(COMMANDS, item)) {
+    command = COMMANDS[item];
+  } else {
+    flags.add(item);
+    updaterArgs.push(item);
+  }
+}
+
+const port = Number(portValue);
 const checkout = existsSync(path.join(APP_ROOT, '.git'));
 const dataRoot = path.resolve(explicitRoot || (checkout ? APP_ROOT : path.join(os.homedir(), '.plainhand')));
-// Update commands are handed to the updater. They are separate from the server so they can
-// replace the code this launcher is running from and still exit cleanly.
-const COMMANDS = { update: 'apply', rollback: 'rollback', 'update-check': 'check', migrate: 'migrate', status: 'status' };
-const commandIndex = argv.findIndex((item, index) => Object.hasOwn(COMMANDS, item) && !VALUE_OPTIONS.has(argv[index - 1]));
-const command = commandIndex < 0 ? null : argv[commandIndex];
 
-if (help) {
+if (flags.has('--help') || flags.has('-h')) {
   console.log(`Plainhand — your job applications, in your own words
 
 Install:
@@ -72,7 +92,9 @@ if (!Number.isInteger(port) || port < 1 || port > 65535) {
 }
 
 if (command) {
-  const result = spawnSync(process.execPath, [path.join(APP_ROOT, 'lib', 'plainhand-update.mjs'), COMMANDS[command], ...argv.filter((_, index) => index !== commandIndex)], { cwd: APP_ROOT, stdio: 'inherit' });
+  const result = spawnSync(process.execPath, [
+    path.join(APP_ROOT, 'lib', 'plainhand-update.mjs'), command, '--data-root', dataRoot, ...updaterArgs,
+  ], { cwd: APP_ROOT, stdio: 'inherit' });
   process.exit(result.status ?? 1);
 }
 
@@ -81,7 +103,7 @@ const { chromium } = await import('playwright');
 const chromiumPath = chromium.executablePath();
 const hasChromium = existsSync(chromiumPath);
 
-if (check) {
+if (flags.has('--check')) {
   console.log(`Node.js ${process.versions.node}`);
   // The state version tells a candidate (and support) whether a start will migrate.
   const stateFile = path.join(dataRoot, 'data', 'plainhand', 'workspace.json');
@@ -119,7 +141,7 @@ const child = spawn(process.execPath, [
 
 let opened = false;
 const openBrowser = url => {
-  if (noOpen || opened) return;
+  if (flags.has('--no-open') || opened) return;
   opened = true;
   try {
     if (process.platform === 'darwin') spawn('open', [url], { detached: true, stdio: 'ignore' }).unref();

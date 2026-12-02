@@ -11,6 +11,7 @@ const audience = site => `${site.replace(/\/+$/, '')}/api/extension`;
 
 const base64url = bytes => btoa(String.fromCharCode(...new Uint8Array(bytes))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 const sha256 = text => crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
+const usableToken = value => typeof value === 'string' && value.trim().length > 0;
 
 // One registered client per site, kept in extension storage.
 async function clientId(site, auth) {
@@ -80,7 +81,7 @@ export async function launchSignIn() {
   if (!tokenResponse.ok) throw new Error('Plainhand could not finish the sign-in. Try again.');
   const tokens = await tokenResponse.json().catch(() => null);
   // A 200 without an access token is not a sign-in; storing it would read as signed in.
-  if (!tokens?.access_token) throw new Error('Plainhand could not finish the sign-in. Try again.');
+  if (!usableToken(tokens?.access_token)) throw new Error('Plainhand could not finish the sign-in. Try again.');
   await chrome.storage.local.set({
     site,
     token: tokens.access_token,
@@ -103,22 +104,32 @@ export async function freshToken() {
   return refreshing;
 }
 
-async function refresh(site, refreshToken) {
-  const signedOut = async () => {
+// The session may end while the refresh is in flight (a sign-out in the popup, or in
+// another extension context with its own module copy). Storage is re-read before
+// every write: when the refresh token it started from is gone or replaced, the
+// refresh is stale and must neither restore credentials nor clear a newer session.
+async function refresh(site, startingRefreshToken) {
+  const stillCurrent = async () => {
+    const { refreshToken: current } = await chrome.storage.local.get(['refreshToken']);
+    return Boolean(current) && current === startingRefreshToken;
+  };
+  const fail = async () => {
+    if (!(await stillCurrent())) return null;
     await chrome.storage.local.set({ token: null, refreshToken: null, tokenExpiresAt: null });
-    return new Error('Plainhand needs you to sign in again.');
+    throw new Error('Plainhand needs you to sign in again.');
   };
   const auth = await metadata(site);
   const client = await storedClientId(site);
-  if (!client) throw await signedOut();
+  if (!client) return fail();
   const response = await fetch(auth.token_endpoint, {
     method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-    body: new URLSearchParams({ grant_type: 'refresh_token', refresh_token: refreshToken, client_id: client }),
+    body: new URLSearchParams({ grant_type: 'refresh_token', refresh_token: startingRefreshToken, client_id: client }),
   });
-  if (!response.ok) throw await signedOut();
+  if (!response.ok) return fail();
   const tokens = await response.json().catch(() => null);
-  if (!tokens?.access_token) throw await signedOut();
-  await chrome.storage.local.set({ token: tokens.access_token, refreshToken: tokens.refresh_token || refreshToken, tokenExpiresAt: Date.now() + (Number(tokens.expires_in) || 3600) * 1000 });
+  if (!usableToken(tokens?.access_token)) return fail();
+  if (!(await stillCurrent())) return null;
+  await chrome.storage.local.set({ token: tokens.access_token, refreshToken: tokens.refresh_token || startingRefreshToken, tokenExpiresAt: Date.now() + (Number(tokens.expires_in) || 3600) * 1000 });
   return tokens.access_token;
 }
 

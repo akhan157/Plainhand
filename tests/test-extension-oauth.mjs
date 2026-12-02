@@ -301,3 +301,66 @@ test('signOut revokes the refresh token best-effort and always clears the local 
   assert.equal(silent.calls.length, 0);
   assert.equal(quiet.store.token, null);
 });
+
+test('sign-out in another extension context prevents a stale refresh write', async () => {
+  const requested = Promise.withResolvers();
+  const response = Promise.withResolvers();
+  const server = fakeServer({ token: () => {
+    requested.resolve();
+    return response.promise;
+  } });
+  const chrome = fakeChrome({ storage: { token: 'old', refreshToken: 'refresh-1', tokenExpiresAt: Date.now() - 1, clients: { [SITE]: { clientId: 'client-1' } } } });
+  await withEnv({ chrome, server }, async ({ freshToken }) => {
+    const popup = await import('../extension/background/oauth.js?context=popup');
+    const pending = freshToken();
+    await requested.promise;
+    await popup.signOut();
+    response.resolve(json(200, { access_token: 'stale-access', refresh_token: 'stale-refresh' }));
+    assert.equal(await pending, null);
+    assert.equal(chrome.writes.length, 1, 'only sign-out writes credentials');
+  });
+  assert.deepEqual([chrome.store.token, chrome.store.refreshToken, chrome.store.tokenExpiresAt], [null, null, null]);
+});
+
+test('a failed refresh leaves a replacement session intact', async () => {
+  const requested = Promise.withResolvers();
+  const response = Promise.withResolvers();
+  const server = fakeServer({ token: (params) => {
+    if (params.get('grant_type') === 'authorization_code') {
+      return json(200, { access_token: 'new-session', refresh_token: 'refresh-new' });
+    }
+    requested.resolve();
+    return response.promise;
+  } });
+  const chrome = fakeChrome({
+    storage: { token: 'old', refreshToken: 'refresh-1', tokenExpiresAt: Date.now() - 1, clients: { [SITE]: { clientId: 'client-1', redirect: REDIRECT } } },
+    onAuthFlow: approve(),
+  });
+  await withEnv({ chrome, server }, async ({ freshToken }) => {
+    const popup = await import('../extension/background/oauth.js?context=popup');
+    const pending = freshToken();
+    await requested.promise;
+    await popup.signOut();
+    await popup.launchSignIn();
+    response.resolve(json(400, { error: 'invalid_grant' }));
+    assert.equal(await pending, null);
+    assert.equal(chrome.writes.length, 2, 'only sign-out and sign-in write credentials');
+  });
+  assert.deepEqual([chrome.store.token, chrome.store.refreshToken], ['new-session', 'refresh-new']);
+});
+
+test('an access token must be a non-empty string at sign-in and at refresh', async () => {
+  for (const bad of [{ value: 'x' }, 42, '   ', '', true]) {
+    const chrome = fakeChrome({ onAuthFlow: approve() });
+    await withEnv({ chrome, server: fakeServer({ token: () => json(200, { access_token: bad, refresh_token: 'r' }) }) }, async ({ launchSignIn }) => {
+      await assert.rejects(launchSignIn(), /could not finish the sign-in/, JSON.stringify(bad));
+    });
+    assert.equal(chrome.store.token, undefined, `sign-in: ${JSON.stringify(bad)}`);
+
+    const stale = fakeChrome({ storage: { token: 'old', refreshToken: 'refresh-1', tokenExpiresAt: Date.now() - 1, clients: { [SITE]: { clientId: 'client-1' } } } });
+    await withEnv({ chrome: stale, server: fakeServer({ token: () => json(200, { access_token: bad, refresh_token: 'refresh-2' }) }) }, async ({ freshToken }) => {
+      await assert.rejects(freshToken(), /needs you to sign in again/, JSON.stringify(bad));
+    });
+    assert.deepEqual([stale.store.token, stale.store.refreshToken], [null, null], `refresh: ${JSON.stringify(bad)}`);
+  }
+});
