@@ -101,7 +101,8 @@ export default {
 export function parseSmartRecruitersResponse(json, companyName, companySlug = '') {
   const items = json?.content;
   if (!Array.isArray(items)) return [];
-  return items.map(j => {
+  // A null or non-object posting is skipped rather than failing the whole board.
+  return items.filter(j => j && typeof j === 'object').map(j => {
     const loc = j.location || {};
     const fullLocation = loc.fullLocation || [loc.city, loc.region, loc.country].filter(Boolean).join(', ');
     const remote = loc.remote ? 'Remote' : '';

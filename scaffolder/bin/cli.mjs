@@ -7,7 +7,7 @@
 // being absent. Pre-creating them from the examples would suppress that
 // onboarding and leave the user with placeholder data.
 import { execFileSync } from "node:child_process";
-import { existsSync, readdirSync } from "node:fs";
+import { existsSync, readdirSync, statSync } from "node:fs";
 import { join, delimiter } from "node:path";
 
 const REPO = "https://github.com/santifer/career-ops.git";
@@ -90,7 +90,8 @@ async function main() {
   if (cmd !== "init") die(`Unknown command "${cmd}".\n${USAGE}`);
 
   const target = dirArg || "career-ops";
-  if (existsSync(target) && readdirSync(target).length > 0) {
+  // An existing file (not a folder) used to crash readdirSync with a raw ENOTDIR.
+  if (existsSync(target) && (!statSync(target).isDirectory() || readdirSync(target).length > 0)) {
     die(`Target folder "${target}" already exists and is not empty. Pick another name.`);
   }
   if (!has("git")) die("git is required but was not found on PATH. Install git and try again.");

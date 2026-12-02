@@ -12,18 +12,27 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const APP_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const argv = process.argv.slice(2);
-const value = name => { const index = argv.indexOf('--' + name); return index < 0 ? null : argv[index + 1]; };
+// Options that take a value. Their values are never read as commands or as other
+// options: `--data-root update` is a folder named "update", not an update.
+const VALUE_OPTIONS = new Set(['--port', '--data-root', '--version']);
+const value = name => {
+  const index = argv.indexOf('--' + name);
+  const next = index < 0 ? undefined : argv[index + 1];
+  return next === undefined || next.startsWith('--') ? null : next;
+};
 const help = argv.includes('--help') || argv.includes('-h');
 const check = argv.includes('--check');
 const noOpen = argv.includes('--no-open');
-const port = Number(value('port') || process.env.PLAINHAND_PORT || 3210);
+// A --port without a usable value is an error, not a silent fall back to the default.
+const port = Number(argv.includes('--port') ? value('port') : process.env.PLAINHAND_PORT || 3210);
 const explicitRoot = value('data-root');
 const checkout = existsSync(path.join(APP_ROOT, '.git'));
 const dataRoot = path.resolve(explicitRoot || (checkout ? APP_ROOT : path.join(os.homedir(), '.plainhand')));
 // Update commands are handed to the updater. They are separate from the server so they can
 // replace the code this launcher is running from and still exit cleanly.
 const COMMANDS = { update: 'apply', rollback: 'rollback', 'update-check': 'check', migrate: 'migrate', status: 'status' };
-const command = argv.find(item => Object.hasOwn(COMMANDS, item));
+const commandIndex = argv.findIndex((item, index) => Object.hasOwn(COMMANDS, item) && !VALUE_OPTIONS.has(argv[index - 1]));
+const command = commandIndex < 0 ? null : argv[commandIndex];
 
 if (help) {
   console.log(`Plainhand — your job applications, in your own words
@@ -63,7 +72,7 @@ if (!Number.isInteger(port) || port < 1 || port > 65535) {
 }
 
 if (command) {
-  const result = spawnSync(process.execPath, [path.join(APP_ROOT, 'lib', 'plainhand-update.mjs'), COMMANDS[command], ...argv.filter(item => item !== command)], { cwd: APP_ROOT, stdio: 'inherit' });
+  const result = spawnSync(process.execPath, [path.join(APP_ROOT, 'lib', 'plainhand-update.mjs'), COMMANDS[command], ...argv.filter((_, index) => index !== commandIndex)], { cwd: APP_ROOT, stdio: 'inherit' });
   process.exit(result.status ?? 1);
 }
 
