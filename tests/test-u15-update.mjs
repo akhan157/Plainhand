@@ -5,16 +5,17 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtemp, rm, writeFile, mkdir } from 'node:fs/promises';
+import { mkdtemp, rm, writeFile, mkdir, readdir, readFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { Workspace, storyKey } from '../plainhand/store.mjs';
+import { Workspace, storyKey, initialState, emptyProfile } from '../plainhand/store.mjs';
 import { MemoryStorage } from '../plainhand/storage.mjs';
 import {
   STATE_VERSION, MIGRATIONS, MigrationError, migrateState, reverseState, planMigrations,
-  migrateWorkspace, rollbackWorkspace, migrationStatus, legacyStandardIdentity,
+  migrateWorkspace, rollbackWorkspace, migrationStatus, legacyStandardIdentity, stateVersionForRelease,
 } from '../plainhand/migrations.mjs';
+import { DEFAULT_AUTONOMY, DEFAULT_ROLE_ORDER, v2StateDefaults } from '../plainhand/state-defaults.mjs';
 import { standardIdentity, standardStatus } from '../plainhand/standard.mjs';
 import { AnswerBank, withProvenance, reuseProblem } from '../plainhand/answer-bank.mjs';
 import { preflight } from '../scripts/release-check.mjs';
@@ -371,4 +372,125 @@ test('a new workspace is saved at the current state version and needs no migrati
     assert.equal(result.status, 'current');
     assert.equal(result.backup, null, 'no migration backup for a workspace this release wrote');
   } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+// Regression: a new workspace lacked the keys the 1 → 2 migration adds (settings,
+// claimLine, conflictReview, inbox), so fresh and migrated v2 workspaces differed.
+test('a new workspace is persisted with the full v2 shape, identical to what the 1 → 2 migration adds', async () => {
+  const expected = {
+    version: 2, revision: 1, profile: { ...emptyProfile(), name: 'Test Candidate' }, provider: null,
+    jobs: [], sources: [], tasks: [], conversation: [], understanding: null, events: [],
+    settings: { autonomy: { enabled: false, perDay: 3, minScore: 4 }, roleOrder: 'recent' },
+    claimLine: { decisions: [], statements: [] },
+    conflictReview: { decisions: [], questionChecks: [] },
+    inbox: [],
+  };
+  assert.equal(STATE_VERSION, 2);
+  assert.deepEqual(initialState(), { ...expected, revision: 0, profile: emptyProfile() });
+  assert.deepEqual(v2StateDefaults().settings, { autonomy: { ...DEFAULT_AUTONOMY }, roleOrder: DEFAULT_ROLE_ORDER });
+  // Each call is a fresh copy: mutating one workspace's defaults never leaks into another.
+  const first = initialState(); first.settings.autonomy.enabled = true; first.inbox.push('x'); first.claimLine.statements.push('y');
+  assert.deepEqual(initialState().settings.autonomy, { enabled: false, perDay: 3, minScore: 4 });
+  assert.deepEqual([initialState().inbox, initialState().claimLine.statements], [[], []]);
+  // The migration of an empty v1 state adds exactly the same keys and values.
+  const { state: migrated } = migrateState({ version: 1, revision: 0, profile: emptyProfile(), provider: null, jobs: [], sources: [], tasks: [], conversation: [], understanding: null, events: [] });
+  assert.deepEqual(migrated, initialState());
+
+  const root = await mkdtemp(path.join(os.tmpdir(), 'plainhand-u15-shape-'));
+  try {
+    const workspace = new Workspace(root);
+    await workspace.mutate(state => { state.profile.name = 'Test Candidate'; });
+    assert.deepEqual(JSON.parse(await workspace.read('data/plainhand/workspace.json')), expected);
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+// Regression: a workspace created at state version 2 has no pre-migration v1 backup, so
+// `plainhand rollback` to 1.1.2 refused it. It now backs up the v2 state, runs the explicit
+// 2 → 1 step, resets approvals 1.1.2 would misread, and journals the downgrade. A workspace
+// that was migrated from v1 still gets its exact pre-migration file back.
+test('a brand-new v2 workspace rolls back to 1.1.2: v2 state backed up first, approvals reset, downgrade journaled', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'plainhand-u15-fresh-rollback-'));
+  try {
+    const workspace = new Workspace(root);
+    const draft = legacyDraft();
+    await workspace.mutate(state => {
+      state.profile = { ...state.profile, ...candidate, resume: CV };
+      state.jobs = [
+        legacyJob('a', 'approved', { approvedHash: 'packet-approval-v2', contextHash: 'v2-context' }),
+        legacyJob('b', 'evaluated'),
+        legacyJob('c', 'submitted', { approvedHash: 'packet-approval-sent', submittedAt: '2026-11-20T00:00:00.000Z' }),
+      ];
+      state.standard = { kind: 'master', draft, contextHash: 'v2-context', approvedHash: standardIdentity(draft), approvedAt: '2026-11-01T00:00:00.000Z', createdAt: '2026-11-01T00:00:00.000Z' };
+      state.settings.roleOrder = 'match';
+    });
+    const before = await workspace.read('data/plainhand/workspace.json');
+    assert.equal(JSON.parse(before).version, 2);
+    assert.deepEqual(JSON.parse(await workspace.read('data/plainhand/migrations.json', '{"migrations":[]}')).migrations, [], 'no migration ever ran');
+
+    const to = stateVersionForRelease('1.1.2');
+    assert.equal(to, 1);
+    const at = '2026-12-01T00:00:00.000Z';
+    const rolled = await rollbackWorkspace(workspace, { to, at, appVersion: '1.2.0' });
+    assert.equal(rolled.restoredTo, 1);
+    assert.equal(rolled.backups.length, 1);
+    const [step] = rolled.backups;
+    assert.match(step.backup, /^data\/plainhand\/backups\/downgrade-2-to-1-/);
+    assert.equal(step.downgraded, true);
+    assert.equal(step.approvalsReset, 2, 'the approved packet and the master resume; a submitted application keeps its record');
+
+    // The v2 state was backed up byte for byte before anything was written.
+    assert.equal(await workspace.read(`${step.backup}/workspace.json`), before);
+    const manifest = JSON.parse(await workspace.read(`${step.backup}/MANIFEST.json`));
+    assert.deepEqual([manifest.kind, manifest.from, manifest.to, manifest.appVersion], ['downgrade', 2, 1, '1.2.0']);
+    assert.deepEqual(manifest.steps, [{ from: 1, to: 2, name: MIGRATIONS[0].name }]);
+    assert.ok((await readdir(path.join(root, 'data/plainhand/backups'))).some(name => name.startsWith('downgrade-2-to-1-')));
+
+    // The state 1.1.2 reads: version 1, every record kept, no approval it would misread.
+    const after = JSON.parse(await workspace.read('data/plainhand/workspace.json'));
+    assert.equal(after.version, 1);
+    assert.equal(after.profile.name, candidate.name);
+    assert.deepEqual(after.jobs.map(job => job.id), ['a', 'b', 'c']);
+    const [a, b, c] = after.jobs;
+    assert.equal(a.approvedHash, null);
+    assert.equal(a.stage, 'needs-refresh', 'the packet needs a fresh review, as 1.1.2 marks it after a profile change');
+    assert.deepEqual(a.approvalReset, { at, from: 'approved', approvedHash: 'packet-approval-v2', reason: 'downgrade-2-to-1' });
+    assert.equal(b.approvalReset, undefined);
+    assert.deepEqual([c.approvedHash, c.stage, c.approvalReset], ['packet-approval-sent', 'submitted', undefined], 'a submitted application is history, not an approval');
+    assert.equal(after.standard.approvedHash, null);
+    assert.deepEqual(after.standard.approvalReset, { at, from: standardIdentity(draft), approvedAt: '2026-11-01T00:00:00.000Z', reason: 'downgrade-2-to-1' });
+    assert.deepEqual(after.standard.draft, draft, 'the master resume wording is kept');
+    assert.equal(after.settings.roleOrder, 'match', 'settings written after the update are kept');
+    assert.match(after.events[0].text, /rolled back\. 2 approvals need your review again/);
+    // The 1.1.2 code reads the master resume as an unapproved draft, never as approved.
+    const v112Identity = d => legacyStandardIdentity(d);
+    assert.notEqual(after.standard.approvedHash, v112Identity(after.standard.draft));
+
+    // The downgrade is journaled, and the file on disk is complete JSON (atomic write).
+    const journal = JSON.parse(await workspace.read('data/plainhand/migrations.json')).migrations;
+    assert.deepEqual([journal[0].direction, journal[0].from, journal[0].to, journal[0].backup, journal[0].approvalsReset], ['down', 2, 1, step.backup, 2]);
+    assert.match(journal[0].stateHash, /^[0-9a-f]{64}$/);
+    assert.deepEqual((await readdir(path.join(root, 'data/plainhand'))).filter(name => /\.tmp|~$/.test(name)), []);
+
+    // A downgrade record is never a migration to undo: rolling back again without --to refuses.
+    await assert.rejects(rollbackWorkspace(workspace), error => error instanceof MigrationError && /No recorded migration leads back from state version 1/.test(error.message));
+    // Starting the current code again migrates the downgraded workspace forward, with a real backup.
+    const again = await migrateWorkspace(workspace, { at: '2026-12-01T01:00:00.000Z', appVersion: '1.2.0' });
+    assert.equal(again.status, 'migrated');
+    assert.match(again.backup, /migrate-1-to-2-/);
+    // And that migration is then undone exactly, from its own backup.
+    const downgraded = await readFile(path.join(root, again.backup, 'workspace.json'), 'utf8');
+    const second = await rollbackWorkspace(workspace, { to: 1 });
+    assert.deepEqual(second.backups, [{ backup: again.backup, stateVersion: 1 }]);
+    assert.equal(await workspace.read('data/plainhand/workspace.json'), downgraded);
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+test('a recorded migration whose backup is missing is still refused, and nothing is written', async () => {
+  const workspace = memoryWorkspace(legacyState());
+  const result = await migrateWorkspace(workspace, { at: '2026-11-15T00:00:00.000Z', appVersion: '1.2.0' });
+  await workspace.storage.remove(`${result.backup}/workspace.json`);
+  const before = await workspace.read('data/plainhand/workspace.json');
+  await assert.rejects(rollbackWorkspace(workspace, { to: 1 }), /is missing; nothing was restored/);
+  assert.equal(await workspace.read('data/plainhand/workspace.json'), before);
+  await assert.rejects(rollbackWorkspace(workspace, { to: 0 }), /does not exist/);
 });

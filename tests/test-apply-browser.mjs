@@ -297,6 +297,8 @@ try {
       '/acme/7': `<!doctype html><form><label for="n">Full name</label><input id="n" name="full-name">${saveButton}<button type="button" onclick="location.href = '/acme/7/step-2'">Next</button></form>`,
       '/acme/7/step-2': `<!doctype html><form onsubmit="window.submitted = true; return false"><label for="w">Why this role</label><textarea id="w"></textarea>${saveButton}<button type="submit">Submit application</button></form>`,
       '/acme/8': '<!doctype html><form><label for="n">Full name</label><input id="n"><button type="button">Next</button><button type="button">Continue</button></form>',
+      // A save control that is clicked but never confirms (no "saved" message, no change).
+      '/acme/9': `<!doctype html><form onsubmit="window.submitted = true; return false"><label for="n">Full name</label><input id="n" name="full-name"><button type="button" onclick="window.saveClicks = (window.saveClicks || 0) + 1">Save draft</button></form>`,
     };
     const engine = async (url, { abort = false } = {}) => {
       let consumed = 0;
@@ -334,7 +336,8 @@ try {
       }
       const report = logs.map((line) => { try { return JSON.parse(line); } catch { return null; } }).find(Boolean) || null;
       const submitted = opened.length ? await opened[0].evaluate(() => window.submitted).catch(() => undefined) : undefined;
-      return { consumed, rows, failures, report, error, submitted, url: opened[0]?.url() };
+      const saveClicks = opened.length ? await opened[0].evaluate(() => window.saveClicks || 0).catch(() => 0) : 0;
+      return { consumed, rows, failures, report, error, submitted, saveClicks, url: opened[0]?.url() };
     };
     try {
       const saved = await engine('https://apply.example.test/acme/7');
@@ -357,6 +360,20 @@ try {
       assert.equal(ambiguous.report.draftStatus, 'blocked_before_save');
       assert.equal(ambiguous.consumed, 0, 'no verified save, so the approval stays unconsumed');
       assert.match(ambiguous.rows[0].notes, /draft save blocked; values may not be persisted/);
+
+      // The save control was clicked, but the page never confirmed a save: the run is not
+      // a verified save, and the approval is not consumed.
+      const unconfirmed = await engine('https://apply.example.test/acme/9');
+      assert.equal(unconfirmed.error, null);
+      assert.equal(unconfirmed.saveClicks, 1, 'the single safe save control was clicked once');
+      assert.deepEqual(unconfirmed.report.pages.map((entry) => entry.save.status), ['unconfirmed']);
+      assert.equal(unconfirmed.report.pages[0].save.adapter.saved, false);
+      assert.match(unconfirmed.report.pages[0].save.adapter.blockers.join(' '), /no save confirmation/);
+      assert.equal(unconfirmed.consumed, 0, 'an unconfirmed save never consumes the approval');
+      assert.equal(unconfirmed.report.draftStatus, 'filled_not_saved');
+      assert.deepEqual(unconfirmed.rows.map((row) => row.draftStatus), ['filled_not_saved']);
+      assert.match(unconfirmed.rows[0].notes, /draft save unconfirmed; values may not be persisted/);
+      assert.equal(unconfirmed.submitted, undefined, 'nothing was submitted');
 
       const failed = await engine('https://apply.example.test/acme/7', { abort: true });
       assert.ok(failed.error, 'an unreachable form fails the run');

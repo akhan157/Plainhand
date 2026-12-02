@@ -1094,6 +1094,55 @@ test('upstream extractForm: bare radio groups do not borrow page titles or other
   assert.equal(dedicated['Authorized/Not authorized'], 'Work authorization', 'a field wrapper skips a <label for> owned by another control');
 });
 
+// Regression: radio option slots stay 1-to-1 with the radios (an unlabeled,
+// empty-valued radio keeps an empty slot, never a later option's label), an option
+// with no label of its own takes the visible text beside it (so a sensitive option
+// such as "U.S. citizen" is seen), and neither <body class="application-fields"> nor a
+// shared <fieldset><legend> around several fields names a nested radio group.
+const RADIO_SLOTS = `<!doctype html><title>Radio slots</title><body class="application-fields">
+<h1>Synthetic Example Co application</h1>
+<div class="opts"><input type="radio" name="relocate" value=""><label><input type="radio" name="relocate" value="y">Yes</label><label><input type="radio" name="relocate" value="n">No</label></div>
+<div class="question"><span class="question-title">Status</span>
+  <div class="option"><input type="radio" name="status" value="a"><span>U.S. citizen</span></div>
+  <div class="option"><input type="radio" name="status" value="b"><span>Other</span></div>
+</div>
+<div class="opts"><input type="radio" name="flat" value="f1"> First choice <input type="radio" name="flat" value="f2"> Second choice</div>
+<input type="radio" name="bare" value="b-yes"><input type="radio" name="bare" value="b-no">
+<fieldset><legend>Contact and visa</legend>
+  <label for="phone">Phone</label><input id="phone" name="phone">
+  <div class="question"><span class="question-title">Will you require visa sponsorship?</span><label><input type="radio" name="visa" value="y">Yes</label><label><input type="radio" name="visa" value="n">No</label></div>
+</fieldset>
+</body>`;
+
+test('upstream extractForm: radio slots align 1-to-1, unlabeled options use adjacent text, and shared wrappers never name a group', async () => {
+  const { page, doc } = await snapshotPage(RADIO_SLOTS);
+  try {
+    const inBrowser = await extractForm(page);
+    assert.deepEqual(await extractForm({ evaluate: (fn) => inFakeDom(doc, fn), url: () => page.url() }), inBrowser);
+    const radios = Object.fromEntries(inBrowser.fields.filter((field) => field.type === 'radio').map((field) => [field.options.join('/'), field]));
+    // 1-to-1 slots: the empty radio keeps "", "Yes"/"No" stay on their own radios.
+    const relocate = radios['Yes/No'];
+    assert.ok(relocate, Object.keys(radios).join(', '));
+    const slots = async (name) => ({
+      browser: await page.locator(`input[name="${name}"]`).evaluateAll((nodes) => nodes.map((node) => node.getAttribute('data-co-option'))),
+      node: doc.querySelectorAll(`input[name="${name}"]`).map((node) => node.getAttribute('data-co-option')),
+    });
+    assert.deepEqual(await slots('relocate'), { browser: ['', 'Yes', 'No'], node: ['', 'Yes', 'No'] }, 'an unlabeled empty radio never takes a later option\'s label');
+    // Adjacent option text, never the question heading.
+    assert.equal(radios['U.S. citizen/Other']?.label, 'Status', 'the adjacent option text is recovered, and the heading stays the question');
+    assert.deepEqual((await slots('status')).browser, ['U.S. citizen', 'Other']);
+    assert.deepEqual((await slots('flat')).browser, ['First choice', 'Second choice'], 'flat option text stops at the next radio');
+    // <body class="application-fields"> is not a wrapper: the page heading is not the question.
+    assert.equal(radios['b-yes/b-no']?.label, 'bare', 'bare radios fall back to their name');
+    assert.notEqual(relocate.label, 'Synthetic Example Co application');
+    // A shared <fieldset><legend> around another input does not override the nested group's own question.
+    const visa = inBrowser.fields.find((field) => field.type === 'radio' && field.label.includes('sponsorship'));
+    assert.ok(visa, inBrowser.fields.map((field) => field.label).join(', '));
+    assert.equal(visa.label, 'Will you require visa sponsorship?');
+    assert.ok(!inBrowser.fields.some((field) => field.type === 'radio' && field.label === 'Contact and visa'));
+  } finally { await page.close(); }
+});
+
 test('upstream extractForm: a flat form of 120 unlabeled controls extracts quickly', async () => {
   const html = `<!doctype html><title>Flat</title><form>${Array.from({ length: 120 }, (_, i) => `<span class="label">Q${i}</span><input name="q${i}">`).join('')}</form>`;
   const { page, doc } = await snapshotPage(html);

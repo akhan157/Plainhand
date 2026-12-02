@@ -20,6 +20,9 @@ if (process.argv[2] === 'chromium-check') {
   process.exit(0);
 }
 const { createPlainhand } = await import(pathToFileURL(path.join(root, 'plainhand-server.mjs')).href);
+// The runtime's own state version, so the desktop smoke check compares the
+// workspace against the copy of Plainhand it actually started (dev or staged).
+const { STATE_VERSION } = await import(pathToFileURL(path.join(root, 'plainhand/store.mjs')).href);
 const instance = await createPlainhand({ root: process.env.PLAINHAND_WORKSPACE });
 // The shared UI's empty popup is denied. Open the existing sign-in result in
 // the system browser, preserving its PKCE/state/loopback flow unchanged.
@@ -40,4 +43,4 @@ process.on('message', message => { if (message?.type === 'stop') close().catch((
 process.on('disconnect', () => close().catch(() => process.exit(1)));
 for (const signal of ['SIGTERM', 'SIGINT']) process.on(signal, () => close().catch(() => process.exit(1)));
 instance.server.on('error', error => { process.send?.({ type: 'failure', message: error.message }); process.exit(1); });
-instance.server.listen(0, '127.0.0.1', () => process.send?.({ type: 'ready', origin: `http://127.0.0.1:${instance.server.address().port}`, token: instance.token }));
+instance.server.listen(0, '127.0.0.1', () => process.send?.({ type: 'ready', origin: `http://127.0.0.1:${instance.server.address().port}`, token: instance.token, stateVersion: STATE_VERSION }));

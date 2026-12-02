@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { copyFile, mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
+import { chmod, copyFile, mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
@@ -51,10 +51,29 @@ test('onPath probes with `where` on Windows and `command -v` elsewhere', () => {
   assert.equal(onPath('plainhand-definitely-missing-command-0x9'), false, 'the real probe reports a missing command');
 });
 
+// Recording `npm` and `npx` stubs first on PATH: any install attempt is logged (and does
+// nothing) instead of reaching the real tools.
+async function recordingTools() {
+  const dir = await mkdtemp(path.join(tmpdir(), 'plainhand-setup-tools-'));
+  const log = path.join(dir, 'calls.log');
+  await writeFile(log, '');
+  for (const name of ['npm', 'npx']) {
+    await writeFile(path.join(dir, name), `#!/bin/sh\nprintf '%s %s\\n' ${name} "$*" >> "${log}"\n`);
+    await chmod(path.join(dir, name), 0o755);
+    await writeFile(path.join(dir, `${name}.cmd`), `@echo ${name} %* >> "${log}"\r\n`);
+  }
+  const env = { ...process.env, PATH: dir + path.delimiter + (process.env.PATH || '') };
+  for (const key of Object.keys(env)) if (key !== 'PATH' && key.toUpperCase() === 'PATH') delete env[key];
+  return { env, calls: async () => (await readFile(log, 'utf8')).split(/\r?\n/).map(line => line.trim()).filter(Boolean), cleanup: () => rm(dir, { recursive: true, force: true }) };
+}
+
 // `npm run setup -- --check` only reports: it never installs, prints one line per
 // check, and its exit code says whether Plainhand can start.
-test('setup --check reports every check and installs nothing', () => {
-  const run = spawnSync(process.execPath, [SETUP, '--check'], { encoding: 'utf8' });
+test('setup --check reports every check and installs nothing', async t => {
+  const tools = await recordingTools();
+  t.after(tools.cleanup);
+  const run = spawnSync(process.execPath, [SETUP, '--check'], { encoding: 'utf8', env: tools.env });
+  assert.deepEqual(await tools.calls(), [], '--check never invokes npm or npx');
   assert.equal(run.stderr, '');
   assert.match(run.stdout, /Plainhand setup/);
   for (const label of [/Node\.js \d+/, /Dependencies installed/, /(Chromium for PDFs|Chromium not installed)/, /(PDF resume import|PDF resume import unavailable)/, /AI (connector|account)/]) assert.match(run.stdout, label);
@@ -67,14 +86,20 @@ test('setup --check reports every check and installs nothing', () => {
 
 test('setup --check on a checkout without dependencies fails with the fix and installs nothing', async () => {
   const root = await mkdtemp(path.join(tmpdir(), 'plainhand-setup-bare-'));
+  const tools = await recordingTools();
   try {
     const copy = path.join(root, 'plainhand-setup.mjs');
     await copyFile(SETUP, copy);
-    const run = spawnSync(process.execPath, [copy, '--check'], { cwd: root, encoding: 'utf8' });
+    const run = spawnSync(process.execPath, [copy, '--check'], { cwd: root, encoding: 'utf8', env: tools.env });
+    assert.deepEqual(await tools.calls(), [], '--check never invokes npm or npx, even with both items missing');
     assert.equal(run.status, 1, run.stdout + run.stderr);
     assert.match(run.stdout, /✗ Dependencies missing\n {4}npm ci/);
     assert.match(run.stdout, /✗ Chromium not installed/);
     assert.match(run.stdout, /2 required items missing\. Run npm run setup to install them\./);
     assert.doesNotMatch(run.stdout, /→ Install|Ready\./);
-  } finally { await rm(root, { recursive: true, force: true }); }
+
+    // The stubs do intercept: the same checkout without --check runs both installers through them.
+    spawnSync(process.execPath, [copy], { cwd: root, encoding: 'utf8', env: tools.env });
+    assert.deepEqual(await tools.calls(), ['npm ci --no-audit --no-fund', 'npx playwright install chromium']);
+  } finally { await rm(root, { recursive: true, force: true }); await tools.cleanup(); }
 });

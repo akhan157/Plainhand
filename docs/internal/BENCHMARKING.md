@@ -176,35 +176,38 @@ The JS LCOV files are merged per line against every runtime JS file in the check
 first), a browser-only view and the Go totals and packages. Only what the selected lanes
 ran is measured: a cloud-lane summary leaves most core files untouched.
 
-CI on `main` (run 46853285538, Linux, Node 22; the cloud job has Postgres, so its 57
-database-backed tests run):
+Every figure below comes from one commit's own runs; LCOV from different commits is
+never merged into one number.
 
-| CI job | Merged JS lines |
-|---|---|
-| core (`--lane core`) | 91.26% (50,953/55,835) |
-| cloud (`--lane cloud --require-database`) | 55.32% (15,472/27,970) |
+CI (Linux, Node 22; the cloud job has Postgres, so its 57 database-backed tests run):
 
-Measured locally on 2026-12-02 after the navigation, apply-engine, setup and desktop
-readiness tests were added (Linux, Node 22, no Postgres, so the 57 Postgres-backed
-cloud tests skipped):
-
-| Run | Merged JS lines | Go statements |
+| Commit | CI job | Merged JS lines |
 |---|---|---|
-| `--lane core` | 91.61% (241/264 files) | 97.77% |
-| `--lane cloud` | 52.18% (136/264 files) | not run |
-| `--lane desktop` | 97.20% (12/264 files) | not run |
+| `d98c930` (run 46853285538) | core (`--lane core`) | 91.26% (50,953/55,835) |
+| `d98c930` (run 46853285538) | cloud (`--lane cloud --require-database`) | 55.32% (15,472/27,970) |
+| `bf7b1f1` | cloud (`--lane cloud --require-database`) | 55.28% |
 
-Merging the CI cloud LCOV (with Postgres) with the local core and desktop LCOV gives
-95.44% (54,484/57,086 lines in 257/264 runtime files), up from 95.08% on `main`. The
-seven files still untouched are `desktop/scripts/smoke.mjs` (Electron smoke, opt-in
-`--desktop-smoke`) and six `plainhand/benchmarks/*` harness files, which the
-benchmarks lane runs without coverage. Part of what still reads as low coverage is
-code that runs inside the page through `page.evaluate`/`addInitScript`
-(`plainhand/browser-guard.mjs`, `collectHiddenText` in `plainhand/posting-integrity.mjs`):
-Chromium tests exercise it, but Node LCOV cannot attribute it.
+Measured locally on 2026-12-02, all three lanes on the same commit (the one that adds
+this text: radio option alignment, fresh-workspace v2 defaults and rollback, save
+confirmation). Linux, Node 22, no Postgres, so the cloud lane's 57 Postgres-backed tests
+skipped and its figure is not comparable with the CI cloud job:
+
+| Run | Tests | Merged JS lines | Go statements |
+|---|---|---|---|
+| `--lane core --coverage --min-line-coverage 88` | 1,124 passed, 0 skipped | 91.63% (51,322/56,010; 242/265 files) | 97.77% (1,623/1,660) |
+| `--lane cloud --coverage` | 107 passed, 57 skipped (Postgres only) | 52.11% (14,649/28,113; 137/265 files) | not run |
+| `--lane desktop --coverage` | 35 passed, 0 skipped | 97.22% (525/540; 12/265 files) | not run |
+
+Part of what still reads as low coverage is code that runs inside the page through
+`page.evaluate`/`addInitScript` (`plainhand/browser-guard.mjs`, `collectHiddenText` in
+`plainhand/posting-integrity.mjs`): Chromium tests exercise it, but Node LCOV cannot
+attribute it. `desktop/scripts/smoke.mjs` runs only with `--desktop-smoke`, and the
+`plainhand/benchmarks/*` harness files run in the benchmarks lane, which measures no
+coverage.
 
 CI locks floors a few points below the CI numbers: `--min-line-coverage 88` on the core
-job and `--min-line-coverage 52` on the cloud job (which requires Postgres). Raise a
+job (91.26% on `d98c930`) and `--min-line-coverage 52` on the cloud job, which requires
+Postgres (55.32% on `d98c930`, 55.28% on `bf7b1f1`). Raise a
 floor when coverage rises for good; don't lower one to pass a regression.
 
 ## CI

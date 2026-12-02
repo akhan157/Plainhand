@@ -19,7 +19,8 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { STATE_VERSION, digest, storyKey } from './store.mjs';
-import { DEFAULT_AUTONOMY, DEFAULT_ROLE_ORDER, ROLE_ORDERS, standardIdentity } from './standard.mjs';
+import { standardIdentity } from './standard.mjs';
+import { ROLE_ORDERS, v2StateDefaults } from './state-defaults.mjs';
 
 export const STATE_FILE = 'data/plainhand/workspace.json';
 // Bumped by every release that changes the state shape (defined in store.mjs, where new
@@ -93,12 +94,14 @@ export const MIGRATIONS = [
       if (!Array.isArray(state.events)) state.events = [];
       if (!isObject(state.profile)) state.profile = {};
 
-      // Settings the current UI offers. An existing value always wins.
+      // Settings the current UI offers. An existing value always wins. The defaults are the
+      // ones a new workspace starts with (state-defaults.mjs).
+      const defaults = v2StateDefaults();
       const settings = isObject(state.settings) ? state.settings : {};
       state.settings = {
         ...settings,
-        autonomy: { ...DEFAULT_AUTONOMY, ...(isObject(settings.autonomy) ? settings.autonomy : {}) },
-        roleOrder: ROLE_ORDERS.includes(settings.roleOrder) ? settings.roleOrder : DEFAULT_ROLE_ORDER,
+        autonomy: { ...defaults.settings.autonomy, ...(isObject(settings.autonomy) ? settings.autonomy : {}) },
+        roleOrder: ROLE_ORDERS.includes(settings.roleOrder) ? settings.roleOrder : defaults.settings.roleOrder,
       };
 
       // Every saved story gets the id the edit and delete routes address. The id is the key
@@ -108,9 +111,9 @@ export const MIGRATIONS = [
         message.id = storyKey({ role: message.role, at: message.at, text: message.text });
       }
 
-      state.claimLine = isObject(state.claimLine) ? state.claimLine : { decisions: [], statements: [] };
-      state.conflictReview = isObject(state.conflictReview) ? state.conflictReview : { decisions: [], questionChecks: [] };
-      if (!Array.isArray(state.inbox)) state.inbox = [];
+      state.claimLine = isObject(state.claimLine) ? state.claimLine : defaults.claimLine;
+      state.conflictReview = isObject(state.conflictReview) ? state.conflictReview : defaults.conflictReview;
+      if (!Array.isArray(state.inbox)) state.inbox = defaults.inbox;
 
       // The master resume keeps its approval: only the hash formula changed, not the words
       // the candidate approved. A draft whose content really changed keeps no approval.
@@ -240,11 +243,12 @@ async function recordMigration(workspace, record) {
   return migrations;
 }
 
-async function backupBeforeMigration(workspace, raw, { from, to, steps, at, appVersion: version }) {
-  const directory = `${MIGRATION_BACKUP_ROOT}/migrate-${from}-to-${to}-${migrationStamp(new Date(at))}`;
+async function backupBeforeMigration(workspace, raw, { from, to, steps, at, appVersion: version, kind = 'migration' }) {
+  const prefix = kind === 'downgrade' ? 'downgrade' : 'migrate';
+  const directory = `${MIGRATION_BACKUP_ROOT}/${prefix}-${from}-to-${to}-${migrationStamp(new Date(at))}`;
   await workspace.write(`${directory}/workspace.json`, raw);
   const manifest = {
-    kind: 'migration', from, to, at, appVersion: version,
+    kind, from, to, at, appVersion: version,
     files: [{ path: STATE_FILE, bytes: Buffer.byteLength(raw, 'utf8'), sha256: digest(raw) }],
     steps: steps.map(describe),
   };
@@ -300,30 +304,82 @@ export async function migrationStatus(workspace) {
   return { version, current: STATE_VERSION, pending, journal, corrupt: false };
 }
 
+// A workspace stepped down by `down` (no pre-migration backup) may hold approvals given
+// under this version's rules, which the older code would read with its own: an application
+// packet approved without the email and phone the older code shares, or a master resume
+// hashed with per-entry headings. None of them is carried as valid. Each is kept as
+// evidence of what was approved, the packet is marked for a fresh review the way the older
+// code itself does after a profile change, and the candidate is told why.
+function resetApprovalsForDowngrade(state, { at, from, to }) {
+  let reset = 0;
+  for (const job of Array.isArray(state.jobs) ? state.jobs : []) {
+    if (!isObject(job) || !job.approvedHash || job.submittedAt) continue;
+    job.approvalReset = { at, from: job.stage ?? null, approvedHash: job.approvedHash, reason: `downgrade-${from}-to-${to}` };
+    job.approvedHash = null;
+    if (job.packet) job.stage = 'needs-refresh';
+    reset += 1;
+  }
+  const standard = isObject(state.standard) ? state.standard : null;
+  if (standard?.approvedHash) {
+    standard.approvalReset = { at, from: standard.approvedHash, approvedAt: standard.approvedAt ?? null, reason: `downgrade-${from}-to-${to}` };
+    standard.approvedHash = null;
+    reset += 1;
+  }
+  if (!Array.isArray(state.events)) state.events = [];
+  if (reset) state.events.unshift({ at, text: `Plainhand was rolled back. ${reset === 1 ? 'One approval needs' : `${reset} approvals need`} your review again: it was given under a newer version's rules. Your records are unchanged.` });
+  return reset;
+}
+
+// Journal records written by an upgrade. A downgrade record (direction "down") documents
+// what rollback did; it is never a migration to undo.
+const upgrades = journal => journal.filter(record => record?.direction !== 'down');
+
 // Restore the exact pre-migration state. Defaults to the earliest version the recorded
 // migrations came from (one step back for a single release), so a rollback after an update
 // returns the workspace the previous code wrote.
-export async function rollbackWorkspace(workspace, { to = null } = {}) {
-  const raw = await readRaw(workspace, STATE_FILE);
+//
+// A workspace this release created (it never ran the migration, so there is no
+// pre-migration file) steps down explicitly instead: its current state is backed up under
+// MIGRATION_BACKUP_ROOT first, the chain's `down` step runs, approvals the older code would
+// misread are reset, the downgrade is journaled, and the state file is written atomically.
+// A recorded migration whose backup is missing or altered is still refused.
+export async function rollbackWorkspace(workspace, { to = null, at = new Date().toISOString(), appVersion: releaseVersion = appVersion() } = {}) {
+  let raw = await readRaw(workspace, STATE_FILE);
   if (raw === null) throw new MigrationError('There is no saved workspace to roll back.');
   let state;
   try { state = JSON.parse(raw); }
   catch { throw new MigrationError('Your workspace state file is not readable JSON; nothing was restored.'); }
   let version = stateVersionOf(state);
-  const journal = await readJournal(workspace);
+  const journal = upgrades(await readJournal(workspace));
   const target = to ?? (journal.find(record => record?.to === version)?.from ?? null);
   if (!Number.isInteger(target)) throw new MigrationError(`No recorded migration leads back from state version ${version}. Pass the state version to restore with --to.`);
   if (target > version) throw new MigrationError(`State version ${target} is newer than this workspace (${version}); there is nothing to roll back to.`);
+  if (target < 1) throw new MigrationError(`State version ${target} does not exist; nothing was restored.`);
   const restored = [];
   while (version > target) {
     const record = journal.find(item => item?.to === version);
-    if (!record) throw new MigrationError(`No backup was recorded for the migration to state version ${version}; nothing was restored.`);
+    if (!record) {
+      const step = MIGRATIONS.find(item => item.to === version);
+      if (!step?.down) throw new MigrationError(`No migration leads down from state version ${version}; nothing was restored.`);
+      const current = JSON.parse(raw);
+      const backup = await backupBeforeMigration(workspace, raw, { from: version, to: step.from, steps: [step], at, appVersion: releaseVersion, kind: 'downgrade' });
+      const lowered = reverseState(current, { to: step.from });
+      const approvalsReset = resetApprovalsForDowngrade(lowered, { at, from: version, to: step.from });
+      const contents = JSON.stringify(lowered, null, 2) + '\n';
+      await workspace.write(STATE_FILE, contents);
+      await recordMigration(workspace, { at, from: version, to: step.from, direction: 'down', steps: [describe(step)], appVersion: releaseVersion, backup, stateHash: digest(contents), approvalsReset });
+      raw = contents;
+      version = step.from;
+      restored.push({ backup, stateVersion: version, downgraded: true, approvalsReset });
+      continue;
+    }
     const backup = await readRaw(workspace, `${record.backup}/workspace.json`);
     if (backup === null) throw new MigrationError(`The backup ${record.backup} is missing; nothing was restored.`);
     const manifest = JSON.parse(await workspace.read(`${record.backup}/MANIFEST.json`, '{}'));
     const expected = Array.isArray(manifest?.files) ? manifest.files.find(file => file?.path === STATE_FILE)?.sha256 : null;
     if (expected && digest(backup) !== expected) throw new MigrationError(`The backup in ${record.backup} does not match its manifest; nothing was restored.`);
     await workspace.write(STATE_FILE, backup);
+    raw = backup;
     version = record.from;
     restored.push({ backup: record.backup, stateVersion: version });
   }
