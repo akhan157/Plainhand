@@ -15,6 +15,7 @@ const Module = require('node:module');
 const { PassThrough } = require('node:stream');
 const { createHash } = require('node:crypto');
 const { spawnSync } = require('node:child_process');
+const { pathToFileURL } = require('node:url');
 
 const desktop = path.resolve(__dirname, '..');
 const MAIN = path.join(desktop, 'src', 'main.cjs');
@@ -32,6 +33,14 @@ const until = async (condition, label, timeout = 3000) => {
 };
 
 // ── Doubles ──────────────────────────────────────────────────────────────────
+
+// The runtime's current state version, read from dependency-free state-defaults.mjs so
+// it works in CI jobs that do not install root node_modules. Read in a child process so
+// the desktop lane's coverage measures only desktop code.
+const stateVersionRead = spawnSync(process.execPath, ['--input-type=module', '-e', 'console.log((await import(process.argv[1])).STATE_VERSION)', pathToFileURL(path.join(desktop, '..', 'plainhand', 'state-defaults.mjs')).href], { encoding: 'utf8', env: { ...process.env, NODE_V8_COVERAGE: '' } });
+assert.equal(stateVersionRead.status, 0, stateVersionRead.stderr);
+const STATE_VERSION = Number(stateVersionRead.stdout.trim());
+assert.ok(Number.isInteger(STATE_VERSION) && STATE_VERSION >= 1, `Invalid STATE_VERSION: ${stateVersionRead.stdout}`);
 
 let current = null; // the doubles for the scenario being loaded
 const originalLoad = Module._load;
@@ -57,7 +66,7 @@ function navigation(url) {
   return { url, prevented: false, preventDefault() { this.prevented = true; } };
 }
 
-function makeDoubles({ packaged = false, lock = true, plan = {}, dialogs = {}, stateVersion = 1, isolated = true } = {}) {
+function makeDoubles({ packaged = false, lock = true, plan = {}, dialogs = {}, stateVersion = STATE_VERSION, readyVersion = STATE_VERSION, isolated = true } = {}) {
   const record = { quits: 0, exits: [], external: [], messages: [], saveDialogs: 0, openDialogs: 0, menu: null, kills: [], taskkills: [], spawned: [], fetches: [] };
   const windows = [];
   const paths = { userData: tempDir('user-data') };
@@ -163,7 +172,7 @@ function makeDoubles({ packaged = false, lock = true, plan = {}, dialogs = {}, s
         return setImmediate(() => finish(install));
       }
       const server = shift('server', 'ready');
-      if (server === 'ready') child.emit('message', { type: 'ready', origin: 'http://127.0.0.1:43210', token: 'a'.repeat(64) });
+      if (server === 'ready') child.emit('message', { type: 'ready', origin: 'http://127.0.0.1:43210', token: 'a'.repeat(64), ...(readyVersion === null ? {} : { stateVersion: readyVersion }) });
       else if (server === 'failure') child.emit('message', { type: 'failure' });
       else if (server === 'exit') finish(1);
     });
@@ -571,7 +580,18 @@ test('desktop smoke mode checks readiness and renderer isolation, then quits', a
       await until(() => ok.record.quitted, 'the smoke quit', 2000);
     } finally { ok.restore(); }
 
-    for (const [options, reason] of [[{ stateVersion: 2 }, 'Smoke readiness failed'], [{ isolated: false }, 'Renderer isolation failed'], [{ plan: { verify: 1 } }, 'Chromium was downloaded but could not start']]) {
+    assert.equal(STATE_VERSION, 2, 'a fresh workspace is written at the current state version');
+    const unready = [
+      [{ stateVersion: STATE_VERSION + 1 }, 'Smoke readiness failed'],
+      [{ stateVersion: 0 }, 'Smoke readiness failed'],
+      [{ stateVersion: 1.5 }, 'Smoke readiness failed'],
+      [{ stateVersion: '2' }, 'Smoke readiness failed'],
+      [{ stateVersion: 1 }, 'Smoke readiness failed'],
+      [{ readyVersion: null }, 'Smoke readiness failed'], // a service that does not report its version
+      [{ readyVersion: 0, stateVersion: 0 }, 'Smoke readiness failed'],
+      [{ readyVersion: 1.5, stateVersion: 1.5 }, 'Smoke readiness failed'],
+    ];
+    for (const [options, reason] of [...unready, [{ isolated: false }, 'Renderer isolation failed'], [{ plan: { verify: 1 } }, 'Chromium was downloaded but could not start']]) {
       const failing = await loadMain(options, { argv: ['--desktop-smoke'] });
       try {
         await until(() => failing.record.exits.length, `the smoke failure: ${reason}`);

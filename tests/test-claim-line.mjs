@@ -69,7 +69,7 @@ test('decide is candidate-only, refuses keeping an unsupported claim, and feeds 
     await app.workspace.mutate(state => { state.jobs = [{ id: 'j1', company: 'Co', title: 'Engineer', calibration }]; });
     await assert.rejects(app.registry.run('calibration.decide', { jobId: 'j1', claimId: 'resume:0', decision: 'keep-mine' }, { actor: 'agent' }), error => error.code === 'candidate_only', 'the agent cannot make the choice');
     await assert.rejects(app.registry.run('calibration.decide', { jobId: 'j1', claimId: 'resume:0', decision: 'keep-mine' }, { actor: 'mcp' }), error => error.code === 'candidate_only');
-    assert.equal((await app.workspace.load()).claimLine, undefined);
+    assert.deepEqual((await app.workspace.load()).claimLine, { decisions: [], statements: [] }, 'a refused decision writes nothing beyond the new-workspace default');
     await assert.rejects(app.registry.run('calibration.decide', { jobId: 'j1', claimId: 'resume:1', decision: 'keep-mine' }, { actor: 'ui' }), /can’t be kept/);
     await app.registry.run('calibration.decide', { jobId: 'j1', claimId: 'resume:0', decision: 'keep-mine' }, { actor: 'ui' });
     const state = await app.workspace.load();

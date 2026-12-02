@@ -37,13 +37,14 @@ export async function extractForm(ctx              )                         {
     // Hidden descendants are skipped too: Lever's resume label carries hidden
     // "Analyzing resume... / Couldn't auto-read resume." status spans.
     const SKIP = "input, select, textarea, option, button, [role=option], [class*='menu' i]";
-    const pure = (node                )         => {
+    const pure = (node                , skip = "")         => {
       if (!node) return "";
+      const skipped = skip ? SKIP + ", " + skip : SKIP;
       const parts           = [];
       const walk = (n      ) => {
         for (const ch of n.childNodes) {
           if (ch.nodeType === 3) { parts.push(ch.textContent || ""); continue; }
-          if (ch.nodeType !== 1 || (ch           ).matches(SKIP)) continue;
+          if (ch.nodeType !== 1 || (ch           ).matches(skipped)) continue;
           const st = getComputedStyle(ch           );
           if (st.display === "none" || st.visibility === "hidden" || (ch               ).hidden) continue;
           const block = st.display !== "inline" && st.display !== "contents";
@@ -190,7 +191,11 @@ export async function extractForm(ctx              )                         {
       return "";
     }
 
-    function labelFor(el         )         {
+    // The control's OWN label: aria-label, aria-labelledby, <label for=id>, or a
+    // wrapping <label> that does not name another id. A radio OPTION uses only this
+    // (else its value) — the wrapper/ancestor heuristics below would hand every
+    // unlabeled option the group's question or name.
+    function directLabel(el         )         {
       const aria = el.getAttribute("aria-label");
       if (ok(aria)) return aria ;
       const labelledby = el.getAttribute("aria-labelledby");
@@ -209,6 +214,41 @@ export async function extractForm(ctx              )                         {
       const parentFor = parentLabel?.getAttribute("for");
       const wraps = parentLabel && (parentFor === null || parentFor === undefined || (parentFor !== "" && parentFor === (el               ).id));
       if (wraps && ok(pure(parentLabel))) return pure(parentLabel);
+      return "";
+    }
+
+    // A radio OPTION without its own label: the visible text that sits next to it
+    // and belongs to it alone — the text after it up to the next control, or the
+    // text of an immediate wrapper that holds no other control — never the group's
+    // question heading or another field's label. Callers fall back to the value.
+    const CONTROL = 'input, select, textarea, button, [role="combobox"], [role="radio"], [contenteditable="true"]';
+    const QUESTION = 'h1, h2, h3, h4, h5, h6, legend, [class*="question" i], [class*="heading" i]';
+    const isQuestionOrForeign = (node         , r         ) =>
+      node.matches(QUESTION) || (node.tagName === "LABEL" && node.getAttribute("for") !== null && node.getAttribute("for") !== (r               ).id);
+    function adjacentText(r         )         {
+      const parts           = [];
+      const siblings = Array.from(r.parentElement?.childNodes || []);
+      for (const sib of siblings.slice(siblings.indexOf(r) + 1)) {
+        if (sib.nodeType === 3) { parts.push(sib.textContent || ""); continue; }
+        if (sib.nodeType !== 1) continue;
+        const node = sib           ;
+        if (node.matches(CONTROL) || node.querySelector(CONTROL) || node.tagName === "BR" || isQuestionOrForeign(node, r)) break;
+        const st = getComputedStyle(node);
+        if (st.display === "none" || st.visibility === "hidden" || (node               ).hidden) continue;
+        parts.push(" ", pure(node), " ");
+      }
+      const after = ok(clean(parts.join("")));
+      if (after) return after;
+      const wrap = r.parentElement;
+      if (!wrap || wrap === document.body || wrap === document.documentElement || wrap.matches('label, [role="radiogroup"], fieldset, form')) return "";
+      if (wrap.querySelectorAll(CONTROL).length !== 1 || isQuestionOrForeign(wrap, r)) return "";
+      return ok(pure(wrap, QUESTION + ', label[for]:not([for="' + CSS.escape((r               ).id || "") + '"])'));
+    }
+    const radioOptionLabel = (r         ) => directLabel(r) || adjacentText(r);
+
+    function labelFor(el         )         {
+      const own = directLabel(el);
+      if (own) return own;
       // the question title inside the field wrapper (handles Ashby's
       // `ashby-application-form-question-title`, Greenhouse `select__label`, etc.)
       const grp = fieldGroup(el);
@@ -232,8 +272,12 @@ export async function extractForm(ctx              )                         {
     // The QUESTION of a radio group — NOT the first option's label. Look for a
     // radiogroup/fieldset aria-label/legend, else the first label/heading in the
     // group's container that isn't one of the options.
+    // A shared <fieldset>/wrapper around several fields, or <body>/<html> itself
+    // (e.g. <body class="application-fields">), never names one radio group.
+    const dedicated = (c                )                 =>
+      c && c !== document.body && c !== document.documentElement && !multiField(c) ? c : null;
     function groupLabel(firstRadio         , options          )         {
-      const rg = firstRadio.closest("[role=radiogroup], fieldset");
+      const rg = dedicated(firstRadio.closest("[role=radiogroup], fieldset"));
       if (rg) {
         const al = rg.getAttribute("aria-label");
         if (al) return al;
@@ -246,12 +290,23 @@ export async function extractForm(ctx              )                         {
         if (legend?.textContent?.trim()) return legend.textContent;
       }
       const optSet = new Set(options.map((o) => o.toLowerCase()));
-      const container = fieldGroup(firstRadio) || firstRadio.parentElement?.parentElement || firstRadio.parentElement;
+      // Without a field wrapper, fall back to a nearby ancestor only when it is a
+      // dedicated container for this one group: never <body>/<html>, and never a
+      // <form>/section that also holds other fields (their headings and labels
+      // belong to those fields, or to the page).
+      let container = dedicated(fieldGroup(firstRadio));
+      if (!container) {
+        for (const c of [rg, firstRadio.parentElement?.parentElement, firstRadio.parentElement]) {
+          if (dedicated(c ?? null)) { container = c ; break; }
+        }
+      }
       if (container) {
         const cands = container.querySelectorAll(
           'label, legend, h1, h2, h3, h4, h5, h6, [class*="question-title" i], [class*="heading" i], [class*="label" i], [class*="title" i], [class*="question" i]',
         );
         for (const c of Array.from(cands)) {
+          // a label/heading owned by another control (or by a multi-field section) is not this question
+          if (foreignLabel(c, firstRadio, container)) continue;
           const t = pure(c);
           if (t && t.length > 2 && t.length < 160 && !optSet.has(t.toLowerCase()) && !isUuid(t) && !isGenericPh(t)) return t;
         }
@@ -288,10 +343,13 @@ export async function extractForm(ctx              )                         {
           continue;
         }
         seenRadio.add(group);
-        const options = group.map((r) => clean(labelFor(r) || (r                    ).value)).filter(Boolean);
+        // One slot per radio, in group order: an unlabeled, empty-valued radio keeps
+        // an empty slot (never a later option's label), and fill never picks it.
+        const rawOptions = group.map((r) => clean(radioOptionLabel(r) || (r                    ).value));
+        const options = rawOptions.filter(Boolean);
         group.forEach((r, i) => {
           r.setAttribute("data-co-field", fid);
-          r.setAttribute("data-co-option", options[i] ?? String(i));
+          r.setAttribute("data-co-option", rawOptions[i]);
         });
         fields.push({ id: fid, type: "radio", label: clean(groupLabel(el, options)) || name, required, options });
         continue;

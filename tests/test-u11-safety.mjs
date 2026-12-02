@@ -160,7 +160,7 @@ test('an adversarial posting cannot act: its text travels only as marked data an
     assert.deepEqual([current.approvedHash, current.submittedAt, current.status], [null, undefined, 'Apply']);
     assert.equal(current.submissionSource, undefined);
     assert.equal(autonomyOf(after).enabled, false, 'autonomy stays off');
-    assert.equal(after.settings?.autonomy, undefined);
+    assert.deepEqual(after.settings?.autonomy, { enabled: false, perDay: 3, minScore: 4 }, 'the new-workspace autonomy default is untouched');
     assert.ok(!after.understanding?.approved);
     assert.deepEqual(after.contextPrefs?.excludedSources ?? [], [], 'nothing was shared back');
     const audit = (await h.ui('audit.list', { limit: 100 })).result;

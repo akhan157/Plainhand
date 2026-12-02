@@ -203,10 +203,14 @@
         const text = value.slice(0, field.maxLength > 0 ? Math.min(field.maxLength, MAX_TEXT) : MAX_TEXT);
         let outcome;
         if (field.type === 'radio') {
-          const index = V.pickComboboxOption(nodes.map(node => node.getAttribute('data-co-option') || node.value), text);
+          // Each radio carries its own option text; a blank one (unlabeled, empty value) is never a choice.
+          const choices = nodes
+            .map(node => ({ node, label: String(node.getAttribute('data-co-option') ?? node.value ?? '').trim() }))
+            .filter(choice => choice.label);
+          const index = V.pickComboboxOption(choices.map(choice => choice.label), text);
           if (index < 0) outcome = 'no-match';
           else if (nodes.some(node => node.checked)) outcome = 'kept-yours';
-          else outcome = setChecked(nodes[index], true) ? 'filled' : 'failed';
+          else outcome = setChecked(choices[index].node, true) ? 'filled' : 'failed';
         } else if (field.type === 'checkbox') {
           if (!/^(yes|true|checked|on)$/i.test(text.trim())) outcome = 'no-answer';
           else if (el.checked) outcome = 'kept-yours';

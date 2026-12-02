@@ -6,9 +6,9 @@
 import { digest } from './store.mjs';
 
 export const STANDARD_JOB = { company: '{company}', title: '{role}', description: 'The candidate’s master resume and base cover letter, not for a specific job. {company} and {role} are slots filled per application.' };
-export const DEFAULT_AUTONOMY = { enabled: false, perDay: 3, minScore: 4 };
-export const DEFAULT_ROLE_ORDER = 'recent';
-export const ROLE_ORDERS = ['recent', 'match'];
+// Shared with new workspaces (store.mjs) and the 1 → 2 migration: plainhand/state-defaults.mjs.
+export { DEFAULT_AUTONOMY, DEFAULT_ROLE_ORDER, ROLE_ORDERS } from './state-defaults.mjs';
+import { DEFAULT_AUTONOMY, DEFAULT_ROLE_ORDER, ROLE_ORDERS } from './state-defaults.mjs';
 
 // What the candidate approved is exactly what the drafter receives. A heading is
 // one projection: fixed fields, trimmed, and no other key can travel. The heading

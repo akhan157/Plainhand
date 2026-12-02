@@ -188,7 +188,9 @@ else {
     status?.destroy(); status = null;
     if (smoke) {
       const state = await request(connection, 'state');
-      if (state.version !== 1) throw new Error('Smoke readiness failed');
+      // The service reports the state version its runtime writes; a fresh workspace must match it exactly.
+      const expected = connection.stateVersion;
+      if (!Number.isInteger(expected) || expected < 1 || state.version !== expected) throw new Error('Smoke readiness failed');
       const isolated = await main.webContents.executeJavaScript("typeof require === 'undefined' && typeof process === 'undefined'");
       if (!isolated || !main.webContents.getLastWebPreferences().sandbox) throw new Error('Renderer isolation failed');
       console.log('DESKTOP_SMOKE_READY');

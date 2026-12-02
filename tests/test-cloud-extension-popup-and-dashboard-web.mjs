@@ -950,6 +950,64 @@ test('content script fills radios, checkboxes and rich-text fields, keeps the ca
   }
 });
 
+// Regression: an unlabeled, empty-valued radio before "Yes"/"No" is never matched or
+// checked, and a "Status" group whose option text says "U.S. citizen" (no <label>, just
+// adjacent text) is recognized as sensitive and left for the candidate.
+const SLOT_FORM = `
+<form id="app" onsubmit="event.preventDefault(); window.__submitted = (window.__submitted || 0) + 1">
+  <fieldset><legend>Open to evening shifts</legend>
+    <input type="radio" name="move" value="">
+    <label><input type="radio" name="move" value="y"> Yes</label>
+    <label><input type="radio" name="move" value="n"> No</label>
+  </fieldset>
+  <div class="question"><span class="question-title">Status</span>
+    <div class="option"><input type="radio" name="status" value="yes"><span>U.S. citizen</span></div>
+    <div class="option"><input type="radio" name="status" value="no"><span>Other</span></div>
+  </div>
+  <button type="submit">Submit application</button>
+</form>`;
+
+test('content script never checks an unlabeled empty radio and keeps a sensitive adjacent-text radio group for review', { timeout: 60000 }, async () => {
+  const VENDOR = await readFile(path.join(EXTENSION, 'vendor/plainhand-vendor.js'), 'utf8');
+  const FILL = await readFile(path.join(EXTENSION, 'content/fill.js'), 'utf8');
+  const browser = attachBrowserCoverage(await chromium.launch({ headless: true }), 'cloud-extension-fill-slots');
+  const errors = [];
+  try {
+    const page = await browser.newPage();
+    watchErrors(page, errors);
+    await page.route('**/*', route => new URL(route.request().url()).hostname === 'employer.example'
+      ? route.fulfill({ contentType: 'text/html', body: `<!doctype html><html><head><title>Apply</title></head><body>${SLOT_FORM}</body></html>` })
+      : route.abort());
+    await page.goto('https://employer.example/apply');
+    await page.addScriptTag({ content: VENDOR });
+    await page.addScriptTag({ content: FILL });
+    const read = await page.evaluate(() => globalThis.__plainhand.read());
+    const move = read.fields.find(field => field.label === 'Open to evening shifts');
+    const status = read.fields.find(field => field.label === 'Status');
+    assert.ok(move && status, read.fields.map(field => field.label).join(', '));
+    assert.deepEqual(move.options, ['Yes', 'No']);
+    assert.deepEqual(status.options, ['U.S. citizen', 'Other'], 'adjacent option text is read, not the yes/no values');
+    const result = await page.evaluate(request => globalThis.__plainhand.fill(request), { fields: [move, status], answers: { [move.id]: 'Yes', [status.id]: 'yes' } });
+    assert.deepEqual(result.filled.map(entry => entry.id), [move.id]);
+    assert.deepEqual(result.skipped.map(entry => [entry.id, entry.reason]), [[status.id, 'sensitive']]);
+    assert.deepEqual(result.failed, []);
+    const dom = await page.evaluate(() => ({
+      move: [...document.querySelectorAll('input[name=move]')].map(node => node.checked),
+      status: [...document.querySelectorAll('input[name=status]')].map(node => node.checked),
+      submitted: window.__submitted || 0,
+    }));
+    assert.deepEqual(dom, { move: [false, true, false], status: [false, false], submitted: 0 }, 'the "Yes" radio is checked, the empty one and the sensitive group are untouched');
+    // Choosing "No" on a fresh copy also lands on its own radio, never the empty slot.
+    await page.evaluate(() => { for (const node of document.querySelectorAll('input[name=move]')) node.checked = false; });
+    const again = await page.evaluate(request => globalThis.__plainhand.fill(request), { fields: [move], answers: { [move.id]: 'No' } });
+    assert.deepEqual(again.filled.map(entry => entry.id), [move.id]);
+    assert.deepEqual(await page.evaluate(() => [...document.querySelectorAll('input[name=move]')].map(node => node.checked)), [false, false, true]);
+    assert.deepEqual(errors, []);
+  } finally {
+    await browser.close();
+  }
+});
+
 // ── The real unpacked extension ─────────────────────────────────────────────
 test('real extension popup: signed-in view, account page, an action the background refuses, and sign-out', { timeout: 90000 }, async () => {
   const host = await startExtensionHost();
