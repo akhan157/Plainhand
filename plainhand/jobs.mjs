@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto';
 import { lookup } from 'node:dns/promises';
 import { BlockList, isIP } from 'node:net';
 import { readFile } from 'node:fs/promises';
+import { canonicalValue } from './presubmit.mjs';
 import { pickComboboxOption } from './adapters/upstream/option-match.mjs';
 import { isResumeLabel } from './adapters/upstream/resume-label.mjs';
 import { setSubmissionGuard } from './browser-guard.mjs';
@@ -13,7 +14,7 @@ import { isSubmitControl } from './adapters/upstream/submit-guard.mjs';
 import { collectHiddenText } from './posting-integrity.mjs';
 import { ResumeTransfers } from './browser-transfers.mjs';
 import { ashbySchemaRead } from './browser-schema.mjs';
-import { nativeChoices, fillNativeChoices } from './adapters/native-choices.mjs';
+import { fillNativeChoices } from './adapters/native-choices.mjs';
 import { isSensitiveLabel } from './field-policy.mjs';
 import { AuditLog } from './audit.mjs';
 export { isSensitiveLabel };
@@ -165,7 +166,7 @@ export async function guardBrowser(context, root = null) {
   });
 }
 
-export async function verifyJob(job) {
+export async function verifyJob(job, { launch = options => chromium.launch(options) } = {}) {
   if (isBoardUrl(job.url)) {
     if (!job.applyUrl) return { state: 'unverified', legitimacy: 'job-board', description: job.description || '', checkedAt: new Date().toISOString(), reason: 'Saved from a job board Plainhand does not open automatically. Paste the description to evaluate; add the employer’s application link to apply.' };
     job = { ...job, url: job.applyUrl };
@@ -173,7 +174,7 @@ export async function verifyJob(job) {
   const root = portalRoot(job.url);
   let browser;
   try {
-    browser = await chromium.launch({ headless: true });
+    browser = await launch({ headless: true });
     const context = await browser.newContext({ serviceWorkers: 'block' });
     await guardBrowser(context, root);
     const page = await context.newPage();
@@ -187,14 +188,47 @@ export async function verifyJob(job) {
     const titleWords = job.title.toLowerCase().split(/\W+/).filter(w => w.length > 3);
     const titleMatch = titleWords.length > 0 && titleWords.every(w => snapshot.title.toLowerCase().includes(w));
     const active = response?.ok() && !expired && titleMatch && snapshot.text.length > 400 && snapshot.apply;
-    return { state: expired || response?.status() === 404 ? 'closed' : active ? 'active' : 'unconfirmed', legitimacy: active ? 'official-ats-unconfirmed-employer' : 'unconfirmed', reason: active ? 'Title, job description, and application control observed on a supported ATS. Employer identity is not independently verified.' : expired ? 'The posting appears closed.' : 'Could not confirm the exact role and a live application form. Review the original posting.', checkedAt: new Date().toISOString(), title: snapshot.title, description: snapshot.text.slice(0, 45000), hidden, url: page.url() };
-  } catch (error) { return { state: 'unconfirmed', legitimacy: 'unconfirmed', reason: /Executable|browserType.launch/.test(error.message) ? 'Install Chromium with npx playwright install chromium, then verify again.' : 'Browser verification could not finish. The site may need manual access; retry or paste the description.', checkedAt: new Date().toISOString(), description: job.description || '' }; }
+    return { state: expired || response?.status() === 404 ? 'closed' : active ? 'active' : 'unconfirmed', legitimacy: active ? 'official-ats-unconfirmed-employer' : 'unconfirmed', reason: active ? 'Title, job description, and application control observed on a supported ATS. Employer identity is not independently verified.' : expired ? 'The posting appears closed.' : 'Could not confirm the exact role and a live application form. Review the original posting.', checkedAt: new Date().toISOString(), title: snapshot.title, ...(active ? { description: snapshot.text.slice(0, 45000), hidden } : {}), url: page.url() };
+  } catch (error) { return { state: 'unconfirmed', legitimacy: 'unconfirmed', reason: /Executable|browserType.launch/.test(error.message) ? 'Install Chromium with npx playwright install chromium, then verify again.' : 'Browser verification could not finish. The site may need manual access; retry or paste the description.', checkedAt: new Date().toISOString() }; }
   finally { await browser?.close(); }
 }
 
 export function applicationFields(fields) {
   if (fields.some(f => f.type === 'file' || /(?:first|last|full|given|family).?name|e.?mail|phone|resume|résumé|\bcv\b|cover letter|linkedin|portfolio|project|education|university|experience/i.test(f.label))) return fields;
   return fields.every(f => /^(search|filter|keywords?|department|location|office)\b/i.test(f.label)) ? [] : fields;
+}
+
+export const populatedField = field => field.attached === true || field.filled === true || Boolean(String(field.value ?? '').trim());
+
+export function validFieldAnswer(field, answer) {
+  if (typeof answer !== 'string' || !answer.trim()) return false;
+  const listedChoice = field.type === 'select-one' || field.type === 'radio' ||
+    (field.type === 'combobox' && Array.isArray(field.options) && field.options.length > 0);
+  return !listedChoice || Boolean(field.options?.some(option => (typeof option === 'string' ? option : option.value) === answer));
+}
+
+// Serialized into the page for both inspection and post-fill readback.
+function controlValue(node) {
+  if (node.type === 'file') return node.files?.length ? node.files[0].name : '';
+  if (node.tagName === 'SELECT') {
+    const selected = node.selectedOptions[0];
+    if (!selected || selected.disabled || !node.value) return '';
+    const label = selected.textContent?.trim() || '';
+    const placeholder = /^(?:(?:please\s+)?(?:select|choose)(?:\s+an?\s+(?:item|option))?|none)$/i;
+    if (node.selectedIndex === 0 && (/^--+$/.test(label) || placeholder.test(label.replace(/^(?:--+\s*)|(?:\s*--+)$/g, '')))) return '';
+    return node.value;
+  }
+  if (node.getAttribute('role') === 'combobox') {
+    const selectedId = node.getAttribute('aria-activedescendant');
+    const active = selectedId && document.getElementById(selectedId);
+    const group = node.closest('[class*="select__container"], [class*="field-entry"], [class*="form-group"], [class*="question"], label') || node.parentElement;
+    const display = group?.querySelector('[class*="singleValue"], [class*="single-value"], [data-selected-value]');
+    const text = !node.querySelector('[role="listbox"], [role="option"]') ? node.textContent?.trim() : '';
+    const visibleValue = text && text !== node.getAttribute('aria-placeholder') && !/^(?:select|choose|search|start typing|please select)(?:\s|[.…]|$)/i.test(text) ? text : '';
+    return node.getAttribute('aria-valuetext') || display?.textContent ||
+      (active?.getAttribute('aria-selected') === 'true' ? active.textContent : '') || node.value || visibleValue || '';
+  }
+  return node.value ?? node.textContent ?? '';
 }
 
 export async function fieldsOn(page) {
@@ -209,15 +243,33 @@ export async function fieldsOn(page) {
       const frameFields = [];
       let stale = false;
       for (const field of form.fields) {
-        if (['password', 'checkbox', 'radio'].includes(field.type)) continue;
+        if (['password', 'checkbox'].includes(field.type)) continue;
         const selector = `[data-co-field="${field.id}"]`;
         const locator = frame.locator(selector);
+        if (field.type === 'radio') {
+          const radios = await locator.evaluateAll(nodes => {
+            const all = [...document.querySelectorAll('input[type=radio]')];
+            return nodes.filter(node => node.name && node.checkVisibility() && !node.disabled).map(node => ({
+              name: node.name, value: node.value, label: node.getAttribute('data-co-option'),
+              index: all.indexOf(node), checked: node.checked,
+            }));
+          });
+          if (radios.length) {
+            const { name, index } = radios[0];
+            const prefix = frameIndex ? `${frameIndex}:` : '';
+            const key = `${prefix}native-radio:${name}`;
+            frameFields.push({ ...field, key: frameFields.some(f => f.key === key) ? `${key}:${index}` : key,
+              name, options: radios.map(({ value, label, index }) => ({ value, label, index })),
+              value: radios.find(r => r.checked)?.value || '', native: true, frameIndex });
+          }
+          continue;
+        }
         const metadata = await locator.evaluate((node, allFields) => ({
           index: [...document.querySelectorAll(allFields)].indexOf(node),
-          type: node.type || '', name: node.name || '', value: node.type === 'file' ? '' : node.value ?? node.textContent ?? '',
+          type: node.type || '', name: node.name || '', attached: node.type === 'file' && Boolean(node.files?.length),
           disabled: !!node.disabled || node.getAttribute('aria-disabled') === 'true',
           hiddenContainer: (() => { for (let parent = node.parentElement; parent; parent = parent.parentElement) { const style = getComputedStyle(parent); if (parent.hidden || style.display === 'none' || style.visibility === 'hidden') return true; } return false; })(),
-          options: node.tagName === 'SELECT' ? [...node.options].map(o => ({ value: o.value, label: o.text })) : [],
+          options: node.tagName === 'SELECT' ? [...node.options].filter(o => !o.disabled && !o.closest('optgroup[disabled]')).map(o => ({ value: o.value, label: o.text })) : [],
           sectionContext: (() => {
             const section = node.closest('fieldset,[role="group"],[data-section]');
             if (!section) return null;
@@ -234,14 +286,16 @@ export async function fieldsOn(page) {
         if (!metadata) { stale = true; if (attempt === 0) break; continue; }
         if (metadata.type === 'password' || metadata.disabled || metadata.hiddenContainer) continue;
         const type = field.combobox ? 'combobox' : field.type === 'select' ? 'select-one' : field.type;
-        frameFields.push({ ...field, ...metadata, type, label: field.label || field.nativeName || field.nativeId || 'Unlabelled field', selector, frameIndex, key: `${frameIndex}:${metadata.index}` });
+        const value = type === 'file' ? '' : await locator.evaluate(controlValue, undefined, { timeout: 1500 }).catch(() => null);
+        if (value === null) { stale = true; if (attempt === 0) break; continue; }
+        frameFields.push({ ...field, ...metadata, type, value, options: field.combobox ? field.options : metadata.options,
+          label: field.label || field.nativeName || field.nativeId || 'Unlabelled field', selector, frameIndex, key: `${frameIndex}:${metadata.index}` });
       }
       if (stale && attempt === 0) { await page.waitForTimeout(250); continue; }
       fields.push(...frameFields);
       break;
     }
   }
-  try { fields.push(...(await nativeChoices(page)).map(field => ({ ...field, native: true, frameIndex: 0 }))); } catch {}
   return applicationFields(fields);
 }
 
@@ -630,90 +684,102 @@ export class ApplicationBrowser {
     if (observation.state !== 'ready') throw new Error(observation.message);
     const current = await fieldsOn(session.page);
     if (formShape(current) !== formShape(session.fields)) throw new Error('The form changed. Inspect it again before filling.');
-    const filled = [], skipped = [], failed = [], uploads = [];
-    // Exactly-once upload: the same approved PDF on the same page is never sent
-    // twice, so a same-page retry cannot create a second server-side object.
+    const filled = [], skipped = [], failed = [], uploads = [], kept = [];
+    const expected = {}, acceptedUploads = new Set();
     session.uploads ??= new Map();
-    const resumeKey = pdfPath && Object.values(answers).includes('__resume__')
-      ? `${session.page.url()}|${createHash('sha256').update(await readFile(pdfPath)).digest('hex')}`
-      : null;
     let formChanged = false;
-    for (const field of current) {
-      // Radio groups are filled by their own native adapter after this loop.
-      if (field.native) continue;
-      // Conditional fields can be inserted between answers. Never apply a stale
-      // positional key to a different control after a client-side re-render.
-      if (formShape(await fieldsOn(session.page)) !== formShape(current)) { formChanged = true; break; }
+    for (const original of current) {
+      // Conditional fields can be inserted between answers. Match the shape before
+      // locating anything by position again.
+      const latest = await fieldsOn(session.page);
+      if (formShape(latest) !== formShape(current)) { formChanged = true; break; }
+      const field = latest.find(f => f.key === original.key);
+      const frame = session.page.frames()[field.frameIndex];
       let value = answers[field.key];
       if (typeof value === 'string' && field.type !== 'file') value = value.slice(0, field.maxLength > 0 ? Math.min(field.maxLength, 20000) : 20000);
-      const locator = session.page.frames()[field.frameIndex].locator(field.selector || FIELD_SELECTOR).nth(field.selector ? 0 : field.index);
-      const filledBefore = filled.length;
+      const file = field.type === 'file' ? value === '__resume__' ? pdfPath : value === '__cover_letter__' ? coverPath : null : null;
       try {
-      if (field.type === 'file') {
-        if (value === '__cover_letter__' && coverPath) {
-          // The approved cover letter, uploaded exactly once per page like the resume.
-          const coverKey = `${session.page.url()}|cover|${createHash('sha256').update(await readFile(coverPath)).digest('hex')}`;
-          if (session.uploads.get(coverKey) === 'server-accepted') { uploads.push({ label: field.label, state: 'server-accepted', reused: true }); filled.push(field.label); continue; }
-          const policy = transfers.get(session.context), transfer = await policy.begin(coverPath, session.page.frames()[field.frameIndex]);
+        // Scope accepted transfers to this control and this approved document.
+        const uploadKey = file && JSON.stringify([frame.url(), field.key, field.name, field.label, createHash('sha256').update(await readFile(file)).digest('hex')]);
+        if (uploadKey && session.uploads.has(uploadKey)) {
+          uploads.push({ label: field.label, state: 'server-accepted', reused: true });
+          acceptedUploads.add(field.key);
+          filled.push(field.label);
+          continue;
+        }
+        if (populatedField(field)) { kept.push(field.key); skipped.push(field.label); continue; }
+        if (field.native) {
+          const choices = await fillNativeChoices(frame, [field], answers);
+          filled.push(...choices.filled); skipped.push(...choices.skipped); failed.push(...choices.failed);
+          if (choices.filled.length) expected[field.key] = value;
+          continue;
+        }
+        const locator = frame.locator(field.selector).first();
+        if (field.type === 'file') {
+          if (!file) { skipped.push(field.label); continue; }
+          const policy = transfers.get(session.context), transfer = await policy.begin(file, frame);
           let upload;
-          try { await locator.setInputFiles(coverPath); }
+          try { await locator.setInputFiles(file); }
           finally { upload = await policy.finish(transfer); uploads.push({ label: field.label, ...upload }); }
           if (['failed', 'pending', 'unconfirmed'].includes(upload.state)) { failed.push(field.label); continue; }
-          if (upload.state === 'server-accepted') session.uploads.set(coverKey, 'server-accepted');
-          filled.push(field.label);
-        } else if (value === '__resume__' && pdfPath) {
-          if (resumeKey && session.uploads.get(resumeKey) === 'server-accepted') {
-            uploads.push({ label: field.label, state: 'server-accepted', reused: true });
+          if (upload.state === 'server-accepted') {
+            session.uploads.set(uploadKey, 'server-accepted');
+            acceptedUploads.add(field.key);
             filled.push(field.label);
             continue;
           }
-          const policy = transfers.get(session.context), transfer = await policy.begin(pdfPath, session.page.frames()[field.frameIndex]);
-          let upload;
-          try { await locator.setInputFiles(pdfPath); }
-          finally { upload = await policy.finish(transfer); uploads.push({ label: field.label, ...upload }); }
-          if (['failed', 'pending', 'unconfirmed'].includes(upload.state)) { failed.push(field.label); continue; }
-          if (resumeKey && upload.state === 'server-accepted') session.uploads.set(resumeKey, 'server-accepted');
-          filled.push(field.label);
-        }
-        else skipped.push(field.label);
-      } else if (typeof value === 'string' && value.trim()) {
-        if (field.type === 'select-one') {
-          if (!field.options.some(o => o.value === value)) throw new Error(`Choose an available option for ${field.label}.`);
+          value = file.split(/[\\/]/).at(-1);
+        } else if (typeof value !== 'string' || !value.trim()) {
+          skipped.push(field.label);
+          continue;
+        } else if (field.type === 'select-one') {
+          if (!validFieldAnswer(field, value)) throw new Error(`Choose an available option for ${field.label}.`);
           await locator.selectOption(value);
         } else if (field.type === 'combobox') {
           await locator.click();
-          const tag = await locator.evaluate(el => el.tagName);
-          if (tag === 'INPUT') await locator.fill(value.slice(0, 20000));
-          const options = session.page.frames()[field.frameIndex].getByRole('option').filter({ visible: true });
+          const { tag, owner } = await locator.evaluate(el => ({
+            tag: el.tagName, owner: el.getAttribute('aria-controls') || el.getAttribute('aria-owns'),
+          }));
+          if (tag === 'INPUT') await locator.fill(value);
+          const menu = owner ? frame.locator(`[id=${JSON.stringify(owner)}]`) : frame;
+          const options = menu.getByRole('option').filter({ visible: true });
           await options.first().waitFor({ timeout: 2000 }).catch(() => {});
-          const option = pickComboboxOption(await options.allTextContents(), value);
-          if (option < 0) { skipped.push(field.label); await locator.press('Escape'); continue; }
+          const labels = await options.allTextContents();
+          let option = pickComboboxOption(labels, value);
+          const negation = /\b(?:not|no|never|non)\b/i;
+          if (option >= 0 && canonicalValue(labels[option]) !== canonicalValue(value) &&
+              negation.test(labels[option]) !== negation.test(value)) option = -1;
+          if (option < 0) {
+            if (tag === 'INPUT') await locator.fill('');
+            skipped.push(field.label);
+            await locator.press('Escape');
+            continue;
+          }
           await options.nth(option).click();
-        } else await locator.fill(value.slice(0, 20000));
-        filled.push(field.label);
-      } else skipped.push(field.label);
-      if (filled.length > filledBefore && !(field.type === 'file' && uploads.at(-1)?.state === 'server-accepted')) {
-        const actual = await locator.evaluate(el => el.type === 'file' ? el.files?.[0]?.name || '' : el.value ?? el.textContent ?? '');
-        const expected = field.type === 'file' ? (value === '__cover_letter__' ? coverPath : pdfPath).split(/[\\/]/).at(-1) : value;
-        let retained = String(actual).trim() === String(expected).trim();
-        if (field.type === 'combobox') {
-          const selected = await locator.evaluate(el => {
-            const group = el.closest('[class*="select__container"], [class*="field-entry"], [class*="form-group"], [class*="question"], label') || el.parentElement;
-            const display = group?.querySelector('[class*="singleValue"], [class*="single-value"], [data-selected-value]');
-            return [el.getAttribute('aria-valuetext'), el.value, el.tagName === 'INPUT' ? '' : el.textContent, display?.textContent].filter(Boolean);
-          });
-          retained = pickComboboxOption(selected, value) >= 0;
-        }
-        if (!retained) {
-          filled.splice(filled.lastIndexOf(field.label), 1); failed.push(field.label);
-        }
-      }
+          value = labels[option];
+        } else await locator.fill(value);
+
+        if (canonicalValue(await locator.evaluate(controlValue)) === canonicalValue(value)) {
+          expected[field.key] = value;
+          filled.push(field.label);
+        } else failed.push(field.label);
       } catch { failed.push(field.label); }
     }
-    const choices = await fillNativeChoices(session.page, current, answers);
-    filled.push(...choices.filled); skipped.push(...choices.skipped); failed.push(...choices.failed);
     await new Promise(resolve => setTimeout(resolve, 200));
-    if (formShape(await fieldsOn(session.page)) !== formShape(current)) formChanged = true;
+    const after = await fieldsOn(session.page);
+    if (formShape(after) !== formShape(current)) formChanged = true;
+    const readback = {}, attachments = {};
+    for (const field of current) {
+      const actual = after.find(f => f.key === field.key && formShape([f]) === formShape([field]));
+      if (!actual) continue;
+      if (field.type !== 'file') {
+        readback[field.key] = actual.value;
+      } else {
+        const selected = actual.attached && (!expected[field.key] ||
+          canonicalValue(await session.page.frames()[actual.frameIndex].locator(actual.selector).evaluate(controlValue, undefined, { timeout: 1500 }).catch(() => '')) === canonicalValue(expected[field.key]));
+        attachments[field.key] = Boolean(selected || acceptedUploads.has(field.key));
+      }
+    }
     const validation = [];
     for (const frame of session.page.frames()) {
       try {
@@ -723,7 +789,7 @@ export class ApplicationBrowser {
     }
     await this.saveSession(session);
     await this.audit?.append({ action: 'fill', reason: 'approved packet answers applied to the portal', jobId: job.id, artifact: pdfPath ? pdfPath.split('/').pop() : null, outcome: `${filled.length} filled, ${uploads.length} uploads, ${failed.length} failed` }).catch(() => {});
-    return { filled, skipped, failed, uploads, formChanged, validation: validation.map(text => text.trim().slice(0, 500)).filter(Boolean).slice(0, 20), note: formChanged ? 'The portal changed its questions. Completed answers are preserved; inspect the new fields before continuing.' : 'No buttons were clicked. Attachment status distinguishes local file selection from a server-accepted transfer. Check sensitive fields and required questions in the browser.' };
+    return { filled, skipped, failed, uploads, formChanged, kept, expected, readback, attachments, validation: validation.map(text => text.trim().slice(0, 500)).filter(Boolean).slice(0, 20), note: formChanged ? 'The portal changed its questions. Completed answers are preserved; inspect the new fields before continuing.' : 'No buttons were clicked. Attachment status distinguishes local file selection from a server-accepted transfer. Check sensitive fields and required questions in the browser.' };
   }
   async handoff(id) {
     const session = this.sessions.get(id);
@@ -756,8 +822,12 @@ export function defaultFieldAnswers(fields, profile) {
   const answers = {};
   const links = profileLinks(profile);
   const personal = /prefer|pronunc|pronoun|nick/;
+  const thirdParty = /\b(?:references?|referrals?|referees?|supervisors?|managers?|emergency\s*contacts?)\b/i;
   for (const field of fields) {
     const label = field.label.toLowerCase();
+    const contactContext = [field.label, field.name, field.nativeName, field.sectionContext?.label].join(' ')
+      .replace(/([a-z])([A-Z])/g, '$1 $2').replace(/[_-]/g, ' ');
+    if (populatedField(field) || thirdParty.test(contactContext)) continue;
     if (field.sectionContext && /education|employment|experience|project/i.test(field.sectionContext.label)) continue;
     const name = !personal.test(label) && field.type !== 'file';
     if (name && /(first|given) ?name/.test(label)) { answers[field.key] = profile.name.split(' ')[0]; continue; }

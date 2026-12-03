@@ -191,6 +191,41 @@ export async function extractForm(ctx              )                         {
       return "";
     }
 
+    const questionTitle = '[class*="question-title" i]';
+    function portalQuestion(el) {
+      const card = el.closest('li.application-question');
+      if (/^cards\[[^\]]+\]\[field\d+\]$/i.test(el.name || '') && card) {
+        for (const selector of ['.application-label .text', '.application-label', '.text, [class*="card-title" i], legend']) {
+          const label = ok(pure(card.querySelector(selector)));
+          if (label) return label;
+        }
+      }
+      for (let scope = el.parentElement; scope && scope !== document.body && !multiField(scope); scope = scope.parentElement) {
+        const title = ownLabel(scope, el, questionTitle);
+        if (title) return title;
+      }
+      return "";
+    }
+
+    const cleanLabel = value => clean(
+      (value || '').replace(/\s+\bATTACH\s+(?:R[ÉE]SUM[ÉE](?:\s*\/\s*CV)?|CV|COVER LETTER)\b/gi, '')
+        .replace(/^ATTACH\s+(?=(?:R[ÉE]SUM[ÉE]|CV|COVER LETTER)\b)/i, '')
+        .replace(/(?:\s*[*✱])+\s*$/, ''),
+    );
+
+    function uploadLabel(el) {
+      for (let scope = el.parentElement; scope && scope !== document.body && !multiField(scope); scope = scope.parentElement) {
+        for (const node of scope.querySelectorAll('label, legend, [class*="label" i], [class*="title" i], h3, h4')) {
+          const text = cleanLabel(pure(node));
+          if (/^(?:r[ée]sum[ée](?:\s*\/\s*cv)?|cv|cover letter)$/i.test(text)) return text;
+        }
+      }
+      const name = (el.name || el.id || '').replace(/[_-]/g, ' ');
+      if (/cover\s*letter/i.test(name)) return 'Cover Letter';
+      if (/r[ée]sum[ée]|\bcv\b/i.test(name)) return 'Resume/CV';
+      return "";
+    }
+
     // The control's OWN label: aria-label, aria-labelledby, <label for=id>, or a
     // wrapping <label> that does not name another id. A radio OPTION uses only this
     // (else its value) — the wrapper/ancestor heuristics below would hand every
@@ -248,6 +283,12 @@ export async function extractForm(ctx              )                         {
 
     function labelFor(el         )         {
       const own = directLabel(el);
+      if (typeOf(el) === 'file' && (!own || /^(attach|upload|choose file)$/i.test(cleanLabel(own)))) {
+        const title = uploadLabel(el);
+        if (title) return title;
+      }
+      const question = portalQuestion(el);
+      if (question) return question;
       if (own) return own;
       // the question title inside the field wrapper (handles Ashby's
       // `ashby-application-form-question-title`, Greenhouse `select__label`, etc.)
@@ -266,7 +307,7 @@ export async function extractForm(ctx              )                         {
       const ph = (el                    ).placeholder;
       if (ok(ph)) return ph;
       const name = (el                    ).name;
-      return ok(name); // never a UUID/placeholder; "" → caller shows "Untitled"
+      return /^cards\[/.test(name || '') ? "" : ok(name);
     }
 
     // The QUESTION of a radio group — NOT the first option's label. Look for a
@@ -289,6 +330,8 @@ export async function extractForm(ctx              )                         {
         const legend = rg.querySelector("legend");
         if (legend?.textContent?.trim()) return legend.textContent;
       }
+      const question = portalQuestion(firstRadio);
+      if (question) return question;
       const optSet = new Set(options.map((o) => o.toLowerCase()));
       // Without a field wrapper, fall back to a nearby ancestor only when it is a
       // dedicated container for this one group: never <body>/<html>, and never a
@@ -331,7 +374,10 @@ export async function extractForm(ctx              )                         {
 
       if (isCombobox) {
         el.setAttribute("data-co-field", fid);
-        fields.push({ id: fid, type: "select", combobox: true, label: clean(labelFor(el)), required, options: [], nativeId, nativeName });
+        const listIds = [el.getAttribute('aria-controls'), el.getAttribute('aria-owns'), el.getAttribute('list')].filter(Boolean).join(' ').split(/\s+/);
+        const options = listIds.flatMap(id => Array.from(document.getElementById(id)?.querySelectorAll('[role="option"]:not([aria-disabled="true"]), option:not([disabled])') || []))
+          .map(option => clean(option.label || option.textContent || option.value)).filter(Boolean);
+        fields.push({ id: fid, type: "select", combobox: true, label: cleanLabel(labelFor(el)), required, options: [...new Set(options)], nativeId, nativeName });
         continue;
       }
 
@@ -351,7 +397,7 @@ export async function extractForm(ctx              )                         {
           r.setAttribute("data-co-field", fid);
           r.setAttribute("data-co-option", rawOptions[i]);
         });
-        fields.push({ id: fid, type: "radio", label: clean(groupLabel(el, options)) || name, required, options });
+        fields.push({ id: fid, type: "radio", label: cleanLabel(groupLabel(el, options)) || name, required: group.some(r => r.required || r.getAttribute('aria-required') === 'true'), options });
         continue;
       }
 
@@ -359,7 +405,7 @@ export async function extractForm(ctx              )                         {
 
       if (tag === "select") {
         const options = Array.from((el                     ).options).map((o) => clean(o.textContent)).filter((o) => o && !/^(select|choose|--)/i.test(o));
-        fields.push({ id: fid, type: "select", label: clean(labelFor(el)), required, options, nativeId, nativeName });
+        fields.push({ id: fid, type: "select", label: cleanLabel(labelFor(el)), required, options, nativeId, nativeName });
         continue;
       }
       const type = tag === "textarea" ? "textarea" : ["email", "tel", "url", "number", "date", "checkbox", "file"].includes(itype) ? itype : "text";
@@ -367,7 +413,7 @@ export async function extractForm(ctx              )                         {
       fields.push({
         id: fid,
         type,
-        label: clean(labelFor(el)),
+        label: cleanLabel(labelFor(el)),
         required,
         maxLength: ml && ml > 0 ? ml : undefined,
         value: (el                    ).value || undefined,

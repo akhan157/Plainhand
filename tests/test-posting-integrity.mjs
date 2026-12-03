@@ -8,6 +8,7 @@ import path from 'node:path';
 import { tmpdir } from 'node:os';
 import { chromium } from 'playwright';
 import { createPlainhand } from '../plainhand-server.mjs';
+import { verifyJob } from '../plainhand/jobs.mjs';
 import { digest } from '../plainhand/store.mjs';
 import { providerJob } from '../plainhand/application-record.mjs';
 import { inspectPosting, integrityRecord, providerDescription, addressedToAI, collectHiddenText, WITHHELD } from '../plainhand/posting-integrity.mjs';
@@ -157,6 +158,41 @@ test('evaluate checks the posting before any provider call and records the verdi
     assert.equal(got.postingCheck.verdict, 'flagged');
     await app.registry.run('jobs.setContext', { jobId: id, description: BODY }, { actor: 'ui' });
     assert.equal((await app.workspace.load()).jobs.find(j => j.id === id).integrity, null, 'a new description needs a new check');
+  } finally { await app.close(); await rm(root, { recursive: true, force: true }); }
+});
+
+test('an inconclusive live page does not replace the pasted posting during evaluation', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'plainhand-unconfirmed-posting-'));
+  const agent = spyAgent(fixtureAgent);
+  const pasted = BODY + 'This paragraph was entered by the candidate.';
+  const otherRole = BODY + 'This paragraph is from another role.';
+  const launch = async options => {
+    const browser = await chromium.launch(options);
+    const newContext = browser.newContext.bind(browser);
+    browser.newContext = async options => {
+      const context = await newContext(options);
+      const newPage = context.newPage.bind(context);
+      context.newPage = async () => {
+        const page = await newPage();
+        await page.route('**/*', route => route.fulfill({ contentType: 'text/html', body: `<h1>Sales Manager</h1><p>${otherRole}</p><button>Apply now</button>` }));
+        return page;
+      };
+      return context;
+    };
+    return browser;
+  };
+  const app = await createPlainhand({ root, providers: fixtureProviders, workflowOptions: { agent, verifier: job => verifyJob(job, { launch }) } });
+  try {
+    await app.workspace.mutate(state => { state.profile = candidate; state.provider = 'codex'; });
+    const { id } = (await app.registry.run('jobs.add', { company: 'Acme Robotics', title: 'Graduate Engineer', url: 'https://jobs.lever.co/acme/1', description: pasted }, { actor: 'ui' })).result;
+    await app.registry.run('tasks.evaluate', { jobId: id }, { actor: 'ui' });
+    await app.workflow.queue;
+    const job = (await app.workspace.load()).jobs.find(job => job.id === id);
+    assert.equal(job.verification.state, 'unconfirmed');
+    assert.equal(job.description, pasted);
+    const evaluation = agent.inputs.find(input => input.data?.job);
+    assert.equal(evaluation.data.job.description, pasted);
+    assert.ok(!evaluation.text.includes('This paragraph is from another role.'));
   } finally { await app.close(); await rm(root, { recursive: true, force: true }); }
 });
 

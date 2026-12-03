@@ -166,6 +166,21 @@ test('plan uses an approved reusable answer when the packet has none', async () 
   assert.equal(json.answers['0:co9'], 'The Mars rover drive train.');
 });
 
+test('plan keeps employment and reference fields out of profile and packet matching', async () => {
+  const deps = await approvedWorkspace();
+  const sectionContext = { label: ' Employment ', index: 1, count: 2 };
+  const fields = [
+    { key: 'repeat-name', label: 'Full Name', type: 'text', sectionContext },
+    { key: 'repeat-question', label: WHY_QUESTION, type: 'textarea', sectionContext },
+    { key: 'reference-question', label: WHY_QUESTION, type: 'textarea', sectionContext: { label: 'Reference', index: 0, count: 1 } },
+    { key: 'candidate', label: 'Full Name', type: 'text' },
+  ];
+  const { status, json } = await callApi(deps, 'POST', '/api/extension/plan', { jobId: deps.approvedId, fields });
+  assert.equal(status, 200);
+  assert.deepEqual(json.answers, { candidate: 'Riley Example' });
+  assert.deepEqual(json.left.map(item => item.key), ['repeat-name', 'repeat-question', 'reference-question']);
+});
+
 test('plan needs an approved, current packet', async () => {
   const deps = await approvedWorkspace();
   const draft = await callApi(deps, 'POST', '/api/extension/plan', { jobId: deps.draftId, fields: FIELDS });

@@ -792,7 +792,7 @@ test('extension popup (chrome.* fake): sign in, every action result, frame acces
     await page.getByRole('alert').filter({ hasText: 'Access was not allowed, so nothing was filled.' }).waitFor();
     await page.evaluate(() => { window.__popup.permission = 'throw'; });
     await page.getByRole('button', { name: 'Allow access to the form' }).click();
-    await page.getByRole('alert').filter({ hasText: 'Access was not allowed' }).waitFor();
+    await page.getByRole('alert').filter({ hasText: 'Could not request access to the form. Not allowed from here.' }).waitFor();
     await page.evaluate(() => { window.__popup.permission = true; });
     await queue(page, { ok: false, error: 'This page is not one of your saved roles.' });
     await page.getByRole('button', { name: 'Allow access to the form' }).click();

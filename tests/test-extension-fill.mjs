@@ -100,6 +100,25 @@ test('read returns the server field model, never page content beyond labels and 
   } finally { await browser.close(); }
 });
 
+test('read identifies section headings and indexes repeated sections', async () => {
+  const browser = attachBrowserCoverage(await chromium.launch({ headless: true }), 'extension-fill');
+  try {
+    const page = await pageWith(browser, `<form>
+      <label>Candidate name<input></label>
+      <fieldset><legend>Education</legend><label>School<input></label></fieldset>
+      <div role="group"><h3>Education</h3><label>University<input></label></div>
+      <div data-section="Previous work" aria-label="Employment"><h2>Details</h2><label>Company<input></label></div>
+      <div data-section="Reference"><label>Contact email<input type="email"></label></div>
+    </form>`, '');
+    const read = await page.evaluate(() => globalThis.__plainhand.read());
+    assert.equal(label(read, 'Candidate name').sectionContext, null);
+    assert.deepEqual(label(read, 'School').sectionContext, { label: 'Education', index: 0, count: 2 });
+    assert.deepEqual(label(read, 'University').sectionContext, { label: 'Education', index: 1, count: 2 });
+    assert.deepEqual(label(read, 'Company').sectionContext, { label: 'Employment', index: 0, count: 1 });
+    assert.deepEqual(label(read, 'Contact email').sectionContext, { label: 'Reference', index: 0, count: 1 });
+  } finally { await browser.close(); }
+});
+
 test('fill enters answers the way the page listens for, and never submits', async () => {
   const browser = attachBrowserCoverage(await chromium.launch({ headless: true }), 'extension-fill');
   try {

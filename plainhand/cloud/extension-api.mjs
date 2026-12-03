@@ -175,7 +175,11 @@ function cleanFields(raw) {
     const label = typeof field.label === 'string' ? field.label.replace(/\s+/g, ' ').trim().slice(0, 300) : '';
     const options = Array.isArray(field.options) ? field.options.filter(o => typeof o === 'string').slice(0, 200).map(o => o.slice(0, 200)) : [];
     const maxLength = Number.isInteger(field.maxLength) && field.maxLength > 0 ? field.maxLength : undefined;
-    return { key, label: label || 'Unlabelled field', type: field.type, required: field.required === true, options: field.type === 'select-one' ? options.map(o => ({ value: o, label: o })) : options, maxLength };
+    const context = field.sectionContext;
+    const sectionLabel = typeof context?.label === 'string' ? context.label.trim().slice(0, 160) : '';
+    const sectionContext = sectionLabel && Number.isInteger(context.index) && Number.isInteger(context.count) &&
+      context.index >= 0 && context.index < context.count ? { label: sectionLabel, index: context.index, count: context.count } : null;
+    return { key, label: label || 'Unlabelled field', type: field.type, required: field.required === true, options: field.type === 'select-one' ? options.map(o => ({ value: o, label: o })) : options, maxLength, sectionContext };
   });
 }
 
@@ -201,7 +205,7 @@ async function plan(workspace, input) {
     answers[field.key] = value;
   }
   const check = presubmitCheck({ fields, answers, questions: [], profile: state.profile });
-  const left = check.items.filter(item => item.status !== 'filled').map(({ key, label, required, reason, text }) => ({ key, label, required, reason, text }));
+  const left = check.items.filter(item => item.status === 'flagged').map(({ key, label, required, reason, text }) => ({ key, label, required, reason, text }));
   return {
     jobId: job.id, company: job.company, title: job.title,
     answers, identity,

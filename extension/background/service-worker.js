@@ -48,7 +48,10 @@ export async function callPlainhand(tabId, method, ...args) {
 // The hosted plan API keys fields by `key` and accepts only these types; the content
 // script reads them with `id`, so the id is sent as the key and answers come back by id.
 const PLAN_TYPES = new Set(['text', 'textarea', 'email', 'tel', 'url', 'number', 'date', 'checkbox', 'file', 'select-one', 'combobox', 'radio']);
-export const planFields = fields => fields.filter(field => PLAN_TYPES.has(field.type)).map(({ id, label, type, required, options, maxLength }) => ({ key: id, label, type, required, options, maxLength }));
+export const planFields = fields => fields.filter(field => PLAN_TYPES.has(field.type))
+  .map(({ id, label, type, required, options, maxLength, sectionContext }) => ({
+    key: id, label, type, required, options, maxLength, ...(sectionContext && { sectionContext }),
+  }));
 
 // Host permissions for a frame the form lives in, requested on first use.
 // Host permissions for a frame the form lives in. chrome.permissions.request needs a user

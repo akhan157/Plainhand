@@ -34,6 +34,7 @@ import { extractForm } from '../plainhand/adapters/upstream/extract.mjs';
 import { executeAction, factsOf } from '../plainhand/adapters/upstream/drive-action.mjs';
 import { fillNativeChoices, nativeChoices } from '../plainhand/adapters/native-choices.mjs';
 import { LocalAudioSolver, recaptchaAudioUrl, recaptchaFrame } from '../plainhand/solvers/local-audio.mjs';
+import { findWorkdayPosting } from '../benchmarks/benchmark-real-sites.mjs';
 
 const temp = mkdtempSync(path.join(tmpdir(), 'plainhand-providers-adapters-'));
 let browser;
@@ -135,9 +136,10 @@ test('ashby provider: host-parsed detection, contract filtering and retry with b
   await assert.rejects(ashbyProvider.fetch({ name: 'Nope', careers_url: 'https://evil.example' }, fakeCtx([])), /cannot derive API URL for Nope/);
 
   const ok = fakeCtx([{ jobs: [
-    { title: 'Engineer', jobUrl: 'https://jobs.ashbyhq.com/acme/1', location: 'Remote' },
+    { title: ' Engineer \n', jobUrl: 'https://jobs.ashbyhq.com/acme/1', location: 'Remote' },
     { title: 'No location', jobUrl: 'https://jobs.ashbyhq.com/acme/2' },
     { title: '', jobUrl: 'https://jobs.ashbyhq.com/acme/3' },
+    { title: '  ', jobUrl: 'https://jobs.ashbyhq.com/acme/4' },
     { title: 'Bad URL', jobUrl: 'javascript:alert(1)' },
     { title: 'Unparseable', jobUrl: 'not a url' },
     null,
@@ -220,9 +222,14 @@ test('recruitee provider: per-tenant host guard, location assembly and null offe
     { title: 'PM', careers_url: 'https://acme.recruitee.com/o/pm', location: 'Amsterdam' },
     { title: 'Dev', url: 'https://acme.recruitee.com/o/dev', city: 'Utrecht', country: 'NL', remote: true },
     { title: 'Remote only', careers_url: 'https://acme.recruitee.com/o/r', remote: true },
-    { title: 'Off domain', careers_url: 'https://evil.example/o/x' },
+    { title: 'Custom careers domain', careers_url: 'https://careers.bunq.com/o/engineer' },
+    { title: 'Second custom domain', careers_url: 'https://jobs.channable.com/o/engineer' },
     { title: 'Plain http', careers_url: 'http://acme.recruitee.com/o/x' },
     { title: 'Malformed', careers_url: 'https://' },
+    ...['file:///tmp/job', 'https://candidate:secret@careers.example/o/job', 'https://localhost./o/job', 'https://sub.localhost/o/job',
+      'https://127.1/o/job', 'https://192.168.1.10/o/job', 'https://10.0.0.1/o/job', 'https://169.254.1.2/o/job',
+      'https://[::1]/o/job', 'https://[fd00::1]/o/job', 'https://[fe80::1]/o/job',
+    ].map(careers_url => ({ title: 'Invalid job URL', careers_url })),
     { title: 'Not a string', careers_url: 42 },
     { title: '', careers_url: 'https://acme.recruitee.com/o/untitled' },
     // Bug fixed: one null offer threw a TypeError and lost the whole board.
@@ -233,10 +240,28 @@ test('recruitee provider: per-tenant host guard, location assembly and null offe
     { title: 'PM', url: 'https://acme.recruitee.com/o/pm', location: 'Amsterdam', company: 'Acme' },
     { title: 'Dev', url: 'https://acme.recruitee.com/o/dev', location: 'Utrecht, NL, Remote', company: 'Acme' },
     { title: 'Remote only', url: 'https://acme.recruitee.com/o/r', location: 'Remote', company: 'Acme' },
+    { title: 'Custom careers domain', url: 'https://careers.bunq.com/o/engineer', location: '', company: 'Acme' },
+    { title: 'Second custom domain', url: 'https://jobs.channable.com/o/engineer', location: '', company: 'Acme' },
   ]);
   assert.equal(ctx.calls[0].opts.redirect, 'error');
   assert.deepEqual(parseRecruiteeResponse({}, 'X'), []);
   assert.deepEqual(parseRecruiteeResponse(null, 'X'), []);
+  assert.deepEqual(parseRecruiteeResponse({ offers: [
+    { title: 'Custom port', careers_url: 'https://acme.recruitee.com:8443/o/pm' },
+  ] }, 'X'), []);
+});
+
+test('real-site Workday discovery tries another tenant after a rate limit or empty board', async () => {
+  const calls = [];
+  const posting = await findWorkdayPosting(async (url, init) => {
+    calls.push({ url, init });
+    if (calls.length === 1) throw new Error('HTTP 429');
+    if (calls.length === 2) return { jobPostings: [] };
+    return { jobPostings: [{ title: 'Engineer', externalPath: '/job/Remote/Engineer_R1' }] };
+  });
+  assert.deepEqual(calls.map(({ url }) => new URL(url).hostname.split('.')[0]), ['nvidia', 'mastercard', 'walmart']);
+  assert.ok(calls.every(({ init }) => init.method === 'POST'));
+  assert.deepEqual(posting, { company: 'walmart', title: 'Engineer', url: 'https://walmart.wd5.myworkdayjobs.com/en-US/WalmartExternal/job/Remote/Engineer_R1/apply' });
 });
 
 test('smartrecruiters provider: paging by raw page size, URL rewriting, synthesized URLs and null postings', async () => {
