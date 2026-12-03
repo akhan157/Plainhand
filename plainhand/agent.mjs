@@ -222,14 +222,18 @@ export class AgentEngine {
         // closes that area now instead of costing one more repeated question.
         const spoken = [...history, { role: 'user', text: message }];
         const data = { message, history, today: this.today(), digest: withInterview(this.registry.digest(snapshot), snapshot, spoken), actions: this.catalogue(), results, ...(repairNote ? { repair: repairNote } : {}) };
-        let reply, streamed = '';
-        // The provider's partial extractor cannot distinguish a nested say from
-        // the top-level reply. Only release matching chunks after validation.
-        const emitPreview = () => {
-          if (streamed && reply.say.startsWith(streamed)) this.emit('agent.delta', { turnId, call, text: streamed });
+        let reply, streamed = 0;
+        // Text streams as it arrives; partialSay only reads the top-level "say", so a
+        // "say" nested in an action input never reaches the candidate. A rejected reply's
+        // preview is replaced by the next call's (the UI restarts on a new call number).
+        const onText = text => {
+          if (signal.aborted || typeof text !== 'string' || streamed >= SAY_CHARS) return;
+          const piece = text.slice(0, SAY_CHARS - streamed);
+          streamed += piece.length;
+          if (piece) this.emit('agent.delta', { turnId, call, text: piece });
         };
         try {
-          reply = parseReply(await this.workflow.agent(provider, AGENT_INSTRUCTION, data, { signal, usageContext: { purpose: 'agent', taskId: turnId, attempt: call }, onText: text => { if (!signal.aborted && typeof text === 'string' && streamed.length < SAY_CHARS) streamed += text; } }));
+          reply = parseReply(await this.workflow.agent(provider, AGENT_INSTRUCTION, data, { signal, usageContext: { purpose: 'agent', taskId: turnId, attempt: call }, onText }));
           repairNote = null;
           if (signal.aborted) return await finish('canceled', 'Stopped. Nothing was changed.');
         } catch (error) {
@@ -238,7 +242,6 @@ export class AgentEngine {
           repairNote = `Your last reply was rejected: ${error.message} Reply again with one valid JSON object.`;
           continue;
         }
-        if (interviewRepair && compoundQuestion(reply.say)) throw new AgentError('invalid_reply', 'The interview reply still asked multiple questions.');
         const reads = [], proposed = [], before = results.length;
         let panel = null;
         // The interview has one deterministic next question. When a reply is part of the
@@ -274,16 +277,24 @@ export class AgentEngine {
             continue;
           }
         } else {
-          // A second question about a different applicable area is recorded.
+          // The repair already ran. A second miss is accepted, not failed: failing would
+          // lose the candidate's answer. The miss is recorded so the digests show it. A
+          // question about an area outside the candidate's background is dropped, never asked.
           reply.say = interviewText(reply.say);
           const openAreas = interviewAreas(snapshot, spoken);
-          const question = finalQuestion(reply.say);
+          let question = finalQuestion(reply.say);
           const expected = openAreas[0]?.label || null;
-          const writingSample = Boolean(question) && WRITING_SAMPLE.test(question);
           const applicable = applicableAreas(snapshot, spoken);
-          if (PROFILE_AREAS.some(area => !applicable.includes(area) && area.asked.test(question))) throw new AgentError('invalid_reply', 'The interview reply asked about experience outside the candidate’s stated background.');
-          if (expected ? writingSample || (question && !openAreas[0].asked.test(question)) : writingSample) {
-            interviewNote = { kind: 'interview-question', expected, asked: question || null, repaired: false };
+          const outside = Boolean(question) && PROFILE_AREAS.some(area => !applicable.includes(area) && area.asked.test(question));
+          if (outside) {
+            const at = reply.say.lastIndexOf(question);
+            const rest = at > 0 ? reply.say.slice(0, at).trim() : '';
+            if (rest) { reply.say = rest; question = ''; }
+          }
+          const writingSample = Boolean(question) && WRITING_SAMPLE.test(question);
+          const compound = compoundQuestion(reply.say);
+          if (outside || compound || (expected ? writingSample || (question && !openAreas[0].asked.test(question)) : writingSample)) {
+            interviewNote = { kind: 'interview-question', expected, asked: question || null, repaired: false, ...(outside ? { outsideBackground: true } : {}), ...(compound ? { compound: true } : {}) };
           }
         }
         // A reply that would pass the action budget is not run at all, so a group is never proposed in part.
@@ -343,14 +354,12 @@ export class AgentEngine {
           }
           this.emit('agent.proposal', { turnId, proposal });
           const later = deferred.length ? ` ${deferred.map(action => action.title || action.name).join(' and ')} will need a separate confirmation. Ask me again after you review these changes.` : '';
-          emitPreview();
           return await finish('needs-confirmation', (reply.say || 'Here is what I would change. Check it and confirm.') + later, { proposalId: proposal.id, ...(panel ? { panel } : {}), ...(deferred.length ? { deferred: deferred.map(action => action.name) } : {}) });
         }
         // Continue when there is something new for the model to see: read results, or errors to correct.
         const rejected = results.slice(before).some(r => r.error && r.name !== OPEN_PANEL.name && !/Only the candidate/.test(r.error));
         if (!reads.length && !rejected) {
           if (reply.say || panel) {
-            emitPreview();
             return await finish('complete', reply.say || 'I opened it for you.', panel ? { panel } : {});
           }
           // An empty or malformed turn is never reported as done: nothing ran, and the

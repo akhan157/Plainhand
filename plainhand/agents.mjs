@@ -236,11 +236,35 @@ export function parseAntigravityStream(text) {
 
 // The decoded value of the top-level "say" string in a partial JSON reply, as far as it
 // has arrived. Used to stream the visible text while the rest of the JSON is still coming.
+// A "say" key inside an action input (any deeper object or array) is never the reply.
+function topLevelSayStart(raw) {
+  let depth = 0, key = null, i = raw.indexOf('{');
+  if (i < 0) return -1;
+  for (; i < raw.length; i++) {
+    const c = raw[i];
+    if (c === '"') {
+      if (key === 'say') return i + 1;
+      let j = i + 1;
+      for (; j < raw.length && raw[j] !== '"'; j++) if (raw[j] === '\\') j++;
+      if (j >= raw.length) return -1;
+      const token = raw.slice(i + 1, j);
+      key = depth === 1 && /^\s*:/.test(raw.slice(j + 1)) ? token : null;
+      i = j;
+      continue;
+    }
+    if (c === '{' || c === '[') { depth++; key = null; }
+    else if (c === '}' || c === ']') { depth--; key = null; }
+    else if (c === ',') key = null;
+    else if (c !== ':' && !/\s/.test(c) && key === 'say') key = null;
+  }
+  return -1;
+}
+
 export function partialSay(raw) {
-  const start = /"say"\s*:\s*"/.exec(raw);
-  if (!start) return '';
+  const start = topLevelSayStart(raw);
+  if (start < 0) return '';
   let out = '';
-  for (let i = start.index + start[0].length; i < raw.length; i++) {
+  for (let i = start; i < raw.length; i++) {
     const c = raw[i];
     if (c === '"') return out;
     if (c !== '\\') { out += c; continue; }

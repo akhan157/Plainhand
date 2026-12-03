@@ -7,6 +7,7 @@ import { createPlainhand } from '../plainhand-server.mjs';
 import { BUDGET } from '../plainhand/agent.mjs';
 import { digest } from '../plainhand/store.mjs';
 import { candidate, fixtureProviders, scriptedAgent } from '../plainhand/test-fixtures.mjs';
+import { partialSay, sayStream } from '../plainhand/agents.mjs';
 
 async function harness(steps, { provider = 'codex' } = {}) {
   const root = await mkdtemp(path.join(tmpdir(), 'plainhand-agent-'));
@@ -410,19 +411,31 @@ test('edited inputs are all validated under the commit lock before any action ru
   } finally { await h.close(); }
 });
 
-test('streamed text only reaches the candidate after the top-level reply validates', async () => {
+test('streamed text arrives live, per call, and a rejected call is replaced by the next', async () => {
   const h = await harness([]);
   try {
     let calls = 0;
     h.app.workflow.agent = async (provider, instruction, data, options) => {
       calls++;
-      if (calls === 1) { options.onText('nested input text'); return { say: 'x'.repeat(5000), actions: [] }; }
+      if (calls === 1) { options.onText('Draft'); return { say: 'x'.repeat(5000), actions: [] }; }
       options.onText('Hello');
+      options.onText(' there.');
       return { say: 'Hello there.', actions: [] };
     };
     const { turnId, messages } = await h.say('hi');
     assert.equal(messages.at(-1).text, 'Hello there.');
     const deltas = h.events.filter(e => e.event === 'agent.delta' && e.data.turnId === turnId).map(e => e.data);
-    assert.deepEqual(deltas.map(d => [d.call, d.text]), [[2, 'Hello']]);
+    assert.deepEqual(deltas.map(d => [d.call, d.text]), [[1, 'Draft'], [2, 'Hello'], [2, ' there.']], 'the UI restarts the preview when the call number changes');
   } finally { await h.close(); }
+});
+
+test('only the top-level "say" streams: a "say" inside an action input never reaches the candidate', () => {
+  assert.equal(partialSay('{"actions":[{"name":"x","input":{"say":"nested input text"}}],"say":"Hel'), 'Hel');
+  assert.equal(partialSay('{"actions":[{"name":"x","input":{"say":"nested'), '');
+  assert.equal(partialSay('{"note":"say","say":"ok'), 'ok', 'a value spelled "say" is not a key');
+  assert.equal(partialSay('{"a":{"b":["say"]},"say":"top"}'), 'top');
+  const seen = [];
+  const feed = sayStream(text => seen.push(text));
+  for (const piece of ['{"actions":[{"input":{"say":"sec', 'ret"}}],', '"say":"Vis', 'ible"}']) feed(piece);
+  assert.equal(seen.join(''), 'Visible');
 });
