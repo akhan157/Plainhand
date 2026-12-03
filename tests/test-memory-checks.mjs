@@ -9,6 +9,8 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { tmpdir } from 'node:os';
 import { createPlainhand } from '../plainhand-server.mjs';
+import { MemoryStorage } from '../plainhand/storage.mjs';
+import { AnswerBank } from '../plainhand/answer-bank.mjs';
 import { Workspace, digest } from '../plainhand/store.mjs';
 import { exportWorkspace, importWorkspace, cleanConflictReview } from '../plainhand/workspace-import.mjs';
 import {
@@ -78,9 +80,12 @@ test('conflicting location and work authorization are found; matching statements
   assert.deepEqual(findConflicts({ sources: [cvSource('I am authorized to work in the US.')], profile: { eligibility: 'Authorized to work in the US' } }), []);
 });
 
-test('settled questions are answered by profile, exact bank answer or this packet, never asked again', () => {
+test('settled questions are answered by profile, exact bank answer or this packet, never asked again', async () => {
   const profile = { email: 'candidate@example.invalid', location: 'Boston, US', graduation: '2027' };
-  const bank = [{ id: 'answer-1', question: 'Describe a hands-on project', answer: 'I designed and tested a lightweight chassis.', evidence: [{ sourceId: 'cv', quote: TEAM_FIVE }], scope: 'global', reviewedAt: '2026-01-01', reviewBy: null }];
+  const workspace = new Workspace('fixture', { storage: new MemoryStorage({ 'cv.md': TEAM_FIVE }) });
+  const answers = new AnswerBank(workspace);
+  await answers.save([{ id: 'answer-1', question: 'Describe a hands-on project', answer: 'I designed and tested a lightweight chassis.', evidence: [{ sourceId: 'cv', quote: TEAM_FIVE }], scope: 'global', reviewedAt: '2026-01-01', reviewBy: null }]);
+  const bank = await answers.load();
   assert.deepEqual(settledQuestion('What is your email address?', { profile }), { by: 'profile', topic: 'email' });
   assert.deepEqual(settledQuestion('Which city are you based in?', { profile }), { by: 'profile', topic: 'location' });
   assert.equal(settledQuestion('What salary range does this role pay?', { profile: { compensation: '$90k' } }), null, 'the employer’s salary is not the candidate’s preference');

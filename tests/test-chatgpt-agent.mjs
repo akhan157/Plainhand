@@ -121,7 +121,8 @@ test('a 401 refreshes once and retries; a second 401 asks the candidate to sign 
   const once = async (url, init) => { auth.push(init.headers.Authorization); return auth.length === 1 ? jsonResponse(401, { detail: 'expired' }) : replyStream(['{"ok":true}']); };
   assert.deepEqual(await createChatgptAgent({ tokens, fetchImpl: once, model: 'm' })('chatgpt', 'x', {}), { ok: true });
   assert.deepEqual(auth, ['Bearer access-1', 'Bearer access-2']);
-  assert.deepEqual(tokens.calls, [{}, { forceRefresh: true }]);
+  assert.deepEqual(tokens.calls.map(call => Boolean(call.forceRefresh)), [false, true]);
+  assert.ok(tokens.calls.every(call => call.signal instanceof AbortSignal), 'the call deadline reaches the token store');
   const always = async () => jsonResponse(401, { detail: 'no' });
   await assert.rejects(createChatgptAgent({ tokens: fakeTokens(), fetchImpl: always, model: 'm' })('chatgpt', 'x', {}), { message: SIGN_IN_AGAIN_MESSAGE });
 });
@@ -349,4 +350,105 @@ test('local sign-in: cancelled consent and missing plan permission do not save t
     assert.match(status.message, /did not allow Plainhand to use your ChatGPT plan/);
     await assert.rejects(stat(path.join(root, TOKEN_FILE)));
   } finally { await app.close(); await rm(root, { recursive: true, force: true }); }
+});
+
+// ── One deadline per call, model discovery and SSE reconciliation ─────────────
+const hang = signal => new Promise((resolve, reject) => { signal?.addEventListener('abort', () => reject(signal.reason), { once: true }); });
+const neverEnding = () => new Response(new ReadableStream({ start(controller) { controller.enqueue(new TextEncoder().encode(`event: response.output_text.delta\ndata: ${JSON.stringify({ type: 'response.output_text.delta', delta: '{"ok"' })}\n\n`)); } }), { status: 200 });
+
+test('a hung token refresh is bounded and never holds the workspace lock', async () => {
+  const workspace = memoryWorkspace();
+  let calls = 0;
+  const fetchImpl = async (url, init) => { calls++; if (calls === 1) return hang(init.signal); return jsonResponse(200, { access_token: 'fresh', expires_in: 3600 }); };
+  const store = createTokenStore({ workspace, key: KEY, fetchImpl, refreshTimeout: 100 });
+  await store.save({ accessToken: 'old', refreshToken: 'r', expiresAt: Date.now() - 1000, clientId: 'oaiapp_x' });
+  const started = Date.now();
+  await assert.rejects(store.get(), /did not answer in time/);
+  assert.ok(Date.now() - started < 2000);
+  assert.equal(await store.get(), 'fresh', 'the lock was released');
+  // A caller's Stop ends its wait even behind another caller's refresh.
+  calls = 0;
+  await store.save({ accessToken: 'old', refreshToken: 'r', expiresAt: Date.now() - 1000, clientId: 'oaiapp_x' });
+  const slow = createTokenStore({ workspace, key: KEY, fetchImpl: async (url, init) => hang(init.signal), refreshTimeout: 300 });
+  const first = slow.get().catch(error => error);
+  const controller = new AbortController();
+  const second = slow.get({ signal: controller.signal });
+  setTimeout(() => controller.abort(), 20);
+  await assert.rejects(second, /Task canceled/);
+  assert.match((await first).message, /did not answer in time/, 'the refresh itself ends at its own cap');
+}, { timeout: 5000 });
+
+test('the call deadline covers model discovery, the request and every stream chunk; Stop is never ignored', async () => {
+  const models = async (url, init) => url === CHATGPT_MODELS_URL ? hang(init.signal) : replyStream(['{"ok":true}']);
+  await assert.rejects(createChatgptAgent({ tokens: fakeTokens(), fetchImpl: models })('chatgpt', 'x', {}, { timeout: 100 }), /did not answer in time/);
+  const stalledStream = async () => neverEnding();
+  let usage;
+  await assert.rejects(createChatgptAgent({ tokens: fakeTokens(), fetchImpl: stalledStream, model: 'm' })('chatgpt', 'x', {}, { timeout: 100, onUsage: u => { usage = u; } }), /did not answer in time/);
+  assert.ok(usage, 'usage is still reported');
+  const controller = new AbortController();
+  const stopping = createChatgptAgent({ tokens: fakeTokens(), fetchImpl: stalledStream, model: 'm' })('chatgpt', 'x', {}, { signal: controller.signal, onText: () => {} });
+  setTimeout(() => controller.abort(), 30);
+  await assert.rejects(stopping, /Task canceled/);
+  // The deadline also reaches a hung token store.
+  const tokens = { get: ({ signal } = {}) => hang(signal) };
+  await assert.rejects(createChatgptAgent({ tokens, fetchImpl: async () => replyStream(['{}']), model: 'm' })('chatgpt', 'x', {}, { timeout: 100 }), /did not answer in time|Task canceled/);
+}, { timeout: 5000 });
+
+test('model discovery accepts slug or id entries', async () => {
+  const { listedModelName } = await import('../plainhand/cloud/chatgpt-agent.mjs');
+  assert.equal(listedModelName({ models: [{ slug: 'hidden', visibility: 'hide' }, { slug: 'shown', visibility: 'list' }] }), 'shown');
+  assert.equal(listedModelName({ data: [{ id: 'gpt-id-model', object: 'model' }] }), 'gpt-id-model');
+  assert.equal(listedModelName({ data: [{ id: 'listed-id', visibility: 'list' }] }), 'listed-id');
+  assert.equal(listedModelName({ data: [{ id: 'hidden-id', visibility: 'hide' }] }), null);
+  assert.equal(listedModelName({ data: [null, { object: 'model' }] }), null);
+  const seen = [];
+  const fetchImpl = async (url, init) => { if (url === CHATGPT_MODELS_URL) return jsonResponse(200, { object: 'list', data: [{ id: 'gpt-id-model', object: 'model' }] }); seen.push(JSON.parse(init.body).model); return replyStream(['{"ok":true}']); };
+  assert.deepEqual(await createChatgptAgent({ tokens: fakeTokens(), fetchImpl })('chatgpt', 'x', {}), { ok: true });
+  assert.deepEqual(seen, ['gpt-id-model']);
+});
+
+test('the completed response is the authority: dropped or malformed delta chunks never shorten the text', async () => {
+  const completed = { type: 'response.completed', response: { model: 'm', usage: usageBlock, output: [{ type: 'message', content: [{ type: 'output_text', text: '{"say":"Hello","ok":true}' }] }] } };
+  const raw = `event: response.output_text.delta\ndata: ${JSON.stringify({ type: 'response.output_text.delta', delta: '{"say":"He' })}\n\n`
+    + 'event: response.output_text.delta\ndata: {"type":"response.output_text.delta","delta":"llo",\n\n'
+    + `event: response.completed\ndata: ${JSON.stringify(completed)}\n\n`;
+  const fetchImpl = async () => new Response(raw, { status: 200 });
+  assert.deepEqual(await createChatgptAgent({ tokens: fakeTokens(), fetchImpl, model: 'm' })('chatgpt', 'x', {}), { say: 'Hello', ok: true });
+  // No output on the completed event: the final part text (output_text.done) beats partial deltas.
+  const parts = async () => sse([{ type: 'response.output_text.delta', delta: '{"ok":' }, { type: 'response.output_text.done', output_index: 0, content_index: 0, text: '{"ok":true}' }, { type: 'response.completed', response: { model: 'm' } }]);
+  assert.deepEqual(await createChatgptAgent({ tokens: fakeTokens(), fetchImpl: parts, model: 'm' })('chatgpt', 'x', {}), { ok: true });
+});
+
+test('completion reconciles ordered parts and closes a stream that stays open', async () => {
+  const events = [
+    { type: 'response.output_text.done', output_index: 1, content_index: 0, text: 'true}' },
+    { type: 'response.output_text.delta', output_index: 0, content_index: 0, delta: '{"ok":' },
+    { type: 'response.completed', response: { model: 'm' } },
+  ];
+  let canceled = false;
+  const body = new ReadableStream({
+    start(controller) { controller.enqueue(new TextEncoder().encode(events.map(e => `data: ${JSON.stringify(e)}\n\n`).join(''))); },
+    cancel() { canceled = true; },
+  });
+  const agent = createChatgptAgent({ tokens: fakeTokens(), fetchImpl: async () => new Response(body), model: 'm' });
+  assert.deepEqual(await agent('chatgpt', 'x', {}, { timeout: 1000 }), { ok: true });
+  assert.equal(canceled, true);
+});
+
+test('hung response bodies and cancellation during a real token refresh honor the same deadline', async () => {
+  const hangingBody = () => ({ ok: true, json: () => new Promise(() => {}) });
+  const discovery = createChatgptAgent({ tokens: fakeTokens(), fetchImpl: async () => hangingBody() });
+  await assert.rejects(discovery('chatgpt', 'x', {}, { timeout: 30 }), { code: 'timeout' });
+
+  const workspace = memoryWorkspace();
+  const tokens = createTokenStore({ workspace, key: KEY, fetchImpl: async () => hangingBody() });
+  await tokens.save({ accessToken: 'old', refreshToken: 'r', expiresAt: 0, clientId: 'oaiapp_x' });
+  const agent = createChatgptAgent({ tokens, model: 'm' });
+  await assert.rejects(agent('chatgpt', 'x', {}, { timeout: 30 }), { code: 'timeout' });
+  const controller = new AbortController();
+  const stop = agent('chatgpt', 'x', {}, { signal: controller.signal });
+  setTimeout(() => controller.abort(), 20);
+  await assert.rejects(stop, /Task canceled/);
+  await tokens.clear();
+  assert.equal((await tokens.info()).signedIn, false);
 });

@@ -129,6 +129,9 @@ test('candidate gates return exact website paths without mutation; generic tasks
   assert.deepEqual(await ws.load(), before);
 });
 
+// A complete claim-by-claim calibration for the draft a review step was given.
+const reviewCalibration = stepData => Object.entries(stepData.reviewClaims)
+  .map(([id, claim]) => ({ id, claim, rating: 'balanced', kind: 'other', reason: 'Matches the source.', suggestion: '' }));
 test('SDK deferred interview/evaluate/prepare loop enforces invalid step and independent review', async t => {
   const h = await harness(t), client = await h.connect(), bob = await h.connect('bob');
   const ws = h.contexts.alice.workspace;
@@ -136,8 +139,14 @@ test('SDK deferred interview/evaluate/prepare loop enforces invalid step and ind
     for (let n = 0; outcome.status === 'step' && n < 12; n++) {
       purposes.push(outcome.step.purpose);
       assert.match(outcome.step.instruction, /submit_step/);
-      if (outcome.step.purpose === 'review') assert.match(outcome.step.instruction, /independent reviewer/);
-      const answer = fixtureAgent('connector', outcome.step.instruction, outcome.step.data);
+      let answer = fixtureAgent('connector', outcome.step.instruction, outcome.step.data);
+      if (outcome.step.purpose === 'review') {
+        assert.match(outcome.step.instruction, /independent reviewer/);
+        // A bare pass is not a review: it is refused before any replay.
+        const bare = data(await h.call(client, 'submit_step', { taskId: outcome.taskId, stepId: outcome.step.stepId, result: { passed: true, issues: [] } }));
+        assert.match(bare.error, /needs calibration/); assert.equal(bare.step.stepId, outcome.step.stepId);
+        answer = { ...answer, calibration: reviewCalibration(outcome.step.data) };
+      }
       outcome = data(await h.call(client, 'submit_step', { taskId: outcome.taskId, stepId: outcome.step.stepId, result: answer }));
     }
     assert.equal(outcome.status, 'done', JSON.stringify(outcome));
@@ -180,4 +189,19 @@ test('HTTP origin and method handling use JSON responses and reject malformed JS
   assert.match(initialized.headers.get('content-type'), /application\/json/);
   assert.equal(initialized.headers.get('mcp-session-id'), null);
   assert.equal((await initialized.json()).result.serverInfo.name, 'plainhand');
+});
+
+test('hosted MCP: no jump to Interview without a submission; external text cannot become interview evidence', async t => {
+  const h = await harness(t), client = await h.connect(), ws = h.contexts.alice.workspace;
+  const id = data(await h.call(client, 'plainhand_jobs_add', { company: 'Fixture', title: 'Engineer', url: 'https://jobs.example.com/7' })).result.id;
+  await ws.mutate(state => { state.jobs.find(j => j.id === id).evaluation = { score: 4.2, recommendation: 'Apply', summary: 'Fit.', matches: [], gaps: [], questions: [] }; });
+  const before = await ws.load();
+  const blocked = data(await h.call(client, 'plainhand_jobs_setStatus', { jobId: id, status: 'Interview' }));
+  assert.equal(blocked.candidateOnly, true);
+  assert.equal(blocked.link, `https://plainhand.test/?job=${id}#applications`);
+  assert.deepEqual(await ws.load(), before);
+  const story = await h.call(client, 'plainhand_profile_addStory', { text: 'I was VP of Engineering at Northwind.' });
+  assert.equal(data(story).candidateOnly, true);
+  assert.match(wording(story), /in your own words/);
+  assert.deepEqual(await ws.load(), before);
 });

@@ -158,9 +158,9 @@ test('plan answers from the profile, packet and answer bank, leaves sensitive an
 
 test('plan uses an approved reusable answer when the packet has none', async () => {
   const deps = await approvedWorkspace();
-  await deps.registry.run('answers.add', { question: 'What is your favourite robot?', answer: 'The Mars rover drive train.', evidence: [{ sourceId: 'interview', quote: 'Mars rover drive train' }] }, { actor: 'ui' }).catch(async () => {
+  await deps.registry.run('answers.add', { question: 'What is your favourite robot?', answer: 'The Mars rover drive train.', evidence: [{ sourceId: 'candidate-answer', quote: 'The Mars rover drive train.' }] }, { actor: 'ui' }).catch(async () => {
     const { AnswerBank } = await import('../plainhand/answer-bank.mjs');
-    await new AnswerBank(deps.workspace).add({ question: 'What is your favourite robot?', answer: 'The Mars rover drive train.', evidence: [{ sourceId: 'interview', quote: 'Mars rover drive train' }] });
+    await new AnswerBank(deps.workspace).add({ question: 'What is your favourite robot?', answer: 'The Mars rover drive train.', evidence: [{ sourceId: 'candidate-answer', quote: 'The Mars rover drive train.' }] });
   });
   const { json } = await callApi(deps, 'POST', '/api/extension/plan', { jobId: deps.approvedId, fields: FIELDS });
   assert.equal(json.answers['0:co9'], 'The Mars rover drive train.');

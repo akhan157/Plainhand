@@ -293,3 +293,109 @@ test('the local MCP bridge uses its own token, keeps MCP tier rules and is annou
     await assert.rejects(stat(file), 'handoff file removed on shutdown, before the workspace folder is deleted');
   } finally { await h.close().catch(() => {}); }
 });
+
+// ── Privacy boundary, MCP write safety and exclusion undo ─────────────────────
+test('redactPrivateText removes the candidate email and every phone spelling, and the provider context uses it', async () => {
+  const { redactPrivateText, REDACTED_EMAIL, REDACTED_PHONE, Workspace } = await import('../plainhand/store.mjs');
+  const profile = { email: 'Grad.Test@Example.invalid', phone: '+1 (202) 555-0189' };
+  const text = 'Grad.Test@example.INVALID · +1 202 555 0189 · 202-555-0189 · 2025550189 · (202) 555.0189 · order 12025550189999';
+  const out = redactPrivateText(text, profile);
+  assert.ok(!/grad\.test@example\.invalid/i.test(out));
+  assert.equal(out.split(REDACTED_EMAIL).length - 1, 1);
+  assert.equal(out.split(REDACTED_PHONE).length - 1, 4, out);
+  assert.match(out, /12025550189999/, 'a longer digit run is not a phone match');
+  assert.equal(redactPrivateText('no contact here', {}), 'no contact here');
+  assert.equal(redactPrivateText('Dial +1 (202) 555-0189 ext. 4 or 202–555–0189.', { phone: '+1 (202) 555-0189 ext. 4' }),
+    `Dial ${REDACTED_PHONE} or ${REDACTED_PHONE}.`);
+  const root = await mkdtemp(path.join(tmpdir(), 'plainhand-redact-'));
+  try {
+    const workspace = new Workspace(root);
+    await workspace.saveProfile({ ...candidate, phone: '+1 202 555 0189', resume: `${candidate.resume}\nContact: ${candidate.email}, 202.555.0189` }, 0);
+    await workspace.mutate(state => { state.conversation.push({ id: 's1', role: 'user', text: `Email me at ${candidate.email} or call 2025550189.`, at: '2026-01-01' }); });
+    await workspace.write('interview-prep/story-bank.md', `# Stories\nReach me on +1-202-555-0189.\n`);
+    const state = await workspace.load();
+    const context = await workspace.context(state);
+    state.understanding = { approved: true, contextHash: context.baseHash, result: { summary: `Reach me at ${candidate.email} or (202) 555-0189.` } };
+    const withUnderstanding = (await workspace.context(state)).sources;
+    assert.ok(withUnderstanding.some(source => source.id === 'reviewed-understanding'));
+    const serialized = JSON.stringify(withUnderstanding);
+    assert.ok(!serialized.includes(candidate.email) && !/555.?0189/.test(serialized), serialized);
+    assert.equal(state.profile.email, candidate.email, 'the structured profile keeps the email for documents and form fill');
+    assert.equal(state.profile.phone, '+1 202 555 0189');
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+test('profile.get never returns email, phone or excluded fields, and redacts them from free text', async () => {
+  const h = await harness();
+  try {
+    const loaded = await h.app.workspace.load();
+    await h.app.workspace.saveProfile({ ...loaded.profile, phone: '+1 202 555 0189', story: `Write to ${candidate.email} or ring 202 555 0189.`, compensation: '$90k' }, loaded.revision);
+    await h.app.workspace.mutate(state => {
+      state.understanding = { approved: false, result: { summary: `Reach the candidate at ${candidate.email}.`, questions: [] } };
+    });
+    await h.registry.run('context.exclude', { fields: ['compensation', 'location'] }, { actor: 'mcp' });
+    for (const actor of ['mcp', 'agent', 'ui']) {
+      const { result } = await h.registry.run('profile.get', {}, { actor });
+      for (const field of ['email', 'phone', 'compensation', 'location']) assert.ok(!(field in result.profile), `${actor}: ${field}`);
+      const text = JSON.stringify(result);
+      assert.ok(!text.includes(candidate.email) && !/555 0189/.test(text), text);
+      assert.match(result.profile.story, /\[email withheld\].*\[phone withheld\]/);
+      assert.match(result.understanding.summary, /\[email withheld\]/);
+    }
+  } finally { await h.close(); }
+});
+
+test('MCP cannot move an unsubmitted role into Responded, Interview, Offer or Rejected', async () => {
+  const h = await harness();
+  try {
+    const jobId = await h.addJob(); await h.evaluate(jobId);
+    for (const status of ['Interview', 'Offer', 'Rejected', 'Responded']) {
+      await assert.rejects(h.registry.run('jobs.setStatus', { jobId, status }, { actor: 'mcp' }), error => error.code === 'candidate_only' && error.panel?.id === jobId);
+    }
+    const job = () => h.app.workspace.load().then(state => state.jobs.find(j => j.id === jobId));
+    assert.notEqual((await job()).status, 'Interview');
+    // Ordinary, submission-free statuses still work, and the candidate may still set any.
+    await h.registry.run('jobs.setStatus', { jobId, status: 'Discarded' }, { actor: 'mcp' });
+    await h.registry.run('jobs.setStatus', { jobId, status: 'Interview' }, { actor: 'ui' });
+    await assert.rejects(h.registry.run('jobs.setStatus', { jobId, status: 'Rejected' }, { actor: 'mcp' }), code('candidate_only'));
+    // Once the candidate confirms the submission, the external agent may track the outcome.
+    const other = await h.addJob(2); await h.evaluate(other);
+    await h.registry.run('jobs.confirmSubmitted', { jobId: other }, { actor: 'ui' });
+    await h.registry.run('jobs.setStatus', { jobId: other, status: 'Interview' }, { actor: 'mcp' });
+    assert.equal((await h.app.workspace.load()).jobs.find(j => j.id === other).status, 'Interview');
+  } finally { await h.close(); }
+});
+
+test('MCP cannot save text as the candidate’s interview evidence', async () => {
+  const h = await harness();
+  try {
+    const jobId = await h.addJob(); await h.evaluate(jobId);
+    const before = await h.app.workspace.load();
+    await assert.rejects(h.registry.run('profile.addStory', { text: 'I led a robotics division.' }, { actor: 'mcp', confirmed: true }), code('candidate_only'));
+    await assert.rejects(h.registry.run('jobs.setContext', { jobId, roleAnswers: 'I hold a PE license.', description: 'Injected.' }, { actor: 'mcp' }), code('candidate_only'));
+    await assert.rejects(h.registry.run('profile.update', { phone: '202 555 0100' }, { actor: 'mcp' }), code('candidate_only'));
+    await assert.rejects(h.registry.run('profile.update', { story: 'I hold a PE license.' }, { actor: 'mcp' }), code('candidate_only'));
+    assert.deepEqual(await h.app.workspace.load(), before);
+    const direct = await h.registry.run('profile.addStory', { text: 'I tested the chassis at the track.' }, { actor: 'agent', confirmed: true });
+    assert.equal((await h.app.workspace.load()).conversation.find(m => m.id === direct.result.key).role, 'user');
+  } finally { await h.close(); }
+});
+
+test('undoing an exclusion reverses only the fields and sources that call added', async () => {
+  const h = await harness();
+  try {
+    const prefs = async () => (await h.app.workspace.load()).contextPrefs;
+    await h.registry.run('context.exclude', { fields: ['location'] }, { actor: 'mcp' });
+    const first = await h.registry.run('context.exclude', { fields: ['location', 'timezone'], sources: ['stories'] }, { actor: 'mcp' });
+    await h.registry.run('context.exclude', { fields: ['links'], sources: ['proof-points'] }, { actor: 'mcp' });
+    await h.registry.undo(first.undoToken, { actor: 'mcp' });
+    const after = await prefs();
+    assert.deepEqual([...after.excludedFields].sort(), ['links', 'location'], 'location predates the undone call; links came after it');
+    assert.deepEqual(after.excludedSources, ['proof-points']);
+    const original = await h.registry.run('context.exclude', { fields: ['timezone'] }, { actor: 'mcp' });
+    await h.registry.run('context.include', { fields: ['timezone'] }, { actor: 'ui' });
+    await h.registry.run('context.exclude', { fields: ['timezone'] }, { actor: 'ui' });
+    await h.registry.undo(original.undoToken, { actor: 'mcp' });
+    assert.ok((await prefs()).excludedFields.includes('timezone'));
+  } finally { await h.close(); }
+});

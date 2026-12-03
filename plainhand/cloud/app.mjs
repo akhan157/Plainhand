@@ -303,7 +303,7 @@ export function createCloudApp(deps) {
       autonomy: autonomyOf(state),
       roleOrder: roleOrderOf(state),
       featureAttention: registry.digest(state).attention.filter(item => !CORE_ATTENTION.includes(item.kind)),
-      usage: await workflow.usage.summary(state), contextHash: context.hash, sourceManifest: context.sources.map(s => ({ id: s.id, characters: s.text.length })),
+      usage: await workflow.usage.summary(state).catch(() => null), contextHash: context.hash, sourceManifest: context.sources.map(s => ({ id: s.id, characters: s.text.length })),
       tracker: await workspace.read('data/applications.md'), loginSessions: [], applicationSessions: [] };
   }
 

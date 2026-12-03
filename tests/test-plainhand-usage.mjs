@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, rm, readFile, stat } from 'node:fs/promises';
+import { mkdtemp, rm, readFile, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { tmpdir } from 'node:os';
 import { agentUsage, UsageLedger, taskPromptChars } from '../plainhand/usage.mjs';
@@ -108,5 +108,46 @@ test('interrupted calls recover without inventing duration or token usage', asyn
     await ledger.recover();
     const [record] = await ledger.records();
     assert.equal(record.status, 'interrupted'); assert.equal(record.durationMs, null); assert.equal(record.inputTokens, null);
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+// ── Receipt isolation and Codex model identity ────────────────────────────────
+test('Codex actualModel is recorded when the CLI states it on the event, its msg or its payload', async () => {
+  for (const event of [{ type: 'session.configured', msg: { model: 'codex-model-x' } }, { type: 'turn_context', payload: { model: 'codex-model-x' } }, { type: 'thread.started', thread: { model: 'codex-model-x' } }]) {
+    const usage = agentUsage('codex', [event, { type: 'turn.completed', usage: { input_tokens: 3, output_tokens: 1 } }].map(e => JSON.stringify(e)).join('\n'));
+    assert.deepEqual(usage.models, ['codex-model-x'], JSON.stringify(event));
+  }
+  const root = await mkdtemp(path.join(tmpdir(), 'plainhand-usage-model-'));
+  try {
+    const ledger = new UsageLedger(new Workspace(root));
+    const output = [{ type: 'session.configured', msg: { model: 'codex-model-x' } }, { type: 'turn.completed', usage: { input_tokens: 3, output_tokens: 1 } }].map(e => JSON.stringify(e)).join('\n');
+    const result = await ledger.track((p, i, d, o) => executeAgent(p, i, d, { ...o, runner: async (command, args, { cwd }) => {
+      await writeFile(path.join(cwd, 'result.json'), '{"ok":true}');
+      return { stdout: output };
+    } }), 'codex', 'x', {});
+    assert.deepEqual(result, { ok: true });
+    assert.equal((await ledger.records())[0].actualModel, 'codex-model-x');
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+test('a damaged receipt is skipped, and a receipt write failure never replaces the reply or masks the error', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'plainhand-usage-isolation-'));
+  try {
+    const workspace = new Workspace(root);
+    const ledger = new UsageLedger(workspace);
+    await ledger.track(async (p, i, d, o) => { o.onUsage({ inputTokens: 5 }); return { ok: true }; }, 'codex', 'x', {});
+    await workspace.write('data/plainhand/usage/00000000-0000-4000-8000-000000000000.json', '{"id": "torn", "startedAt": "2026-');
+    await workspace.write('data/plainhand/usage/00000000-0000-4000-8000-000000000001.json', '[1, 2]');
+    const id = '00000000-0000-4000-8000-000000000002';
+    await workspace.write(ledger.file(id), JSON.stringify({ id, startedAt: '2026-01-01', durationMs: { toString: null }, models: ['m', { toString: null }] }));
+    assert.equal((await ledger.records()).length, 1);
+    const summary = await ledger.summary({ jobs: [] });
+    assert.equal(summary.totals.calls, 1);
+    await ledger.recover();
+    // Writes fail from here on: the provider's reply and its error both come through.
+    const broken = new UsageLedger({ list: workspace.list.bind(workspace), read: workspace.read.bind(workspace), write: async () => { throw new Error('disk full'); } });
+    assert.deepEqual(await broken.track(async () => ({ ok: 'reply' }), 'codex', 'x', {}), { ok: 'reply' });
+    await assert.rejects(broken.track(async () => { throw new Error('provider said no'); }, 'codex', 'x', {}), /provider said no/);
+    assert.deepEqual(await ledger.track(async (p, i, d, o) => { o.onUsage(null); return { ok: 1 }; }, 'codex', 'x', {}), { ok: 1 }, 'odd usage data never fails the call');
   } finally { await rm(root, { recursive: true, force: true }); }
 });

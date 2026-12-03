@@ -89,8 +89,9 @@ export function createBridge({ dataRoot = APP_ROOT, fetchImpl = fetch } = {}) {
       try { const { data } = await call('action', { name: 'jobs.get', input: { jobId: panel.id, include: [] } }); job = `${data.result.company} — ${data.result.title}`; } catch { /* the link still works */ }
     }
     const where = job ? `"${job}"` : 'the role';
-    const steps = candidateSteps(panel?.type, where);
-    return { content: [text(`${error.message} This step is reserved for you, so nothing was changed.\n\nOpen Plainhand: ${url}\n${steps}`)] };
+    const specificProfileEdit = panel?.type === 'profile' && ['profile.addStory', 'profile.update'].includes(action.name);
+    const steps = specificProfileEdit ? '' : `\n${candidateSteps(panel?.type, where)}`;
+    return { content: [text(`${error.message} This step is reserved for you, so nothing was changed.\n\nOpen Plainhand: ${url}${steps}`)], structuredContent: { candidateOnly: true, link: url } };
   }
 
   async function callTool(name, args = {}) {

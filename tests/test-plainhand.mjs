@@ -509,3 +509,46 @@ test('explicit task retries are linked and counted separately from normal agent 
     assert.equal((await h.request('tasks', { kind: 'interview', retryOf: failed.id })).status, 400);
   } finally { await h.close(); }
 });
+
+// ── CLI subprocess parsing and cleanup (plainhand/agents.mjs) ─────────────────
+test('a truncated reply never yields its complete inner object', () => {
+  assert.throws(() => parseAgentJson('{"result": {"passed": true, "issues": []}'), /unreadable result/);
+  assert.throws(() => parseAgentJson('Here you go: {"review": {"passed": true}, "issues": ['), /unreadable result/);
+  assert.deepEqual(parseAgentJson('Sure. {"passed": true, "issues": ["a } brace"]} Done.'), { passed: true, issues: ['a } brace'] });
+  assert.deepEqual(parseAgentJson('{not json} then {"ok": true}'), { ok: true }, 'a later top-level object still parses');
+  assert.throws(() => parseAgentJson('{not json {"ok": true}}'), /unreadable result/, 'an object inside a non-JSON span is never tried on its own');
+});
+
+test('runProcess decodes split UTF-8 per stream and keeps stderr out of the stdout consumer', async () => {
+  // "é" (c3 a9) and "€" (e2 82 ac) are each split across two writes.
+  const script = `const w = (s, b) => new Promise(r => s.write(Buffer.from(b), r)); const p = ms => new Promise(r => setTimeout(r, ms));
+    (async () => { await w(process.stdout, [0x7b, 0x22, 0x61, 0x22, 0x3a, 0x22, 0xc3]); await p(30); await w(process.stderr, [0x77, 0x61, 0x72, 0x6e, 0xe2, 0x82]); await p(30);
+      await w(process.stdout, [0xa9, 0x22, 0x7d]); await p(30); await w(process.stderr, [0xac, 0x0a]); })();`;
+  const seen = [], errors = [];
+  const result = await runProcess(process.execPath, ['-e', script], { timeout: 10000, onOutput: text => seen.push(text), onStderr: text => errors.push(text) });
+  assert.equal(result.stdout, '{"a":"é"}');
+  assert.deepEqual(JSON.parse(seen.join('')), { a: 'é' });
+  assert.ok(!seen.join('').includes('warn'), 'stderr never reaches onOutput');
+  assert.equal(errors.join(''), 'warn€\n');
+  assert.ok(!result.stdout.includes('�') && !result.stderr.includes('�'));
+});
+
+test('a canceled or timed-out agent that ignores SIGTERM is killed after the grace period', { skip: process.platform === 'win32' }, async () => {
+  const script = `process.on('SIGTERM', () => {}); process.stdout.write('ready'); setInterval(() => {}, 1000);`;
+  for (const mode of ['timeout', 'cancel']) {
+    let child;
+    const controller = new AbortController();
+    const run = runProcess(process.execPath, ['-e', script], {
+      timeout: mode === 'timeout' ? 300 : 60000, killGrace: 300, signal: controller.signal,
+      onSpawn: spawned => { child = spawned; },
+      onOutput: () => { if (mode === 'cancel') controller.abort(); },
+    });
+    await assert.rejects(run, mode === 'timeout' ? /timed out/ : /Task canceled/);
+    const exit = await new Promise(resolve => {
+      if (child.exitCode !== null || child.signalCode) return resolve(child.signalCode);
+      const timer = setTimeout(() => resolve('still running'), 5000);
+      child.once('exit', (code, signal) => { clearTimeout(timer); resolve(signal); });
+    });
+    assert.equal(exit, 'SIGKILL', `${mode}: the child was force-killed`);
+  }
+});

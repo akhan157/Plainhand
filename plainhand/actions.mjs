@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { digest, now, requireText, cleanText, syncTracker, recordStatusChange, storyKey, PRIVATE_PROFILE_FIELDS } from './store.mjs';
+import { digest, now, requireText, cleanText, syncTracker, recordStatusChange, storyKey, PRIVATE_PROFILE_FIELDS, redactPrivateText } from './store.mjs';
 import { jobUrl, isBoardUrl, boardProvider, UNSUPPORTED_BOARD } from './jobs.mjs';
 import { assertPacketFresh, packetIdentity } from './workflow.mjs';
 import { Corrections } from './corrections.mjs';
@@ -27,6 +27,19 @@ export const CORE_ATTENTION = ['overdue', 'due-today', 'interview', 'task-failed
 export const ACTORS = ['ui', 'agent', 'mcp'];
 export const STATUS_VALUES = new Set(['Apply', 'Evaluated', 'Applied', 'Responded', 'Interview', 'Offer', 'Rejected', 'Discarded', 'SKIP']);
 const UNDO_TTL_MS = 10 * 60 * 1000;
+// Statuses that only follow a real submission. An external agent cannot move a role
+// that was never sent into one of them; the candidate confirms the submission first.
+const SUBMISSION_DEPENDENT_STATUSES = new Set(['Responded', 'Interview', 'Offer', 'Rejected']);
+// Older tracker imports may have an Applied row without a submission timestamp.
+const hasSubmission = job => Boolean(job.submittedAt || job.submittedPacket?.submittedAt)
+  || job.status === 'Applied' || (Array.isArray(job.statusHistory) && job.statusHistory.some(entry => entry?.to === 'Applied'));
+// Deep copy of a value with the candidate's own email and phone removed from every string.
+function redactDeep(value, profile) {
+  if (typeof value === 'string') return redactPrivateText(value, profile);
+  if (Array.isArray(value)) return value.map(item => redactDeep(item, profile));
+  if (value && typeof value === 'object') return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, redactDeep(item, profile)]));
+  return value;
+}
 
 const PROFILE_ESSENTIALS = [['name', 'name'], ['resume', 'resume'], ['roles', 'target roles'], ['location', 'location']];
 // Fields the agent may propose to change. Work authorization and compensation are
@@ -182,9 +195,14 @@ export function createRegistry({ workspace, workflow, usage = workflow?.usage, f
   define({ name: 'profile.get', tier: 'read', title: 'Read your profile', description: 'The candidate profile fields, resume length, interview statements count and the current understanding summary with its open questions and gaps.', input: {},
     run: async () => {
       const state = await workspace.load(), profile = state.profile || {};
-      const { resume = '', ...fields } = profile;
+      // Same boundary as the provider context: email and phone never leave, fields the
+      // candidate excluded are not shared, and free text is redacted of both.
+      const excluded = new Set(state.contextPrefs?.excludedFields || []);
+      const { resume = '', ...rest } = profile;
+      const fields = Object.fromEntries(Object.entries(rest).filter(([key]) => !PRIVATE_PROFILE_FIELDS.includes(key) && !excluded.has(key)).map(([key, value]) => [key, redactDeep(value, profile)]));
       return { profile: fields, resumeCharacters: resume.length, statements: (state.conversation || []).filter(m => m.role === 'user').length,
-        understanding: state.understanding ? { approved: Boolean(state.understanding.approved), ...state.understanding.result } : null };
+        understanding: state.understanding && !(state.contextPrefs?.excludedSources || []).includes('reviewed-understanding')
+          ? redactDeep({ ...state.understanding.result, approved: Boolean(state.understanding.approved) }, profile) : null };
     } });
 
   define({ name: 'profile.strength', tier: 'read', title: 'Profile strength', description: 'How well Plainhand knows the candidate: foundation fields, story depth, requirement coverage across evaluated roles (with recurring gaps) and the understanding review, plus the weakest spots to work on next.', input: {},
@@ -292,15 +310,16 @@ export function createRegistry({ workspace, workflow, usage = workflow?.usage, f
 
   // ── write (reversible where possible) ───────────────────────────────────
   // Narrowing what the provider sees is a reversible write; widening it again is the candidate's call.
-  const setExclusions = async (change) => {
-    let before;
-    await workspace.mutate(state => {
-      const prefs = state.contextPrefs || {};
-      before = { excludedSources: [...(prefs.excludedSources || [])], excludedFields: [...(prefs.excludedFields || [])] };
-      state.contextPrefs = change(before);
-    });
-    return before;
-  };
+  const exclusionLists = { sources: 'excludedSources', fields: 'excludedFields' };
+  function updateExclusions(state, requested, update) {
+    const prefs = state.contextPrefs ||= {};
+    const versions = prefs.exclusionVersions ||= {};
+    for (const [kind, list] of Object.entries(exclusionLists)) {
+      const entries = new Set(prefs[list] || []);
+      for (const name of requested[kind]) update(entries, versions, `${kind}:${name}`, name);
+      prefs[list] = [...entries];
+    }
+  }
   const validExclusion = input => {
     const sources = (input.sources || []).map(String), fields = (input.fields || []).map(String);
     if (!sources.length && !fields.length) throw new ActionError('invalid_input', 'Name at least one source or profile field.');
@@ -312,20 +331,31 @@ export function createRegistry({ workspace, workflow, usage = workflow?.usage, f
   define({ name: 'context.exclude', tier: 'write', title: 'Stop sharing with your agent', description: `Exclude context sources (${Object.keys(SOURCE_LABELS).filter(id => id !== 'profile').join(', ')}) or profile fields (${EXCLUDABLE_FIELDS.join(', ')}) from what the AI provider receives. Clears packet approvals, since packets must be rebuilt from the new context.`, input: { sources: 'string[]?', fields: 'string[]?' },
     summarize: input => `Stop sharing ${[...(input.sources || []).map(id => SOURCE_LABELS[id] || id), ...(input.fields || [])].join(', ')} with your agent`,
     run: async (ctx, input) => {
-      const { sources, fields } = validExclusion(input);
-      const before = await setExclusions(prefs => ({ excludedSources: [...new Set([...prefs.excludedSources, ...sources])], excludedFields: [...new Set([...prefs.excludedFields, ...fields])] }));
-      return { result: { excluded: { sources, fields } }, undo: async () => { await workspace.mutate(state => { state.contextPrefs = before; }); } };
+      const requested = validExclusion(input), version = randomUUID();
+      let changed = false;
+      await workspace.mutate(state => updateExclusions(state, requested, (entries, versions, key, name) => {
+        if (entries.has(name)) return;
+        entries.add(name); versions[key] = version; changed = true;
+      }));
+      // A later include followed by a new exclusion must survive this undo as well.
+      const undo = changed ? () => workspace.mutate(state => updateExclusions(state, requested, (entries, versions, key, name) => {
+        if (versions[key] !== version) return;
+        entries.delete(name); delete versions[key];
+      })) : null;
+      return { result: { excluded: requested }, undo };
     } });
   define({ name: 'context.include', tier: 'candidate', title: 'Share again with your agent', description: 'Send previously excluded sources or fields to the AI provider again. Only the candidate can widen what is shared.', input: { sources: 'string[]?', fields: 'string[]?' }, panel: () => ({ type: 'workspace' }),
     run: async (ctx, input) => {
-      const { sources, fields } = validExclusion(input);
-      await setExclusions(prefs => ({ excludedSources: prefs.excludedSources.filter(id => !sources.includes(id)), excludedFields: prefs.excludedFields.filter(name => !fields.includes(name)) }));
-      return { result: { included: { sources, fields } } };
+      const requested = validExclusion(input);
+      await workspace.mutate(state => updateExclusions(state, requested, (entries, versions, key, name) => {
+        entries.delete(name); delete versions[key];
+      }));
+      return { result: { included: requested } };
     } });
   define({ name: 'answers.list', tier: 'read', title: 'Reusable answers', description: 'Approved reusable answers with their source quote, scope, review date and expiry.', input: {},
     run: async () => new AnswerBank(workspace).load() });
   define({ name: 'answers.update', tier: 'candidate', title: 'Edit a reusable answer', description: 'The candidate edits an approved reusable answer, its expiry or its scope. Editing the answer keeps the quote for display but clears its verification, so it is not reused until the candidate re-approves it or attaches a current quote.', input: { id: 'string', answer: 'string?', reviewBy: 'date?', scope: 'enum:global|job|company?', jobId: 'string?', company: 'string?', evidence: 'array?' }, panel: () => ({ type: 'workspace' }),
-    run: async (ctx, input) => {
+    run: async (ctx, input) => workspace.exclusive(async () => {
       const bank = new AnswerBank(workspace), entry = (await bank.load()).find(item => item.id === input.id);
       if (!entry) throw new ActionError('failed', 'Reusable answer not found.');
       const answer = input.answer ?? entry.answer;
@@ -355,15 +385,15 @@ export function createRegistry({ workspace, workflow, usage = workflow?.usage, f
         verifiedAt: verified ? today : changed ? null : entry.verifiedAt,
         needsReview: verified ? false : changed ? true : entry.needsReview }, { id: entry.id });
       return { result: updated };
-    } });
+    }) });
   define({ name: 'answers.approve', tier: 'candidate', title: 'Re-approve a reusable answer', description: 'The candidate confirms an edited or imported reusable answer is accurate again. It is reused only while its quote is still in the current sources.', input: { id: 'string' }, panel: () => ({ type: 'workspace' }),
-    run: async (ctx, input) => {
+    run: async (ctx, input) => workspace.exclusive(async () => {
       const bank = new AnswerBank(workspace), entry = (await bank.load()).find(item => item.id === input.id);
       if (!entry) throw new ActionError('failed', 'Reusable answer not found.');
       const base = { ...entry }; delete base.status; delete base.needsReview;
       const today = now().slice(0, 10);
       return { result: await bank.add({ ...base, reviewedAt: today, verifiedAt: today, needsReview: false }, { id: entry.id }) };
-    } });
+    }) });
   define({ name: 'answers.remove', tier: 'candidate', title: 'Remove a reusable answer', description: 'The candidate removes a reusable answer.', input: { id: 'string' }, panel: () => ({ type: 'workspace' }),
     run: async (ctx, input) => {
       if (!await new AnswerBank(workspace).remove(input.id)) throw new ActionError('failed', 'Reusable answer not found.');
@@ -373,6 +403,7 @@ export function createRegistry({ workspace, workflow, usage = workflow?.usage, f
     summarize: input => `Save to your story${input.topic ? ` (${input.topic})` : ''}: "${String(input.text).slice(0, 120)}${String(input.text).length > 120 ? '…' : ''}"`,
     run: async (ctx, input) => {
       const text = requireText(input.text, 'story', 15000), at = now(), id = randomUUID();
+      if (ctx?.actor === 'mcp') throw new ActionError('candidate_only', 'Enter your story in your own words on your profile page.', { panel: { type: 'profile' } });
       await workspace.mutate(state => { state.conversation.push({ id, role: 'user', text, at, via: 'assistant' }); invalidateProfile(state); });
       return { result: { saved: true, key: id }, undo: () => workspace.mutate(state => {
         const index = state.conversation.findIndex(m => m.id === id);
@@ -453,6 +484,9 @@ export function createRegistry({ workspace, workflow, usage = workflow?.usage, f
     summarize: input => `Update your profile: ${Object.entries(input).map(([key, value]) => `${key} → "${String(value).slice(0, 60)}"`).join('; ')}`,
     run: async (ctx, input) => {
       const changes = Object.fromEntries(Object.entries(input).filter(([key]) => AGENT_PROFILE_FIELDS.includes(key)));
+      if (ctx.actor === 'mcp' && (Object.hasOwn(changes, 'phone') || Object.hasOwn(changes, 'story'))) {
+        throw new ActionError('candidate_only', 'Edit your phone number or story on your profile page.', { panel: { type: 'profile' } });
+      }
       if (!Object.keys(changes).length) throw new ActionError('invalid_input', 'Name at least one profile field to change.');
       const state = await workspace.load(), previous = Object.fromEntries(Object.keys(changes).map(key => [key, state.profile[key] || '']));
       await workspace.saveProfile({ ...state.profile, ...changes }, state.revision);
@@ -530,10 +564,16 @@ export function createRegistry({ workspace, workflow, usage = workflow?.usage, f
   define({ name: 'jobs.setContext', tier: 'write', title: 'Update role context', description: 'Change the posting text, your role-specific answers, or your reason for pursuing a below-4/5 role. Description or answer changes require re-evaluation and clear approvals.', input: { jobId: 'string', description: 'string?', roleAnswers: 'string?', overrideReason: 'string?' },
     summarize: input => ['description' in input && 'replace the posting text', 'roleAnswers' in input && 'save your role answers', 'overrideReason' in input && 'record your reason for pursuing'].filter(Boolean).join(', ') || 'Update role context',
     run: async (ctx, input) => {
+      if (ctx?.actor === 'mcp' && typeof input.roleAnswers === 'string') throw new ActionError('candidate_only', 'Enter your own answers on this role’s page.', { panel: { type: 'job', id: input.jobId } });
       await workspace.mutate(async state => {
         const job = findJob(state, input.jobId);
         if (typeof input.description === 'string' && input.description !== job.description) { job.description = cleanText(input.description, 45000); job.evaluation = null; job.integrity = null; job.approvedHash = null; job.stage = 'inbox'; }
-        if (typeof input.roleAnswers === 'string') { job.roleAnswers = cleanText(input.roleAnswers, 15000); state.conversation.push({ id: randomUUID(), role: 'user', text: `For ${job.company} — ${job.title}:\n${job.roleAnswers}`, at: now() }); invalidateProfile(state); }
+        if (typeof input.roleAnswers === 'string') {
+          const answers = cleanText(input.roleAnswers, 15000);
+          job.roleAnswers = answers;
+          state.conversation.push({ id: randomUUID(), role: 'user', text: `For ${job.company} — ${job.title}:\n${answers}`, at: now() });
+          invalidateProfile(state);
+        }
         if (typeof input.overrideReason === 'string') job.overrideReason = cleanText(input.overrideReason, 1000);
       });
       return { result: { ok: true } };
@@ -547,6 +587,8 @@ export function createRegistry({ workspace, workflow, usage = workflow?.usage, f
       if (input.status === 'Applied') throw new ActionError('candidate_only', 'Confirm that you personally submitted this application.', { panel: { type: 'job', id: input.jobId } });
       await mutateJob(input.jobId, async (job, state) => {
         if (!job.evaluation) throw new ActionError('failed', 'Evaluate this job before adding it to the application tracker.');
+        // An external agent cannot skip the submission: the candidate confirms it first.
+        if (ctx?.actor === 'mcp' && SUBMISSION_DEPENDENT_STATUSES.has(input.status) && !hasSubmission(job)) throw new ActionError('candidate_only', `${input.status} follows a submitted application. Confirm that you submitted this application in Plainhand first.`, { panel: { type: 'job', id: input.jobId } });
         recordStatusChange(job, input.status);
         await syncTracker(workspace, state);
       });
