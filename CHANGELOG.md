@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Tailored resumes keep the experience a posting asks for
+
+- When a tailored resume drops a master role or line whose subject the posting
+  asks for, Plainhand asks the writer to keep it, and if it is still missing the
+  Packet tab names it as a note. Your own revisions are never overridden.
+
 ### Greenhouse links that redirect to the employer's site (re-audit 3)
 
 - **One link can be prefilled and form-filled.** A Greenhouse board link such as
