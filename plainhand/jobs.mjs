@@ -711,8 +711,17 @@ export class ApplicationBrowser {
     if (!session || session.handedOff) throw new Error('Open and inspect the application again before filling.');
     const observation = await this.status(job.id);
     if (observation.state !== 'ready') throw new Error(observation.message);
-    const current = await fieldsOn(session.page);
-    if (formShape(current) !== formShape(session.fields)) throw new Error('The form changed. Inspect it again before filling.');
+    // Keys are positions among every control on the page, so a portal widget that adds
+    // or drops a hidden helper input (Greenhouse's react-select does on open) renumbers
+    // every later field. The same questions in the same order are the same form: each
+    // field keeps the key its answer was planned under, and only a real change (a
+    // question added, removed or changed) stops the fill.
+    const identity = f => JSON.stringify([f.frameIndex, f.type, f.nativeId || '', f.name || '', f.label, f.required, f.options, f.sectionContext]);
+    const identityShape = list => JSON.stringify(list.map(identity));
+    const fresh = await fieldsOn(session.page);
+    if (formShape(fresh) !== formShape(session.fields) && identityShape(fresh) !== identityShape(session.fields)) throw new Error('The form changed. Inspect it again before filling.');
+    const current = fresh.map((field, index) => ({ ...field, key: session.fields[index].key }));
+    const sameQuestions = list => identityShape(list) === identityShape(current);
     const filled = [], skipped = [], failed = [], uploads = [], kept = [];
     const expected = {}, acceptedUploads = new Set();
     session.uploads ??= new Map();
@@ -735,8 +744,8 @@ export class ApplicationBrowser {
       // locating anything by position again.
       const latest = await fieldsOn(session.page);
       let field = null;
-      if (formShape(latest) === formShape(current)) {
-        field = latest.find(f => f.key === original.key);
+      if (sameQuestions(latest)) {
+        field = latest[current.indexOf(original)];
       } else if (original.type === 'file' && (acceptedUploads.size > 0 || selectedUploads.size > 0) && nonFileShape(latest) === currentNonFileShape) {
         // A previous file upload in this fill pass succeeded and its ATS widget unmounted
         // or updated its own <input type="file">; locate remaining file controls cleanly.
@@ -813,6 +822,11 @@ export class ApplicationBrowser {
           }
           await options.nth(option).click();
           value = labels[option];
+          // Some portals show a short form of the chosen option (Greenhouse's phone country
+          // shows "+1" for "United States +1"); that is the choice, in the page's words.
+          await frame.waitForTimeout(150);
+          const shown = String(await locator.evaluate(controlValue).catch(() => '') || '').trim();
+          if (shown && canonicalValue(shown) !== canonicalValue(value) && canonicalValue(value).includes(canonicalValue(shown))) value = shown;
         } else if (/^https:\/\/jobs(?:\.eu)?\.lever\.co$/.test(new URL(frame.url()).origin) && field.name === 'location') {
           // Lever keeps a location only when it is picked from its suggestions, which load
           // per keystroke; a filled value is cleared on blur. Type the place, then pick the
@@ -839,14 +853,14 @@ export class ApplicationBrowser {
     const after = await fieldsOn(session.page);
     const onlyUploadedFilesChanged = (acceptedUploads.size > 0 || selectedUploads.size > 0) && nonFileShape(after) === currentNonFileShape
       && after.filter(f => f.type === 'file').every(f => current.some(c => fieldIdentity(c) === fieldIdentity(f)) || touchedFile(f));
-    if (formShape(after) !== formShape(current) && !onlyUploadedFilesChanged) formChanged = true;
+    if (!sameQuestions(after) && !onlyUploadedFilesChanged) formChanged = true;
     const readback = {}, attachments = {};
     for (const field of current) {
       if (field.type === 'file' && acceptedUploads.has(field.key)) {
         attachments[field.key] = true;
         continue;
       }
-      let actual = after.find(f => f.key === field.key && formShape([f]) === formShape([field]));
+      let actual = sameQuestions(after) ? after[current.indexOf(field)] : null;
       if (!actual && onlyUploadedFilesChanged) {
         const identity = field.type === 'file' && selectedUploads.has(field.key) ? fileIdentity : fieldIdentity;
         const wanted = identity(field);

@@ -308,3 +308,39 @@ test('Greenhouse react-select questions with an empty aria-activedescendant are 
     assert.ok(check.summary.requiredFlagged >= 2);
   } finally { await runtime.closeAll(); }
 });
+
+// Live Greenhouse (Anduril, 2026-12-03): picking the phone country removed a hidden
+// react-select helper input, every later field's positional key moved by one, and the
+// fill stopped after three fields. The picked country also reads back as only "+1".
+test('Greenhouse: a dropdown that drops a hidden helper input does not stop the fill, and a short readback counts', async () => {
+  const html = `<div class="select__container"><label id="country-label" for="country">Country</label>
+<div class="select__control"><input class="select__dummy" type="text" tabindex="-1" style="width:1px">
+<div class="select__single-value" id="country-value"></div>
+<input id="country" type="text" role="combobox" aria-labelledby="country-label" aria-required="true" aria-activedescendant="" aria-controls="country-list" value="">
+<div id="country-list" role="listbox" hidden><div role="option" id="opt-us">United States +1</div><div role="option" id="opt-ca">Canada +1</div></div></div></div>
+<label>Phone<input name="phone" type="tel"></label>
+<label>Email<input name="email" type="email"></label>
+<script>
+  const box = document.getElementById('country'), list = document.getElementById('country-list');
+  box.addEventListener('click', () => { list.hidden = false; });
+  box.addEventListener('input', () => { list.hidden = false; for (const o of list.children) o.hidden = !o.textContent.toLowerCase().includes(box.value.toLowerCase()); });
+  for (const o of list.children) o.addEventListener('click', () => {
+    document.querySelector('.select__dummy')?.remove();
+    document.getElementById('country-value').textContent = '+1';
+    box.value = ''; list.hidden = true;
+  });
+</script>`;
+  const { runtime, job, fields } = await setup(form(html));
+  try {
+    const by = label => fields.find(f => f.label === label).key;
+    const answers = { [by('Country')]: 'United States +1', [by('Phone')]: '(555) 010-0142', [by('Email')]: 'riley@example.invalid', [by('Full name')]: 'Riley Example' };
+    const fill = await runtime.fill(job, answers, null, null);
+    assert.equal(fill.formChanged, false, 'renumbered keys are not a changed form');
+    assert.deepEqual(fill.failed, []);
+    for (const label of ['Country', 'Phone', 'Email', 'Full name']) assert.ok(fill.filled.includes(label), label);
+    assert.equal(fill.expected[by('Country')], '+1', 'the page shows the choice as +1');
+    assert.equal(fill.readback[by('Email')], 'riley@example.invalid', 'readback stays under the planned keys');
+    const check = presubmitCheck({ fields, answers, fill });
+    assert.equal(check.summary.mismatched, 0);
+  } finally { await runtime.closeAll(); }
+});
