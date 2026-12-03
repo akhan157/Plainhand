@@ -108,8 +108,11 @@ class Page {
     await new Promise((resolve, reject) => { this.ws.onopen = resolve; this.ws.onerror = reject; });
     this.ws.onmessage = event => {
       const message = JSON.parse(event.data);
+      // Only replies to requests this client sent: an integer id it issued.
+      if (!Number.isInteger(message?.id) || !this.waiting.has(message.id)) return;
       const pending = this.waiting.get(message.id);
-      if (pending) { this.waiting.delete(message.id); pending(message); }
+      this.waiting.delete(message.id);
+      if (typeof pending === 'function') pending(message);
     };
     return this;
   }
