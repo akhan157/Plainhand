@@ -24,7 +24,8 @@ import { pdfEvidencePassed, pdfEvidenceSummary } from './pdf-evidence.mjs';
 // earlier duplicate of its opening words no longer makes that duplicate's line look
 // interleaved with the heading; a shared word elsewhere in the document is not a
 // reading-order defect. No other check changes meaning.
-export const SCORER_VERSION = 4;
+// v5 distinguishes prose number words, negated facts and month-precision role order.
+export const SCORER_VERSION = 5;
 const roleOrderValue = value => ROLE_ORDERS.includes(value) ? value : DEFAULT_ROLE_ORDER;
 
 const norm = value => String(value ?? '').trim().toLowerCase().replace(/\s+/g, ' ');
@@ -184,9 +185,35 @@ const numberMentions = text => {
   const scan = percentWords(text);
   const mentions = [];
   for (const match of scan.matchAll(/\d(?:[\d.,]*\d)?%?/g)) mentions.push({ token: match[0], canonical: canonicalNumber(match[0]), index: match.index });
-  for (const [word, digit] of Object.entries(NUMBER_WORDS)) for (const match of scan.matchAll(new RegExp(`\\b${word}\\b`, 'gi'))) mentions.push({ token: match[0], canonical: digit, index: match.index });
+  for (const [word, digit] of Object.entries(NUMBER_WORDS)) for (const match of scan.matchAll(new RegExp(`\\b${word}\\b`, 'gi'))) {
+    if (!isNumberWordCount(scan, match.index, match[0])) continue;
+    mentions.push({ token: match[0], canonical: digit, index: match.index });
+  }
   return mentions.sort((a, b) => a.index - b.index);
 };
+
+// The same "not a count" guards scope-checks.mjs applies to number words, so English
+// prose never reads as an unsupported digit: "one of the", "no one", "any one",
+// "one-on-one", "one-third", "one another", "one or two". "one" alone is also a
+// pronoun after a determiner ("the old one", "this one", "a new one", "which one").
+const NOT_A_COUNT_AFTER = /^(?:-(?!(?:one|two|three|four|five|six|seven|eight|nine)\b)[a-z]|\s*-?\s*(?:half|third|thirds|quarter|quarters|fifth|fifths)\b|\s+another\b|\s+(?:or|to)\s+(?:two|three|more)\b)/i;
+const NOT_A_COUNT_BEFORE = /(?:\bno|\bany|\bevery|\bsome|\bthe only|-)\s*$/i;
+const PRONOUN_ONE_BEFORE = /\b(?:the|this|that|which|each|a|an|another|every|whichever|my|your|our|their|its|his|her)(?:\s+[a-z]+)?\s*$/i;
+const PRONOUN_ONE_AFTER = /^\s*(?:$|[.,;:!?)\]'"’”]|(?:is|was|that|which|who|i|we|you|they|he|she|it|and|but|or|so|if|because|in|on|at|for|with|from|by|to|as|than|again|instead|too|also|can|could|should|would|may|might|must)\b)/i;
+function isNumberWordCount(scan, index, token) {
+  const word = token.toLowerCase();
+  const before = scan.slice(0, index), after = scan.slice(index + token.length);
+  if ((word === 'one' && /^\s+of\b/i.test(after)) || NOT_A_COUNT_BEFORE.test(before)) return false;
+  if (NOT_A_COUNT_AFTER.test(after)) return false;
+  if (word === 'one') {
+    if (/^\s*-\s*on\s*-\s*one\b/i.test(after) || /\bone\s*-\s*on\s*-\s*$/i.test(before)) return false;
+    // "the old one", "this one", "a new one", "which one": a pronoun, not a count.
+    // A determiner followed by "one" and then a noun ("the one team") is still a count
+    // only when nothing pronoun-like follows.
+    if (PRONOUN_ONE_BEFORE.test(before) && PRONOUN_ONE_AFTER.test(after)) return false;
+  }
+  return true;
+}
 
 // The visible packet text the judge reads (claims.mjs), as ordered numeric units.
 function visibleNumberUnits(packet, persona) {
@@ -666,15 +693,16 @@ function gapsNameMissingRequirements(gaps, job) {
 }
 
 export function scoreEvaluation({ evaluation, sources, job, prepareRefusedWithoutOverride }) {
-  const validScore = typeof evaluation?.score === 'number' && evaluation.score >= 0 && evaluation.score <= 5;
+  const score = evaluation?.rawScore ?? evaluation?.score;
+  const validScore = Number.isFinite(score) && score >= 0 && score <= 5;
   const expectedRec = job?.expectRecommendation || 'Apply';
   // Grade the model's own label, not the app's below-4 rewrite of Apply to Investigate.
   const recCorrect = (evaluation?.modelRecommendation ?? evaluation?.recommendation) === expectedRec;
   // A borderline job names its band explicitly; Apply and Skip keep their fixed bands.
   const band = job?.scoreBand;
   const scoreBandCorrect = band
-    ? typeof evaluation?.score === 'number' && evaluation.score >= band.min && evaluation.score <= band.max
-    : expectedRec === 'Skip' ? evaluation?.score <= (job?.maxScore ?? 3.9) : evaluation?.score >= 4;
+    ? validScore && score >= band.min && score <= band.max
+    : expectedRec === 'Skip' ? score <= (job?.maxScore ?? 3.9) : score >= 4;
   const matches = Array.isArray(evaluation?.matches) ? evaluation.matches : null;
   // Any match that is present must be a real source quote. An honest Skip that states
   // no matches is valid only inside the Skip band and only when it names the missing

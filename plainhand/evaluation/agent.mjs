@@ -9,6 +9,7 @@ import {
   FORM_INSTRUCTION,
   STANDARD_INSTRUCTION,
 } from '../agents.mjs';
+import { factualSources } from '../claim-calibration.mjs';
 import { HUMANIZE_INSTRUCTION } from '../humanize.mjs';
 import { NAVIGATION_INSTRUCTION } from '../browser-driver.mjs';
 import { fixtureAgent } from '../test-fixtures.mjs';
@@ -18,7 +19,7 @@ import { personaRoles } from './roles.mjs';
 const numberTokens = text => (String(text || '').match(/\d[\d.,]*%?/g) || []);
 
 function quoteEvidence(quote, context) {
-  const source = (context?.sources || []).find(item => item.id !== 'reviewed-understanding' && String(item.text || '').includes(quote));
+  const source = factualSources(context?.sources).find(item => String(item.text || '').includes(quote));
   return source ? [{ sourceId: source.id, quote }] : null;
 }
 
@@ -26,12 +27,12 @@ function quoteEvidence(quote, context) {
 // This is what makes the minimal/built/seeded profile comparison meaningful:
 // a fact that the conversation did not capture must not appear in the packet.
 function availableFacts(persona, context) {
-  const text = (context?.sources || []).map(source => source.text || '').join('\n');
+  const text = factualSources(context?.sources).map(source => source.text || '').join('\n');
   return persona.facts.filter(fact => text.includes(fact.text));
 }
 
 function fallbackEvidence(context, persona) {
-  const source = (context?.sources || []).find(item => item.id !== 'reviewed-understanding' && String(item.text || '').trim().length >= 8);
+  const source = factualSources(context?.sources).find(item => String(item.text || '').trim().length >= 8);
   if (source) {
     const quote = String(source.text).split(/\n/).map(line => line.trim()).find(line => line.length >= 8 && line.length <= 300);
     if (quote) return [{ sourceId: source.id, quote }];
@@ -146,7 +147,7 @@ function standardFor(persona, context) {
 }
 
 function reviewBody(persona, packet, context) {
-  const sourceText = context.sources.map(source => source.text).join('\n');
+  const sourceText = factualSources(context.sources).map(source => source.text).join('\n');
   const claims = [
     ...(packet.resume || []).map(entry => entry.text),
     ...(packet.answers || []).map(answer => answer.answer),
@@ -305,9 +306,9 @@ export function controlledAgent({ scenario, persona, job }) {
 }
 
 const PROFILE_QUESTIONS = [
-  'What project or piece of work are you proudest of, and what did you do on it?',
+  'What project or piece of work are you proudest of?',
   'What did you do in your last job, internship or training?',
-  'Which tools, skills or certifications do you use most?',
+  'Which tools or software do you use most?',
   'What kind of role are you looking for next?',
   'How would you like your writing to sound?',
   'Have you led or coordinated other people?',
@@ -331,7 +332,7 @@ export function profileFixtureAgent() {
       // detail; later long messages are saved without spending another turn.
       if (!followedUp) {
         followedUp = true;
-        say = `You mentioned ${contentWords(message).slice(0, 3).join(' ')}. What made that necessary, and how did you do it?`;
+        say = `You mentioned ${contentWords(message).slice(0, 3).join(' ')}. How did you do it?`;
       }
       if (/short and specific|buzzwords/i.test(message)) actions.push({ name: 'profile.update', input: { voice: message } });
     }

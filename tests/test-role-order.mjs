@@ -164,3 +164,14 @@ test('a heading-only resume row from the model is dropped, not a failed applicat
     assert.ok(job.packet.resume.every(item => item.text.trim()), 'no empty line survives');
   } finally { await h.close(); }
 });
+
+test('month precision: January and December of one year are ordered, reversed months are unreadable', async () => {
+  const { parseDates, newestFirstOrder } = await import('../plainhand/evaluation/roles.mjs');
+  const jan = parseDates('Jan 2024 to Nov 2024'), dec = parseDates('Dec 2024 to Present');
+  assert.equal(jan.startMonth, 1);
+  assert.equal(dec.startMonth, 12);
+  assert.equal(newestFirstOrder([jan, dec]), false);
+  assert.equal(newestFirstOrder([dec, jan]), true);
+  assert.equal(newestFirstOrder([parseDates('2024'), dec]), true, 'a bare year ties with a month of the same year');
+  assert.equal(parseDates('Dec 2024 to Jan 2024'), null);
+});

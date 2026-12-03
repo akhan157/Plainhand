@@ -11,16 +11,16 @@ import { providerJob } from './application-record.mjs';
 import { integrityRecord, providerDescription } from './posting-integrity.mjs';
 import { logUnderstanding } from './profile-strength.mjs';
 import { prepareMemoryCheck, recordQuestionChecks } from './memory-checks.mjs';
-import { gradePacket } from './claim-calibration.mjs';
+import { gradePacket, blockingFindings, factualSources } from './claim-calibration.mjs';
 import { lineInput, candidateLine, markApplied } from './claim-line.mjs';
-import { STANDARD_JOB, standardInput, compareToStandard, autoPrepareDecision, masterCoverage, roleOrderOf } from './standard.mjs';
+import { STANDARD_JOB, standardInput, compareToStandard, autoPrepareDecision, masterCoverage, roleOrderOf, fitScore } from './standard.mjs';
 import { masterCompleteness, completeMasterResume } from './master-completeness.mjs';
 import { HUMANIZE_INSTRUCTION, humanizeItems, applyHumanized, aiTells } from './humanize.mjs';
 import { voiceTargetOf } from './voice-target.mjs';
 import { AgentCache } from './agent-cache.mjs';
 import { atsCheckPdf, extractPdfText } from './ats-check.mjs';
 import { letterOverlaps, letterRetryFeedback, overlapSuggestion } from './letter-checks.mjs';
-import { DEFAULT_FORMAT, renderResumeHtml, renderLetterHtml, verifyHeadings, headingKey, normalizeResume, repairMisplacedAccomplishments, orderRolesNewestFirst } from './resume-format.mjs';
+import { DEFAULT_FORMAT, renderResumeHtml, renderLetterHtml, verifyHeadings, headingLinkedToEvidence, headingKey, normalizeResume, repairMisplacedAccomplishments, orderRolesNewestFirst } from './resume-format.mjs';
 import { pluralScopeIssues, scopeRetryFeedback, scopeSuggestions } from './scope-checks.mjs';
 import { relevantMissingCredentials, credentialRetryFeedback, credentialSuggestion, credentialName, masterCredentialRows, packetHasCredential } from './credential-relevance.mjs';
 
@@ -219,6 +219,7 @@ export function guardSuggestions(suggestions, resume = [], coverLetter = '') {
 const SUGGESTION_ISSUE = /\b(?:suggestions?|notes?)\b/i;
 const DOCUMENT_ISSUE = /\b(?:resume|cv|cover letter|letter|answers?|bullets?|claims?|employers?|job titles?|dates?|degrees?|certifications?|licen[cs]es?|numbers?|salary|compensation)\b/i;
 export function dropSuggestionIssues(packet, review) {
+  if (review.blockingCalibration) return null;
   const issues = Array.isArray(review?.issues) ? review.issues : [];
   const suggestions = Array.isArray(packet?.suggestions) ? packet.suggestions : [];
   if (!issues.length || !suggestions.length) return null;
@@ -230,6 +231,104 @@ export function dropSuggestionIssues(packet, review) {
   packet.suggestions = [];
   return { dropped: suggestions, reviewerIssues: [...issues] };
 }
+const GRAFT_WORDS = ['recurring', 'daily', 'weekly', 'monthly', 'quarterly', 'ongoing', 'enterprise-wide', 'company-wide', 'organization-wide', 'organisation-wide', 'firm-wide', 'global', 'end-to-end', 'at scale', 'cross-functional'];
+const RELATIVE_DATE = /\b(?:(?:last|this past|this|past|previous) (?:summer|spring|fall|autumn|winter|year|semester|quarter)|recently|a few (?:months|years) ago)\b/gi;
+const EMPLOYER_REF = /\b(?:your|at\s+[a-z0-9]|join(?:ing)?\s+(?:your|the)|the\s+(?:company|team|role|position|org|organization|platform|department))\b/gi;
+const CANDIDATE_PRONOUN = /\b(?:i|my|me|we|our)\b/i;
+const graftText = value => String(value ?? '').toLowerCase();
+const phrasePattern = (phrase, flags = '') => new RegExp(`(?:^|[^a-z])(${phrase.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/-/g, '[-\\s]')})(?=[^a-z]|$)`, flags);
+const hasPhrase = (text, phrase) => phrasePattern(phrase).test(text);
+const employerCoverGraft = (text, idx) => {
+  const clause = text.slice(Math.max(0, idx - 60), idx).split(/[.!?;:\n]/).at(-1) || '';
+  const refs = [...clause.matchAll(EMPLOYER_REF)];
+  const lastRef = refs.at(-1);
+  return Boolean(lastRef && !CANDIDATE_PRONOUN.test(clause.slice(lastRef.index + lastRef[0].length)));
+};
+// Deterministic findings for the grounding rules: a posting cadence or scope word on a
+// candidate line that no factual source uses, and a relative date no source uses.
+export function groundingIssues(packet, { sources = [], jobText = '' } = {}) {
+  const factual = graftText(factualSources(sources).map(source => source.text).join('\n'));
+  const posting = graftText(jobText);
+  const items = [
+    ...(packet?.resume || []).map((entry, index) => ({ id: `resume:${index}`, text: entry?.text })),
+    ...(packet?.answers || []).map((answer, index) => ({ id: `answer:${index}`, text: answer?.answer })),
+    ...(packet?.coverLetter ? [{ id: 'cover', text: packet.coverLetter }] : []),
+  ];
+  const issues = [];
+  for (const item of items) {
+    const text = graftText(item.text);
+    for (const word of GRAFT_WORDS) {
+      if (!hasPhrase(posting, word) || hasPhrase(factual, word)) continue;
+      for (const match of text.matchAll(phrasePattern(word, 'g'))) {
+        const idx = match.index + match[0].length - match[1].length;
+        if (item.id === 'cover' && employerCoverGraft(text, idx)) continue;
+        issues.push({ id: item.id, kind: 'posting-graft', word, text: String(item.text ?? '') });
+        break;
+      }
+    }
+    for (const match of String(item.text ?? '').matchAll(RELATIVE_DATE)) if (!hasPhrase(factual, match[0].toLowerCase())) issues.push({ id: item.id, kind: 'relative-date', word: match[0], text: String(item.text ?? '') });
+  }
+  return issues;
+}
+export const groundingRetryFeedback = issues => issues.map(issue => issue.kind === 'posting-graft'
+  ? `${issue.id} ("${condensed(issue.text, 160)}") uses the posting's word "${issue.word}", which no candidate source says about this work. Remove it or use the source's own wording.`
+  : `${issue.id} ("${condensed(issue.text, 160)}") says "${issue.word}" where the sources give a concrete date. Use the source's date exactly.`);
+export const groundingSuggestions = issues => [...new Set(issues.map(issue => issue.kind === 'posting-graft'
+  ? `Check ${issue.id}: "${issue.word}" comes from the posting, not your sources.`
+  : `Check ${issue.id}: "${issue.word}" replaces a date your sources state; use the exact date.`))];
+
+// The corrective retry after a failed factual review: the reviewer's issues, the exact
+// entries they name (by id, with their heading and text), and the approved master's
+// headings with the lines each one holds, so the redraft can put every line back under
+// the heading its source gives instead of guessing again.
+function enforceCalibration(packet, review, sources, line, jobText = '') {
+  const blocking = blockingFindings(gradePacket(packet, sources, review.calibration, line, { jobText }));
+  if (!blocking.length) return review;
+  const issues = blocking.map(claim => `${claim.id} ("${condensed(claim.text, 160)}"): ${claim.reason} Remove the number or cite a factual source that states it.`);
+  return { ...review, passed: false, issues: [...issues, ...review.issues].slice(0, 40), blockingCalibration: blocking.map(claim => claim.id) };
+}
+const ENTRY_ID = /\b(resume|answer)\s*[:#]?\s*(\d+)\b|\b(cover)(?:\s*letter)?(?::(\d+))?\b/gi;
+export function reviewRepair({ review, packet, standard = null, extra = [] } = {}) {
+  const issues = [...(Array.isArray(review?.issues) ? review.issues : []), ...extra].map(issue => String(issue));
+  const ids = new Set();
+  for (const issue of issues) for (const match of issue.matchAll(ENTRY_ID)) ids.add(match[3] ? (match[4] ? `cover:${match[4]}` : 'cover') : `${match[1].toLowerCase()}:${match[2]}`);
+  for (const rating of Array.isArray(review?.calibration) ? review.calibration : []) if (['unsupported', 'stretched'].includes(rating?.rating) && typeof rating?.id === 'string' && /^(?:resume|answer):\d+$/.test(rating.id)) ids.add(rating.id);
+  if (!ids.size && issues.length) for (let index = 0; index < (packet?.resume?.length || 0); index++) ids.add(`resume:${index}`);
+  const entries = [...ids].map(id => {
+    if (id === 'cover' || id.startsWith('cover:')) return { id, text: condensed(packet?.coverLetter, 2000) };
+    const [kind, index] = id.split(':');
+    const item = kind === 'resume' ? packet?.resume?.[Number(index)] : packet?.answers?.[Number(index)];
+    if (!item) return null;
+    return kind === 'resume' ? { id, section: item.section ?? null, heading: item.heading ?? null, text: item.text ?? '' } : { id, question: item.question ?? '', text: item.answer ?? '' };
+  }).filter(Boolean);
+  const approvedHeadings = [];
+  for (const entry of standard?.resume || []) {
+    const key = entry.heading ? headingKey(entry.heading) : `none:${entry.section}`;
+    let group = approvedHeadings.find(item => item.key === key);
+    if (!group) approvedHeadings.push(group = { key, section: entry.section ?? null, heading: entry.heading ?? null, lines: [] });
+    if (group.lines.length < 12) group.lines.push(condensed(entry.text, 200));
+  }
+  return {
+    issues,
+    entries,
+    approvedHeadings: approvedHeadings.map(({ key, ...rest }) => rest),
+    rule: 'Fix each issue in the entry it names. Put every line under the approved heading that holds it in approvedHeadings (a line with heading null there stays unheaded or under its own source heading), keep each heading\'s org, title, location and dates exactly as approved, and remove a claim rather than reattributing it.',
+  };
+}
+// A revision that only concerns the cover letter never touches the resume, headline
+// or answers: they stay exactly as the candidate last saw them.
+const LETTER_WORDS = /\b(?:cover letter|letter|opening|closing|sign-?off|salutation|paragraphs?)\b/i;
+const OTHER_PART_WORDS = /\b(?:resume|cv|headline|answers?|questions?|everything|whole packet|all documents)\b|\b(?:and|also|then)\b[^.!?]*\b(?:bullets?|summary line|skills section|education section|experience section)\b/i;
+export const revisionScope = request => LETTER_WORDS.test(String(request || '')) && !OTHER_PART_WORDS.test(String(request || '').replace(/\bcover letter\b/gi, ' ')) ? 'cover-letter' : 'all';
+const protectedParts = previous => ({ headline: previous.headline, resume: previous.resume, answers: previous.answers });
+
+// The fit score shown to the candidate: one decimal, never rounded across the 4.0
+// threshold (3.96 shows as 3.9, not 4.0). Policy compares the unrounded rawScore.
+export const displayScore = raw => {
+  const rounded = Math.round(raw * 10) / 10;
+  return raw < 4 && rounded >= 4 ? 3.9 : rounded;
+};
+
 function ready(state, fallbackProvider = null) {
   if (!state.provider && !fallbackProvider) throw new Error('Connect and select an agent first.');
   if (!state.profile.name || !state.profile.resume || !state.profile.roles || !state.profile.location) throw new Error('Save your name, resume, target roles, and location in My profile first.');
@@ -244,9 +343,20 @@ export function taskChanges(before, after) {
   return changes;
 }
 export function assertPacketFresh(job, context) {
+  if (blockingFindings(job?.calibration).length) throw new Error('Resolve unsupported factual claims before using this packet.');
   if (!job?.packet || job.contextHash !== context.hash || job.packetJobHash !== digest([job.url, job.company, job.title, job.description])) throw new Error('This packet needs to be regenerated from the current profile and job.');
 }
-export function packetIdentity(job) { return digest({ contextHash: job.contextHash, packet: job.packet, pdfHash: job.pdfHash, job: [job.url, job.company, job.title, job.description] }); }
+export function packetIdentity(job) { return digest({ contextHash: job.contextHash, packet: job.packet, pdfHash: job.pdfHash, coverPdfHash: job.coverPdfHash, job: [job.url, job.company, job.title, job.description] }); }
+// Both rendered documents still match the hashes recorded when they were written.
+export async function verifyPacketFiles(workspace, job) {
+  for (const [file, hash, label] of [[job?.pdf, job?.pdfHash, 'resume'], [job?.coverPdf, job?.coverPdfHash, 'cover letter']]) {
+    if (!file && !hash) continue;
+    if (!file || !hash) throw new Error(`The ${label} file is not recorded. Prepare the application again.`);
+    const bytes = await workspace.readBinary(file).catch(() => null);
+    if (!bytes || digest(bytes) !== hash) throw new Error(`The ${label} file changed after it was written. Prepare the application again.`);
+  }
+  return true;
+}
 
 // U14: the master and the packet can apply the humanizer rules inside the drafting
 // call instead of spending a second model call on them. The rules travel in the
@@ -271,10 +381,15 @@ const foldedHumanizer = packet => {
 };
 
 export async function renderPacket(workspace, state, job, packet, { renderDocuments } = {}) {
-  const identity = `${slug(state.profile.name)}-${slug(job.company)}-${slug(job.title)}-${now().slice(0, 10)}`;
-  const resumeBase = `output/cv-${identity}`;
-  const letterBase = `output/cover-letter-${identity}`;
-  const answersBase = `output/answers-${identity}`;
+  // Distinct jobs never share a path ("C++ Engineer" and "C# Engineer" slug the same),
+  // and a different packet for the same job is a new version: a revision or a failed
+  // render never overwrites the documents an earlier packet was approved with.
+  const artifactDate = now().slice(0, 10);
+  const directory = `output/packets/${digest([job.id, job.url]).slice(0, 12)}/${randomUUID()}`;
+  const identity = `${slug(state.profile.name)}-${slug(job.company)}-${slug(job.title)}-${artifactDate}`;
+  const resumeBase = `${directory}/cv-${identity}`;
+  const letterBase = `${directory}/cover-letter-${identity}`;
+  const answersBase = `${directory}/answers-${identity}`;
   // The candidate's own resume format (plainhand/resume-format.mjs), or the default.
   const format = state.resumeFormat || DEFAULT_FORMAT;
   const html = renderResumeHtml(format, state.profile, packet, job.title);
@@ -303,11 +418,11 @@ export async function renderPacket(workspace, state, job, packet, { renderDocume
   } catch (error) { if (renderDocuments) throw error; throw new Error('PDF generation needs Chromium. Run npx playwright install chromium, then retry. Your profile and job are saved.'); }
   finally { await browser?.close(); }
   await workspace.write(answersBase + '.md', `# ${job.company} — ${job.title}\n\n${packet.answers.map(a => `## ${a.question}\n\n${a.answer}\n\nSources: ${a.evidence.map(e => e.sourceId).join(', ')}`).join('\n\n')}\n`);
-  const baseMetadata = { candidate: slug(state.profile.name), company: job.company, company_slug: slug(job.company), role: job.title, role_slug: slug(job.title), artifact_date: now().slice(0, 10), generated_at: now(), source_baseline: await workspace.read('data/resume-source.yml') ? 'data/resume-source.yml' : 'cv.md', job_source: job.url, job_source_type: 'url', report_path: job.reportPath, report_id: path.basename(job.reportPath, '.md'), jd_fingerprint: digest(job.description), generator: 'plainhand/workflow.mjs', generator_version: '1', status: 'ready' };
+  const baseMetadata = { candidate: slug(state.profile.name), company: job.company, company_slug: slug(job.company), role: job.title, role_slug: slug(job.title), artifact_date: artifactDate, generated_at: now(), source_baseline: await workspace.read('data/resume-source.yml') ? 'data/resume-source.yml' : 'cv.md', job_source: job.url, job_source_type: 'url', report_path: job.reportPath, report_id: path.basename(job.reportPath, '.md'), jd_fingerprint: digest(job.description), generator: 'plainhand/workflow.mjs', generator_version: '1', status: 'ready' };
   for (const [base, type, extra] of [[resumeBase, 'resume', { page_count: pageCount, template_id: format.source === 'default' ? 'plainhand-default' : 'candidate-format', format: format.page || 'letter' }], [letterBase, 'cover_letter', { variants: ['html', 'pdf'] }], [answersBase, 'answers', { answer_sources: ['cv.md', 'data/plainhand/workspace.json'] }]]) {
     await workspace.write(base + '.meta.md', `---\n${yaml.dump({ ...baseMetadata, artifact_type: type, content_fingerprint: digest(packet), ...extra })}---\n`);
   }
-  return { pdf: resumeBase + '.pdf', pdfHash: digest(await workspace.readBinary(resumeBase + '.pdf')), artifacts: [resumeBase + '.pdf', letterBase + '.pdf', answersBase + '.md'] };
+  return { pdf: resumeBase + '.pdf', pdfHash: digest(await workspace.readBinary(resumeBase + '.pdf')), coverPdf: letterBase + '.pdf', coverPdfHash: digest(await workspace.readBinary(letterBase + '.pdf')), artifacts: [resumeBase + '.pdf', letterBase + '.pdf', answersBase + '.md'] };
 }
 
 // Thrown by a deferred agent (plainhand/cloud/steps.mjs) to stop a run at a model call
@@ -374,22 +489,14 @@ export class Workflow {
     await this.workspace.mutate(state => { const task = state.tasks.find(t => t.id === id); if (task && ['queued', 'running'].includes(task.status)) { task.status = 'canceled'; task.message = 'Canceled. Saved work is preserved.'; task.finishedAt = now(); } });
   }
   async run(id) {
-    const state = await this.workspace.load();
-    const task = state.tasks.find(t => t.id === id);
-    if (!task || task.status === 'canceled' || this.stopped) return;
+    if (this.stopped || this.controllers.has(id)) return;
+    let state, task;
     const controller = new AbortController(); this.controllers.set(id, controller);
     const check = () => { if (controller.signal.aborted) throw new Error('Task canceled.'); };
-    const context = await this.workspace.context(state);
-    // The candidate's own samples set this run's register target. An excluded source
-    // never reaches the provider, so it must not shape the letter either.
-    const voiceSamples = context.sources.some(source => source.id === 'writing-samples') ? state.writingSamples || [] : [];
-    const voiceTarget = voiceTargetOf(voiceSamples);
-    // The candidate's saved resume format owns the section order when it names one;
-    // otherwise normalizeResume applies the conventional resume order.
-    const formatSections = state.resumeFormat?.sections || [];
-    const job = task.jobId ? structuredClone(state.jobs.find(j => j.id === task.jobId)) : null;
-    const original = job ? structuredClone(job) : null; // to commit only what this task changed
-    const originalJobHash = job ? digest([job.url, job.company, job.title, job.description]) : null;
+    // Everything after the controller is registered runs inside try/finally: a
+    // workspace read error while loading the context records a retryable failure and
+    // releases the controller, instead of leaving the task queued forever.
+    let context, voiceTarget, formatSections, job = null, original = null, originalJobHash = null;
     const assertJob = current => { if (!current || digest([current.url, current.company, current.title, current.description]) !== originalJobHash) throw new Error('The job changed during this task. Retry with the current description.'); };
     const attempts = new Map();
     // Per-purpose, per-attempt recording on the job: a live run's calls can then show
@@ -410,16 +517,33 @@ export class Workflow {
     // A task may say what it did in place of the generic "Finished" (discovery: how many roles).
     let finished = 'Finished';
     try {
+      state = await this.workspace.load();
+      task = state.tasks.find(t => t.id === id);
+      if (!task || !['queued', 'running'].includes(task.status) || this.stopped) return;
+      check();
+      context = await this.workspace.context(state);
+      // The candidate's own samples set this run's register target. An excluded source
+      // never reaches the provider, so it must not shape the letter either.
+      const voiceSamples = context.sources.some(source => source.id === 'writing-samples') ? state.writingSamples || [] : [];
+      voiceTarget = voiceTargetOf(voiceSamples);
+      // The candidate's saved resume format owns the section order when it names one;
+      // otherwise normalizeResume applies the conventional resume order.
+      formatSections = state.resumeFormat?.sections || [];
+      job = task.jobId ? structuredClone(state.jobs.find(j => j.id === task.jobId)) : null;
+      original = job ? structuredClone(job) : null; // to commit only what this task changed
+      originalJobHash = job ? digest([job.url, job.company, job.title, job.description]) : null;
       await this.progress(id, task.kind === 'discover' ? 'Reading your saved job sources' : 'Assembling your candidate context');
       if (task.kind === 'interview') {
-        const result = await run(INTERVIEW_INSTRUCTION, { conversation: state.conversation });
+        // The profile conversation stores candidate statements and generated summaries.
+        const result = await run(INTERVIEW_INSTRUCTION, { conversation: interviewEvidence(state.conversation) });
         requireText(result.summary, 'profile summary'); requireText(result.voice, 'voice'); requireText(result.sampleAnswer, 'sample answer');
         for (const key of ['strengths', 'questions', 'gaps']) result[key] = strings(result[key], key);
+        result.questions = result.questions.slice(0, 1);
         await this.workspace.mutate(async latest => {
           if ((await this.workspace.context(latest)).hash !== context.hash || digest(latest.conversation) !== digest(state.conversation)) throw new Error('Your profile or interview changed. Run the understanding step again.');
           latest.understanding = { result, contextHash: context.baseHash, approved: false, createdAt: now() };
           logUnderstanding(latest, { event: 'built', questions: result.questions.length, gaps: result.gaps.length });
-          latest.conversation.push({ role: 'assistant', text: result.summary + '\n\n' + result.questions.join('\n'), at: now() });
+          latest.conversation.push({ role: 'assistant', kind: 'summary', text: result.summary + '\n\n' + result.questions.join('\n'), at: now() });
         });
       } else if (task.kind === 'discover') {
         const sources = state.sources;
@@ -466,15 +590,20 @@ export class Workflow {
         const cacheKey = cache.key({ provider, instruction: EVALUATE_INSTRUCTION, data: { contextHash: context.hash, job: { url: job.url, company: job.company, title: job.title, description: providerDescription(job.description || '') } } });
         const cached = await cache.get(cacheKey);
         const result = cached || await run(EVALUATE_INSTRUCTION, evaluationData);
-        if (typeof result.score !== 'number' || result.score < 0 || result.score > 5 || !['Apply', 'Investigate', 'Skip'].includes(result.recommendation)) throw new Error('The agent returned an invalid evaluation. Retry.');
+        if (!Number.isFinite(result.score) || result.score < 0 || result.score > 5 || !['Apply', 'Investigate', 'Skip'].includes(result.recommendation)) throw new Error('The agent returned an invalid evaluation. Retry.');
         requireText(result.summary, 'evaluation summary');
         for (const key of ['gaps', 'questions', 'legitimacyNotes']) result[key] = strings(result[key], key);
         list(result.matches, 'matches');
         if (result.matches.some(m => !hasEvidence(m, context) || !cleanEntry(m.text))) throw new Error('An evaluation claim lacks valid source evidence. Retry after checking your profile.');
-        result.score = Math.round(result.score * 10) / 10;
+        // Policy compares the validated, unrounded score; the shown score is never
+        // rounded across the threshold (3.96 stays below 4.0).
+        if (result.hardBlockers !== undefined) result.hardBlockers = strings(result.hardBlockers, 'hard blockers');
+        result.rawScore = cached ? fitScore(result) : result.score;
+        result.score = displayScore(result.rawScore);
         // The stored label is app policy; keep the model's own label for measurement.
-        result.modelRecommendation = result.recommendation;
-        if (result.score < 4 && result.recommendation === 'Apply') result.recommendation = 'Investigate';
+        result.modelRecommendation = cached ? result.modelRecommendation ?? result.recommendation : result.recommendation;
+        // Apply needs a validated score of at least 4.0 and at least one cited match.
+        if (result.recommendation === 'Apply' && (result.rawScore < 4 || !result.matches.length)) result.recommendation = 'Investigate';
         // Only a result that passed every check and policy adjustment is cached, so a
         // malformed reply is retried against the provider, never replayed.
         if (!cached) await cache.put(cacheKey, { provider, purpose: 'evaluate', result });
@@ -513,7 +642,7 @@ export class Workflow {
         for (let attempt = 0; attempt < 2; attempt++) {
           const base = attempt ? draft : previous;
           try {
-            draft = await run(STANDARD_INSTRUCTION, { ...lineData, ...foldInput(folded), ...(voiceTarget ? { voiceTarget } : {}), ...(request || attempt ? { previous: base } : {}), ...(request ? { revisionRequest: request } : {}), ...(attempt ? { reviewFeedback: [...evidencePrompt, ...(review?.issues || [])] } : {}), ...(attempt && missing.length ? { missingFromResume: missing } : {}) });
+            draft = await run(STANDARD_INSTRUCTION, { ...lineData, ...(attempt && review && !review.passed ? { reviewRepair: reviewRepair({ review, packet: draft, standard: standardInput(state, context.hash) }) } : {}), ...foldInput(folded), ...(voiceTarget ? { voiceTarget } : {}), ...(request || attempt ? { previous: base } : {}), ...(request ? { revisionRequest: request } : {}), ...(attempt ? { reviewFeedback: [...evidencePrompt, ...(review?.issues || [])] } : {}), ...(attempt && missing.length ? { missingFromResume: missing } : {}) });
             requireText(draft.headline, 'headline'); requireText(draft.coverLetter, 'cover letter', 25000); list(draft.resume, 'resume', MASTER_RESUME_LIMIT);
             draft.suggestions = strings(draft.suggestions || [], 'optional suggestions');
             draft.resume = normalizeResume(dedupeResume(draft.resume.filter(keepMasterRow)), { sections: formatSections });
@@ -529,7 +658,7 @@ export class Workflow {
               continue;
             }
             for (const item of draft.resume) { requireText(item.section, 'resume section', 100); if (!headingOnlyRow(item) && !headingOnlyRoleRow(item)) requireText(item.text, 'resume entry', 10000); }
-            verifyHeadings(draft.resume, context.sources.map(s => s.text).join('\n'));
+            verifyHeadings(draft.resume, factualSources(context.sources));
             draft.resume = normalizeResume(draft.resume.filter(item => !blankText(item) || Boolean(item?.heading)), { sections: formatSections });
             if (!draft.resume.length) throw new Error(MASTER_EVIDENCE_ERROR);
             // On the last drafting pass, a stated credential or source role the draft
@@ -557,6 +686,7 @@ export class Workflow {
             review = await run(REVIEW_INSTRUCTION, { job: STANDARD_JOB, packet: { ...draft, answers: [] }, ...lineData });
             if (typeof review.passed !== 'boolean') throw new Error('The reviewer returned an invalid result. Retry.');
             review.issues = strings(review.issues, 'review issues');
+            review = enforceCalibration(draft, review, context.sources, candidateLine(state));
             reviewAttempts.push({ attempt: attempt + 1, ...review });
             // A note-only finding never redrafts the master; the notes are dropped and
             // the reviewer's original issues stay in reviewAttempts for the record.
@@ -602,6 +732,7 @@ export class Workflow {
         }
         const clean = { headline: draft.headline, resume: draft.resume.map(({ section, heading, text, evidence }) => ({ section, heading: heading || null, text, evidence })), coverLetter: draft.coverLetter, suggestions: draft.suggestions };
         const calibration = { ...gradePacket({ ...clean, answers: [] }, context.sources, review.calibration, candidateLine(state)), gradedAt: now() };
+        if (blockingFindings(calibration).length) throw new Error('Resolve unsupported factual claims in the master resume before approval.');
         await this.workspace.mutate(async latest => {
           check(); await this.assertContext(latest, context);
           latest.standard = { kind: 'master', draft: clean, review, reviewAttempts, humanizer, calibration, coverage: masterCoverage(ownResume, clean.resume), completeness: masterCompleteness(context.sources, clean.resume), ...(repairs.length ? { repairs: repairs.map(({ section, heading, text }) => ({ section, heading, text })) } : {}), contextHash: context.hash, createdAt: now(), approvedAt: null, approvedHash: null };
@@ -613,7 +744,7 @@ export class Workflow {
         if (revising && (!job.packet || !request)) throw new Error('Prepare this application before asking for changes.');
         if (job.submittedAt || ['Applied', 'Responded', 'Interview', 'Offer', 'Rejected'].includes(job.status)) throw new Error('This role already has a submitted application. Its saved packet remains available; no new application will be prepared.');
         if (!job.selected || !job.evaluation) throw new Error('Evaluate this role and choose it before preparing an application.');
-        if (job.evaluation.score < 4 && !job.overrideReason) throw new Error('This role scored below 4/5. Record why you want to pursue it before continuing.');
+        if (fitScore(job.evaluation) < 4 && !job.overrideReason) throw new Error('This role scored below 4/5. Record why you want to pursue it before continuing.');
         if (job.contextHash !== context.hash) throw new Error('Your profile changed. Evaluate this job again first.');
         await this.progress(id, revising ? 'Revising your application as you asked' : 'Writing your resume, cover letter, and answers');
         const standard = standardInput(state, context.hash);
@@ -624,14 +755,21 @@ export class Workflow {
         let evidencePrompt = [];
         const draftStarted = now(), line = lineInput(state, job.id), lineData = { ...(line ? { candidateLine: line } : {}), ...(state.resumeFormat?.sections?.length ? { format: { sections: state.resumeFormat.sections } } : {}) };
         const jobText = `${job.title}\n${providerDescription(job.description || '')}`;
+        // A revision that only concerns the cover letter keeps every other part as it was.
+        const scope = revising ? revisionScope(request) : 'all';
+        const kept = scope === 'cover-letter' ? protectedParts(job.packet) : null;
+        let repair = null, groundingGaps = [];
         for (let attempt = 0; attempt < 2; attempt++) {
           carriedRows = [];
           // roleOrder is the candidate's own order for experience; on a revision their request wins over it.
           packet = await run(PACKET_INSTRUCTION, { job: providerJob(job), roleAnswers: job.roleAnswers || '', ...lineData, ...foldInput(folded), ...(voiceTarget ? { voiceTarget } : {}), roleOrder: roleOrderOf(state), ...(standard && !revising ? { master: standard } : {}),
-            ...(revising ? { revisionRequest: request, previousPacket: attempt ? packet : job.packet } : attempt ? { previousPacket: packet } : {}), ...(attempt ? { reviewFeedback: [...evidencePrompt, ...(review?.issues || [])] } : {}),
+            ...(revising ? { revisionRequest: request, revisionScope: scope, previousPacket: attempt ? packet : job.packet } : attempt ? { previousPacket: packet } : {}), ...(attempt ? { reviewFeedback: [...evidencePrompt, ...(review?.issues || [])] } : {}),
+            ...(attempt && repair ? { reviewRepair: repair } : {}),
             ...(attempt && credentialGaps.length ? { missingFromResume: credentialGaps.map(item => `Keep the relevant credential: ${item.label || item.text}`) } : {}) });
+          if (kept) Object.assign(packet, structuredClone(kept));
           requireText(packet.headline, 'headline'); requireText(packet.coverLetter, 'cover letter', 25000);
           list(packet.resume, 'resume', 60); list(packet.answers, 'answers', 40); packet.questions = strings(packet.questions, 'questions');
+
           packet.suggestions = strings(packet.suggestions || [], 'optional suggestions');
           // A blank row is a lost line everywhere except an education or credential
           // heading that already states the school or issuer, the credential and the
@@ -655,16 +793,16 @@ export class Workflow {
           }
           for (const item of packet.resume) { requireText(item.section, 'resume section', 100); if (!headingOnlyRow(item)) requireText(item.text, 'resume entry', 10000); }
           for (const item of packet.answers) { requireText(item.question, 'question', 2000); requireText(item.answer, 'answer', 15000); }
-          verifyHeadings(packet.resume, context.sources.map(s => s.text).join('\n'));
+          verifyHeadings(packet.resume, factualSources(context.sources));
           // A heading the sources cannot confirm may lose fields; keep a blank row only
           // while some part of its heading survives, never as an invisible empty line.
           packet.resume = normalizeResume(packet.resume.filter(item => !blankText(item) || Boolean(item?.heading)), { sections: formatSections });
           if (!packet.resume.length) throw new Error(PACKET_EVIDENCE_ERROR);
-          // An accomplishment under no role, when the resume has exactly one Experience
-          // role, belongs under it: move it and drop a line that only repeats the title.
-          // With several roles the placement is ambiguous, so the draft is asked once and
-          // the final packet names the problem in suggestions instead of guessing.
-          const placement = repairMisplacedAccomplishments(packet.resume);
+          // Move a loose accomplishment only when its evidence binds it to the role.
+          const placement = repairMisplacedAccomplishments(packet.resume, {
+            canAttach: (entry, heading) => entry.evidence.some(({ sourceId, quote }) =>
+              headingLinkedToEvidence(heading, quote, context.sources.find(source => source.id === sourceId)?.text)),
+          });
           if (placement.moved || placement.dropped) {
             packet.resume = normalizeResume(dedupeResume(placement.resume.filter(keepResumeRow)), { sections: formatSections });
             if (!packet.resume.length) throw new Error(PACKET_EVIDENCE_ERROR);
@@ -672,6 +810,7 @@ export class Workflow {
           // The candidate's newest-first setting is a rule, not a hope: the roles are
           // put in date order here. "match" order and revisions stay as drafted.
           if (!revising && roleOrderOf(state) === 'recent') packet.resume = orderRolesNewestFirst(packet.resume);
+          groundingGaps = groundingIssues(packet, { sources: context.sources, jobText });
           // Deterministic findings ride the existing one retry, before humanize and
           // review so their resume:<index> keys name the entries that will ship:
           // a misplaced accomplishment section, a plural the item's own evidence never
@@ -681,9 +820,10 @@ export class Workflow {
           // On a revision the candidate's request decides what the resume keeps, so a
           // credential they asked to remove is never asked back, carried or noted.
           credentialGaps = revising ? [] : relevantMissingCredentials({ master: standard, sources: context.sources, packet, jobText });
-          if (attempt === 0 && (placement.ambiguous || scopeGaps.length || credentialGaps.length)) {
+          if (attempt === 0 && (placement.ambiguous || scopeGaps.length || credentialGaps.length || groundingGaps.length)) {
             evidencePrompt = [
               ...(placement.ambiguous ? [accomplishmentRetryFeedback(placement)] : []),
+              ...groundingRetryFeedback(groundingGaps),
               ...scopeRetryFeedback(scopeGaps),
               ...credentialRetryFeedback(credentialGaps),
               ...letterRetryFeedback(letterOverlaps(packet.coverLetter, packet.resume)),
@@ -766,6 +906,8 @@ export class Workflow {
             entry.text = carriedRows[index].text;
             entry.heading = carriedRows[index].heading ? { ...carriedRows[index].heading } : null;
           }
+          // A letter-only revision: the humanizer pass never rewrites the protected parts.
+          if (kept) Object.assign(packet, structuredClone(kept));
           // The final attempt never blocks on these quality findings; it records them
           // for the candidate. Recomputed on the rewritten text, so a humanizer pass
           // cannot hide a count or credential finding behind changed wording.
@@ -774,11 +916,16 @@ export class Workflow {
           packet.suggestions = guardSuggestions(packet.suggestions, packet.resume, packet.coverLetter);
           if (placement.ambiguous) packet.suggestions = [accomplishmentSuggestion(placement), ...packet.suggestions].slice(0, 40);
           if (finalScope.length) packet.suggestions = [...scopeSuggestions(finalScope), ...packet.suggestions].slice(0, 40);
+          const finalGrounding = groundingIssues(packet, { sources: context.sources, jobText });
+          if (finalGrounding.length) packet.suggestions = [...groundingSuggestions(finalGrounding), ...packet.suggestions].slice(0, 40);
           if (finalCredentials.length) packet.suggestions = [...finalCredentials.map(credentialSuggestion), ...dropCredentialInclusionClaims(packet.suggestions, finalCredentials)].slice(0, 40);
           await this.progress(id, 'Checking factual claims against the original sources');
           review = await run(REVIEW_INSTRUCTION, { job: providerJob(job), packet, ...lineData });
           if (typeof review.passed !== 'boolean') throw new Error('The reviewer returned an invalid result. Retry.');
           review.issues = strings(review.issues, 'review issues');
+          // A number no factual source states is a deterministic unsupported finding: it
+          // must be resolved like a reviewer issue, never left as advice in calibration.
+          review = enforceCalibration(packet, review, context.sources, candidateLine(state), jobText);
           reviewAttempts.push({ attempt: attempt + 1, ...review });
           // A review issue that clearly targets a suggestion or note is fixed by
           // dropping the notes, not by spending a full draft+humanize+review cycle.
@@ -795,6 +942,8 @@ export class Workflow {
             // Letter overlap alone never starts a retry: it rides on this one, and
             // after the loop it becomes a suggestion only.
             evidencePrompt = [...evidencePrompt, ...letterRetryFeedback(letterOverlaps(packet.coverLetter, packet.resume))];
+            // The retry gets the exact entries, the issues, and the approved headings.
+            repair = reviewRepair({ review, packet, standard });
             await this.progress(id, 'Correcting unsupported claims using the reviewer’s source checks');
           }
         }
@@ -805,13 +954,17 @@ export class Workflow {
         job.review = review;
         job.reviewAttempts = reviewAttempts;
         if (!review.passed || review.issues.length) {
-          await this.workspace.mutate(latest => { const current = latest.jobs.find(j => j.id === job.id); current.review = review; current.reviewAttempts = reviewAttempts; if (job.callLog) current.callLog = job.callLog; current.stage = 'review-blocked'; current.approvedHash = null; });
-          throw new Error('The factual review found issues. Review the findings in the application and add missing evidence before retrying.');
+          await this.workspace.mutate(latest => {
+            const current = latest.jobs.find(j => j.id === job.id);
+            assertJob(current);
+            if (!current.approvedHash) Object.assign(current, { review, reviewAttempts, stage: 'review-blocked' });
+          });
+          throw new Error(`The factual review found issues. ${review.issues.slice(0, 3).join(' ')} Add missing evidence before retrying.`);
         }
         // How each claim compares with its evidence: undersold, balanced, stretched or unsupported.
         // The saved description is never rewritten; grade against the same sanitized copy the
         // provider sees, so a sentence addressed to AI tools cannot whitelist a number.
-        job.calibration = { ...gradePacket(packet, context.sources, review.calibration, candidateLine(state), { jobText: providerDescription(job.description || '') }), gradedAt: now(), line: Boolean(line) };
+        job.calibration = { ...gradePacket(packet, context.sources, review.calibration, candidateLine(state), { jobText }), gradedAt: now(), line: Boolean(line) };
         job.fromStandard = compareToStandard(packet, standard);
         job.humanizer = humanizer;
         // The evaluation runner persists the packet, not the job: carry the call log on
@@ -819,15 +972,20 @@ export class Workflow {
         packet.callLog = job.callLog;
         job.packet = packet; job.packetJobHash = digest([job.url, job.company, job.title, job.description]);
         await this.progress(id, 'Rendering your application documents');
+        // Rendered to new, versioned paths before any state is committed: a failed render
+        // or a canceled revision leaves the approved documents and state untouched.
+        const artifacts = await this.renderer(this.workspace, state, job, packet);
+        check();
+        const atsCheck = await this.atsCheck(artifacts, state.profile, packet, job, context);
+        // Canceling during the check must not leave a packet that can be approved.
+        check();
         await this.workspace.mutate(async latest => {
           check(); await this.assertContext(latest, context);
           const current = latest.jobs.find(j => j.id === job.id);
           assertJob(current);
           if (!current.selected) throw new Error('This role is no longer selected.');
-          const artifacts = await this.renderer(this.workspace, latest, job, packet);
-          check();
-          const atsCheck = await this.atsCheck(artifacts, latest.profile, packet, job, context);
-          // Canceling during the check must not leave a packet that can be approved.
+          // Legacy resume-only renderers continue to use the existing resume handoff check.
+          if (artifacts.coverPdf || artifacts.coverPdfHash) await verifyPacketFiles(this.workspace, artifacts);
           check();
           Object.assign(current, taskChanges(original, job), artifacts, { atsCheck, approvedHash: null, stage: packet.questions.length ? 'awaiting-answer' : 'packet-ready', status: current.status === 'Evaluated' ? 'Apply' : current.status });
           recordQuestionChecks(latest, memory?.settled, { jobId: job.id });
@@ -835,7 +993,7 @@ export class Workflow {
           if (revising) latest.revisions = [...(latest.revisions || []), { at: now(), jobId: job.id, request }].slice(-200);
           await this.workspace.write(`output/packet-${job.id}.json`, JSON.stringify({ jobId: job.id, company: job.company, role: job.title, contextHash: context.hash, packet, review, reviewAttempts, calibration: job.calibration, callLog: job.callLog, ...artifacts }, null, 2));
           const report = await this.workspace.read(job.reportPath);
-          await this.workspace.write(job.reportPath, report.replace('**PDF:** pending', '**PDF:** ' + artifacts.pdf));
+          await this.workspace.write(job.reportPath, report.replace(/^\*\*PDF:\*\* .+$/m, () => '**PDF:** ' + artifacts.pdf));
           await syncTracker(this.workspace, latest);
         });
       } else if (this.handlers.has(task.kind)) {
@@ -847,7 +1005,7 @@ export class Workflow {
       if (error instanceof TaskPaused) return;
       await this.workspace.mutate(latest => {
         const t = latest.tasks.find(t => t.id === id);
-        if (t.status !== 'canceled') Object.assign(t, { status: 'failed', message: error.message, finishedAt: now() });
+        if (t && t.status !== 'canceled') Object.assign(t, { status: 'failed', message: error.message, finishedAt: now(), ...(context ? {} : { retryable: true }) });
         // A failed preparation keeps its call log too: the attempt ordinals are the
         // evidence for why a live run spent a second draft cycle.
         const current = job ? latest.jobs.find(j => j.id === job.id) : null;
@@ -867,6 +1025,7 @@ export class Workflow {
       if (!decision.prepare) {
         // A role refused only because today's limit is used up is recorded, so the
         // candidate can tell why it was left alone.
+        if (decision.reason === 'hard blocker') state.events.unshift({ at, text: `Not preparing ${job.company} — ${job.title} on its own: ${decision.blockers.join('; ')}. Nothing was sent.` });
         if (decision.reason === 'daily limit reached') state.events.unshift({ at, text: `Not preparing ${job.company} — ${job.title} on its own: the daily limit is used up (${decision.done} of ${decision.perDay} today). Nothing was sent.` });
         return;
       }
@@ -877,6 +1036,8 @@ export class Workflow {
   }
   async assertContext(state, context) { if ((await this.workspace.context(state)).hash !== context.hash) throw new Error('Your profile changed during this task. Retry with the current profile.'); }
 }
+// Older workspaces contain untagged assistant summaries too.
+export const interviewEvidence = conversation => (conversation || []).filter(message => message?.role === 'user');
 function cleanEntry(value) { return typeof value === 'string' && value.length > 0 && value.length < 20000; }
 
 // Reuses candidate-approved answers in a new packet. Only a factual entry whose quote is

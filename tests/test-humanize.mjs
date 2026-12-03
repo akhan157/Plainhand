@@ -103,3 +103,38 @@ test('without a voice target the humanizer output is unchanged, with no drift re
   assert.equal(out.coverLetter, PLAIN_REWRITE);
   assert.equal(report.voice, undefined);
 });
+
+test('null, non-string, empty and duplicate rewrites are rejected, never written as text', () => {
+  const packet = { resume: [{ text: 'Built SQL reports.' }, { text: 'Ran audits.' }, { text: 'Trained staff.' }, { text: 'Closed books.' }], coverLetter: 'I closed the books each month.', answers: [] };
+  const { packet: next, report } = applyHumanized(packet, { items: [
+    { id: 'resume:0', text: null },
+    { id: 'resume:1', text: 42 },
+    { id: 'resume:2', text: '   ' },
+    { id: 'resume:3', text: 'Closed the books.' },
+    { id: 'resume:3', text: 'Closed ledgers.' },
+    { id: 'cover', text: 'I closed the books every month.' },
+  ] });
+  assert.deepEqual(next.resume.map(entry => entry.text), packet.resume.map(entry => entry.text));
+  assert.ok(!next.resume.some(entry => entry.text === 'null'));
+  assert.deepEqual(report.kept.map(item => [item.id, item.reason]), [['resume:0', 'empty'], ['resume:1', 'not text'], ['resume:2', 'empty'], ['resume:3', 'duplicate']]);
+  assert.equal(next.coverLetter, 'I closed the books every month.');
+});
+
+test('a rewrite that changes a currency or unit, or flips a negation, is kept as drafted', () => {
+  assert.equal(safeRewrite('Clearance was 20 mm.', 'Clearance was 20 cm.'), 'numbers changed');
+  assert.equal(safeRewrite('I managed payroll but never filed taxes.', 'I never managed payroll but filed taxes.'), 'negation changed');
+  assert.equal(safeRewrite('Saved $40 per order.', 'Saved 40 per order.'), 'numbers changed');
+  assert.equal(safeRewrite('Cut errors 30%.', 'Cut errors by 30.'), 'numbers changed');
+  assert.equal(safeRewrite('Cut errors 30%.', 'Cut errors by 30 percent.'), null);
+  assert.equal(safeRewrite('I have never managed payroll.', 'I have managed payroll.'), 'negation changed');
+  assert.equal(safeRewrite("I didn't run the audit.", 'I ran the audit.'), 'negation changed');
+  assert.equal(safeRewrite('Not just fast but accurate.', 'Fast and accurate.'), null);
+});
+
+test('an accepted reusable answer is kept verbatim and never sent for a rewrite', () => {
+  const packet = { resume: [], coverLetter: '', answers: [{ question: 'Q1', answer: 'My approved answer.', reuse: { kind: 'reusable-answer', id: 'a1' } }, { question: 'Q2', answer: 'A draft answer.' }] };
+  assert.deepEqual(humanizeItems(packet).map(item => item.id), ['answer:1']);
+  const { packet: next } = applyHumanized(packet, { items: [{ id: 'answer:0', text: 'Rewritten.' }, { id: 'answer:1', text: 'A plainer answer.' }] });
+  assert.equal(next.answers[0].answer, 'My approved answer.');
+  assert.equal(next.answers[1].answer, 'A plainer answer.');
+});

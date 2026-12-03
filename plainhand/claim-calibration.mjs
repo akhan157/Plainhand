@@ -8,6 +8,7 @@
 // signals that can't be argued with (a number no source contains, "led" from "helped").
 // The candidate's line (claim-line.mjs) then marks stretches they chose to keep.
 import { applyLine, calibrationFor, KINDS } from './claim-line.mjs';
+import { nonFactualSource } from './store.mjs';
 
 export const RATINGS = ['undersold', 'balanced', 'stretched', 'unsupported'];
 const SEVERITY = { undersold: -1, balanced: 0, stretched: 1, unsupported: 2 };
@@ -35,22 +36,31 @@ const tierOf = (text, tiers) => {
 // Each occurrence is kept with its position, because whose number it is depends on
 // where it sits, not only on its value.
 export function numberOccurrences(text) {
-  return [...String(text || '').matchAll(/\$?\d[\d,]*(?:\.\d+)?%?/g)]
-    .map(match => ({ raw: match[0], value: match[0].replace(/[$,]/g, ''), index: match.index }))
-    .filter(occurrence => occurrence.value);
+  return [...String(text || '').matchAll(/(?:(\p{Sc}|\bUSD)\s*)?(\d(?:\d|,(?=\d))*(?:\.\d+)?)(?:\s*(%|percent\b|per cent\b|dollars?\b|USD\b))?/giu)]
+    .map(match => {
+      const [raw, prefix, digits, suffix] = match;
+      const value = digits.replace(/,/g, '');
+      const percent = /^(?:%|per\s*cent)$/i.test(suffix || '');
+      const currency = prefix?.toUpperCase() === 'USD' || (!prefix && suffix && !percent) ? '$' : prefix || '';
+      return { raw, value: value + (percent ? '%' : ''), token: currency + value + (percent ? '%' : ''), index: match.index };
+    });
 }
 export function numbersIn(text) {
   return [...new Set(numberOccurrences(text).map(occurrence => occurrence.value))];
 }
 const isYear = n => /^(19|20)\d\d$/.test(n);
+export function unitNumbersIn(text) {
+  return [...new Set(numberOccurrences(text).map(occurrence => occurrence.token))];
+}
+// Only the candidate's factual sources can support a number: writing samples record
+// how they write and the reviewed understanding is the agent's own summary.
+export const factualSources = sources => (Array.isArray(sources) ? sources : []).filter(source => source && source.id !== 'job-posting' && !nonFactualSource(source.id));
+// A deterministic unsupported finding (a number no factual source states) must be
+// resolved before approval; it is never only advice.
+export const BLOCKING_SIGNALS = ['number-not-in-sources'];
+export const blockingFindings = calibration => (calibration?.claims || []).filter(claim => claim.rating === 'unsupported' && (claim.signals || []).some(code => BLOCKING_SIGNALS.includes(code)));
 // "about 20%", "nearly $2,000", "~40": rounding the reader is told about.
 const HEDGE = /(?:about|around|approximately|approx\.?|roughly|nearly|almost|close to|~)\s*\$?\s*$/i;
-function roundingContext(text, normalized) {
-  const raw = (String(text).match(/\$?\d[\d,]*(?:\.\d+)?%?/g) || []).find(m => m.replace(/[$,]/g, '') === normalized);
-  const at = raw ? String(text).indexOf(raw) : -1;
-  return at < 0 ? '' : String(text).slice(Math.max(0, at - 20), at);
-}
-
 // Stock phrasing hiring managers name as a sign of generic, AI-written applications.
 export const GENERIC_PHRASES = ['results-driven', 'results-oriented', 'proven track record', 'track record of success', 'passionate about', 'team player', 'detail-oriented', 'self-starter', 'go-getter', 'synergy', 'dynamic', 'spearheaded', 'leveraged', 'hard-working', 'hardworking', 'think outside the box', 'fast-paced environment', 'best-in-class', 'cutting-edge', 'excellent communication skills', 'strong work ethic', 'i am writing to express my interest', 'thrilled to', 'delve', 'tapestry', 'wealth of experience', 'unique blend', 'seamlessly'];
 export function genericPhrases(text) {
@@ -127,7 +137,7 @@ function intentFrame(tail) {
   return !CANDIDATE_SUBJECT.test(rest) && !CLAIM_VERB.test(rest) && !MEASURE.test(rest);
 }
 function employerAttributed(text, occurrence, postingNumbers) {
-  if (!postingNumbers.has(occurrence.value)) return false;
+  if (!postingNumbers.has(occurrence.token)) return false;
   const tail = clauseBefore(text, occurrence.index);
   const ref = lastEmployerRef(tail);
   if (!ref) return false;
@@ -141,18 +151,22 @@ function employerAttributed(text, occurrence, postingNumbers) {
 export function claimSignals(text, quotes, sourceText, jobText = '') {
   const evidence = quotes.join('\n');
   const signals = [];
-  const sourceNumbers = new Set(numbersIn(sourceText));
-  const postingNumbers = new Set(numbersIn(jobText));
+  const sourceUnits = new Set(unitNumbersIn(sourceText));
+  const postingNumbers = new Set(unitNumbersIn(jobText));
   // A number near one in the claim's own evidence is rounding (stretched); otherwise invented.
-  const evidenceNumbers = numbersIn(quotes.join('\n')).map(parseFloat).filter(Number.isFinite);
+  const evidenceNumbers = numberOccurrences(evidence);
   const checked = new Set();
   for (const occurrence of numberOccurrences(text)) {
-    const n = occurrence.value;
-    if (sourceNumbers.has(n) || employerAttributed(text, occurrence, postingNumbers) || checked.has(n)) continue;
-    checked.add(n);
-    const value = parseFloat(n), near = evidenceNumbers.find(e => e && Math.abs(value - e) / e <= 0.25);
-    const stated = near !== undefined && HEDGE.test(roundingContext(text, n));
-    signals.push(stated ? { rating: 'stretched', code: 'number-rounded-stated', detail: `${n} is stated as rounding the evidence's ${near}` } : near !== undefined ? { rating: 'stretched', code: 'number-rounded', detail: `${n} rounds the evidence's ${near} without saying so` } : { rating: 'unsupported', code: 'number-not-in-sources', detail: `${n} is not in any source` });
+    const { token, value, index } = occurrence;
+    if (sourceUnits.has(token) || employerAttributed(text, occurrence, postingNumbers) || checked.has(token)) continue;
+    checked.add(token);
+    const unit = token.replace(/[0-9.]/g, '');
+    const near = evidenceNumbers.find(item => item.token.replace(/[0-9.]/g, '') === unit
+      && Number.parseFloat(item.value) > 0 && Math.abs(Number.parseFloat(value) - Number.parseFloat(item.value)) / Number.parseFloat(item.value) <= 0.25);
+    const stated = near && HEDGE.test(text.slice(Math.max(0, index - 24), index));
+    signals.push(near
+      ? { rating: 'stretched', code: stated ? 'number-rounded-stated' : 'number-rounded', detail: `${token} rounds the evidence's ${near.token}${stated ? ' and is marked as rounding' : ' without saying so'}` }
+      : { rating: 'unsupported', code: 'number-not-in-sources', detail: `${token} is not in any factual source${unit && sourceUnits.has(value.replace(/%$/, '')) ? ' (the sources state the number without that unit)' : ''}` });
   }
   if (quotes.length) {
     const claimNumbers = new Set(numbersIn(text));
@@ -175,19 +189,19 @@ const claimsOf = packet => [
 // The reviewer's ratings are matched to claims by id ("resume:0", "answer:2") or exact text;
 // cover-letter ratings arrive as their own claims.
 export function gradePacket(packet, sources, modelRatings = [], line = null, { jobText = '' } = {}) {
-  const sourceText = sources.map(s => s.text).join('\n');
+  const sourceText = factualSources(sources).map(s => s.text).join('\n');
   const clip = value => typeof value === 'string' ? value.slice(0, 1000) : '';
   const rated = Array.isArray(modelRatings) ? modelRatings.slice(0, 200).filter(r => r && RATINGS.includes(r.rating)).map(r => ({ id: clip(r.id), claim: clip(r.claim), rating: r.rating, kind: KINDS.includes(r.kind) ? r.kind : 'other', reason: clip(r.reason), suggestion: clip(r.suggestion) })) : [];
-  const claims = claimsOf(packet);
+  const claims = claimsOf(packet).map(claim => ({ ...claim, quotes: claim.quotes.filter(quote => typeof quote === 'string' && sourceText.includes(quote)) }));
   const fromModel = claim => rated.find(r => r.id === claim.id) || rated.find(r => typeof r.claim === 'string' && r.claim.trim() === String(claim.text).trim());
-  for (const r of rated) if (/^cover/i.test(String(r.id || '')) && typeof r.claim === 'string' && lower(packet.coverLetter).includes(lower(r.claim).trim()))
+  for (const r of rated) if (/^cover/i.test(String(r.id || '')) && r.claim.trim() && lower(packet.coverLetter).includes(lower(r.claim).trim()))
     claims.push({ id: `cover:${claims.filter(c => c.part === 'cover').length}`, part: 'cover', label: 'Cover letter', text: r.claim, quotes: [] });
   // Numbers in the cover letter are checked even when the reviewer rates nothing there.
   // Each occurrence is judged where it sits: one employer fact does not exempt a
   // second, candidate-owned use of the same number.
-  const sourceNumbers = new Set(numbersIn(sourceText)), postingNumbers = new Set(numbersIn(jobText));
+  const sourceUnits = new Set(unitNumbersIn(sourceText)), postingNumbers = new Set(unitNumbersIn(jobText));
   for (const occurrence of numberOccurrences(packet.coverLetter)) {
-    if (sourceNumbers.has(occurrence.value) || employerAttributed(packet.coverLetter, occurrence, postingNumbers)) continue;
+    if (sourceUnits.has(occurrence.token) || employerAttributed(packet.coverLetter, occurrence, postingNumbers)) continue;
     const text = sentenceAt(packet.coverLetter, occurrence.index);
     if (claims.some(claim => claim.part === 'cover' && claim.text === text)) continue;
     claims.push({ id: `cover:${claims.filter(c => c.part === 'cover').length}`, part: 'cover', label: 'Cover letter', text, quotes: [] });

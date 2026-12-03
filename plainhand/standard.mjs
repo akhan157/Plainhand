@@ -3,6 +3,7 @@
 // (State, task and action names still say "standard", the earlier name, so saved
 // workspaces and agent contracts keep working.) Also the autonomy setting that
 // lets Plainhand prepare strong matches on its own (never submit).
+import { blockingFindings } from './claim-calibration.mjs';
 import { digest } from './store.mjs';
 
 export const STANDARD_JOB = { company: '{company}', title: '{role}', description: 'The candidate’s master resume and base cover letter, not for a specific job. {company} and {role} are slots filled per application.' };
@@ -58,6 +59,7 @@ export function standardInput(state, contextHash) {
 
 export function approveStandard(state, at) {
   if (!state.standard?.draft) throw new Error('Write your master resume first.');
+  if (blockingFindings(state.standard.calibration).length) throw new Error('Resolve unsupported factual claims before approving the master resume.');
   state.standard.approvedHash = identity(state.standard.draft);
   state.standard.approvedAt = at;
 }
@@ -110,14 +112,36 @@ export function roleOrderOf(state) {
   return ROLE_ORDERS.includes(order) ? order : DEFAULT_ROLE_ORDER;
 }
 
+// The validated fit score, before display rounding. A policy threshold is compared
+// against this value, so 3.96 never crosses 4.0 because it displays as "4.0".
+export const fitScore = evaluation => {
+  const raw = evaluation?.rawScore;
+  return typeof raw === 'number' && Number.isFinite(raw) ? raw : Number(evaluation?.score);
+};
+// Explicit reasons a role is never prepared on its own, whatever its score: a posting
+// that is closed or flagged by the integrity check, a hard blocker the evaluation
+// names, or an Apply with no cited match behind it.
+export function hardBlockers(job) {
+  const blockers = [];
+  if (job?.verification?.state === 'closed') blockers.push('posting closed');
+  if ((job?.integrity?.findings || []).some(finding => finding?.severity === 'warn')) blockers.push('posting flagged');
+  const named = [job?.evaluation?.hardBlockers, job?.evaluation?.blockers].flatMap(value => Array.isArray(value) ? value : []).filter(item => typeof item === 'string' && item.trim());
+  if (named.length) blockers.push(...named.map(item => `blocker: ${item.trim().slice(0, 200)}`));
+  if (!Array.isArray(job?.evaluation?.matches) || !job.evaluation.matches.length) blockers.push('no cited matches');
+  return blockers;
+}
+
 // A just-evaluated role Plainhand may prepare on its own: autonomy on, a strong
-// Apply recommendation, an approved current master resume, and today's limit not used up.
+// Apply recommendation, no hard blocker, an approved current master resume, and
+// today's limit not used up.
 export function autoPrepareDecision(state, job, contextHash, today) {
   const a = autonomyOf(state);
   if (!a.enabled) return { prepare: false, reason: 'off' };
-  if (!job?.evaluation || job.evaluation.recommendation !== 'Apply' || job.evaluation.score < a.minScore) return { prepare: false, reason: 'below threshold' };
+  if (!job?.evaluation || job.evaluation.recommendation !== 'Apply' || !(fitScore(job.evaluation) >= a.minScore)) return { prepare: false, reason: 'below threshold' };
   if (job.packet || job.submittedAt) return { prepare: false, reason: 'already prepared' };
   if (standardStatus(state, contextHash) !== 'approved') return { prepare: false, reason: 'no approved standard' };
+  const blockers = hardBlockers(job);
+  if (blockers.length) return { prepare: false, reason: 'hard blocker', blockers };
   const done = state.jobs.filter(j => j.autoSelectedAt?.startsWith(today)).length;
   if (done >= a.perDay) return { prepare: false, reason: 'daily limit reached', done, perDay: a.perDay };
   return { prepare: true };

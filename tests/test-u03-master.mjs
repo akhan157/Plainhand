@@ -317,7 +317,8 @@ test('preparing two tailored packets leaves the stored master byte-identical', a
 
 test('the 150-entry cap is gone: a 200-entry master is accepted and stored', async () => {
   const quote = 'Designed and tested a lightweight chassis for a Formula SAE team.';
-  const resume = Array.from({ length: 200 }, (_, index) => ({ section: 'Experience', heading: null, text: `Maintained test rig ${index + 1} and recorded its measurements.`, evidence: [{ sourceId: 'cv', quote }] }));
+  const label = n => { let s = ''; do { s = String.fromCharCode(97 + (n % 26)) + s; n = Math.floor(n / 26) - 1; } while (n >= 0); return s; };
+  const resume = Array.from({ length: 200 }, (_, index) => ({ section: 'Experience', heading: null, text: `Maintained chassis test fixture ${label(index)} and recorded its measurements.`, evidence: [{ sourceId: 'cv', quote }] }));
   const agent = async (id, instruction, data, options) => {
     if (instruction === STANDARD_INSTRUCTION) return { headline: 'Test Graduate', resume, coverLetter: 'I would like to bring my design and testing experience to the {role} role at {company}.', suggestions: [] };
     return fixtureAgent(id, instruction, data, options);

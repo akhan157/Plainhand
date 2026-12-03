@@ -138,7 +138,7 @@ test('a volunteered summary while areas are uncovered is refused, and the same t
   const h = await harness([
     { match: /Formula SAE/, reply: { say: 'That is worth keeping. Save it to your story? What result did the chassis work have, with numbers?', actions: [{ name: 'profile.addStory', input: { text: STORY } }] } },
     { match: /go ahead/, reply: { say: 'I propose I rebuild your understanding now.', actions: [{ name: 'tasks.interview', input: {} }] } },
-    { match: /go ahead/, reply: { say: 'I propose I save that first. Which employer or organisation was that at, what was the official job title, and when did it start and end?', actions: [] } },
+    { match: /go ahead/, reply: { say: 'I propose I save that first. Which employer or organisation was that at, with your official job title and dates?', actions: [] } },
   ]);
   try {
     const saved = await h.say(STORY);

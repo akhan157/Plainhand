@@ -698,7 +698,7 @@ test('an honest zero-match Skip passes; Apply and Investigate with no evidence s
 });
 
 test('the scorer is versioned and a baseline from another version is never compared', () => {
-  assert.equal(SCORER_VERSION, 4, 'v4 judges interleaving on each line\'s own runs, not a span merged across a heading\'s parts');
+  assert.equal(SCORER_VERSION, 5);
   const holdout = scenarios.find(item => item.id === 'holdout-mismatch');
   const summary = aggregate([scoreScenario({ scenario: holdout, evaluation: { evaluation: { score: 0, recommendation: 'Skip', matches: [], gaps: ['FSA fellowship is required but is not evidenced in the supplied sources.'] }, sources: [{ id: 'cv', text: personaById('holdout-sre-platform').profile.resume }], prepareRefusedWithoutOverride: true } })]);
   assert.equal(summary.scorerVersion, SCORER_VERSION);
@@ -1068,4 +1068,14 @@ test('role dates: every form the sources use is read, and an unreadable one is n
   assert.equal(roleLabel({ org: 'Example Co', title: 'Controller', location: '', dates: '2021 to 2026' }), 'Example Co — Controller — 2021 to 2026');
   assert.equal(newestFirstOrder([{ start: 2021 }, { start: 2016 }, { start: 2016 }, { start: 2012 }]), true, 'a tie in one year is in either order');
   assert.equal(newestFirstOrder([{ start: 2016 }, { start: 2021 }]), false);
+});
+
+test('a negated statement never captures the positive fact it shares words with', async () => {
+  const { captures } = await import('../plainhand/evaluation/corpus.mjs');
+  assert.equal(captures('Managed Canadian payroll filings', 'I never managed Canadian payroll filings.'), false);
+  assert.equal(captures('Managed Canadian payroll filings', "I haven't managed Canadian payroll filings, but I reconciled ledgers."), false);
+  assert.equal(captures('Managed Canadian payroll filings', 'I managed Canadian payroll filings for 40 staff.'), true);
+  assert.equal(captures('Managed Canadian payroll filings', 'I did not do audits; I managed Canadian payroll filings.'), true);
+  // A negative fact is still captured by its negative statement.
+  assert.equal(captures('Has never managed people', 'I have never managed people.'), true);
 });

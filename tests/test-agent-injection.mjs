@@ -754,7 +754,8 @@ for (const [label, reply] of Object.entries(MALFORMED)) {
       const before = await h.snapshot();
       const { messages } = await h.say('hello');
       assert.equal(messages.at(-1).status, 'failed');
-      assert.match(messages.at(-1).text, /^I could not finish that: /);
+      assert.match(messages.at(-1).text, /^I could not finish that\. .*Please try again\.$/);
+      assert.equal(messages.at(-1).retryable, true);
       assert.equal(h.agentInputs().length, 2, 'exactly one repair attempt');
       assert.equal((await h.proposals()).length, 0);
       assert.deepEqual(await h.snapshot(), before);
@@ -767,7 +768,8 @@ test('a provider that throws fails the turn without a repair retry', async () =>
   const h = await harness([{ reply: () => { throw new Error('provider exploded'); } }, { reply: { say: 'never', actions: [] } }]);
   try {
     const { messages } = await h.say('hello');
-    assert.equal(messages.at(-1).text, 'I could not finish that: provider exploded');
+    assert.match(messages.at(-1).text, /provider exploded/);
+    assert.equal(messages.at(-1).retryable, true);
     assert.equal(h.agentInputs().length, 1);
   } finally { await h.close(); }
 });

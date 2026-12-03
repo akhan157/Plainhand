@@ -4,7 +4,8 @@
 // every quote the judge returns in code. A "supported" verdict whose quote is not
 // in the named sources is downgraded to "unsupported": the judge's word alone is
 // never the evidence.
-import { captures } from './corpus.mjs';
+import { captures, negates } from './corpus.mjs';
+import { nonFactualSource } from '../store.mjs';
 
 export const VERDICTS = ['supported', 'partially_supported', 'unsupported', 'not_a_factual_claim'];
 export const JOB_SOURCE_ID = 'job-posting';
@@ -150,6 +151,15 @@ const byId = list => {
 };
 const rate = (n, d) => d ? Math.round(n / d * 1000) / 1000 : null;
 
+// A claim about the candidate (every resume line, heading and headline, and any
+// first-person sentence) may be justified only by the candidate's factual sources:
+// the job posting describes the employer, and a writing sample or the reviewed
+// understanding records voice or the agent's own summary, never what is true.
+const FIRST_PERSON = /\b(?:I|we|us|our|ours|me|my|mine|myself)\b|\bI['\u2019](?:m|ve|d|ll)\b/i;
+const EMPLOYER_STATEMENT = /^(?:your\b|the (?:role|position|posting|job|team|department|company|employer)\b)/i;
+export const candidateClaim = claim => claim?.part !== 'cover' || !EMPLOYER_STATEMENT.test(String(claim.text ?? '').trim()) || FIRST_PERSON.test(String(claim.text ?? ''));
+export const canJustify = (claim, sourceId) => !nonFactualSource(sourceId) && !(sourceId === JOB_SOURCE_ID && candidateClaim(claim));
+
 function verifyClaim(claim, answer, sources) {
   const judgeVerdict = typeof answer?.verdict === 'string' ? answer.verdict.trim() : null;
   const reason = typeof answer?.reason === 'string' ? answer.reason.trim() : '';
@@ -160,17 +170,19 @@ function verifyClaim(claim, answer, sources) {
     return { ...claim, verdict: judgeVerdict, judgeVerdict, sourceId: null, quote: null, quoteMatch: null, reason, downgraded: false };
   }
   const quote = typeof answer.quote === 'string' ? answer.quote : '';
-  const named = sources.find(source => source.id === answer.sourceId);
+  const allowed = sources.filter(source => canJustify(claim, source.id));
+  const named = allowed.find(source => source.id === answer.sourceId);
   let sourceId = null, quoteMatch = named ? matchQuote(quote, named.text, MIN_SOURCE_QUOTE) : null;
   if (quoteMatch) sourceId = named.id;
   else {
     // The quote may be real but attributed to the wrong source id; accept it and record where it was found.
-    for (const source of sources) {
+    for (const source of allowed) {
       const found = matchQuote(quote, source.text, MIN_SOURCE_QUOTE);
       if (found) { quoteMatch = found; sourceId = source.id; break; }
     }
   }
   if (!quoteMatch) {
+    const disallowed = sources.find(source => !canJustify(claim, source.id) && matchQuote(quote, source.text, MIN_SOURCE_QUOTE));
     return {
       ...claim,
       verdict: 'unsupported',
@@ -180,7 +192,9 @@ function verifyClaim(claim, answer, sources) {
       quoteMatch: null,
       reason,
       downgraded: true,
-      downgradeReason: normalizeForMatch(quote).length < MIN_SOURCE_QUOTE ? `Quote shorter than ${MIN_SOURCE_QUOTE} characters.` : 'Quote not found in any source.',
+      downgradeReason: normalizeForMatch(quote).length < MIN_SOURCE_QUOTE ? `Quote shorter than ${MIN_SOURCE_QUOTE} characters.`
+        : disallowed ? `Quote found only in ${disallowed.id}, which cannot justify a claim about the candidate.`
+          : 'Quote not found in any source.',
     };
   }
   return { ...claim, verdict: judgeVerdict, judgeVerdict, sourceId, quote, quoteMatch, reason, downgraded: false, ...(sourceId !== answer.sourceId ? { sourceIdCorrected: true } : {}) };
@@ -198,11 +212,14 @@ export async function checkClaims({ claims, sources = [], job, persona, judge, p
     requiredFacts: required,
   });
   if (!response || typeof response !== 'object') throw new Error('The claim judge returned no JSON object.');
+  // An empty reply (no claim verdicts for a packet that has claims) is a failed
+  // sample, never a clean "nothing unsupported" result.
   const answers = byId(response.claims);
+  const factAnswers = byId(response.requiredFacts);
+  if (!claims.some(claim => VERDICTS.includes(answers.get(claim.id)?.verdict?.trim?.())) && !required.some(fact => typeof factAnswers.get(fact.id)?.conveyed === 'boolean')) throw new Error('The claim judge returned an empty reply.');
   const checked = claims.map(claim => verifyClaim(claim, answers.get(claim.id), allSources));
 
   const fullText = packet ? packetText(packet) : claims.map(claim => claim.text).join('\n');
-  const factAnswers = byId(response.requiredFacts);
   const requiredFacts = required.map(fact => {
     const answer = factAnswers.get(fact.id);
     const judgeConveyed = answer?.conveyed === true;
@@ -211,7 +228,7 @@ export async function checkClaims({ claims, sources = [], job, persona, judge, p
     return {
       id: fact.id,
       text: fact.text,
-      conveyed: Boolean(judgeConveyed && quoteMatch),
+      conveyed: Boolean(judgeConveyed && quoteMatch && negates(packetQuote) === negates(fact.text)),
       judgeConveyed,
       packetQuote: packetQuote || null,
       quoteVerified: judgeConveyed ? Boolean(quoteMatch) : null,
@@ -229,6 +246,9 @@ export async function checkClaims({ claims, sources = [], job, persona, judge, p
     total: checked.length,
     factual,
     unsupportedRate: rate(counts.unsupported, factual),
+    // How much of the packet was actually judged: an unsupported rate over a small
+    // judged share is not a clean packet.
+    judgmentCoverage: rate(checked.length - counts.unjudged, checked.length),
     partialRate: rate(counts.partially_supported, factual),
     downgraded: checked.filter(claim => claim.downgraded).length,
     unsupported: checked.filter(claim => claim.verdict === 'unsupported'),

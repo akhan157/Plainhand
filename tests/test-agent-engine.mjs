@@ -7,6 +7,7 @@ import { createPlainhand } from '../plainhand-server.mjs';
 import { BUDGET } from '../plainhand/agent.mjs';
 import { digest } from '../plainhand/store.mjs';
 import { candidate, fixtureProviders, scriptedAgent } from '../plainhand/test-fixtures.mjs';
+import { partialSay, sayStream } from '../plainhand/agents.mjs';
 
 async function harness(steps, { provider = 'codex' } = {}) {
   const root = await mkdtemp(path.join(tmpdir(), 'plainhand-agent-'));
@@ -354,4 +355,87 @@ test('an agent exit is classified by its real cause, not by routine auth notices
   assert.match(exitReason('Credit balance is too low', 1), /usage or billing limit/);
   assert.match(exitReason('Invalid API key · Please run /login', 1), /Sign in/);
   assert.match(exitReason('Not logged in. Run codex login.', 1), /Sign in/);
+});
+
+test('an empty or malformed turn is a retryable failure, never "Done."', async () => {
+  const h = await harness([{ reply: { say: '', actions: [] } }]);
+  try {
+    const { turnId, messages } = await h.say('Anything?');
+    const reply = messages.at(-1);
+    assert.equal(reply.status, 'failed');
+    assert.equal(reply.retryable, true);
+    assert.doesNotMatch(reply.text, /^Done\.?$/);
+    assert.match(reply.text, /try again/i);
+    assert.ok(h.events.some(e => e.event === 'agent.error' && e.data.turnId === turnId && e.data.retryable));
+  } finally { await h.close(); }
+});
+
+test('a reply with writes and a task proposes the writes and tells the candidate the task waits', async () => {
+  const h = await harness([{ reply: data => ({ say: 'Two things.', actions: [
+    { name: 'record.setNextAction', input: { jobId: data.digest.jobs[0].id, text: 'Call Dana' } },
+    { name: 'tasks.evaluate', input: { jobId: data.digest.jobs[0].id } },
+  ] }) }]);
+  try {
+    const { messages } = await h.say('note the call and evaluate it');
+    const reply = messages.at(-1);
+    assert.equal(reply.status, 'needs-confirmation');
+    assert.deepEqual(reply.deferred, ['tasks.evaluate']);
+    assert.match(reply.text, /Evaluate a role will need a separate confirmation/);
+    const { proposals } = await h.app.agent.history();
+    assert.deepEqual(proposals[0].actions.map(a => a.name), ['record.setNextAction']);
+    assert.deepEqual(proposals[0].deferred.map(a => a.name), ['tasks.evaluate']);
+  } finally { await h.close(); }
+});
+
+test('edited inputs are all validated under the commit lock before any action runs', async () => {
+  const h = await harness([
+    { reply: data => ({ say: 'Two changes.', actions: [
+      { name: 'record.setNextAction', input: { jobId: data.digest.jobs[0].id, text: 'Call Dana' } },
+      { name: 'record.addContact', input: { jobId: data.digest.jobs[0].id, name: 'Dana Lee' } },
+    ] }) },
+    { reply: data => ({ say: 'Set?', actions: [{ name: 'record.setNextAction', input: { jobId: data.digest.jobs[0].id, text: 'A' } }] }) },
+  ]);
+  try {
+    const first = (await h.say('two changes')).messages.at(-1);
+    const bad = await h.app.agent.confirm({ proposalId: first.proposalId, accept: true, edits: { 1: { jobId: h.jobId, name: 'Dana', status: 'x' } } });
+    assert.deepEqual([bad.ok, bad.retryable, bad.results[0].index, bad.results[0].code], [false, true, 1, 'invalid_input']);
+    assert.equal((await h.job()).record, undefined, 'the valid first action was never applied');
+    const other = (await h.app.registry.run('jobs.add', { company: 'Other Co', title: 'Engineer', url: 'https://jobs.lever.co/other/1' })).result.id;
+    const second = (await h.say('one change')).messages.at(-1);
+    const proposed = (await h.app.agent.history()).proposals.find(p => p.id === second.proposalId).actions[0].input.jobId;
+    const target = proposed === other ? h.jobId : other;
+    const moved = await h.app.agent.confirm({ proposalId: second.proposalId, accept: true, edits: { 0: { jobId: target, text: 'A' } } });
+    assert.equal(moved.ok, false);
+    assert.match(moved.results[0].error, /another job/);
+    assert.equal((await h.app.workspace.load()).jobs.find(j => j.id === target).record, undefined);
+  } finally { await h.close(); }
+});
+
+test('streamed text arrives live, per call, and a rejected call is replaced by the next', async () => {
+  const h = await harness([]);
+  try {
+    let calls = 0;
+    h.app.workflow.agent = async (provider, instruction, data, options) => {
+      calls++;
+      if (calls === 1) { options.onText('Draft'); return { say: 'x'.repeat(5000), actions: [] }; }
+      options.onText('Hello');
+      options.onText(' there.');
+      return { say: 'Hello there.', actions: [] };
+    };
+    const { turnId, messages } = await h.say('hi');
+    assert.equal(messages.at(-1).text, 'Hello there.');
+    const deltas = h.events.filter(e => e.event === 'agent.delta' && e.data.turnId === turnId).map(e => e.data);
+    assert.deepEqual(deltas.map(d => [d.call, d.text]), [[1, 'Draft'], [2, 'Hello'], [2, ' there.']], 'the UI restarts the preview when the call number changes');
+  } finally { await h.close(); }
+});
+
+test('only the top-level "say" streams: a "say" inside an action input never reaches the candidate', () => {
+  assert.equal(partialSay('{"actions":[{"name":"x","input":{"say":"nested input text"}}],"say":"Hel'), 'Hel');
+  assert.equal(partialSay('{"actions":[{"name":"x","input":{"say":"nested'), '');
+  assert.equal(partialSay('{"note":"say","say":"ok'), 'ok', 'a value spelled "say" is not a key');
+  assert.equal(partialSay('{"a":{"b":["say"]},"say":"top"}'), 'top');
+  const seen = [];
+  const feed = sayStream(text => seen.push(text));
+  for (const piece of ['{"actions":[{"input":{"say":"sec', 'ret"}}],', '"say":"Vis', 'ible"}']) feed(piece);
+  assert.equal(seen.join(''), 'Visible');
 });

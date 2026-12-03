@@ -454,3 +454,20 @@ test('tenure: abbreviated degrees, Projects sections and "before" cannot launder
   assert.deepEqual(check('I migrated it six years before that.', 'Example Co — Analyst — 2020 to 2026'), ['6']);
   assert.deepEqual(check('I have seven years of experience.', 'Example Co — Master Data Analyst — 2019 to 2026'), []);
 });
+
+test('prose "one" is never read as an unsupported digit 1', () => {
+  for (const text of [
+    'I was one of the two analysts on the close.',
+    'No one else owned the monthly reports.',
+    'I replaced the old one with a SQL report.',
+    'I held one-on-one reviews with each manager.',
+    'I chose this one because it fit.',
+  ]) {
+    const score = scoreUnit({ text, part: 'cover' });
+    assert.deepEqual(checksFor(score, '1'), [], text);
+  }
+  // A real count is still checked.
+  const counted = scoreUnit({ text: 'I built one dashboard for the controller.', part: 'cover' });
+  assert.equal(checksFor(counted, '1').length, 1);
+  assert.equal(checksFor(counted, '1')[0].supported, false);
+});

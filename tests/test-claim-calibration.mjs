@@ -187,3 +187,25 @@ test('a sentence-final employer number does not take ownership from the next sen
   const cover = gradePacket({ resume: [], answers: [], coverLetter: 'Your $2,000 training budget covers the 25 engineers I led.' }, [{ id: 'cv', text: 'I manage 14 engineers.' }], [], null, { jobText: 'A $2,000 training budget and 25 engineers.' });
   assert.deepEqual(cover.claims.filter(c => c.rating === 'unsupported').map(c => c.signals), [['number-not-in-sources']], 'only 25 is the candidate claim; $2,000 stays exempt');
 });
+
+test('numbers ground only in factual sources and keep their currency and unit', async () => {
+  const { unitNumbersIn, blockingFindings } = await import('../plainhand/claim-calibration.mjs');
+  assert.deepEqual(unitNumbersIn('Cut $2,000 and 18 percent over 40 tests'), ['$2000', '18%', '40']);
+  const packet = { resume: [
+    { section: 'Experience', text: 'Saved $40 per order.', evidence: [{ sourceId: 'cv', quote: 'Built SQL reports' }] },
+    { section: 'Experience', text: 'Cut errors by 30%.', evidence: [{ sourceId: 'cv', quote: 'Built SQL reports' }] },
+    { section: 'Experience', text: 'Ran 12 audits.', evidence: [{ sourceId: 'cv', quote: 'Built SQL reports' }] },
+  ], answers: [], coverLetter: '' };
+  const sources = [
+    { id: 'cv', text: 'Built SQL reports. Ran 40 checks and 30 reviews.' },
+    { id: 'writing-samples', text: 'I wrote 12 posts about $40 coffee.' },
+    { id: 'reviewed-understanding', text: '{"summary":"cut errors by 30%"}' },
+  ];
+  const graded = gradePacket(packet, sources, []);
+  assert.deepEqual(graded.claims.map(claim => claim.rating), ['unsupported', 'unsupported', 'unsupported']);
+  assert.match(graded.claims[0].reason, /\$40/);
+  assert.match(graded.claims[1].reason, /without that unit/);
+  assert.equal(blockingFindings(graded).length, 3);
+  const ok = gradePacket({ ...packet, resume: [{ section: 'Experience', text: 'Ran 40 checks.', evidence: [{ sourceId: 'cv', quote: 'Ran 40 checks' }] }] }, sources, []);
+  assert.equal(blockingFindings(ok).length, 0);
+});

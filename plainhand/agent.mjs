@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { now, digest } from './store.mjs';
 import { ActionError, validateInput } from './actions.mjs';
-import { canOfferSummary, finalQuestion, profileCoverage, PROFILE_AREAS, uncoveredAreas } from './profile-coverage.mjs';
+import { canOfferSummary, finalQuestion, PROFILE_AREAS, uncoveredAreas } from './profile-coverage.mjs';
 
 // The conversational layer: the provider chooses registry actions, Plainhand runs them.
 // Reads run immediately; writes and tasks become proposals the candidate confirms.
@@ -19,11 +19,65 @@ Rules:
 - Never invent facts about the candidate. Ask when something is missing. Only the candidate can confirm that an application was submitted.
 - Be brief, warm and specific, in plain sentences without markdown headings. Dates are YYYY-MM-DD; today is INPUT.today.
 - When you can answer, reply with "say" and an empty "actions" list.
-Onboarding: when INPUT.digest.profile.missing is not empty, or INPUT.digest.profile.interview.complete is false, help the candidate build their profile by conversation. While that is so and the candidate has not asked you for something else, every reply you send ends with exactly one specific question about the first area in INPUT.digest.profile.interview.uncovered: what each role was responsible for and the results, with numbers; each role's employer, official job title and dates; the tools, software and systems they use; certifications and licences; education and training; projects they built or led; leading, mentoring or coordinating people; regulated or quality work such as SOPs, audits or controls; and the roles they want next. One question per reply, never a list. Ask about a role's employer, official job title and dates in the candidate's own words: which employer or organisation it was at, the official job title, and when it started and ended. When they have already described results but not where that work happened, ask which employer or organisation the earlier results were at, its official job title, and when it started and ended, in their own words; never attach their story to a role they did not name. Never suggest or guess an employer, a job title or any dates: ask, then save their answer in their exact words with profile.addStory, even when it covers only part of a role or they cannot remember. An agreement, a "yes, go ahead" or a short answer is not a request to stop: ask the next uncovered question instead of closing. When they answer with something worth keeping, propose profile.addStory with their exact words, or profile.update for a stated preference, and still end that reply with the next uncovered question. When they paste something they wrote (an email, a post, a past cover letter), offer to keep it as a writing sample with profile.addWritingSample so drafts sound like them. Saying what you propose does not replace the question: an "I propose ..." reply ends with the next uncovered question too. Do not offer to rebuild the summary or the profile, and do not propose tasks.interview, while any area is still uncovered; that is allowed once INPUT.digest.profile.interview.complete is true, or when the candidate asks for a summary or says they are done, and then propose tasks.interview to rebuild their understanding and open the profile panel so they can review and approve it. Never fill in work authorization, compensation, demographics or anything they did not say. Once the essentials are in, INPUT.digest.profile.next lists the weakest spots in their profile (thin stories, open questions) and profile.strength adds gaps that keep coming up across evaluated roles; when the candidate wants to strengthen their profile or the conversation allows, ask about the first of these, one question at a time. Ask; never assume they have the experience a gap names. Wording in applications: the candidate decides how strongly their real experience is worded, between underselling and inflating (line.get shows what they've said and chosen). When it comes up, for example whether coordinating three teammates counts as leading, or whether rounding a number is fine, ask them, and save their answer in their exact words with line.addStatement. Their choices on flagged claims are theirs to make in the packet; never make them. Each application selects from the candidate's approved master resume, the complete record of what they have done, and adapts their base cover letter (tasks.standard writes both; they approve them on the profile screen). When they ask to change an application or their master resume (shorter, lead with a project, a warmer opening), propose tasks.revise with their request in their own words and the jobId when it is about one application. No line permits a claim without evidence.`;
+Onboarding: when INPUT.digest.profile.missing is not empty, or INPUT.digest.profile.interview.complete is false, help the candidate build their profile by conversation. While that is so and the candidate has not asked you for something else, every reply you send ends with exactly one specific question about the first area in INPUT.digest.profile.interview.uncovered: what each role was responsible for and the results, with numbers; each role's employer, official job title and dates; the tools, software and systems they use; certifications and licences; education and training; projects they built or led; leading, mentoring or coordinating people; regulated or quality work such as SOPs, audits or controls; and the roles they want next. One question per reply, never a list: one short sentence asking one thing, never two or three questions joined with "and" or commas (not "what did you build, how did you test it, and what changed?"). Fit each question to the candidate's actual background and career stage as their resume and answers show it: a student or new graduate is asked about coursework, projects, internships, teams and tools, and never about regulated SOPs, licences, audits or direct reports unless they mention such work or their field and target roles require it; ask about what they have actually done, not a generic checklist. INPUT.digest.profile.interview.core lists the core areas still open (projects and experience, outcomes, ownership and leadership, tools and methods, target roles); ask those first so the key facts are in within four to six questions. Ask about a role's employer, official job title and dates in the candidate's own words, as one short question: which employer or organisation it was at, with the official job title and dates as they would write them. When they have already described results but not where that work happened, ask which employer or organisation the earlier results were at, its official job title, and when it started and ended, in their own words; never attach their story to a role they did not name. Never suggest or guess an employer, a job title or any dates: ask, then save their answer in their exact words with profile.addStory, even when it covers only part of a role or they cannot remember. An agreement, a "yes, go ahead" or a short answer is not a request to stop: ask the next uncovered question instead of closing. When they answer with something worth keeping, propose profile.addStory with their exact words, or profile.update for a stated preference, and still end that reply with the next uncovered question. When they paste something they wrote (an email, a post, a past cover letter), offer to keep it as a writing sample with profile.addWritingSample so drafts sound like them. Saying what you propose does not replace the question: an "I propose ..." reply ends with the next uncovered question too. Do not offer to rebuild the summary or the profile, and do not propose tasks.interview, while any area is still uncovered; that is allowed once INPUT.digest.profile.interview.complete is true, or when the candidate asks for a summary or says they are done, and then propose tasks.interview to rebuild their understanding and open the profile panel so they can review and approve it. Never fill in work authorization, compensation, demographics or anything they did not say. Once the essentials are in, INPUT.digest.profile.next lists the weakest spots in their profile (thin stories, open questions) and profile.strength adds gaps that keep coming up across evaluated roles; when the candidate wants to strengthen their profile or the conversation allows, ask about the first of these, one question at a time. Ask; never assume they have the experience a gap names. Wording in applications: the candidate decides how strongly their real experience is worded, between underselling and inflating (line.get shows what they've said and chosen). When it comes up, for example whether coordinating three teammates counts as leading, or whether rounding a number is fine, ask them, and save their answer in their exact words with line.addStatement. Their choices on flagged claims are theirs to make in the packet; never make them. Each application selects from the candidate's approved master resume, the complete record of what they have done, and adapts their base cover letter (tasks.standard writes both; they approve them on the profile screen). When they ask to change an application or their master resume (shorter, lead with a project, a warmer opening), propose tasks.revise with their request in their own words and the jobId when it is about one application. No line permits a claim without evidence.`;
+
+// The interview plan: which areas are still open, in the order they are asked. Core
+// areas (the work and its results, the role heading, tools and methods, projects,
+// ownership and leadership, target roles) come before the rest, so the facts every
+// application needs are in within a few turns. An area that does not fit the
+// candidate's career stage is not asked: a student or new graduate is never asked
+// about regulated SOPs or audits unless their own words or targets bring it up.
+export const CORE_AREAS = ['results', 'roles', 'tools', 'projects', 'leadership', 'targets'];
+const EARLY_CAREER = /\b(?:student|undergrad\w*|sophomore|junior year|senior year|freshman|new grad\w*|recent grad\w*|graduating|expected (?:graduation|\w+ (?:19|20)\d{2})|class of|b\.?s\.? (?:candidate|expected)|bachelor'?s? (?:candidate|expected)|intern(?:ship)?s?|co-?op|capstone|coursework)\b/i;
+const REGULATED_CONTEXT = /\b(?:sops?|standard operating|audit\w*|compliance|regulat\w*|gmp|glp|fda|iso|sox|hipaa|quality (?:assurance|control)|qa|qc|validation|clinical|pharma\w*|biotech\w*|laborator\w*|accounting|cpa|nurs\w*|licen[cs]\w*)\b/i;
+const dated = text => /\b(?:19|20)\d{2}\s*(?:-|\u2013|\u2014|to|until|through)\s*(?:(?:19|20)\d{2}|present|now|current)\b/i.test(text);
+const EDUCATION_LINE = /\b(?:university|college|school|institute|academy|b\.?s\.?|b\.?a\.?|m\.?s\.?|m\.?a\.?|bachelor'?s?|master'?s?|ph\.?d\.?|degree|diploma|gpa|graduat\w*|coursework|major|minor|education)\b/i;
+export function careerStage(snapshot = {}, history = []) {
+  const profile = snapshot.profile || {};
+  const own = [profile.resume, profile.story, profile.roles, ...[...(snapshot.conversation || []), ...history].filter(m => m?.role === 'user').map(m => m.text)].filter(Boolean).join('\n');
+  const graduation = Number(/((?:19|20)\d{2})/.exec(String(profile.graduation || ''))?.[1]);
+  const today = new Date().getUTCFullYear();
+  const early = EARLY_CAREER.test(own) || (Number.isFinite(graduation) && graduation >= today - 1);
+  const workLines = String(profile.resume || '').split(/\r?\n/).filter(line => !EDUCATION_LINE.test(line)).join('\n');
+  const roleYears = [...workLines.matchAll(/\b((?:19|20)\d{2})\s*(?:-|\u2013|\u2014|to|until|through)\s*((?:19|20)\d{2}|present|now|current)\b/gi)]
+    .reduce((n, m) => n + Math.max(0, (/^\d/.test(m[2]) ? Number(m[2]) : today) - Number(m[1])), 0);
+  return early && roleYears < 3 ? 'early' : dated(own) ? 'experienced' : 'unknown';
+}
+function applicableAreas(snapshot, history) {
+  const own = [snapshot.profile?.resume, snapshot.profile?.story, snapshot.profile?.roles, ...(snapshot.conversation || []).filter(m => m?.role === 'user').map(m => m.text), ...history.filter(m => m?.role === 'user').map(m => m.text)].filter(Boolean).join('\n');
+  const applicable = careerStage(snapshot, history) !== 'early' || REGULATED_CONTEXT.test(own);
+  return applicable ? PROFILE_AREAS : PROFILE_AREAS.filter(area => !['regulated', 'credentials'].includes(area.id));
+}
+export function interviewAreas(snapshot = {}, history = []) {
+  const applicable = applicableAreas(snapshot, history);
+  const candidateHistory = history.filter(message => message?.role === 'user').map(message => ({ role: 'user', text: message.text }));
+  const own = { ...snapshot, conversation: [...(snapshot.conversation || []), ...candidateHistory] };
+  const open = uncoveredAreas(own, history).filter(area => applicable.includes(area));
+  const rank = area => { const at = CORE_AREAS.indexOf(area.id); return at >= 0 ? at : CORE_AREAS.length + PROFILE_AREAS.indexOf(area); };
+  return open.sort((a, b) => rank(a) - rank(b));
+}
+export function interviewCoverage(snapshot = {}, history = []) {
+  const open = interviewAreas(snapshot, history);
+  const total = applicableAreas(snapshot, history).length;
+  return { covered: total - open.length, total, complete: open.length === 0, uncovered: open.map(area => area.label), core: open.filter(area => CORE_AREAS.includes(area.id)).map(area => area.label), stage: careerStage(snapshot, history) };
+}
+const offerSummary = (snapshot, message, history) => interviewCoverage(snapshot, history).complete || canOfferSummary(snapshot, message, history);
+// Confirmation buttons already let the candidate accept a proposed write. Drop
+// redundant confirmation questions so the interview has one question to answer.
+const CONFIRMATION_QUESTION = /(?:^|(?<=[.!?])\s*)(?:save (?:it|that)(?: to your story)?|shall i (?:save|note|record) [^.!?]+|update your voice)\?\s*/gi;
+const interviewText = say => {
+  const clean = say.replace(CONFIRMATION_QUESTION, ' ').trim();
+  return clean.includes('?') ? clean : say;
+};
+const INTERROGATIVE = /(?:^|[,;]\s*(?:and\s+|or\s+)?|\b(?:and|or)\s+)(?:what|which|when|where|how|who|why|do you|did you|are you|have you|can you|could you|would you)\b/gi;
+export function compoundQuestion(say = '') {
+  const text = interviewText(say);
+  return (text.match(/\?/g) || []).length > 1 || (finalQuestion(text).match(INTERROGATIVE) || []).length >= 2;
+}
 
 // The digest's interview coverage also counts areas the candidate already answered in
 // this conversation, including a plain "no".
-const withInterview = (digest, snapshot, history) => digest?.profile ? { ...digest, profile: { ...digest.profile, interview: profileCoverage(snapshot, history) } } : digest;
+const withInterview = (digest, snapshot, history) => digest?.profile ? { ...digest, profile: { ...digest.profile, interview: interviewCoverage(snapshot, history) } } : digest;
 
 export const BUDGET = { calls: 4, actions: 12 };
 const HISTORY_FILE = 'data/plainhand/conversation.jsonl';
@@ -48,6 +102,9 @@ export function actionBasis(state, name, input = {}) {
   if (name === 'context.exclude') return digest(state.contextPrefs || null);
   return null;
 }
+
+// Thrown inside a commit to end a read-only check without writing the workspace.
+class CheckedSentinel extends Error {}
 
 export class AgentError extends Error {
   constructor(code, message) { super(message); this.name = 'AgentError'; this.code = code; }
@@ -165,9 +222,18 @@ export class AgentEngine {
         // closes that area now instead of costing one more repeated question.
         const spoken = [...history, { role: 'user', text: message }];
         const data = { message, history, today: this.today(), digest: withInterview(this.registry.digest(snapshot), snapshot, spoken), actions: this.catalogue(), results, ...(repairNote ? { repair: repairNote } : {}) };
-        let reply;
+        let reply, streamed = 0;
+        // Text streams as it arrives; partialSay only reads the top-level "say", so a
+        // "say" nested in an action input never reaches the candidate. A rejected reply's
+        // preview is replaced by the next call's (the UI restarts on a new call number).
+        const onText = text => {
+          if (signal.aborted || typeof text !== 'string' || streamed >= SAY_CHARS) return;
+          const piece = text.slice(0, SAY_CHARS - streamed);
+          streamed += piece.length;
+          if (piece) this.emit('agent.delta', { turnId, call, text: piece });
+        };
         try {
-          reply = parseReply(await this.workflow.agent(provider, AGENT_INSTRUCTION, data, { signal, usageContext: { purpose: 'agent', taskId: turnId, attempt: call }, onText: text => { if (!signal.aborted) this.emit('agent.delta', { turnId, call, text }); } }));
+          reply = parseReply(await this.workflow.agent(provider, AGENT_INSTRUCTION, data, { signal, usageContext: { purpose: 'agent', taskId: turnId, attempt: call }, onText }));
           repairNote = null;
           if (signal.aborted) return await finish('canceled', 'Stopped. Nothing was changed.');
         } catch (error) {
@@ -186,16 +252,19 @@ export class AgentEngine {
         if (!interviewRepair) {
           const question = finalQuestion(reply.say);
           const writingSampleAsk = Boolean(question) && WRITING_SAMPLE.test(question);
-          const openAreas = uncoveredAreas(snapshot, spoken);
+          const openAreas = interviewAreas(snapshot, spoken);
           const asksArea = Boolean(question) && PROFILE_AREAS.some(area => area.asked.test(question));
           const prior = [...history].reverse().find(item => item?.role === 'assistant');
           const followsArea = Boolean(prior) && PROFILE_AREAS.some(area => area.asked.test(finalQuestion(prior.text)));
           const interviewReply = reply.actions.some(action => action.name.startsWith('profile.')) || asksArea || followsArea || writingSampleAsk;
+          if (interviewReply) reply.say = interviewText(reply.say);
           let miss = null;
           if (interviewReply && openAreas.length) {
             const area = openAreas[0];
+            const applicable = applicableAreas(snapshot, spoken);
             if (writingSampleAsk) miss = { label: area.label, note: `Do not ask for a writing sample yet. End with one question about: ${area.label}.` };
-            else if (question && !area.asked.test(question)) miss = { label: area.label, note: `End with one question about: ${area.label}.` };
+            else if (question && (!area.asked.test(question) || PROFILE_AREAS.some(other => !applicable.includes(other) && other.asked.test(question)))) miss = { label: area.label, note: `End with one question about: ${area.label}.` };
+            else if (compoundQuestion(reply.say)) miss = { label: area.label, note: `Ask one short question, never several joined together. End with one question about: ${area.label}.` };
           } else if (interviewReply && writingSampleAsk) {
             // The candidate was already asked once: the conversation may request a sample
             // only once, so a repeated request is rejected and the reply is accepted as is.
@@ -208,14 +277,24 @@ export class AgentEngine {
             continue;
           }
         } else {
-          // The repair already ran. A second miss is accepted, not repaired again; the
-          // turn records what was asked so the digests can show the engine had to step in.
-          const openAreas = uncoveredAreas(snapshot, spoken);
-          const question = finalQuestion(reply.say);
+          // The repair already ran. A second miss is accepted, not failed: failing would
+          // lose the candidate's answer. The miss is recorded so the digests show it. A
+          // question about an area outside the candidate's background is dropped, never asked.
+          reply.say = interviewText(reply.say);
+          const openAreas = interviewAreas(snapshot, spoken);
+          let question = finalQuestion(reply.say);
           const expected = openAreas[0]?.label || null;
+          const applicable = applicableAreas(snapshot, spoken);
+          const outside = Boolean(question) && PROFILE_AREAS.some(area => !applicable.includes(area) && area.asked.test(question));
+          if (outside) {
+            const at = reply.say.lastIndexOf(question);
+            const rest = at > 0 ? reply.say.slice(0, at).trim() : '';
+            if (rest) { reply.say = rest; question = ''; }
+          }
           const writingSample = Boolean(question) && WRITING_SAMPLE.test(question);
-          if (expected ? writingSample || (question && !openAreas[0].asked.test(question)) : writingSample) {
-            interviewNote = { kind: 'interview-question', expected, asked: question || null, repaired: false };
+          const compound = compoundQuestion(reply.say);
+          if (outside || compound || (expected ? writingSample || (question && !openAreas[0].asked.test(question)) : writingSample)) {
+            interviewNote = { kind: 'interview-question', expected, asked: question || null, repaired: false, ...(outside ? { outsideBackground: true } : {}), ...(compound ? { compound: true } : {}) };
           }
         }
         // A reply that would pass the action budget is not run at all, so a group is never proposed in part.
@@ -237,8 +316,8 @@ export class AgentEngine {
           }
           // The interview is not over while areas are uncovered: a summary the candidate
           // did not ask for waits, so the turn continues with the next question.
-          if (action.name === 'tasks.interview' && !canOfferSummary(snapshot, message, spoken)) {
-            const coverage = profileCoverage(snapshot, spoken);
+          if (action.name === 'tasks.interview' && !offerSummary(snapshot, message, spoken)) {
+            const coverage = interviewCoverage(snapshot, spoken);
             results.push({ name: action.name, error: `Do not offer to rebuild the profile yet: ${coverage.covered} of ${coverage.total} areas are covered (still open: ${coverage.uncovered.join('; ')}). Ask the candidate the next uncovered question and save their answer.` });
             continue;
           }
@@ -260,11 +339,13 @@ export class AgentEngine {
           // One group of writes, or one task. Anything else waits for the next turn.
           const writes = proposed.filter(a => a.tier === 'write');
           const chosen = writes.length ? writes : proposed.slice(0, 1);
+          // What waits is recorded and said, never silently dropped.
+          const deferred = proposed.filter(action => !chosen.includes(action)).map(action => ({ name: action.name, title: action.title, input: action.input }));
           // A cancel that arrived while the reads ran must not leave a confirmable proposal.
           if (signal.aborted) return await finish('canceled', 'Stopped. Nothing was changed.');
           const current = await this.workspace.load();
           let proposal = await this.saveProposal({
-            id: randomUUID(), turnId, status: 'pending', createdAt: now(), tainted: taintSources.length > 0, taintSources: [...taintSources],
+            id: randomUUID(), turnId, status: 'pending', createdAt: now(), tainted: taintSources.length > 0, taintSources: [...taintSources], ...(deferred.length ? { deferred } : {}),
             actions: chosen.map((action, index) => ({ index, name: action.name, title: action.title, tier: action.tier, input: action.input, summary: this.registry.summarize(action.name, action.input), basis: actionBasis(current, action.name, action.input) })),
           });
           if (signal.aborted) {
@@ -272,17 +353,26 @@ export class AgentEngine {
             return await finish('canceled', 'Stopped. Nothing was changed.');
           }
           this.emit('agent.proposal', { turnId, proposal });
-          return await finish('needs-confirmation', reply.say || 'Here is what I would change. Check it and confirm.', { proposalId: proposal.id, ...(panel ? { panel } : {}) });
+          const later = deferred.length ? ` ${deferred.map(action => action.title || action.name).join(' and ')} will need a separate confirmation. Ask me again after you review these changes.` : '';
+          return await finish('needs-confirmation', (reply.say || 'Here is what I would change. Check it and confirm.') + later, { proposalId: proposal.id, ...(panel ? { panel } : {}), ...(deferred.length ? { deferred: deferred.map(action => action.name) } : {}) });
         }
         // Continue when there is something new for the model to see: read results, or errors to correct.
         const rejected = results.slice(before).some(r => r.error && r.name !== OPEN_PANEL.name && !/Only the candidate/.test(r.error));
-        if (!reads.length && !rejected) return await finish('complete', reply.say || (panel ? 'I opened it for you.' : 'Done.'), panel ? { panel } : {});
+        if (!reads.length && !rejected) {
+          if (reply.say || panel) {
+            return await finish('complete', reply.say || 'I opened it for you.', panel ? { panel } : {});
+          }
+          // An empty or malformed turn is never reported as done: nothing ran, and the
+          // candidate is told to try again.
+          this.emit('agent.error', { turnId, error: 'The assistant returned an empty reply.', retryable: true });
+          return await finish('failed', 'I did not get a usable reply, so nothing was changed. Please try again.', { retryable: true });
+        }
       }
       return await finish('budget', 'I stopped before finishing so this does not run on too long. Ask me to continue if you want more.');
     } catch (error) {
       if (signal.aborted) return await finish('canceled', 'Stopped. Nothing was changed.');
-      this.emit('agent.error', { turnId, error: error.message });
-      return await finish('failed', `I could not finish that: ${error.message}`);
+      this.emit('agent.error', { turnId, error: error.message, retryable: true });
+      return await finish('failed', `I could not finish that. ${error.message} Please try again.`, { retryable: true });
     }
   }
 
@@ -304,9 +394,34 @@ export class AgentEngine {
       await this.append({ id: randomUUID(), turnId: proposal.turnId, role: 'assistant', text: 'Okay, nothing was changed.', at: now(), status: 'complete' });
       return { ok: true, results: [] };
     }
-    // Refuse a proposal whose data changed since it was made: nothing is applied.
-    const state = await this.workspace.load();
-    const changed = proposal.actions.find(action => action.basis && actionBasis(state, action.name, action.input) !== action.basis);
+    // Under the workspace commit lock: every edited input is validated against its
+    // action's schema, may not move the action to another job, and every basis is
+    // checked against the latest state, before anything runs. A bad edit to the second
+    // action therefore never applies the first.
+    let changed = null, invalid = null;
+    try {
+      await this.workspace.mutate(state => {
+        for (const action of proposal.actions) {
+          if (!Object.hasOwn(edits, action.index)) continue;
+          const definition = this.registry.get(action.name);
+          try {
+            const edit = edits[action.index];
+            if (!definition) throw new ActionError('invalid_input', 'Unknown action.');
+            const validated = validateInput(definition.input, edit);
+            if (action.name === 'profile.update' && Object.keys(validated).some(key => !Object.hasOwn(action.input, key))) throw new ActionError('invalid_input', 'An edit cannot add a new profile field to this proposal.');
+            if ((edit?.jobId ?? null) !== (action.input?.jobId ?? null)) throw new ActionError('invalid_input', 'An edit cannot move this change to another job.');
+          } catch (error) { invalid = { index: action.index, error }; throw error; }
+        }
+        changed = proposal.actions.find(action => action.basis && actionBasis(state, action.name, action.input) !== action.basis) || null;
+        throw new CheckedSentinel();
+      });
+    } catch (error) { if (!(error instanceof CheckedSentinel) && !invalid) throw error; }
+    if (invalid) {
+      const message = invalid.error.message;
+      await this.saveProposal({ ...proposal, status: 'pending', lastError: message, failedAt: now() });
+      await this.append({ id: randomUUID(), turnId: proposal.turnId, role: 'assistant', text: `Nothing was saved: ${message} You can edit the changes and try again, or decline them.`, at: now(), status: 'failed' });
+      return { ok: false, results: [{ index: invalid.index, ok: false, error: message, code: invalid.error.code || 'invalid_input' }], undoToken: null, retryable: true };
+    }
     if (changed) {
       await this.saveProposal({ ...proposal, status: 'stale', decidedAt: now() });
       await this.append({ id: randomUUID(), turnId: proposal.turnId, role: 'assistant', text: `Nothing was changed: "${changed.summary}" is based on information that has changed since I suggested it. Ask me again and I will work from the current version.`, at: now(), status: 'failed' });
@@ -314,7 +429,7 @@ export class AgentEngine {
     }
     const outcomes = [], undoTokens = [];
     for (const action of proposal.actions) {
-      const input = edits[action.index] ?? action.input;
+      const input = Object.hasOwn(edits, action.index) ? edits[action.index] : action.input;
       try {
         const { result, undoToken } = await this.registry.run(action.name, input, { actor: 'agent', confirmed: true, reason: edits[action.index] ? `${this.registry.summarize(action.name, input)} (edited by the candidate)` : action.summary });
         if (undoToken) undoTokens.unshift(undoToken);

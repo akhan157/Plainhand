@@ -958,8 +958,16 @@ export const portalById = id => portals[id];
 // Content-word overlap, matching the profile benchmark's capture rule.
 const words = text => String(text || '').toLowerCase().match(/[a-z0-9%$&]+/g) || [];
 const content = text => new Set(words(text).filter(w => w.length >= 4 || /\d/.test(w)));
+// A negated statement never states a positive fact: "I never managed Canadian
+// payroll filings" shares the words of "Managed Canadian payroll filings" but says
+// the opposite. Negated clauses are removed before the overlap is counted, unless
+// the fact itself is negative. A clause ends at a sentence end, a semicolon or
+// colon, or a contrast word; "or" and "and" stay inside so a negated list
+// ("never did payroll or tax filings") stays negated.
+const CLAUSE_SPLIT = /[.!?\n;:]+|,?\s*\b(?:but|while|whereas|although|though|yet|however)\b/i;
+const polarityText = (text, negative) => String(text || '').split(CLAUSE_SPLIT).filter(clause => clause && negates(clause) === negative).join(' ');
 export function captures(fact, text) {
-  const need = content(fact), have = content(text);
+  const need = content(fact), have = content(polarityText(text, negates(String(fact || ''))));
   if (!need.size) return false;
   let n = 0;
   for (const w of need) if (have.has(w)) n++;
