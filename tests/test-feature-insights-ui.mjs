@@ -91,6 +91,9 @@ try {
   // Approve records the decision only.
   await pending.getByRole('listitem').first().getByRole('button', { name: 'Approve' }).click();
   await page.getByRole('status').filter({ hasText: 'Approved. Nothing was changed' }).waitFor();
+  // The toast appears before onDone() reloads the list; wait until the approved item leaves pending.
+  await main.getByRole('button', { name: 'Decided (1)' }).waitFor();
+  await page.waitForFunction(() => document.querySelectorAll('ul[aria-label="Suggestions waiting for your decision"] > li').length === 1);
   // Reject asks for a reason first.
   await pending.getByRole('listitem').first().getByRole('button', { name: 'Reject' }).click();
   const confirm = main.getByRole('button', { name: 'Reject suggestion' });

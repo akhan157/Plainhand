@@ -34,7 +34,7 @@ import { extractForm } from '../plainhand/adapters/upstream/extract.mjs';
 import { executeAction, factsOf } from '../plainhand/adapters/upstream/drive-action.mjs';
 import { fillNativeChoices, nativeChoices } from '../plainhand/adapters/native-choices.mjs';
 import { LocalAudioSolver, recaptchaAudioUrl, recaptchaFrame } from '../plainhand/solvers/local-audio.mjs';
-import { findWorkdayPosting } from '../benchmarks/benchmark-real-sites.mjs';
+import { evaluateRealSiteResults, findWorkdayPosting } from '../benchmarks/benchmark-real-sites.mjs';
 
 const temp = mkdtempSync(path.join(tmpdir(), 'plainhand-providers-adapters-'));
 let browser;
@@ -262,6 +262,46 @@ test('real-site Workday discovery tries another tenant after a rate limit or emp
   assert.deepEqual(calls.map(({ url }) => new URL(url).hostname.split('.')[0]), ['nvidia', 'mastercard', 'walmart']);
   assert.ok(calls.every(({ init }) => init.method === 'POST'));
   assert.deepEqual(posting, { company: 'walmart', title: 'Engineer', url: 'https://walmart.wd5.myworkdayjobs.com/en-US/WalmartExternal/job/Remote/Engineer_R1/apply' });
+
+  const diagnostics = { errors: [] };
+  const rateLimited = await findWorkdayPosting(async () => { throw new Error('https://example.myworkdayjobs.com → 429'); }, diagnostics);
+  assert.equal(rateLimited, undefined);
+  assert.equal(diagnostics.errors.length, 3);
+  assert.ok(diagnostics.errors.every(message => /\b429\b/.test(message)));
+});
+
+test('real-sites strict evaluation fails broken public portals while tolerating Workday 429 or login walls', () => {
+  const ok = evaluateRealSiteResults([
+    { portal: 'greenhouse', opened: true, observation: 'ready', fields: 10 },
+    { portal: 'lever', opened: true, observation: 'ready', fields: 21 },
+    { portal: 'ashby', opened: true, observation: 'ready', fields: 13 },
+    { portal: 'workday', opened: false, rateLimited: true, error: 'Public API rate-limited (HTTP 429).' },
+  ]);
+  assert.equal(ok.passed, true);
+  assert.deepEqual(ok.failures, []);
+  assert.equal(ok.warnings.length, 1);
+
+  const workdayLogin = evaluateRealSiteResults([
+    { portal: 'greenhouse', opened: true, observation: 'ready', fields: 8 },
+    { portal: 'workday', opened: true, observation: 'login', fields: 0 },
+  ]);
+  assert.equal(workdayLogin.passed, true);
+  assert.equal(workdayLogin.warnings.length, 1);
+
+  const zeroFields = evaluateRealSiteResults([
+    { portal: 'greenhouse', opened: true, observation: 'ready', fields: 0 },
+    { portal: 'lever', opened: false, error: 'Navigation timeout' },
+    { portal: 'workday', opened: false, error: 'Browser crashed' },
+    { portal: 'workday', opened: true, observation: 'ready', fields: 0 },
+  ]);
+  assert.equal(zeroFields.passed, false);
+  assert.equal(zeroFields.failures.length, 4);
+  assert.match(zeroFields.failures[0], /greenhouse.*extracted 0 fields/);
+  assert.match(zeroFields.failures[1], /lever.*failed to open/);
+  assert.match(zeroFields.failures[2], /workday.*failed to open/);
+  assert.match(zeroFields.failures[3], /workday.*extracted 0 fields/);
+
+  assert.equal(evaluateRealSiteResults([]).passed, false);
 });
 
 test('smartrecruiters provider: paging by raw page size, URL rewriting, synthesized URLs and null postings', async () => {

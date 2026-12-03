@@ -1,7 +1,7 @@
 name: Desktop checks
 on:
   pull_request:
-    paths: ['desktop/**', 'plainhand/**', 'plainhand-server.mjs', 'lib/**', 'providers/**', 'dashboard-web/**', 'dashboard/node/**', '.github/workflows/desktop-*.yml']
+    paths: ['desktop/**', 'plainhand/**', 'plainhand-server.mjs', 'lib/**', 'providers/**', 'dashboard-web/**', 'dashboard/node/**', 'benchmarks/benchmark-suite.mjs', 'benchmarks/lib/suite-tools.mjs', '.github/workflows/desktop-*.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -15,9 +15,17 @@ jobs:
           node-version: '24'
           cache: npm
           cache-dependency-path: desktop/package-lock.json
-      - run: npm ci --prefix desktop
-      - run: npm --prefix desktop run pack:linux
-      - run: npm --prefix desktop test
+      - name: Audit desktop dependencies
+        run: npm audit --prefix desktop --omit=dev --audit-level=high
+      - name: Audit desktop runtime dependencies
+        run: npm audit --prefix desktop/runtime --omit=dev --audit-level=high
+      - name: Install, pack, test desktop with coverage, and audit runtime
+        run: node benchmarks/benchmark-suite.mjs --lane desktop --coverage --min-line-coverage 90
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: desktop-linux-evidence
+          path: output/verification-*
       - name: Prepare Electron sandbox helper
         run: |
           sudo chown root:root desktop/dist/linux-unpacked/chrome-sandbox
@@ -38,6 +46,10 @@ jobs:
       - uses: actions/setup-node@v6
         with:
           node-version: '24'
+      - name: Audit desktop dependencies
+        run: npm audit --prefix desktop --omit=dev --audit-level=high
+      - name: Audit desktop runtime dependencies
+        run: npm audit --prefix desktop/runtime --omit=dev --audit-level=high
       - run: npm ci --prefix desktop
       - run: npm --prefix desktop run build:win
       - run: npm --prefix desktop test

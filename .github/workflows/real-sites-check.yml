@@ -1,0 +1,36 @@
+# Strictly read-only real-site monitoring.
+# Inspects public employer postings over the network in the guarded browser to
+# catch live ATS markup or form-extraction drift early. Writes are blocked and
+# submit is never pressed: nothing is ever filled, uploaded, or submitted on
+# any employer site.
+name: Real-sites check
+
+on:
+  schedule:
+    - cron: '0 9 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  real-sites:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci
+      - run: npx playwright install --with-deps chromium
+      - name: Run real-portal regression suite
+        run: node --test tests/test-plainhand-real-portal-regressions.mjs
+      - name: Run read-only real-sites inspection
+        run: node benchmarks/benchmark-real-sites.mjs --strict
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: real-sites-evidence
+          path: output/real-sites-*

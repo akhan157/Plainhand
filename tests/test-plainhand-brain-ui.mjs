@@ -35,20 +35,41 @@ try {
     assert.equal(await profileSwitch.isDisabled(), true, 'profile details are always shared');
     const tag = `${scheme}-${viewport.width}`;
     if (tag === 'light-1440') {
+      const waitForInterviewToggle = (actionName, included) => Promise.all([
+        page.waitForResponse(response => response.url().endsWith('/api/action')
+          && response.request().postData()?.includes(`"${actionName}"`)
+          && response.ok()),
+        page.waitForResponse(async response => {
+          if (!response.url().endsWith('/api/action') || !response.request().postData()?.includes('"context.get"') || !response.ok()) return false;
+          const body = await response.json().catch(() => null);
+          return body?.result?.sources?.find(s => s.id === 'interview')?.included === included;
+        }),
+      ]);
       const eligibility = page.getByRole('switch', { name: /Work authorization/ });
       assert.equal(await eligibility.isChecked(), true);
       await eligibility.uncheck();
       await page.getByRole('status').filter({ hasText: 'No longer shared' }).waitFor();
+      // Wait for load() after the toast so the next toggle does not race with re-rendering switches.
+      await page.locator('li.share-row', { hasText: 'Work authorization' }).getByText('Not shared', { exact: true }).waitFor();
       assert.deepEqual((await app.workspace.load()).contextPrefs.excludedFields, ['eligibility']);
       const context = await app.workspace.context(await app.workspace.load());
       assert.doesNotMatch(context.sources.find(s => s.id === 'profile').text, /Authorized to work/);
       const interview = page.getByRole('switch', { name: /interview answers/ });
+      const excludedReload = waitForInterviewToggle('context.exclude', false);
       await interview.uncheck();
-      await page.waitForFunction(async () => true);
-      for (let i = 0; i < 50 && !(await app.workspace.load()).contextPrefs.excludedSources?.includes('interview'); i++) await new Promise(r => setTimeout(r, 50));
+      await excludedReload;
+      await page.waitForFunction(() => {
+        const row = [...document.querySelectorAll('li.share-row')].find(el => /interview answers/i.test(el.textContent || ''));
+        return row?.querySelector('input[role="switch"]')?.checked === false;
+      });
       assert.deepEqual((await app.workspace.load()).contextPrefs.excludedSources, ['interview']);
+      const includedReload = waitForInterviewToggle('context.include', true);
       await interview.check();
-      for (let i = 0; i < 50 && (await app.workspace.load()).contextPrefs.excludedSources?.length; i++) await new Promise(r => setTimeout(r, 50));
+      await includedReload;
+      await page.waitForFunction(() => {
+        const row = [...document.querySelectorAll('li.share-row')].find(el => /interview answers/i.test(el.textContent || ''));
+        return row?.querySelector('input[role="switch"]')?.checked === true;
+      });
       assert.deepEqual((await app.workspace.load()).contextPrefs.excludedSources, [], 'the candidate can share again');
 
       await page.getByRole('button', { name: 'Edit answer: Describe a hands-on project' }).click();
