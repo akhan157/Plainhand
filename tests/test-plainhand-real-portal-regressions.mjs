@@ -2,7 +2,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { chromium } from 'playwright';
-import { ApplicationBrowser, defaultFieldAnswers } from '../plainhand/jobs.mjs';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { ApplicationBrowser, defaultFieldAnswers, verifyJob } from '../plainhand/jobs.mjs';
 import { presubmitCheck } from '../plainhand/presubmit.mjs';
 
 async function setup(html, captchaBody = '<p>captcha</p>') {
@@ -190,4 +193,97 @@ test('Greenhouse bare "Attach" file inputs map to resume/cover letter only when 
   assert.equal(answers['0:9'], '__resume__');
   assert.equal(answers['0:10'], '__cover_letter__');
   assert.equal(answers['0:29'], undefined);
+});
+
+test('verifyJob strips embedded application form and EEO widgets from single-page Greenhouse postings', async () => {
+  const jdBody = 'We are seeking an early-career Mechanical Engineer to design, prototype, and test electromechanical hardware assemblies using CAD, FEA, and hands-on machining. '.repeat(5);
+  const html = `<!doctype html><h1>Early Career Mechanical Engineer</h1><main><p>${jdBody}</p></main>
+    <form id="application-form">
+      <label>First Name<input name="first_name"></label>
+      <label>Email<input type="email" name="email"></label>
+      <label>Resume/CV<input type="file" name="resume"></label>
+      <label>Voluntary Self-Identification<select name="veteran"><option>Veteran Status</option></select></label>
+      <label>How did you hear about Acme?<input name="source"></label>
+      <button type="submit">Submit application</button>
+    </form>`;
+  const result = await verifyJob({ title: 'Early Career Mechanical Engineer', url: 'https://job-boards.greenhouse.io/acme/jobs/12345' }, {
+    launch: async options => {
+      const browser = await chromium.launch(options);
+      const newContext = browser.newContext.bind(browser);
+      browser.newContext = async contextOptions => {
+        const context = await newContext(contextOptions);
+        const newPage = context.newPage.bind(context);
+        context.newPage = async () => {
+          const page = await newPage();
+          await page.route('**/*', route => route.abort());
+          await page.route('https://job-boards.greenhouse.io/**', route => route.fulfill({ contentType: 'text/html; charset=utf-8', body: html }));
+          return page;
+        };
+        return context;
+      };
+      return browser;
+    },
+  });
+  assert.equal(result.state, 'active');
+  assert.match(result.description, /electromechanical hardware assemblies/);
+  assert.doesNotMatch(result.description, /Voluntary Self-Identification|Veteran Status|How did you hear about Acme/);
+});
+
+test('Lever: identity fields fill before the resume, and the blocked parseResume read does not fail the attachment', async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'plainhand-fill-order-'));
+  const resumePdf = path.join(dir, 'resume.pdf');
+  const coverPdf = path.join(dir, 'cover.pdf');
+  await writeFile(resumePdf, '%PDF-1.4\nresume\n');
+  await writeFile(coverPdf, '%PDF-1.4\ncover\n');
+  // Models live Lever: Resume/CV comes first, and choosing a file POSTs it to /parseResume to
+  // prefill the form. The guard blocks that write; the file stays in the input for the candidate's submit.
+  const html = `<!doctype html><h1>Mechanical Engineer</h1><form>
+    <label for="resume">Resume/CV</label><input id="resume" type="file" name="resume">
+    <label for="cover">Cover Letter</label><input id="cover" type="file" name="cover">
+    <label for="name">Full name</label><input id="name" name="name">
+    <label for="email">Email</label><input id="email" type="email" name="email">
+    <label for="linkedin">LinkedIn Profile</label><input id="linkedin" name="linkedin">
+    <script>
+      document.getElementById('resume').addEventListener('change', () => {
+        fetch('https://jobs.lever.co/parseResume', { method: 'POST', body: new FormData() }).catch(() => {});
+        // Lever shows the chosen file name and the parse status inside the field's label.
+        document.querySelector('label[for=resume]').textContent += ' ' + document.getElementById('resume').files[0].name + " Couldn't auto-read resume.";
+      });
+    </script>
+  </form>`;
+  const runtime = new ApplicationBrowser({ launch: async options => {
+    const browser = await chromium.launch(options);
+    const newContext = browser.newContext.bind(browser);
+    browser.newContext = async contextOptions => {
+      const context = await newContext(contextOptions);
+      const newPage = context.newPage.bind(context);
+      context.newPage = async () => {
+        const page = await newPage();
+        // Everything else is aborted here; the resume read is left to the context guard, as on the live page.
+        await page.route('**/*', route => route.request().url() === 'https://jobs.lever.co/parseResume' ? route.fallback() : route.abort());
+        await page.route('https://jobs.lever.co/synthetic/456/apply', route => route.fulfill({ contentType: 'text/html; charset=utf-8', body: html }));
+        return page;
+      };
+      return context;
+    };
+    return browser;
+  } });
+  try {
+    const job = { id: 'upload-unmount', url: 'https://jobs.lever.co/synthetic/456/apply' };
+    const fields = await runtime.open(job, true);
+    const answers = defaultFieldAnswers(fields, { name: 'Riley Example', email: 'riley@example.invalid', links: 'https://www.linkedin.com/in/riley-example' });
+    const fill = await runtime.fill(job, answers, resumePdf, coverPdf);
+    assert.deepEqual(fill.failed, []);
+    assert.equal(fill.formChanged, false);
+    assert.ok(fill.filled.includes('Full name') && fill.filled.includes('Email') && fill.filled.includes('LinkedIn Profile'));
+    assert.ok(fill.filled.includes('Resume/CV') && fill.filled.includes('Cover Letter'));
+    const by = Object.fromEntries(fields.map(f => [f.label, f]));
+    assert.equal(fill.readback[by['Full name'].key], 'Riley Example');
+    assert.equal(fill.readback[by['LinkedIn Profile'].key], 'https://www.linkedin.com/in/riley-example');
+    assert.equal(fill.attachments[by['Resume/CV'].key], true);
+    assert.equal(fill.attachments[by['Cover Letter'].key], true);
+  } finally {
+    await runtime.closeAll();
+    await rm(dir, { recursive: true, force: true });
+  }
 });

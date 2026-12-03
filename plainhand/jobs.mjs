@@ -152,7 +152,11 @@ export async function guardBrowser(context, root = null) {
       if (transfer) return route.fallback(transfer);
       const active = transfers.get(context).active;
       const ashbyFormSync = url.origin === 'https://jobs.ashbyhq.com' && url.pathname === '/api/non-user-graphql' && ['ApiSetFormValue', 'ApiSetFormValueToFile'].includes(url.searchParams.get('op'));
-      if (active && !ashbyFormSync) active.events.push({ kind: 'blocked', state: 'failed' });
+      // Lever reads a chosen resume with POST /parseResume only to prefill the form; the
+      // file stays in the input and is sent with the candidate's own submit. Blocking that
+      // read sends nothing and does not make the attachment fail.
+      const leverParse = ['https://jobs.lever.co', 'https://jobs.eu.lever.co'].includes(url.origin) && url.pathname === '/parseResume';
+      if (active && !ashbyFormSync && !leverParse) active.events.push({ kind: 'blocked', state: 'failed' });
       return route.abort();
     }
     const portalHost = root && (url.hostname === root || url.hostname.endsWith('.' + root));
@@ -183,8 +187,28 @@ export async function verifyJob(job, { launch = options => chromium.launch(optio
     // Hides rendered-but-invisible text (transparent, tiny, same colour as the background,
     // off-screen) so the captured description is what a person sees on the page.
     const hidden = await page.evaluate(collectHiddenText).catch(() => []);
-    const snapshot = await page.evaluate(() => ({ title: document.querySelector('h1')?.innerText || document.title, text: document.body.innerText, apply: [...document.querySelectorAll('a,button,input[type=submit]')].some(e => /apply|submit application/i.test(e.innerText || e.value || '')) }));
-    const expired = /job (?:is )?no longer available|job (?:has been|is) closed|position (?:has been|is) filled|job not found|opening (?:has been|is) closed/i.test(snapshot.text);
+    const snapshot = await page.evaluate(() => {
+      const title = document.querySelector('h1')?.innerText || document.title;
+      const apply = [...document.querySelectorAll('a,button,input[type=submit]')].some(e => /apply|submit application/i.test(e.innerText || e.value || ''));
+      const fullText = document.body.innerText;
+      // Single-page ATS postings (e.g. Greenhouse) embed the full application form and EEO
+      // widgets below the job description. Temporarily hide application <form> blocks on the
+      // live DOM so document.body.innerText reflects only the rendered job description
+      // (excluding scripts/hidden nodes and form-only questions).
+      const hiddenForms = [];
+      for (const form of document.querySelectorAll('form')) {
+        if (form.querySelector('input[type="file"], input[type="email"], input[name*="email" i], input[name*="resume" i], input[id*="email" i], input[id*="resume" i]')) {
+          hiddenForms.push([form, form.style.display]);
+          form.style.display = 'none';
+        }
+      }
+      let stripped = '';
+      try { stripped = (document.body.innerText || '').replace(/\n{3,}/g, '\n\n').trim(); }
+      finally { for (const [form, prev] of hiddenForms) form.style.display = prev; }
+      const text = stripped.length > 400 ? stripped : fullText;
+      return { title, text, fullText, apply };
+    });
+    const expired = /job (?:is )?no longer available|job (?:has been|is) closed|position (?:has been|is) filled|job not found|opening (?:has been|is) closed/i.test(snapshot.fullText);
     const titleWords = job.title.toLowerCase().split(/\W+/).filter(w => w.length > 3);
     const titleMatch = titleWords.length > 0 && titleWords.every(w => snapshot.title.toLowerCase().includes(w));
     const active = response?.ok() && !expired && titleMatch && snapshot.text.length > 400 && snapshot.apply;
@@ -688,30 +712,56 @@ export class ApplicationBrowser {
     const expected = {}, acceptedUploads = new Set();
     session.uploads ??= new Map();
     let formChanged = false;
-    for (const original of current) {
+    const fieldIdentity = f => JSON.stringify([f.frameIndex, f.type, f.nativeId || '', f.name || '', f.label]);
+    // A file control's label may change once a file is chosen (Lever appends the file name
+    // and its parse status), so attached files are matched without it.
+    const fileIdentity = f => JSON.stringify([f.frameIndex, f.type, f.nativeId || '', f.name || '']);
+    const selectedUploads = new Set();
+    const touchedFile = f => current.find(c => c.type === 'file' && (acceptedUploads.has(c.key) || selectedUploads.has(c.key)) && fileIdentity(c) === fileIdentity(f));
+    const nonFileShape = list => JSON.stringify(list.filter(f => f.type !== 'file').map(f => [f.frameIndex, f.name, f.nativeId || '', f.type, f.label, f.required, f.native ? (f.options || []).map(o => [o.value, o.label]) : null]));
+    const currentNonFileShape = nonFileShape(current);
+    // Fill non-file fields before file uploads: portals like Lever put Resume/CV first
+    // and trigger resume-parse / DOM mutations on upload, while Greenhouse unmounts the
+    // file input once server-accepted. Filling text/choice fields first ensures identity
+    // and answers are never lost to post-upload DOM shifts.
+    const ordered = [...current.filter(f => f.type !== 'file'), ...current.filter(f => f.type === 'file')];
+    for (const original of ordered) {
       // Conditional fields can be inserted between answers. Match the shape before
       // locating anything by position again.
       const latest = await fieldsOn(session.page);
-      if (formShape(latest) !== formShape(current)) { formChanged = true; break; }
-      const field = latest.find(f => f.key === original.key);
+      let field = null;
+      if (formShape(latest) === formShape(current)) {
+        field = latest.find(f => f.key === original.key);
+      } else if (original.type === 'file' && (acceptedUploads.size > 0 || selectedUploads.size > 0) && nonFileShape(latest) === currentNonFileShape) {
+        // A previous file upload in this fill pass succeeded and its ATS widget unmounted
+        // or updated its own <input type="file">; locate remaining file controls cleanly.
+        const wanted = fieldIdentity(original);
+        const matches = latest.filter(f => fieldIdentity(f) === wanted);
+        if (matches.length === 1) field = matches[0];
+        else { formChanged = true; break; }
+      } else {
+        formChanged = true;
+        break;
+      }
+      if (!field) { formChanged = true; break; }
       const frame = session.page.frames()[field.frameIndex];
-      let value = answers[field.key];
+      let value = answers[original.key];
       if (typeof value === 'string' && field.type !== 'file') value = value.slice(0, field.maxLength > 0 ? Math.min(field.maxLength, 20000) : 20000);
       const file = field.type === 'file' ? value === '__resume__' ? pdfPath : value === '__cover_letter__' ? coverPath : null : null;
       try {
         // Scope accepted transfers to this control and this approved document.
-        const uploadKey = file && JSON.stringify([frame.url(), field.key, field.name, field.label, createHash('sha256').update(await readFile(file)).digest('hex')]);
+        const uploadKey = file && JSON.stringify([frame.url(), original.key, field.name, field.label, createHash('sha256').update(await readFile(file)).digest('hex')]);
         if (uploadKey && session.uploads.has(uploadKey)) {
           uploads.push({ label: field.label, state: 'server-accepted', reused: true });
-          acceptedUploads.add(field.key);
+          acceptedUploads.add(original.key);
           filled.push(field.label);
           continue;
         }
-        if (populatedField(field)) { kept.push(field.key); skipped.push(field.label); continue; }
+        if (populatedField(field)) { kept.push(original.key); skipped.push(field.label); continue; }
         if (field.native) {
           const choices = await fillNativeChoices(frame, [field], answers);
           filled.push(...choices.filled); skipped.push(...choices.skipped); failed.push(...choices.failed);
-          if (choices.filled.length) expected[field.key] = value;
+          if (choices.filled.length) expected[original.key] = value;
           continue;
         }
         const locator = frame.locator(field.selector).first();
@@ -724,10 +774,11 @@ export class ApplicationBrowser {
           if (['failed', 'pending', 'unconfirmed'].includes(upload.state)) { failed.push(field.label); continue; }
           if (upload.state === 'server-accepted') {
             session.uploads.set(uploadKey, 'server-accepted');
-            acceptedUploads.add(field.key);
+            acceptedUploads.add(original.key);
             filled.push(field.label);
             continue;
           }
+          selectedUploads.add(original.key);
           value = file.split(/[\\/]/).at(-1);
         } else if (typeof value !== 'string' || !value.trim()) {
           skipped.push(field.label);
@@ -757,20 +808,46 @@ export class ApplicationBrowser {
           }
           await options.nth(option).click();
           value = labels[option];
+        } else if (/^https:\/\/jobs(?:\.eu)?\.lever\.co$/.test(new URL(frame.url()).origin) && field.name === 'location') {
+          // Lever keeps a location only when it is picked from its suggestions, which load
+          // per keystroke; a filled value is cleared on blur. Type the place, then pick the
+          // suggestion that names it. The page's own wording becomes the expected value.
+          const place = value.replace(/\s*\([^)]*\)\s*/g, ' ').replace(/\s+/g, ' ').trim();
+          await locator.fill('');
+          await locator.pressSequentially(place, { delay: 40 });
+          const suggestions = frame.locator('.dropdown-location').filter({ visible: true });
+          await suggestions.first().waitFor({ timeout: 4000 }).catch(() => {});
+          const labels = (await suggestions.allTextContents()).map(text => text.trim());
+          const option = pickComboboxOption(labels, place);
+          if (option < 0) { await locator.fill(''); skipped.push(field.label); continue; }
+          await suggestions.nth(option).click();
+          value = labels[option];
         } else await locator.fill(value);
 
         if (canonicalValue(await locator.evaluate(controlValue)) === canonicalValue(value)) {
-          expected[field.key] = value;
+          expected[original.key] = value;
           filled.push(field.label);
         } else failed.push(field.label);
       } catch { failed.push(field.label); }
     }
     await new Promise(resolve => setTimeout(resolve, 200));
     const after = await fieldsOn(session.page);
-    if (formShape(after) !== formShape(current)) formChanged = true;
+    const onlyUploadedFilesChanged = (acceptedUploads.size > 0 || selectedUploads.size > 0) && nonFileShape(after) === currentNonFileShape
+      && after.filter(f => f.type === 'file').every(f => current.some(c => fieldIdentity(c) === fieldIdentity(f)) || touchedFile(f));
+    if (formShape(after) !== formShape(current) && !onlyUploadedFilesChanged) formChanged = true;
     const readback = {}, attachments = {};
     for (const field of current) {
-      const actual = after.find(f => f.key === field.key && formShape([f]) === formShape([field]));
+      if (field.type === 'file' && acceptedUploads.has(field.key)) {
+        attachments[field.key] = true;
+        continue;
+      }
+      let actual = after.find(f => f.key === field.key && formShape([f]) === formShape([field]));
+      if (!actual && onlyUploadedFilesChanged) {
+        const identity = field.type === 'file' && selectedUploads.has(field.key) ? fileIdentity : fieldIdentity;
+        const wanted = identity(field);
+        const matches = after.filter(f => f.type === field.type && identity(f) === wanted);
+        if (matches.length === 1) actual = matches[0];
+      }
       if (!actual) continue;
       if (field.type !== 'file') {
         readback[field.key] = actual.value;

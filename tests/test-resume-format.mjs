@@ -259,3 +259,82 @@ test('consecutive plain-text roles and distinct factual sources cannot supply ea
     assert.deepEqual(entry.heading, { org: 'Acme', title: '', dates: '2021 to 2023', location: '' });
   }
 });
+
+test('tight single-spaced PDF keeps the first section heading when its bbox touches the contact line', () => {
+  const line = (yMin, yMax, x, text) => `<line xMin="${x}" yMin="${yMin}" xMax="${x + 6 * text.length}" yMax="${yMax}">${text.split(' ').map((w, i) => `<word xMin="${x + 30 * i}" yMin="${yMin}" xMax="${x + 30 * i + 25}" yMax="${yMax}">${w}</word>`).join('')}</line>`;
+  const xhtml = `<page width="612" height="792">${[
+    line(22.4, 46.8, 250, 'Jordan Example'),
+    line(47.48, 57.45, 110, 'Queens, NY | (555) 010-0199 | jordan@example.invalid'),
+    line(57.39, 69.02, 36, 'EDUCATION'),
+    line(70.14, 81.77, 36, 'Example University, B.S. Mechanical Engineering'),
+    line(96.0, 107.6, 36, 'PROFESSIONAL EXPERIENCE'),
+    line(108.5, 120.1, 36, '• Designed sewer plans in AutoCAD.'),
+    line(134.0, 145.6, 36, 'PROJECT EXPERIENCE'),
+    line(146.5, 158.1, 36, '• Built a pressure test fixture.'),
+    line(172.0, 183.6, 36, 'TECHNICAL SKILLS'),
+    line(184.5, 196.1, 36, 'SOLIDWORKS, AutoCAD, MATLAB'),
+  ].join('')}</page>`;
+  const format = formatFromLayout(parseBboxLayout(xhtml), ['TimesNewRomanPSMT']);
+  assert.deepEqual(format.sections, ['EDUCATION', 'PROFESSIONAL EXPERIENCE', 'PROJECT EXPERIENCE', 'TECHNICAL SKILLS']);
+});
+
+test('Project Experience, Research Experience, Volunteer Experience, and Leadership Experience stay distinct from Professional Experience', () => {
+  const job = { org: 'Municipal Water Dept', title: 'Engineering Intern', location: 'Queens, NY', dates: 'May 2025 – Aug 2025' };
+  const project = { org: 'Student Rocketry Team', title: 'Project Lead', location: 'Binghamton, NY', dates: 'Jan 2025 – Present' };
+  const research = { org: 'Materials Lab', title: 'Undergraduate Researcher', location: 'Binghamton, NY', dates: '2024 – 2025' };
+  const rows = [
+    { section: 'EDUCATION', heading: { org: 'Example University', title: 'B.S. Mechanical Engineering', location: '', dates: 'May 2026' }, text: '' },
+    { section: 'PROFESSIONAL EXPERIENCE', heading: job, text: 'Designed sewer infrastructure plans in AutoCAD.' },
+    { section: 'PROJECT EXPERIENCE', heading: project, text: 'Built a dual-deploy recovery simulation tool.' },
+    { section: 'RESEARCH EXPERIENCE', heading: research, text: 'Tested composite coupons under ASTM D3039.' },
+    { section: 'VOLUNTEER EXPERIENCE', heading: { org: 'Robotics Club', title: 'Mentor', location: '', dates: '2024' }, text: 'Mentored high school teams.' },
+    { section: 'LEADERSHIP EXPERIENCE', heading: { org: 'ASME Chapter', title: 'Treasurer', location: '', dates: '2024' }, text: 'Managed club workshop budget.' },
+  ];
+  const normalized = normalizeResume(rows, { sections: ['EDUCATION', 'PROFESSIONAL EXPERIENCE', 'PROJECT EXPERIENCE', 'RESEARCH EXPERIENCE', 'VOLUNTEER EXPERIENCE', 'LEADERSHIP EXPERIENCE'] });
+  assert.deepEqual(normalized.map(e => e.section), [
+    'EDUCATION',
+    'PROFESSIONAL EXPERIENCE',
+    'PROJECT EXPERIENCE',
+    'RESEARCH EXPERIENCE',
+    'VOLUNTEER EXPERIENCE',
+    'LEADERSHIP EXPERIENCE',
+  ]);
+  const repaired = repairMisplacedAccomplishments([
+    { section: 'PROFESSIONAL EXPERIENCE', heading: job, text: 'Designed sewer plans.' },
+    { section: 'PROJECT EXPERIENCE', heading: project, text: 'Built a simulation tool.' },
+    { section: 'Key Accomplishments', heading: null, text: 'Audited contractor job costs.' },
+  ]);
+  assert.equal(repaired.ambiguous, false, 'a student project under Project Experience is not a second employment role');
+  assert.equal(repaired.moved, 1);
+  assert.equal(repaired.resume.find(e => e.text === 'Built a simulation tool.').section, 'PROJECT EXPERIENCE');
+});
+
+test('heading verification preserves two-line PDF roles, returning-intern date ranges, and sub-projects under one org while still blocking cross-org spoofs', () => {
+  const cv = [
+    'PROFESSIONAL EXPERIENCE',
+    'Municipal Water Authority                                                 Queens, NY',
+    'Mechanical Engineering Intern              May 2024 - Aug. 2024; May 2025 - Aug. 2025',
+    '   Designed sewer plans in AutoCAD.',
+    'PROJECT EXPERIENCE',
+    'University Rocketry Team                                              Binghamton, NY',
+    'Recovery Simulation Tool                                        Jan. 2025 - Present',
+    '   Built a browser-based simulator.',
+    'Hydrostatic Pressure Tester                                        Jan. - May 2025',
+    '   Conducted FEA stress analysis.',
+    'Formula SAE                                                           Binghamton, NY',
+    'Suspension Team Intern                                             Aug. - Dec. 2022',
+    '   Designed suspension components.',
+  ].join('\n');
+  const entries = [
+    { heading: { org: 'Municipal Water Authority', title: 'Mechanical Engineering Intern', location: 'Queens, NY', dates: 'May 2024 - Aug. 2024; May 2025 - Aug. 2025' } },
+    { heading: { org: 'University Rocketry Team', title: 'Recovery Simulation Tool', location: 'Binghamton, NY', dates: 'Jan. 2025 - Present' } },
+    { heading: { org: 'University Rocketry Team', title: 'Hydrostatic Pressure Tester', location: 'Binghamton, NY', dates: 'Jan. - May 2025' } },
+    { heading: { org: 'Formula SAE', title: 'Suspension Team Intern', location: 'Binghamton, NY', dates: 'Aug. - Dec. 2022' } },
+    { heading: { org: 'Formula SAE', title: 'Mechanical Engineering Intern', location: 'Queens, NY', dates: 'May 2024 - Aug. 2024; May 2025 - Aug. 2025' } },
+  ];
+  const dropped = verifyHeadings(entries, [{ id: 'cv', text: cv }]);
+  assert.equal(dropped, 3, 'only the cross-org spoof drops fields');
+  assert.deepEqual(entries[0].heading, { org: 'Municipal Water Authority', title: 'Mechanical Engineering Intern', location: 'Queens, NY', dates: 'May 2024 - Aug. 2024; May 2025 - Aug. 2025' });
+  assert.deepEqual(entries[2].heading, { org: 'University Rocketry Team', title: 'Hydrostatic Pressure Tester', location: 'Binghamton, NY', dates: 'Jan. - May 2025' });
+  assert.deepEqual(entries[4].heading, { org: 'Formula SAE', title: '', location: '', dates: '' });
+});

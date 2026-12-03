@@ -93,7 +93,13 @@ export function formatFromLayout(layout, fontNames = []) {
   const center = l => Math.abs((l.xMin + l.xMax) / 2 - width / 2) < width * 0.04;
   const contactLine = lines.find(l => l !== nameLine && l.yMin > nameLine.yMin && /@|\+?\d[\d\s().-]{7,}|linkedin|https?:/i.test(l.text));
   const separator = contactLine ? (SEPARATORS.map(s => [s, contactLine.text.split(s).length - 1]).sort((a, b) => b[1] - a[1])[0]?.[1] ? SEPARATORS.map(s => [s, contactLine.text.split(s).length - 1]).sort((a, b) => b[1] - a[1])[0][0] : ' · ') : ' · ';
-  const afterHeader = lines.filter(l => l.yMin > (contactLine || nameLine).yMax);
+  const headerLine = contactLine || nameLine;
+  // Tight single-spaced PDFs can overlap the contact line's descender box by <1pt with the
+  // first section heading (e.g. EDUCATION); treat any distinct line below the header's
+  // midline and within a small bbox tolerance of its bottom as body content.
+  const afterHeader = lines.filter(l => l !== nameLine && l !== headerLine
+    && l.yMin > headerLine.yMin + (headerLine.height || 0) * 0.4
+    && l.yMin >= headerLine.yMax - Math.min(2, (headerLine.height || 0) * 0.25));
   const isHeading = l => {
     const words = l.text.split(/\s+/);
     if (words.length > 4 || /[.,;:]$/.test(l.text) || /\d/.test(l.text) || BULLETS.includes(words[0])) return false;
@@ -283,6 +289,13 @@ function orderedSectionNames(names, formatSections) {
 // resume categories sit under that role, and a line that only repeats the role's title
 // is dropped. With more than one role nothing moves: the draft is asked to place them.
 const EXPERIENCE_LIKE = /experience|employment|work history|career/i;
+// Section names like "Project Experience", "Research Experience", "Volunteer Experience",
+// or "Leadership Experience" are distinct non-employment categories and must never be
+// collapsed into Professional/Work Experience.
+const NON_EMPLOYMENT_EXPERIENCE = /\b(?:project|research|volunteer(?:ing)?|leadership|academic|clinical|teaching|community|extracurricular|campus|student|club|course|lab(?:oratory)?)\s+experience\b/i;
+const isEmploymentSection = name => EXPERIENCE_LIKE.test(sectionName(name))
+  && !NON_EMPLOYMENT_EXPERIENCE.test(sectionName(name))
+  && (conventionalRank(name) === 100 || conventionalRank(name) === UNKNOWN_SECTION_RANK);
 // Only a section named for accomplishments is read as a role's lines; "Selected
 // Projects" or "Volunteer Leadership" is its own entry and never moved under a job.
 const ACCOMPLISHMENT_SECTION = /accomplishments?|achievements?|responsibilit|highlights?|key results?|contributions?/i;
@@ -291,7 +304,7 @@ const repeatOfTitle = entry => Boolean(entry?.heading && typeof entry.heading ==
   && headingValue(entry.text) === headingValue(entry.heading.title);
 export function repairMisplacedAccomplishments(resume, { canAttach = () => true } = {}) {
   const entries = Array.isArray(resume) ? resume.filter(entry => entry && typeof entry === 'object') : [];
-  const experience = entries.filter(entry => EXPERIENCE_LIKE.test(sectionName(entry.section)));
+  const experience = entries.filter(entry => isEmploymentSection(entry.section));
   const roles = [], seen = new Set();
   for (const entry of experience) {
     if (!entry.heading || typeof entry.heading !== 'object') continue;
@@ -301,7 +314,7 @@ export function repairMisplacedAccomplishments(resume, { canAttach = () => true 
     roles.push(entry.heading);
   }
   const loose = entries.filter(entry => !(entry.heading && typeof entry.heading === 'object')
-    && !EXPERIENCE_LIKE.test(sectionName(entry.section))
+    && !isEmploymentSection(entry.section)
     && conventionalRank(entry.section) === UNKNOWN_SECTION_RANK
     && ACCOMPLISHMENT_SECTION.test(sectionName(entry.section))
     && !OTHER_CATEGORY.test(sectionName(entry.section)));
@@ -334,7 +347,9 @@ export function normalizeResume(resume, { sections = [] } = {}) {
   const properExperience = raw.map(entry => String(entry.section ?? '')).find(name => conventionalRank(name) === 100);
   const entries = raw.map(entry => {
     const name = String(entry?.section ?? '');
-    return /experience|employment|work history/i.test(name) && conventionalRank(name) !== 100
+    return /experience|employment|work history/i.test(name)
+      && conventionalRank(name) === UNKNOWN_SECTION_RANK
+      && !NON_EMPLOYMENT_EXPERIENCE.test(name)
       ? { ...entry, section: properExperience || 'Experience' }
       : entry;
   });
@@ -469,17 +484,52 @@ export function renderLetterHtml(format, profile, job, letter) {
 const WORD = /[\p{L}\p{M}\p{N}]+/gu;
 const headingWords = value => (String(value ?? '').normalize('NFKC').toLowerCase().match(WORD) || []).join(' ');
 const RECORD_BREAK = /^(?:#{1,6}\s|[-*•]\s)|\s[—–|]\s/;
+// A role/degree/project line often carries its title on the left and its dates at the right
+// (especially after pdftotext -layout), including abbreviated months and semicolon-separated
+// returning-internship ranges.
+const TRAILING_DATES = /\b(?:(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\.?\s+)?(?:19|20)\d{2}\s*(?:[-–—]\s*(?:(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\.?\s+)?(?:(?:19|20)\d{2}|present|current|now)|$)|\b(?:present|current)\s*$/i;
+const looksLikeOrgHeader = (rawLine, line) => {
+  if (!line || RECORD_BREAK.test(line) || SECTION_TITLE.test(line) || TRAILING_DATES.test(line)) return false;
+  if (/^\s{2,}/.test(rawLine)) return false;
+  if (/[.:;]$/.test(line) || /^[a-z]/.test(line)) return false;
+  return line.split(/\s+/).length <= 16;
+};
 function sourceRecords(sources) {
   const records = [];
   for (const source of Array.isArray(sources) ? sources : [{ text: sources }]) {
     let record = null;
-    for (const line of String(source.text ?? '').split(/\r?\n|(?<!\b\p{Lu}\.)(?<=\.)\s+(?=\p{Lu})/u).map(line => line.trim())) {
-      if (!line) { record = null; continue; }
+    let orgHeader = null;
+    for (const rawLine of String(source.text ?? '').split(/\r?\n|(?<!\b\p{Lu}\.)(?<=\.)\s+(?=\p{Lu})/u)) {
+      const line = rawLine.trim();
+      if (!line) { record = null; orgHeader = null; continue; }
+      if (SECTION_TITLE.test(line) || /^#{1,6}\s/.test(line)) {
+        orgHeader = null;
+        record = [line];
+        records.push(record);
+        continue;
+      }
       const metadata = /^(?:title|role|position|location|dates?|start(?:_date)?|end(?:_date)?)\s*:/i.test(line)
-        || (!RECORD_BREAK.test(line) && !!parseDates(line))
+        || (!RECORD_BREAK.test(line) && (!!parseDates(line) || (!/^\s{2,}/.test(rawLine) && TRAILING_DATES.test(line))))
         || /^[\p{L}\p{M}\s,.]+\s+\|\s+\d/u.test(line);
-      if (record && metadata) record.push(line);
-      else { record = [line]; records.push(record); }
+      if (record && metadata) {
+        record.push(line);
+      } else if (orgHeader && metadata) {
+        record = [orgHeader, line];
+        records.push(record);
+      } else if (looksLikeOrgHeader(rawLine, line)) {
+        orgHeader = line;
+        record = [line];
+        records.push(record);
+      } else {
+        if (/^[-*•]\s|^\s{2,}/.test(rawLine)) {
+          record = null;
+          records.push([line]);
+        } else {
+          if (RECORD_BREAK.test(line) || TRAILING_DATES.test(line)) orgHeader = null;
+          record = [line];
+          records.push(record);
+        }
+      }
     }
   }
   return records.map(record => record.map(line => ` ${headingWords(line)} `));

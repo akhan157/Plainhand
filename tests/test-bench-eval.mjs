@@ -1079,3 +1079,20 @@ test('a negated statement never captures the positive fact it shares words with'
   // A negative fact is still captured by its negative statement.
   assert.equal(captures('Has never managed people', 'I have never managed people.'), true);
 });
+
+test('tailoringOf credits heading-only Certification and Education rows on the resume', () => {
+  const persona = personaById('holdout-lab-manager');
+  const job = jobById('holdout-job-stem-automation');
+  const packet = {
+    resume: [
+      { section: 'Experience', heading: { org: 'Example Biolabs', title: 'Lab Operations Manager', dates: '2020 to 2026' }, text: 'Set up a preventive maintenance schedule that cut unplanned instrument downtime by about half.' },
+      { section: 'Experience', heading: { org: 'Example Diagnostics', title: 'Automation Scientist', dates: '2016 to 2020' }, text: 'Automated sample preparation on two liquid-handling robots, raising throughput from 200 to 900 samples a day.' },
+      { section: 'Experience', heading: { org: 'Example Diagnostics', title: 'Automation Scientist', dates: '2016 to 2020' }, text: 'Connected the robots to the LIMS so every plate was tracked from intake to result without manual entry.' },
+      { section: 'Certifications', heading: { org: 'Six Sigma Green Belt', title: 'Certification', dates: '2019' }, text: '' },
+    ],
+    coverLetter: 'Cover letter text.',
+  };
+  const out = tailoringOf(packet, persona, job, { roleOrder: 'recent' });
+  assert.deepEqual(out.missingFromResume, []);
+  assert.equal(out.requiredInResume, out.requiredTotal);
+});
