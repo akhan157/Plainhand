@@ -120,8 +120,7 @@ export async function createPlainhand({ root = APP_ROOT, workflowOptions = {}, b
           key, label, type, required, maxLength, sectionContext,
           options: options?.map(option => typeof option === 'string' ? { value: option, label: option } : { value: option.value, label: option.label }),
         }));
-        const instruction = FORM_INSTRUCTION + '\nFor radios and comboboxes with listed options, return an available option value verbatim.';
-        const result = await workflow.agent(state.provider, instruction, { context, job: { company: job.company, title: job.title, description: providerDescription(job.description || '') }, packet: job.packet, fields: descriptors }, { usageContext: { jobId: job.id, purpose: 'form-answers' } });
+        const result = await workflow.agent(state.provider, FORM_INSTRUCTION, { context, job: { company: job.company, title: job.title, description: providerDescription(job.description || '') }, packet: job.packet, fields: descriptors }, { usageContext: { jobId: job.id, purpose: 'form-answers' } });
         if (!Array.isArray(result.suggestions) || !Array.isArray(result.questions)) throw new Error('Invalid form suggestions.');
         for (const suggestion of result.suggestions) {
           const field = unanswered.find(f => f.key === suggestion.key);
