@@ -393,6 +393,10 @@ try {
   await stageSelect.selectOption('Apply');
   await page.getByRole('status').filter({ hasText: 'Tracker updated.' }).waitFor();
   assert.equal((await app.workspace.load()).jobs.find(j => j.title === 'Graduate Engineer').status, 'Apply', 'the stage menu writes a non-Applied stage');
+  // The toast shows before refresh() re-renders the board, which moves the card to the
+  // Apply column as a new element. Focusing earlier lands on the old select, and the
+  // key press is lost when it is removed.
+  await column('Apply').locator('.board-card', { hasText: 'Graduate Engineer' }).getByRole('combobox', { name: 'Status for Test Company Graduate Engineer', exact: true }).waitFor();
   await stageSelect.focus();
   await page.keyboard.press('ArrowDown'); // Apply -> Applied
   await page.getByRole('dialog', { name: 'Confirm your submission' }).waitFor();
