@@ -5,7 +5,12 @@
  * candidate. Nothing is filled, uploaded or submitted.
  *
  *   node benchmarks/benchmark-real-sites.mjs            Greenhouse, Lever, Ashby, Workday
- *   options: --only greenhouse,lever
+ *   options: --only greenhouse,lever --strict
+ *
+ * With --strict, exits non-zero if any public-form portal fails to open or extracts
+ * 0 fields, or if Workday fails for a reason other than public-API rate limiting (429)
+ * or an expected Apply/sign-in wall. Without --strict, always exits 0 after writing
+ * the evidence directory.
  */
 import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
@@ -39,7 +44,7 @@ const finders = {
   workday: findWorkdayPosting,
 };
 
-export async function findWorkdayPosting(fetchJson = getJson) {
+export async function findWorkdayPosting(fetchJson = getJson, diagnostics = null) {
   const tenants = [
     ['nvidia', 'wd5', 'NVIDIAExternalCareerSite'],
     ['mastercard', 'wd1', 'CorporateCareers'],
@@ -52,12 +57,48 @@ export async function findWorkdayPosting(fetchJson = getJson) {
       const data = await fetchJson(`${origin}/wday/cxs/${company}/${site}/jobs`, query);
       const job = data.jobPostings?.[0];
       if (job?.title && job.externalPath?.startsWith('/job/')) return { company, title: job.title, url: `${origin}/en-US/${site}${job.externalPath}/apply` };
-    } catch {}
+    } catch (error) {
+      diagnostics?.errors?.push(error?.message || String(error));
+    }
   }
+}
+
+export function evaluateRealSiteResults(results) {
+  const failures = [];
+  const warnings = [];
+  if (!Array.isArray(results) || results.length === 0) {
+    failures.push('No portals were checked.');
+    return { passed: false, failures, warnings };
+  }
+  for (const row of results) {
+    if (!row.opened) {
+      if (row.portal === 'workday' && row.rateLimited) {
+        warnings.push(`workday: public discovery API rate-limited (HTTP 429); not treated as an extraction failure.`);
+      } else {
+        failures.push(`${row.portal}: failed to open (${row.error || 'unknown error'})`);
+      }
+      continue;
+    }
+    if (row.portal === 'workday') {
+      if (!(row.fields > 0)) {
+        if (['login', 'navigating', 'challenge'].includes(row.observation)) {
+          warnings.push(`workday: stopped at ${row.observation} with 0 fields (expected when sign-in is required).`);
+        } else {
+          failures.push(`workday: opened (${row.observation || 'unknown'}) but extracted 0 fields`);
+        }
+      }
+      continue;
+    }
+    if (!(row.fields > 0)) {
+      failures.push(`${row.portal}: opened (${row.observation || 'unknown'}) but extracted 0 fields`);
+    }
+  }
+  return { passed: failures.length === 0, failures, warnings };
 }
 
 async function main() {
   const only = process.argv.includes('--only') ? process.argv[process.argv.indexOf('--only') + 1].split(',') : null;
+  const strict = process.argv.includes('--strict');
   const packet = fixtureAgent('codex', 'Prepare a packet', {});
   // A fuller fictional profile, as a real user would have.
   const profile = { ...candidate, phone: '+1 617 555 0100', links: 'https://www.linkedin.com/in/test-graduate-example https://github.com/test-graduate-example' };
@@ -66,10 +107,16 @@ async function main() {
     if (only && !only.includes(portal)) continue;
     const started = Date.now();
     let posting = null;
+    const diagnostics = { errors: [] };
     const browser = new ApplicationBrowser({});
     try {
-      posting = await find();
-      if (!posting) throw new Error('No live posting found through the public API.');
+      posting = portal === 'workday' ? await find(getJson, diagnostics) : await find();
+      if (!posting) {
+        const rateLimited = diagnostics.errors.length > 0 && diagnostics.errors.every(message => /\b429\b/.test(message));
+        const err = new Error(rateLimited ? 'Public API rate-limited (HTTP 429).' : 'No live posting found through the public API.');
+        err.rateLimited = rateLimited;
+        throw err;
+      }
       const job = { id: `dry-${portal}`, ...posting };
       const fields = await browser.open(job, true);
       const observation = await browser.status(job.id);
@@ -81,15 +128,26 @@ async function main() {
         filled: check.summary.filled, planned: check.items.filter(i => i.status === 'planned').length, flagged: check.summary.flagged, requiredFlagged: check.summary.requiredFlagged, flaggedReasons: reasons,
         sample: check.items.slice(0, 40).map(i => `${i.status}${i.reason ? '/' + i.reason : ''}${i.required ? '*' : ''}: ${i.label.slice(0, 70)}`), seconds: Math.round((Date.now() - started) / 100) / 10 });
     } catch (error) {
-      results.push({ portal, posting, opened: false, error: error.message.slice(0, 300), seconds: Math.round((Date.now() - started) / 100) / 10 });
+      results.push({ portal, posting, opened: false, ...(error.rateLimited ? { rateLimited: true } : {}), error: error.message.slice(0, 300), seconds: Math.round((Date.now() - started) / 100) / 10 });
     } finally { await browser.close(`dry-${portal}`).catch(() => {}); }
     const r = results.at(-1);
     console.log(r.opened ? `${portal}: ${r.observation} · ${r.fields} fields (${r.required} required) · ${r.planned} proposed answers · ${r.flagged} flagged (${JSON.stringify(r.flaggedReasons)}) · ${r.seconds}s` : `${portal}: not opened: ${r.error}`);
   }
+  const strictReport = strict ? evaluateRealSiteResults(results) : null;
   const directory = path.join('output', `real-sites-${new Date().toISOString().replace(/[:.]/g, '-')}`);
   await mkdir(directory, { recursive: true });
-  await writeFile(path.join(directory, 'results.json'), JSON.stringify({ date: new Date().toISOString(), note: 'Inspection only. Proposed answers come from identity and the packet. In the app the model also answers from your evidence.', results }, null, 2));
+  await writeFile(path.join(directory, 'results.json'), JSON.stringify({
+    date: new Date().toISOString(),
+    note: 'Inspection only. Proposed answers come from identity and the packet. In the app the model also answers from your evidence.',
+    ...(strictReport ? { strict: strictReport } : {}),
+    results,
+  }, null, 2));
   console.log('Evidence: ' + directory);
+  if (strictReport) {
+    for (const warning of strictReport.warnings) console.warn('WARN ' + warning);
+    for (const failure of strictReport.failures) console.error('FAIL ' + failure);
+    if (!strictReport.passed) process.exitCode = 1;
+  }
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) await main();

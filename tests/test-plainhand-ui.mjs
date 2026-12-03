@@ -285,6 +285,7 @@ try {
   await page.getByText('Contact added: Dana Lee, Technical recruiter', { exact: false }).waitFor();
   await page.getByRole('combobox', { name: 'Status for Recruiter screen interview', exact: true }).selectOption('completed');
   await page.getByRole('status').filter({ hasText: 'Interview round updated.' }).waitFor();
+  await panel(page).locator('.record-icon.done').waitFor();
   await shot(page, '06c-application-record.png');
   assert.match(await readFile(path.join(root, 'data/applications.md'), 'utf8'), new RegExp(`next: Send a thank-you note to the recruiter by ${dueDate}`));
   assert.equal((await app.workspace.load()).jobs.find(j => j.title === 'Graduate Engineer').status, 'Applied', 'Recording an interview does not change the status.');

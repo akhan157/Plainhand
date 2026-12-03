@@ -213,6 +213,8 @@ if (selected('desktop')) {
   else npmJob('desktop-package', ['--prefix', 'desktop', 'run', 'stage']);
   nodeTests('desktop', inventory.desktop);
   if (desktopSmoke) npmJob('desktop-smoke', ['--prefix', 'desktop', 'run', 'smoke'], { timeout: 5 * MINUTE });
+  npmJob('dependencies-desktop', ['audit', '--prefix', 'desktop', '--omit=dev', '--audit-level=high']);
+  npmJob('dependencies-desktop-runtime', ['audit', '--prefix', 'desktop/runtime', '--omit=dev', '--audit-level=high']);
 }
 if (selected('benchmarks')) {
   jobLane = 'benchmarks';

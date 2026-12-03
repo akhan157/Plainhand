@@ -850,8 +850,12 @@ test('interview prep: build a pack (running, failed, ready, stale), practice ans
     await toastSays(page, 'Add your reason for pursuing this role');
     await panel.getByLabel('Your answers or corrections for this role').fill('I ran the CNC mill in the student machine shop.');
     await panel.getByLabel('Why pursue this role despite the fit score?').fill('The team builds the test rigs I want to work on.');
+    const contextRefresh = page.waitForResponse('**/api/state');
     await panel.getByRole('button', { name: 'Save context' }).click();
     await toastSays(page, 'Context saved. Re-evaluate with the updated evidence.');
+    // Save context toasts before refresh() updates job.overrideReason in client state.
+    await contextRefresh;
+    await page.waitForFunction(async id => Boolean((await import('/ui/core.mjs')).store.state.jobs.find(j => j.id === id)?.overrideReason), ws.ids.beta);
     await panel.getByRole('button', { name: 'Choose this role' }).click();
     await toastSays(page, 'Role selected. You can now prepare its application.');
     await panel.getByRole('button', { name: 'Selected for application' }).click();
@@ -898,9 +902,14 @@ test('emails, skill gaps and campaigns: paste and act on emails, build a learnin
     await item.locator('code.ix-link', { hasText: 'https://acme.example/schedule' }).waitFor();
     await item.getByText('The email, as Plainhand read it').click();
     const proposals = item.locator('.ix-proposal');
-    assert.ok(await proposals.count() >= 1, `the email proposes changes: ${await item.innerText()}`);
+    const beforeProposals = await proposals.count();
+    assert.ok(beforeProposals >= 1, `the email proposes changes: ${await item.innerText()}`);
+    const applyRefresh = page.waitForResponse('**/api/state');
     await proposals.first().getByRole('button', { name: 'Apply' }).click();
     await toastSays(page, 'Done. It is in your application record.');
+    // Apply toasts before refresh() removes the applied proposal from the DOM.
+    await applyRefresh;
+    await page.waitForFunction(expected => document.querySelectorAll('section[aria-labelledby="inbox-title"] .ix-proposal').length < expected, beforeProposals);
     if (await item.isVisible() && await item.locator('.ix-proposal').count()) await item.locator('.ix-proposal').first().getByRole('button', { name: 'Dismiss' }).click();
     // The same email again is recognised.
     await inbox.getByRole('button', { name: 'Paste an email' }).click();
@@ -988,6 +997,8 @@ test('emails, skill gaps and campaigns: paste and act on emails, build a learnin
     await toastSays(page, 'Boston test roles paused.');
     await saved.getByRole('button', { name: 'Resume' }).click();
     await toastSays(page, 'Boston test roles resumed.');
+    // Wait for refresh() to finish flipping the button back to Pause before opening delete confirmation.
+    await saved.getByRole('button', { name: 'Pause' }).waitFor();
     await saved.getByRole('button', { name: 'Delete Boston test roles' }).click();
     await page.getByRole('group', { name: 'Confirm delete' }).getByRole('button', { name: 'Delete campaign' }).click();
     await page.getByRole('status').filter({ hasText: 'Deleted “Boston test roles”.' }).getByRole('button', { name: /Undo/ }).click();
@@ -1148,6 +1159,7 @@ test('assistant conversation: proposals edited, saved, undone and declined; stre
     await dialog.getByRole('button', { name: 'Keep it' }).click();
     await page.getByRole('button', { name: 'Clear conversation' }).click();
     await dialog.getByRole('button', { name: /Clear/ }).last().click();
+    await dialog.waitFor({ state: 'detached' });
     await nav(page, 'Home').click();
     await log.locator('.message').first().waitFor({ state: 'detached' });
     assert.equal(undoAttempts, 4);
@@ -1415,10 +1427,13 @@ test('profile imports and reviews a resume, configures format and writing voice,
     await page.getByLabel('Order of experience on each tailored resume').selectOption('match');
     await page.waitForFunction(async () => (await import('/ui/core.mjs')).store.state.roleOrder === 'match');
     const location = page.getByRole('switch', { name: /^Location/ });
+    const locationRow = page.locator('li.share-row', { hasText: 'Location' });
     await location.uncheck();
     await toastSays(page, 'No longer shared.');
+    await locationRow.getByText('Not shared', { exact: true }).waitFor();
     await location.check();
     await toastSays(page, 'Shared again with your agent.');
+    await locationRow.getByText('Shared', { exact: true }).waitFor();
     assert.equal(await page.getByRole('radio', { name: /^Prepare strong matches/ }).isDisabled(), true);
 
     const upload = page.getByLabel('Import a workspace export');

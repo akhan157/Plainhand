@@ -255,3 +255,18 @@ test('coverage gates use the exact line ratio and require Go and browser measure
   assert.match(coverageProblems({ js, expectBrowser: true }).join(' '), /measured no browser source lines/);
   assert.deepEqual(coverageProblems({ js, expectBrowser: true, browser: { linesFound: 12 } }), []);
 });
+
+test('benchmark-suite --list includes desktop runtime dependency audits in desktop and all lanes', async () => {
+  const { NODE_TEST_CONTEXT: _, ...env } = process.env;
+  const list = async lane => {
+    const { stdout } = await promisify(execFile)(process.execPath, ['benchmarks/benchmark-suite.mjs', '--list', '--lane', lane], { env, timeout: 30_000 });
+    return JSON.parse(stdout);
+  };
+  const desktop = await list('desktop');
+  assert.ok(desktop.jobs.some(job => job.id === 'dependencies-desktop' && job.lane === 'desktop'));
+  assert.ok(desktop.jobs.some(job => job.id === 'dependencies-desktop-runtime' && job.lane === 'desktop'));
+  const all = await list('all');
+  assert.ok(all.jobs.some(job => job.id === 'dependencies' && job.lane === 'all'));
+  assert.ok(all.jobs.some(job => job.id === 'dependencies-desktop' && job.lane === 'desktop'));
+  assert.ok(all.jobs.some(job => job.id === 'dependencies-desktop-runtime' && job.lane === 'desktop'));
+});
