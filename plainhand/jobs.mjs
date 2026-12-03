@@ -244,7 +244,9 @@ function controlValue(node) {
   }
   if (node.getAttribute('role') === 'combobox') {
     const selectedId = node.getAttribute('aria-activedescendant');
-    const active = selectedId && document.getElementById(selectedId);
+    // Greenhouse renders aria-activedescendant="" until an option is focused: an empty
+    // id is no element, never the string itself.
+    const active = selectedId ? document.getElementById(selectedId) : null;
     const group = node.closest('[class*="select__container"], [class*="field-entry"], [class*="form-group"], [class*="question"], label') || node.parentElement;
     const display = group?.querySelector('[class*="singleValue"], [class*="single-value"], [data-selected-value]');
     const text = !node.querySelector('[role="listbox"], [role="option"]') ? node.textContent?.trim() : '';
@@ -310,8 +312,11 @@ export async function fieldsOn(page) {
         if (!metadata) { stale = true; if (attempt === 0) break; continue; }
         if (metadata.type === 'password' || metadata.disabled || metadata.hiddenContainer) continue;
         const type = field.combobox ? 'combobox' : field.type === 'select' ? 'select-one' : field.type;
-        const value = type === 'file' ? '' : await locator.evaluate(controlValue, undefined, { timeout: 1500 }).catch(() => null);
-        if (value === null) { stale = true; if (attempt === 0) break; continue; }
+        let value = type === 'file' ? '' : await locator.evaluate(controlValue, undefined, { timeout: 1500 }).catch(() => null);
+        if (value === null && attempt === 0) { stale = true; break; }
+        // A control that is on the page but whose value cannot be read is still a question
+        // the candidate must answer: keep it as empty, never drop it from the form.
+        if (value === null) value = '';
         frameFields.push({ ...field, ...metadata, type, value, options: field.combobox ? field.options : metadata.options,
           label: field.label || field.nativeName || field.nativeId || 'Unlabelled field', selector, frameIndex, key: `${frameIndex}:${metadata.index}` });
       }

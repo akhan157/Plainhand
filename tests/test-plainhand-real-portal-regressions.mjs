@@ -287,3 +287,24 @@ test('Lever: identity fields fill before the resume, and the blocked parseResume
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+// Live Greenhouse (Anduril, 2026-12-03): every react-select question rendered
+// aria-activedescendant="", the value read threw, and the question was dropped from
+// the form, so 20 required questions were never seen and could not block "ready".
+test('Greenhouse react-select questions with an empty aria-activedescendant are detected and block ready', async () => {
+  const combobox = (id, text) => `<div class="select__container"><label id="${id}-label" for="${id}">${text}<span>*</span></label>
+<div class="select__control"><div class="select__value-container"><div class="select__placeholder">Select...</div>
+<div class="select__input-container"><input class="select__input" id="${id}" type="text" role="combobox" aria-autocomplete="list"
+ aria-expanded="false" aria-haspopup="true" aria-labelledby="${id}-label" aria-required="true" aria-activedescendant="" value=""></div></div></div></div>`;
+  const { runtime, job, fields } = await setup(form(combobox('question_1', 'U.S. WORK AUTHORIZATION') + combobox('question_2', 'Are you able to be onsite 5 days a week?')));
+  try {
+    const asked = fields.filter(f => /WORK AUTHORIZATION|onsite/i.test(f.label));
+    assert.equal(asked.length, 2, 'both questions are on the form');
+    assert.ok(asked.every(f => f.required && f.type === 'combobox' && f.value === ''));
+    const answers = defaultFieldAnswers(fields, { name: 'Riley Example', email: 'riley@example.invalid' });
+    const fill = await runtime.fill(job, answers, null, null);
+    const check = presubmitCheck({ fields, answers, fill });
+    assert.equal(check.ready, false, 'unanswered required questions keep the application from being ready');
+    assert.ok(check.summary.requiredFlagged >= 2);
+  } finally { await runtime.closeAll(); }
+});
