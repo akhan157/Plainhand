@@ -4,7 +4,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import path from 'node:path';
 import { tmpdir } from 'node:os';
 import { Workspace } from '../plainhand/store.mjs';
-import { AnswerBank, ANSWER_BANK_FILE } from '../plainhand/answer-bank.mjs';
+import { AnswerBank, ANSWER_BANK_FILE, withProvenance } from '../plainhand/answer-bank.mjs';
 import { prepareMemoryCheck } from '../plainhand/memory-checks.mjs';
 import { suggestFormAnswers } from '../plainhand/workflow.mjs';
 
@@ -207,5 +207,73 @@ test('verification and a live quote gate forms, packets and question suppression
     await h.bank.add(entry);
     await h.workspace.mutate(state => { state.contextPrefs = { excludedSources: ['cv'] }; });
     await check(false);
+  } finally { await h.close(); }
+});
+
+test('withProvenance blocks forged factual upgrades while preserving explicit assertion downgrades', () => {
+  assert.equal(withProvenance({ evidence: [{ sourceId: 'candidate-answer', quote: 'Typed by the candidate.' }], sourceKind: 'factual' }).sourceKind, 'assertion');
+  assert.equal(withProvenance({ evidence: [{ sourceId: 'cv', quote: 'Designed and tested a lightweight chassis' }], sourceKind: 'assertion' }).sourceKind, 'assertion');
+});
+
+// ── Corruption, locking, verification and scoped keys ─────────────────────────
+test('a malformed answer bank fails closed: writes refuse it and the file is never overwritten', async () => {
+  const h = await bank();
+  try {
+    for (const damaged of ['answers: [unclosed', 'answers: "not a list"', '- just\n- a list\n']) {
+      await h.workspace.write(ANSWER_BANK_FILE, damaged);
+      await assert.rejects(h.bank.add({ question: 'Why this role?', answer: 'Because.', evidence }), /could not be read/);
+      await assert.rejects(h.bank.remove('answer-x'), /could not be read/);
+      // Reads fail too: an empty result would let an import or export treat the bank
+      // as empty and remove the candidate's file.
+      await assert.rejects(h.bank.load(), error => error.code === 'answer_bank_unreadable');
+      assert.equal(await h.workspace.read(ANSWER_BANK_FILE), damaged, 'the candidate’s file is untouched');
+    }
+  } finally { await h.close(); }
+});
+
+test('concurrent saves are serialized, and job-scoped answers to one question are kept per role', async () => {
+  const h = await bank();
+  try {
+    await Promise.all(Array.from({ length: 6 }, (_, i) => h.bank.add({ question: `Question number ${i}`, answer: `Answer ${i}.`, evidence })));
+    assert.equal((await h.bank.load()).length, 6, 'no save lost another');
+    const a = await h.bank.add({ question: 'Why this company?', answer: 'For role A.', evidence, scope: { jobs: ['job-a'] } });
+    const b = await h.bank.add({ question: 'Why this company?', answer: 'For role B.', evidence, scope: { jobs: ['job-b'] } });
+    const g = await h.bank.add({ question: 'Why this company?', answer: 'Anywhere.', evidence, scope: 'global' });
+    assert.equal(new Set([a.id, b.id, g.id]).size, 3);
+    await h.workspace.write('cv.md', 'Ops. I introduced a written handoff checklist for the night shift.\n');
+    const answers = await h.bank.load();
+    assert.equal(answers.filter(item => item.question === 'Why this company?').length, 3);
+    assert.equal(AnswerBank.match(answers, { label: 'Why this company?', job: { id: 'job-a' } }).answer, 'For role A.', 'the role’s own answer wins');
+    assert.equal(AnswerBank.match(answers, { label: 'Why this company?', job: { id: 'job-b' } }).answer, 'For role B.');
+    assert.equal(AnswerBank.match(answers, { label: 'Why this company?', job: { id: 'job-c' } }).answer, 'Anywhere.');
+    // Re-saving the same (question, scope) replaces only that entry.
+    await h.bank.add({ question: 'Why this company?', answer: 'For role A, revised.', evidence, scope: { jobs: ['job-a'] } });
+    assert.deepEqual((await h.bank.load()).filter(item => item.question === 'Why this company?').map(item => item.answer).sort(), ['Anywhere.', 'For role A, revised.', 'For role B.']);
+  } finally { await h.close(); }
+});
+
+test('form fill, packets and question suppression all require verification and a quote still in the sources', async () => {
+  const { settledQuestion } = await import('../plainhand/memory-checks.mjs');
+  const h = await bank();
+  try {
+    await h.workspace.write('cv.md', 'Ops. I introduced a written handoff checklist for the night shift.\n');
+    await h.bank.add({ question: 'Describe an improvement you made', answer: 'Checklist.', evidence });
+    await h.bank.add({ question: 'Describe a recent edit', answer: 'Edited.', evidence, verifiedAt: null });
+    let answers = await h.bank.load();
+    const field = label => suggestFormAnswers([{ key: 'q', label, type: 'text' }], {}, { answers: [] }, { bank: answers });
+    assert.equal(field('Describe an improvement you made').q, 'Checklist.');
+    assert.equal(field('Describe a recent edit').q, undefined, 'an edited, unverified answer never fills a form');
+    assert.equal(settledQuestion('Describe a recent edit', { bank: answers }), null, 'nor suppresses a question');
+    assert.equal(AnswerBank.reuse(answers, { label: 'Describe a recent edit', sources: [{ id: 'cv', text: 'I introduced a written handoff checklist' }] }).reason, 'not verified since it was edited');
+    // The quote leaves the resume: no path reuses the answer any more.
+    await h.workspace.write('cv.md', 'Ops. Nothing about checklists now.\n');
+    answers = await h.bank.load();
+    assert.equal(field('Describe an improvement you made').q, undefined);
+    assert.equal(settledQuestion('Describe an improvement you made', { bank: answers }), null);
+    assert.equal(AnswerBank.reuse(answers, { label: 'Describe an improvement you made', sources: [{ id: 'cv', text: 'Nothing here.' }] }).reason, 'quote is not in the current sources');
+    // Typed answers (assertions) have no source to check but still need verification.
+    const typed = { id: 't', question: 'Preferred start date', answer: 'June.', evidence: [{ sourceId: 'candidate-answer', quote: 'June please, thanks' }], scope: 'global', verifiedAt: '2026-11-01' };
+    assert.equal(AnswerBank.match([typed], { label: 'Preferred start date' }).answer, 'June.');
+    assert.equal(AnswerBank.match([{ ...typed, verifiedAt: null }], { label: 'Preferred start date' }), null);
   } finally { await h.close(); }
 });

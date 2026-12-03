@@ -103,9 +103,10 @@ export function exitReason(output, code) {
 const STREAM_OUTPUT_LIMIT = 8000000;
 // How long a canceled or timed-out agent gets to exit after SIGTERM before SIGKILL.
 const KILL_GRACE_MS = 5000;
-export function runProcess(command, args, { input = '', cwd, signal, timeout = 180000, env = process.env, onOutput, onStderr = onOutput, shell = false, maxOutput = 2000000, killGrace = KILL_GRACE_MS, spawnImpl = spawn } = {}) {
+export function runProcess(command, args, { input = '', cwd, signal, timeout = 180000, env = process.env, onOutput, onStderr = onOutput, shell = false, maxOutput = 2000000, killGrace = KILL_GRACE_MS, onSpawn } = {}) {
   return new Promise((resolve, reject) => {
-    const child = spawnImpl(command, args, { cwd, env, shell, stdio: ['pipe', 'pipe', 'pipe'], detached: process.platform !== 'win32', windowsHide: true });
+    const child = spawn(command, args, { cwd, env, shell, stdio: ['pipe', 'pipe', 'pipe'], detached: process.platform !== 'win32', windowsHide: true });
+    onSpawn?.(child);
     let stdout = '', stderr = '', finished = false, exited = false, escalation = null;
     // One incremental decoder per stream: a multi-byte character split across two
     // chunks is decoded whole, and stderr never reaches the stdout (JSON) consumer.

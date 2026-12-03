@@ -34,7 +34,8 @@ export function answerSourceKind(evidence) {
 // records `verifiedAt: null` on purpose still needs re-approval.
 export function withProvenance(entry) {
   if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return entry;
-  const sourceKind = answerSourceKind(entry.evidence);
+  const derived = answerSourceKind(entry.evidence);
+  const sourceKind = derived === 'assertion' || entry.sourceKind === 'assertion' ? 'assertion' : 'factual';
   const verifiedAt = entry.sourceKind === undefined && entry.verifiedAt === undefined && typeof entry.reviewedAt === 'string' && DATE.test(entry.reviewedAt) ? entry.reviewedAt : entry.verifiedAt;
   return { ...entry, sourceKind, verifiedAt };
 }

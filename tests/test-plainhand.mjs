@@ -538,10 +538,9 @@ test('a canceled or timed-out agent that ignores SIGTERM is killed after the gra
   for (const mode of ['timeout', 'cancel']) {
     let child;
     const controller = new AbortController();
-    const { spawn } = await import('node:child_process');
     const run = runProcess(process.execPath, ['-e', script], {
       timeout: mode === 'timeout' ? 300 : 60000, killGrace: 300, signal: controller.signal,
-      spawnImpl: (...args) => (child = spawn(...args)),
+      onSpawn: spawned => { child = spawned; },
       onOutput: () => { if (mode === 'cancel') controller.abort(); },
     });
     await assert.rejects(run, mode === 'timeout' ? /timed out/ : /Task canceled/);
