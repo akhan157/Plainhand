@@ -659,6 +659,10 @@ blockquote.sample { margin: 0; padding: var(--sp-3) var(--sp-4); border-left: 3p
 .uploads { margin: var(--sp-2) 0 var(--sp-3); }
 .finish { margin-top: var(--sp-6); padding: var(--sp-4); border-radius: var(--r-lg); border: 1px dashed var(--border-strong); }
 .finish h3 { font-size: var(--fs-md); margin-bottom: var(--sp-1); }
+.app-fill { margin-bottom: var(--sp-6); padding: var(--sp-4); border-radius: var(--r-lg); border: 1px solid var(--border-strong); display: grid; gap: var(--sp-3); }
+.app-fill h3 { font-size: var(--fs-md); }
+.fill-summary { display: grid; gap: var(--sp-2); }
+.fill-summary h4 { font-size: var(--fs-sm); margin-top: var(--sp-2); }
 .status-row { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-3); padding: var(--sp-3) var(--sp-4); border-radius: var(--r-md); background: var(--surface-2); margin-bottom: var(--sp-2); font-weight: var(--fw-medium); }
 .next-action { display: flex; gap: var(--sp-3); align-items: flex-start; padding: var(--sp-3) var(--sp-4); border-radius: var(--r-md); background: var(--accent-soft); margin-bottom: var(--sp-3); }
 .next-action strong { display: block; }

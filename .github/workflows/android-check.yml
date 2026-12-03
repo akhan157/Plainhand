@@ -1,0 +1,51 @@
+name: Android checks
+on:
+  pull_request:
+    paths: ['mobile/**', 'extension/content/**', 'extension/vendor/**', 'plainhand/web/ui/native-fill*.mjs', 'scripts/build-extension.mjs', '.github/workflows/android-check.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build-and-emulator:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            mobile/package-lock.json
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '21'
+      - run: npm ci
+      - run: npm ci --prefix mobile
+      - name: Audit app dependencies
+        run: npm audit --prefix mobile --omit=dev --audit-level=high
+      - name: Build the debug APK
+        run: npm --prefix mobile run build:debug
+      - name: Enable KVM for the emulator
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Open, fill (never submit), close and share on an Android 15 emulator
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          disable-animations: true
+          emulator-options: -no-window -no-audio -no-snapshot -gpu swiftshader_indirect -no-boot-anim
+          script: node mobile/tests/e2e-emulator.mjs
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: android-evidence
+          path: |
+            output/mobile-e2e/
+            mobile/android/app/build/outputs/apk/debug/app-debug.apk

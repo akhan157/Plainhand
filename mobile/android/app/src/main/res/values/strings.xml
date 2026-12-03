@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">Plainhand</string>
+    <string name="title_activity_main">Plainhand</string>
+    <string name="package_name">org.plainhand.app</string>
+    <string name="custom_url_scheme">org.plainhand.app</string>
+</resources>
