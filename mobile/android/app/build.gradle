@@ -7,8 +7,9 @@ android {
         applicationId "org.plainhand.app"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 1
-        versionName "1.0"
+        // Release builds pass the tag's version (scripts/release-version.mjs); 1 / 1.0.0 locally.
+        versionCode((project.findProperty("plainhandVersionCode") ?: "1") as int)
+        versionName(project.findProperty("plainhandVersionName") ?: "1.0.0")
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         aaptOptions {
              // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.
@@ -19,8 +20,25 @@ android {
     buildFeatures {
         buildConfig = true
     }
+    // Release signing comes only from the environment (the Android release workflow
+    // decodes the keystore from repository secrets). Without it, no release APK is signed.
+    def keystore = System.getenv("PLAINHAND_ANDROID_KEYSTORE")
+    signingConfigs {
+        if (keystore) {
+            release {
+                storeFile file(keystore)
+                storePassword System.getenv("PLAINHAND_ANDROID_KEYSTORE_PASSWORD")
+                keyAlias System.getenv("PLAINHAND_ANDROID_KEY_ALIAS")
+                keyPassword System.getenv("PLAINHAND_ANDROID_KEY_PASSWORD")
+                enableV1Signing false
+                enableV2Signing true
+                enableV3Signing true
+            }
+        }
+    }
     buildTypes {
         release {
+            if (keystore) signingConfig signingConfigs.release
             minifyEnabled false
             proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.pro'
         }

@@ -38,7 +38,21 @@ Details:
 - If the employer puts its form inside the posting page (a Greenhouse, Lever, Ashby or Workday frame), Fill opens the form on its own first; tap Fill again.
 - The employer's page runs in a separate browser view with no access to Plainhand, your files or the app's plugins. It loads over https only.
 - Build and test it: `npm ci --prefix mobile && npm --prefix mobile run build:debug`, then `node mobile/tests/e2e-emulator.mjs` with an emulator running (JDK 21 and the Android SDK are needed). CI runs the same check on Android 15 (`.github/workflows/android-check.yml`).
-- A Play Store release needs your own signing key (`npm --prefix mobile run build:release` after setting up signing in `mobile/android/app/build.gradle`).
+
+**Install it (from GitHub Releases, not the Play Store):**
+1. On your Android phone, open the [latest release](https://github.com/akhan157/Plainhand/releases/latest) and download `Plainhand-<version>.apk`.
+2. Open the file. Android asks you to allow your browser to install apps the first time; allow it, then tap **Install**.
+3. Open Plainhand and sign in with the same account you use on the website.
+
+To check the download is genuine, compare its checksum with `Plainhand-<version>.apk.sha256` from the same release, and its signing certificate with this SHA-256 fingerprint (`apksigner verify --print-certs Plainhand-<version>.apk`):
+
+```
+22:12:D5:5A:59:09:A3:73:0D:31:92:26:29:1B:5E:C2:5F:52:4E:2B:29:05:C8:75:E0:1F:D5:66:6D:A4:5A:7F
+```
+
+Every release is signed with this same key, so a new version installs over the old one and keeps you signed in. Android refuses an update signed with any other key.
+
+**Publishing a release (maintainers):** after the version tag's GitHub Release exists, run **Actions → Android release assets** with the tag. It runs the emulator check, builds and signs the APK, checks the certificate and version, and with *publish* ticked uploads the APK and checksum to that release. The signing key is in the repository secrets (`ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`); keep an offline backup of the keystore, because losing it means users must uninstall to move to a newly signed app.
 
 ### Option C: Read-only Remote Dashboard PWA (for local-only users)
 If you keep Plainhand strictly local on your computer (`127.0.0.1:3210`) and turn on **Workspace → Open from anywhere**, the published password-protected Vercel dashboard is also an installable PWA on iPhone and Android for checking applications, reports, and PDFs on the go.
