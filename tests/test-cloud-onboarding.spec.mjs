@@ -169,3 +169,42 @@ test('signed-out landing page renders cleanly without errors and passes axe', as
   await cleanAxe(page);
   expect(errors).toEqual([]);
 });
+
+test('the public Android App Links statement names the release signing certificate', async ({ request }) => {
+  const response = await request.get(app.base + '/.well-known/assetlinks.json');
+  expect(response.status()).toBe(200);
+  expect(response.headers()['content-type']).toContain('application/json');
+  expect(await response.json()).toEqual([{
+    relation: ['delegate_permission/common.handle_all_urls'],
+    target: {
+      namespace: 'android_app',
+      package_name: 'org.plainhand.app',
+      sha256_cert_fingerprints: ['22:12:D5:5A:59:09:A3:73:0D:31:92:26:29:1B:5E:C2:5F:52:4E:2B:29:05:C8:75:E0:1F:D5:66:6D:A4:5A:7F'],
+    },
+  }]);
+});
+
+test('the Android update card checks for a release and opens it only when asked', async ({ page }) => {
+  await page.addInitScript(() => {
+    window.updateActions = [];
+    window.Capacitor = {
+      getPlatform: () => 'android',
+      isPluginAvailable: name => name === 'AndroidUpdates',
+      Plugins: {
+        AndroidUpdates: {
+          check: async () => {
+            window.updateActions.push('check');
+            return { status: 'available', installedVersion: '1.1.2', version: '1.2.0' };
+          },
+          openRelease: async () => window.updateActions.push('open'),
+        },
+      },
+    };
+  });
+  await page.goto(app.base + '/#workspace');
+  await page.getByRole('button', { name: 'Check for updates' }).click();
+  await expect(page.getByText('Android version 1.2.0 is available.')).toBeVisible();
+  expect(await page.evaluate(() => window.updateActions)).toEqual(['check']);
+  await page.getByRole('button', { name: 'Open GitHub release' }).click();
+  expect(await page.evaluate(() => window.updateActions)).toEqual(['check', 'open']);
+});

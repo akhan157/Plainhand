@@ -23,19 +23,23 @@ public class MainActivity extends BridgeActivity {
     @Override
     public void onCreate(Bundle savedInstanceState) {
         registerPlugin(ApplicationBrowserPlugin.class);
+        registerPlugin(AndroidUpdatesPlugin.class);
         super.onCreate(savedInstanceState);
-        openShare(getIntent());
+        openIntent(getIntent());
     }
 
     @Override
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
-        openShare(intent);
+        openIntent(intent);
     }
 
-    private void openShare(Intent intent) {
-        String target = shareTarget(intent, getBridge() == null ? null : getBridge().getServerUrl());
-        if (target != null && getBridge() != null) getBridge().getWebView().post(() -> getBridge().getWebView().loadUrl(target));
+    private void openIntent(Intent intent) {
+        if (getBridge() == null || intent == null) return;
+        String target = Intent.ACTION_VIEW.equals(intent.getAction())
+            ? HostedSignIn.callback(intent.getDataString(), getBridge().getServerUrl())
+            : shareTarget(intent, getBridge().getServerUrl());
+        if (target != null) getBridge().getWebView().post(() -> getBridge().getWebView().loadUrl(target));
     }
 
     /** The hosted address for a shared link, or null when the intent is not a text share. */

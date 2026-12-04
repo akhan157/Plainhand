@@ -4,9 +4,10 @@
 //
 //   node mobile/scripts/release-version.mjs v1.2.3   → -PplainhandVersionName=1.2.3 -PplainhandVersionCode=10203
 export function androidVersion(tag) {
-  const match = /^v(\d{1,3})\.(\d{1,2})\.(\d{1,2})$/.exec(String(tag || ''));
+  const match = /^v(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]?)\.(0|[1-9][0-9]?)$/.exec(String(tag || ''));
   if (!match) throw new Error(`Use a release tag like v1.2.3 (got ${JSON.stringify(tag)}).`);
   const [major, minor, patch] = match.slice(1).map(Number);
+  if (major === 0 && minor === 0 && patch === 0) throw new Error('Use a release version above v0.0.0.');
   return { name: `${major}.${minor}.${patch}`, code: major * 10000 + minor * 100 + patch };
 }
 

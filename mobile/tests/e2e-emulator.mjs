@@ -172,6 +172,15 @@ async function main() {
     const host = await until(async () => (await pages(browser)).find(p => p.url().startsWith(base + '/')), 'the app page');
     await until(() => host.evaluate(() => !!window.Capacitor?.isPluginAvailable?.('ApplicationBrowser')), 'the ApplicationBrowser plugin');
     console.log('ok - the app page has the ApplicationBrowser plugin');
+    const update = await host.evaluate(async () => {
+      const updater = window.Capacitor.Plugins.AndroidUpdates;
+      const status = await updater.check();
+      const refusesRelease = await updater.openRelease().then(() => false, () => true);
+      return { ...status, refusesRelease };
+    });
+    assert.deepEqual(update, { installedVersion: '1.0.0', status: 'debug', refusesRelease: true });
+    console.log('ok - the debug app reports its version and will not offer incompatible release updates');
+
 
     // 1. Open the employer form over the app.
     await host.evaluate(async url => {

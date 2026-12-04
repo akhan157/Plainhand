@@ -8,6 +8,7 @@
 //   stepRunner(options) builds a runner for one workspace (createStepRunner from steps.mjs).
 //   makeAgent({ userId, workspace }) returns the workflow agent; without it model calls
 //   fail with a plain "connect your AI" message.
+import androidAssetLinks from './android-asset-links.json' with { type: 'json' };
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { readFile } from 'node:fs/promises';
@@ -445,6 +446,7 @@ export function createCloudApp(deps) {
     if (rawPathIsTraversal((req.url || '').split('?')[0].split('#')[0])) return json(res, 404, { error: 'Not found.' });
 
     // Static front-end files are public (no user data) and not rate limited.
+    if (method === 'GET' && p === '/.well-known/assetlinks.json') return json(res, 200, androidAssetLinks);
     if (method === 'GET' && p === '/auth.css') return send(res, 200, AUTH_CSS, { 'Content-Type': 'text/css; charset=utf-8', 'Cache-Control': 'public, max-age=300' });
     if (method === 'GET' && p !== '/' && !p.startsWith('/api/') && !p.startsWith('/auth/') && !p.startsWith('/oauth/') && !p.startsWith('/.well-known/') && await serveAsset(res, p)) return;
 

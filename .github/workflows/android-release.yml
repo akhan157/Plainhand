@@ -5,8 +5,8 @@ name: Android release assets
 # uploads Plainhand-<version>.apk and its SHA-256 to the release.
 #
 # Repository secrets: ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD,
-# ANDROID_KEY_ALIAS, ANDROID_KEY_PASSWORD. Repository variable:
-# ANDROID_CERT_SHA256 (the signing certificate's SHA-256, also in docs/MOBILE.md).
+# ANDROID_KEY_ALIAS, ANDROID_KEY_PASSWORD. The expected signing certificate
+# matches the fingerprint used for Android App Links.
 on:
   workflow_dispatch:
     inputs:
@@ -74,17 +74,19 @@ jobs:
       - name: Verify the signature, certificate and version
         env:
           RELEASE_TAG: ${{ inputs.tag }}
-          EXPECTED_CERT: ${{ vars.ANDROID_CERT_SHA256 }}
         run: |
-          test -n "$EXPECTED_CERT" || { echo "Set the ANDROID_CERT_SHA256 variable first."; exit 1; }
+          EXPECTED_CERT=$(node -p "require('./plainhand/cloud/android-asset-links.json')[0].target.sha256_cert_fingerprints[0]")
           TOOLS=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
           APK=mobile/android/app/build/outputs/apk/release/app-release.apk
           "$TOOLS/apksigner" verify --print-certs "$APK" | tee signer.txt
           ACTUAL=$(grep -m1 'certificate SHA-256 digest' signer.txt | awk '{print $NF}')
           test "$ACTUAL" = "$(echo "$EXPECTED_CERT" | tr -d ': ' | tr 'A-F' 'a-f')" || { echo "Signed with an unexpected certificate: $ACTUAL"; exit 1; }
+          VERSION_ARGS=$(node mobile/scripts/release-version.mjs "$RELEASE_TAG")
           NAME=${RELEASE_TAG#v}
-          "$TOOLS/aapt2" dump badging "$APK" | grep -q "versionName='$NAME'" || { echo "APK version does not match $RELEASE_TAG"; exit 1; }
-          if "$TOOLS/aapt2" dump badging "$APK" | grep -q "application-debuggable"; then echo "Release APK is debuggable"; exit 1; fi
+          CODE=${VERSION_ARGS##*=}
+          BADGING=$("$TOOLS/aapt2" dump badging "$APK")
+          grep -Fq "name='org.plainhand.app' versionCode='$CODE' versionName='$NAME'" <<< "$BADGING" || { echo "APK identity or version does not match $RELEASE_TAG"; exit 1; }
+          if grep -q "application-debuggable" <<< "$BADGING"; then echo "Release APK is debuggable"; exit 1; fi
           mkdir -p assets
           cp "$APK" "assets/Plainhand-$NAME.apk"
           (cd assets && sha256sum "Plainhand-$NAME.apk" > "Plainhand-$NAME.apk.sha256")

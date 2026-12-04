@@ -24,6 +24,14 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
 
+            <!-- Return from email or system-browser sign-in to the WebView holding the PKCE cookie. -->
+            <intent-filter android:autoVerify="true">
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="https" android:host="plainhand-cloud.vercel.app" android:path="/auth/callback" />
+            </intent-filter>
+
             <!-- Share a job link from LinkedIn, Indeed, Chrome or a message into Plainhand. -->
             <intent-filter android:label="Save to Plainhand">
                 <action android:name="android.intent.action.SEND" />
@@ -33,15 +41,6 @@
 
         </activity>
 
-        <provider
-            android:name="androidx.core.content.FileProvider"
-            android:authorities="${applicationId}.fileprovider"
-            android:exported="false"
-            android:grantUriPermissions="true">
-            <meta-data
-                android:name="android.support.FILE_PROVIDER_PATHS"
-                android:resource="@xml/file_paths"></meta-data>
-        </provider>
     </application>
 
     <!-- Permissions -->
