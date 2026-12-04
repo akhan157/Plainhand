@@ -1,0 +1,20 @@
+{
+  "name": "plainhand-mobile",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Plainhand for Android: the hosted app plus an in-app application browser that fills forms from your approved packet. You submit.",
+  "license": "MIT",
+  "scripts": {
+    "sync": "node scripts/sync-fill-assets.mjs && cap sync android",
+    "build:debug": "npm run sync && cd android && ./gradlew assembleDebug",
+    "build:release": "npm run sync && cd android && ./gradlew bundleRelease assembleRelease",
+    "e2e": "node tests/e2e-emulator.mjs"
+  },
+  "dependencies": {
+    "@capacitor/android": "8.6.2",
+    "@capacitor/core": "8.6.2"
+  },
+  "devDependencies": {
+    "@capacitor/cli": "8.6.2"
+  }
+}

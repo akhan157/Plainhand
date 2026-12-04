@@ -1,6 +1,6 @@
 // PWA & mobile helpers: install prompt, iOS Add-to-Home-Screen guidance,
 // service worker registration/update handling, and Android Web Share Target parsing.
-import { html, useEffect, useReducer, Icon, toast, openDialog, closeDialog } from './core.mjs';
+import { html, useEffect, useReducer, useState, Icon, toast, openDialog, closeDialog } from './core.mjs';
 import { Button, Card, Dialog, Notice, Pill } from './components.mjs';
 import { detectPlatform, extractLaunchAction } from './pwa-helpers.mjs';
 
@@ -161,9 +161,43 @@ export function IosInstallDialog() {
   </${Dialog}>`;
 }
 
+function AndroidUpdatesCard({ updates }) {
+  const [checking, setChecking] = useState(false);
+  const [result, setResult] = useState(null);
+  const [error, setError] = useState('');
+  const check = async () => {
+    setChecking(true);
+    setResult(null);
+    setError('');
+    try { setResult(await updates.check()); }
+    catch (err) { setError(err.message); }
+    finally { setChecking(false); }
+  };
+  const message = {
+    debug: 'This is a debug build. Install a signed release separately to receive release updates.',
+    'no-release': 'No Android release APK is available on GitHub yet.',
+    current: 'You have the latest Android release.',
+    available: `Android version ${result?.version} is available.`,
+  }[result?.status];
+  return html`<${Card} title="Android app updates" icon="smartphone">
+    <div class="action-row">
+      <${Button} disabled=${checking} onClick=${check}>${checking ? 'Checking…' : 'Check for updates'}</${Button}>
+      ${result?.status === 'available' ? html`<${Button} class="primary" onClick=${async () => {
+        try { await updates.openRelease(); } catch (err) { setError(err.message); }
+      }}>Open GitHub release</${Button}>` : null}
+    </div>
+    <div role="status">${result ? html`<p>Installed version ${result.installedVersion}</p><p>${message}</p>` : null}</div>
+    ${error ? html`<${Notice} tone="warn">${error}</${Notice}>` : null}
+  </${Card}>`;
+}
+
 export function MobileAppCard({ cloud = false } = {}) {
   const pwa = usePwa();
   const { platform, canInstall, installed } = pwa;
+  const cap = globalThis.Capacitor;
+  if (cap?.getPlatform?.() === 'android' && cap.isPluginAvailable?.('AndroidUpdates')) {
+    return html`<${AndroidUpdatesCard} updates=${cap.Plugins.AndroidUpdates} />`;
+  }
   return html`<${Card} title="Use on your phone (iPhone & Android)" icon="smartphone" id="mobile-app-title"
     subtitle="Install Plainhand as a web app (PWA) or use it in your mobile browser. A native iPhone app (.ipa) is deferred for a later release."
     actions=${installed ? html`<${Pill} tone="success" icon="checkCircle">Installed as app</${Pill}>` : null}>

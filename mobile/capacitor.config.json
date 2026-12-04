@@ -1,0 +1,15 @@
+{
+  "appId": "org.plainhand.app",
+  "appName": "Plainhand",
+  "webDir": "www",
+  "server": {
+    "url": "https://plainhand-cloud.vercel.app",
+    "cleartext": false,
+    "errorPath": "offline.html"
+  },
+  "android": {
+    "allowMixedContent": false,
+    "captureInput": false,
+    "webContentsDebuggingEnabled": false
+  }
+}

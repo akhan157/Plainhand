@@ -8,6 +8,7 @@
 //   stepRunner(options) builds a runner for one workspace (createStepRunner from steps.mjs).
 //   makeAgent({ userId, workspace }) returns the workflow agent; without it model calls
 //   fail with a plain "connect your AI" message.
+import androidAssetLinks from './android-asset-links.json' with { type: 'json' };
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { readFile } from 'node:fs/promises';
@@ -41,6 +42,7 @@ const WEB_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../
 const ASSET_TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.mjs': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.json': 'application/json', '.webmanifest': 'application/manifest+json', '.woff2': 'font/woff2', '.png': 'image/png' };
 export const SESSION_COOKIE = '__Host-plainhand_session';
 export const PKCE_COOKIE = '__Host-plainhand_pkce';
+export const APP_FILL_PREFIX = '/api/app-fill/';
 const MAX_BODY = 4 * 1024 * 1024; // Vercel's request limit is 4.5 MB
 const SESSION_SECONDS = 30 * 24 * 60 * 60;
 // Features hidden in the cloud (plan §5). Follow-ups stay.
@@ -444,6 +446,7 @@ export function createCloudApp(deps) {
     if (rawPathIsTraversal((req.url || '').split('?')[0].split('#')[0])) return json(res, 404, { error: 'Not found.' });
 
     // Static front-end files are public (no user data) and not rate limited.
+    if (method === 'GET' && p === '/.well-known/assetlinks.json') return json(res, 200, androidAssetLinks);
     if (method === 'GET' && p === '/auth.css') return send(res, 200, AUTH_CSS, { 'Content-Type': 'text/css; charset=utf-8', 'Cache-Control': 'public, max-age=300' });
     if (method === 'GET' && p !== '/' && !p.startsWith('/api/') && !p.startsWith('/auth/') && !p.startsWith('/oauth/') && !p.startsWith('/.well-known/') && await serveAsset(res, p)) return;
 
@@ -554,6 +557,15 @@ export function createCloudApp(deps) {
       // The page sends its token on every call (header, or ?token= on download links).
       const supplied = req.headers['x-plainhand-token'] || (method === 'GET' ? url.searchParams.get('token') : '') || '';
       if (!safeEqual(supplied, csrf)) return json(res, 403, { error: 'Your session expired. Reload Plainhand.' });
+      // The Android app's in-app application browser: the extension's match, plan, file
+      // and submitted routes, for the signed-in candidate's own page session (cookie +
+      // page token, same origin) instead of an extension OAuth token.
+      if (p.startsWith(APP_FILL_PREFIX)) {
+        if (!handleExtensionApi) return json(res, 404, { error: 'Not found.' });
+        const ctx = contextFor(session.userId);
+        req.url = '/api/extension/' + p.slice(APP_FILL_PREFIX.length) + url.search;
+        return handleExtensionApi(req, res, { userId: session.userId, workspace: ctx.workspace, registry: ctx.registry, stepRunner: ctx.steps });
+      }
       return api(req, res, url, contextFor(session.userId), account);
     }
     return json(res, 404, { error: 'Not found.' });

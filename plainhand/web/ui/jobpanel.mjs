@@ -9,6 +9,7 @@ import { TaskCard } from './conversation.mjs';
 import { FollowUps } from './followups.mjs';
 import { InterviewPrep } from './interview-prep.mjs';
 import { RequestBox } from './profile.mjs';
+import { AppFill, nativeBrowser } from './native-fill.mjs';
 
 const artifactHref = file => `/api/artifact?path=${encodeURIComponent(file)}&token=${encodeURIComponent(token)}`;
 const artifactLabel = file => file.endsWith('.md') ? 'Answers' : file.includes('cover-letter') ? 'Cover letter PDF' : 'Resume PDF';
@@ -288,6 +289,11 @@ function ApplyTab({ job }) {
       <p class="muted-text">After you review and submit on the employer’s site, confirm it here. Filling a form or saving a draft does not count as an application.</p>
       <${Button} icon="checkCircle" disabled=${submitted} onClick=${() => openDialog({ type: 'confirm-submit', id: job.id })}>${submitted ? 'Submission confirmed' : 'I submitted this application'}</${Button}>
     </section>`;
+  // Inside the Android app, the employer's form opens and fills in an in-app browser.
+  if (store.state.cloud && nativeBrowser()) {
+    const applyUrl = job.applyUrl || (isBoard(job.url) ? null : job.url);
+    return html`${applyUrl ? null : html`<${ApplyLink} job=${job} />`}<${AppFill} job=${job} applyUrl=${applyUrl} submitted=${submitted} /><${ManualKit} job=${job} title="Or apply with your approved packet" />${finish}`;
+  }
   if (store.state.cloud) return html`<${Notice}>The website can't open an application browser. Apply with the kit below, or ask your connected chat for help.</${Notice}><${ManualKit} job=${job} title="Apply with your approved packet" /><${CopyRequest} text=${'@Plainhand help me prepare to fill the application for ' + job.company + ' — ' + job.title + '. Job ID: ' + job.id} />${finish}`;
   // A job-board posting without the employer's own link: Plainhand doesn't open the
   // board, so the candidate applies there by hand (or adds the employer's link).

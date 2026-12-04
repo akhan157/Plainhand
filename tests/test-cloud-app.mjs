@@ -421,6 +421,27 @@ test('optional connector and extension routes require a valid bearer token', { s
   } finally { await mounted.close(); }
 });
 
+test("the Android app's fill routes reach the extension API only with the page session and token", { skip }, async () => {
+  const calls = [];
+  const echo = async (req, res, ctx) => { calls.push({ url: req.url, userId: ctx.userId, hasWorkspace: !!ctx.workspace && !!ctx.registry }); res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify({ userId: ctx.userId })); };
+  const mounted = await start({ handleExtensionApi: echo });
+  try {
+    const signedOut = mounted.client();
+    assert.equal((await signedOut.request('/api/app-fill/match', { method: 'POST', json: {}, headers: { origin: SITE } })).status, 401);
+    const c = await mounted.client().signIn();
+    assert.equal((await c.api('app-fill/match', { url: 'x' }, { token: '' })).status, 403, 'the page token is required');
+    assert.equal((await c.api('app-fill/match', { url: 'x' }, { origin: 'https://evil.example' })).status, 403, 'another site cannot drive it');
+    assert.equal((await c.api('app-fill/submitted', { jobId: 'x' }, { origin: null })).status, 403);
+    assert.equal(calls.length, 0);
+    assert.deepEqual(await (await c.api('app-fill/match', { url: 'x' })).json(), { userId: c.userId });
+    assert.equal((await c.api('app-fill/file?jobId=j&kind=resume')).status, 200);
+    assert.deepEqual(calls.map(x => [x.url, x.userId === c.userId, x.hasWorkspace]), [
+      ['/api/extension/match', true, true],
+      ['/api/extension/file?jobId=j&kind=resume', true, true],
+    ]);
+  } finally { await mounted.close(); }
+});
+
 test('public policy and support pages retain security headers without authentication', {skip}, async () => {
   const c=app.client();
   for (const path of ['/privacy','/terms','/support']) {
