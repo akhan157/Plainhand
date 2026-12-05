@@ -137,6 +137,44 @@ legend { padding: 0; }
 .link-btn { background: none; border: 0; padding: 6px 2px; color: var(--link); font-weight: 600; font-size: 14px; text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 4px; transition: color .15s, text-underline-offset .2s var(--ease); }
 .link-btn:hover { text-underline-offset: 6px; color: var(--text); }
 
+/* ---------- Compact app entry ---------- */
+:root[data-landing-view="app"] { --welcome-display: grid; --website-display: none; }
+@media (max-width: 760px), (max-width: 900px) and (pointer: coarse), (display-mode: standalone) {
+  :root:not([data-landing-view="website"]) { --welcome-display: grid; --website-display: none; }
+}
+.site-header, .website-content, .site-footer { display: var(--website-display, block); }
+.app-welcome {
+  display: var(--welcome-display, none);
+  grid-template-rows: 1fr auto;
+  min-height: 100svh;
+  padding: max(24px, env(safe-area-inset-top)) max(24px, env(safe-area-inset-right))
+    max(16px, env(safe-area-inset-bottom)) max(24px, env(safe-area-inset-left));
+  background: var(--bg);
+}
+.app-welcome-content {
+  width: min(100%, 360px);
+  margin-inline: auto;
+  align-self: center;
+  padding-block: 12px 28px;
+}
+.app-welcome-brand { display: flex; align-items: center; gap: 12px; font: 560 24px/1.2 var(--f-display); }
+.app-welcome h1 { margin: 24px 0 12px; font-size: clamp(35px, 9vw, 48px); line-height: 1.02; }
+.app-welcome-description { color: var(--text-2); max-width: 32ch; }
+.app-welcome-review { display: flex; align-items: center; gap: 8px; margin-top: 14px; color: var(--text-2); font-size: 14px; }
+.app-welcome-review svg { flex: 0 0 18px; width: 18px; height: 18px; color: var(--link); }
+.app-welcome-actions { display: grid; gap: 4px; margin-top: 22px; }
+.app-welcome-about, .app-welcome-links a { display: inline-grid; place-items: center; min-height: 44px; color: var(--link); text-underline-offset: 4px; }
+.app-welcome-about { justify-self: center; padding-inline: 12px; font-weight: 550; }
+.app-welcome-links { display: flex; flex-wrap: wrap; justify-content: center; gap: 4px 24px; font-size: 14px; }
+@media (max-height: 500px) {
+  .app-welcome { padding-block: max(12px, env(safe-area-inset-top)) max(8px, env(safe-area-inset-bottom)); }
+  .app-welcome-content { width: min(100%, 440px); padding-block: 0 8px; }
+  .app-welcome h1 { margin-block: 16px 8px; font-size: 32px; }
+  .app-welcome-description { max-width: none; }
+  .app-welcome-actions { margin-top: 14px; }
+}
+
+
 /* ---------- Header ---------- */
 .site-header {
   position: sticky; top: 0; z-index: 50;

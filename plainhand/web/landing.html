@@ -81,7 +81,28 @@
 </header>
 
 <main id="main">
+<section class="app-welcome" aria-labelledby="app-welcome-title">
+  <div class="app-welcome-content">
+    <div class="app-welcome-brand">
+      <img src="/favicon.svg" alt="" width="48" height="48">
+      <span>Plainhand</span>
+    </div>
+    <h1 id="app-welcome-title">Your job search in one place.</h1>
+    <p class="app-welcome-description">Draft résumés, fill job applications, and track replies.</p>
+    <p class="app-welcome-review"><svg aria-hidden="true"><use href="#i-check"/></svg> You review and submit each application.</p>
+    <div class="app-welcome-actions">
+      <a class="btn btn-primary btn-lg" href="/signin">Sign in or get started <svg class="arr" aria-hidden="true"><use href="#i-arrow"/></svg></a>
+      <a class="app-welcome-about" href="/?view=website#how">See how it works</a>
+    </div>
+  </div>
+  <nav class="app-welcome-links" aria-label="Information">
+    <a href="/support">Help</a>
+    <a href="/privacy">Privacy</a>
+    <a href="/terms">Terms</a>
+  </nav>
+</section>
 
+<div class="website-content">
 <!-- ============ HERO ============ -->
 <section class="hero" id="top" aria-labelledby="hero-title">
   <div class="wrap hero-grid">
@@ -760,6 +781,7 @@ Read check: sections found, in order.</pre>
   </div>
 </section>
 
+</div>
 </main>
 
 <footer class="site-footer">

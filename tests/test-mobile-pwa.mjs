@@ -312,8 +312,23 @@ test('Playwright mobile & PWA workflows: iPhone, Android, Share Target, install 
     assert.deepEqual(signinAxe.violations.map(v => ({ id: v.id, nodes: v.nodes.map(n => n.target) })), [], 'hosted mobile /signin passes WCAG 2.1 AA');
 
     await hostedPage.goto(hosted.base + '/');
-    await hostedPage.getByRole('heading', { level: 1, name: /Your job applications/ }).waitFor();
+    await hostedPage.getByRole('heading', { level: 1, name: 'Your job search in one place.' }).waitFor();
+    assert.equal(await hostedPage.getByRole('tab', { name: 'Resume', exact: true }).count(), 0, 'phone entry omits the marketing demo');
     assert.equal(await hostedPage.evaluate(() => document.documentElement.scrollWidth > innerWidth), false, 'hosted landing fits 390px');
+    assert.ok(await hostedPage.evaluate(() => document.documentElement.scrollHeight <= innerHeight + 1), 'the phone entry fits on one screen');
+    const signin = hostedPage.getByRole('link', { name: 'Sign in or get started' });
+    assert.equal(await signin.getAttribute('href'), '/signin');
+    assert.ok((await signin.boundingBox()).y < 620, 'the sign-in action is visible above the fold');
+    const welcomeAxe = await new AxeBuilder({ page: hostedPage }).withTags(['wcag2a', 'wcag2aa', 'wcag21aa']).analyze();
+    assert.deepEqual(welcomeAxe.violations.map(v => ({ id: v.id, nodes: v.nodes.map(n => n.target) })), [], 'the compact phone screen is accessible');
+    await hostedPage.screenshot({ path: path.join(SHOTS, '08-hosted-phone-entry.png'), fullPage: false });
+
+    await hostedPage.getByRole('link', { name: 'See how it works' }).click();
+    await hostedPage.getByRole('heading', { level: 1, name: /Your job applications/ }).waitFor();
+    assert.equal(new URL(hostedPage.url()).hash, '#how', 'the optional link opens the full site at How it works');
+    await hostedPage.goBack();
+    await signin.click();
+    await hostedPage.getByRole('heading', { name: 'Sign in to Plainhand' }).waitFor();
 
     await hostedMobile.close();
 
@@ -353,6 +368,33 @@ test('Playwright mobile & PWA workflows: iPhone, Android, Share Target, install 
 
 // E2E swarm #17: at phone width the role sheet used to cover the whole scrim and could not
 // be dragged down, so Close and Escape were the only ways out.
+test('phone browsers and installed apps keep the compact entry at wider widths', async () => {
+  const hosted = await startHostedFixture();
+  const browser = await chromium.launch({ headless: true });
+  try {
+    for (const mode of ['android', 'ios-installed', 'phone-landscape']) {
+      const page = await browser.newPage({
+        ...(mode === 'phone-landscape'
+          ? { viewport: { width: 844, height: 390 }, isMobile: true, hasTouch: true }
+          : { viewport: { width: 1024, height: 600 } }),
+        ...(mode === 'android' ? { userAgent: 'Mozilla/5.0 PlainhandAndroid/1' } : {}),
+      });
+      try {
+        if (mode === 'ios-installed') await page.addInitScript(() => {
+          Object.defineProperty(navigator, 'standalone', { value: true });
+        });
+        await page.goto(hosted.base + '/');
+        await page.getByRole('heading', { level: 1, name: 'Your job search in one place.' }).waitFor();
+        assert.equal(await page.getByRole('navigation', { name: 'Sections' }).count(), 0);
+        assert.ok(await page.evaluate(() => document.documentElement.scrollHeight <= innerHeight + 1));
+      } finally { await page.close(); }
+    }
+  } finally {
+    await browser.close();
+    await hosted.close();
+  }
+});
+
 test('phone role sheet leaves scrim to tap and closes when dragged down', async () => {
   const root = await mkdtemp(path.join(tmpdir(), 'plainhand-pwa-sheet-'));
   const local = await createPlainhand({ root, providers: fixtureProviders });

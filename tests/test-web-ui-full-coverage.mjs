@@ -567,7 +567,7 @@ test('landing page: every demo works by mouse and keyboard — documents, calibr
     const phoneExternal = await guardNetwork(phone, site.base);
     const mobile = await phone.newPage();
     watchErrors(mobile, errors, 'phone: ');
-    await mobile.goto(site.base);
+    await mobile.goto(site.base + '/?view=website');
     const menu = mobile.locator('.menu-btn');
     await menu.click();
     assert.equal(await menu.getAttribute('aria-expanded'), 'true');
