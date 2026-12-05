@@ -1,6 +1,56 @@
 # Changelog
 
-## Unreleased: mobile browser polish & installable PWA (iPhone & Android)
+## 1.2.0 (2026-12-04)
+
+Release notes: [docs/releases/v1.2.0.md](docs/releases/v1.2.0.md).
+
+### Updates you hear about, on every surface
+
+- **The local app announces a new release.** On start it checks the release
+  feed and shows the update command (`npm run update` for a git checkout,
+  `plainhand update` for an installed copy). **Later** hides that version for
+  the tab session. **Workspace → Local app updates** checks by hand.
+- **Agent sessions check Plainhand releases.** `OPERATING_GUIDE.md` runs
+  `node lib/plainhand-update.mjs check --json` at session start, so Claude Code,
+  Codex, Gemini and OpenCode offer the update once and run it only on a yes. The
+  upstream career-ops check still runs and stays quiet on this fork.
+- **Hosted web app and PWA.** **Workspace → Web app updates** checks for a new
+  deployment; each open tab reloads only when you choose **Reload**.
+- **Desktop.** **Help → Check for updates** now confirms when you are current.
+
+### Android app (not published in this release)
+
+- A Capacitor Android shell around the hosted app with in-app form filling:
+  Plainhand fills the approved answers and resume in the app's browser, leaves
+  sensitive questions, and never taps Submit. Android Share opens **Add a
+  job**. A signed APK release workflow and an in-app update check that opens the
+  GitHub release are included; no APK is published yet.
+
+### Mobile welcome
+
+- Signed-out phones get a one-screen welcome with sign-in visible at once and a
+  link to the full product tour; signed-in users go straight to their
+  workspace.
+
+### Form filling on live employer sites
+
+- Greenhouse locale and location lookups, Greenhouse presigned S3 and Ashby
+  resume uploads, Lever custom questions, Ashby question titles and dropdowns,
+  radio-group extraction, and exact readback plus confirmed attachments before
+  a form is marked ready.
+- Ethnicity, right to work, visa, work permit, country of birth and nationality
+  are sensitive; reference, referral and emergency-contact sections never get
+  the candidate's identity.
+
+### Privacy, grounding and reliability
+
+- Private profile fields and excluded fields are enforced in every outbound
+  payload; MCP writes cannot record an unconfirmed submission.
+- Resume headings bind to one source record; posting words and relative dates
+  cannot be grafted into work history; humanized rewrites keep units, currency
+  and negation.
+- Provider deadlines, stream decoding and 429/401 classification are hardened.
+### Mobile browser polish & installable PWA (iPhone & Android)
 
 - **Installable Progressive Web App (PWA) for iPhone and Android.** Added web
   app manifests (`plainhand/web/manifest.webmanifest` and
@@ -28,7 +78,7 @@
   overflow on the hosted Workspace `Upload a workspace export` file input on
   phone viewports. See [docs/MOBILE.md](docs/MOBILE.md).
 
-## Unreleased: fewer false review blocks, and earlier work gets its employer
+### Fewer false review blocks, and earlier work gets its employer
 
 - **Job titles are not degrees.** "Senior Research Associate" or "Scrum Master" no
   longer reads as an associate's or master's degree, so a role's dates no longer
@@ -53,7 +103,7 @@
   samples use in their register, with one combined rate capped at one phrase
   per sentence.
 
-## Unreleased: the interview keeps its order, and applications spend fewer calls
+### The interview keeps its order, and applications spend fewer calls
 
 - **The interview asks the first open area.** The engine reads the last question
   in an interview reply and checks it against the first uncovered profile area
@@ -71,7 +121,7 @@
   job records `callLog: [{purpose, attempt}]` and the packet carries it, so a
   live run shows which purpose caused a second attempt.
 
-## Unreleased: the candidate's writing samples set the register
+### The candidate's writing samples set the register
 
 - **Formal samples stay formal.** The candidate's writing samples are measured
   deterministically (`plainhand/voice-target.mjs`) into a sentence-length,
@@ -82,7 +132,7 @@
   farther from the samples keeps the draft's letter and records the drift in the
   humanizer report.
 
-## Unreleased: updates keep the candidate's setup
+### Updates keep the candidate's setup
 
 - **One command to update.** `plainhand update` finds the newest release,
   installs its dependencies, migrates the workspace and asks for a restart.
@@ -117,7 +167,7 @@
   back across the migration byte for byte. The result is
   `docs/internal/lanes/u15-updates/RESULT.md`.
 
-## Unreleased: packet quality (cover letter, education headings, duplicates)
+### Packet quality (cover letter, education headings, duplicates)
 
 - **The cover letter tells the story behind the resume.** With an approved
   master resume, its base letter is a voice and tone reference only. Each letter
@@ -144,7 +194,7 @@
   The base cover letter follows the same motivation rule for the candidate's
   target roles, and `scripts/voice-contrast.mjs` now gives its synthetic
   evaluated job the report that prepare updates.
-## Unreleased: quota efficiency
+### Quota efficiency
 
 - **Less provider overhead per call.** Codex CLI and Claude Code now run with
   their own coding-agent prompt, tool definitions, skill catalog and environment
@@ -159,7 +209,7 @@
   separate rewrite, saving one call per master and application; the independent
   factual review is never folded.
 
-## Unreleased: tracking workflow (board, people, deadlines, exports)
+### Tracking workflow (board, people, deadlines, exports)
 
 - **A board for the whole search.** Applications has a Table / Board switch.
   The board has one column per canonical tracker status, a count on each, and
@@ -196,7 +246,7 @@
   `data/applications.md`, and import restores it before syncing app jobs, so
   rows that exist only in the tracker are not lost on a new computer.
 
-## Unreleased: hosted Plainhand (cloud server, connector, extension)
+### Hosted Plainhand (cloud server, connector, extension)
 
 - **Apply by hand anywhere.** A job from any site can be evaluated and
   prepared. Where Plainhand can't fill the form (a LinkedIn or Indeed posting
