@@ -217,3 +217,47 @@ test('the Android update card checks for a release and opens it only when asked'
   await page.getByRole('button', { name: 'Open GitHub release' }).click();
   expect(await page.evaluate(() => window.updateActions)).toEqual(['check', 'open']);
 });
+
+test('local startup announces an available release and Later only dismisses that version', async ({ page }) => {
+  const root = await mkdtemp(path.join(tmpdir(), 'plainhand-local-release-'));
+  const local = await createPlainhand({ root, providers: fixtureProviders, releaseNotices: true });
+  await new Promise(resolve => local.server.listen(0, '127.0.0.1', resolve));
+  try {
+    let release = { kind: 'checkout', version: '1.1.2', latest: 'v1.1.2', updateAvailable: false };
+    await page.route('**/api/update/check', route => {
+      expect(route.request().method()).toBe('GET');
+      return route.fulfill({ json: release });
+    });
+    const load = async () => {
+      const checked = page.waitForResponse(response => response.url().endsWith('/api/update/check'));
+      await page.goto(`http://127.0.0.1:${local.server.address().port}/#workspace`);
+      await checked;
+    };
+    const notice = page.getByLabel('Local release update');
+    await load();
+    await expect(page.getByRole('heading', { name: 'Local app updates' })).toBeVisible();
+    await expect(notice).toHaveCount(0);
+
+    release = { ...release, latest: 'v1.2.0', updateAvailable: true };
+    await page.reload();
+    await expect(notice).toContainText('Plainhand 1.2.0 is available.');
+    await expect(notice).toContainText('npm run update');
+    await notice.getByRole('button', { name: 'Later' }).click();
+    await expect(notice).toHaveCount(0);
+    const checked = page.waitForResponse(response => response.url().endsWith('/api/update/check'));
+    await page.reload();
+    await checked;
+    await expect(notice).toHaveCount(0);
+    await page.getByRole('button', { name: 'Check local release' }).click();
+    await expect(page.getByText('Plainhand 1.2.0 is available.', { exact: true })).toBeVisible();
+
+    release = { ...release, kind: 'installer', latest: 'v1.2.1' };
+    await page.reload();
+    await expect(notice).toContainText('Plainhand 1.2.1 is available.');
+    await expect(notice).toContainText('plainhand update');
+  } finally {
+    await page.close();
+    await local.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});

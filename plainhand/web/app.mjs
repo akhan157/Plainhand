@@ -10,6 +10,7 @@ import { CampaignsPage } from './ui/campaigns.mjs';
 import { ProfilePage, brainChecks, RemoveStoryDialog } from './ui/profile.mjs';
 import { ActivityPage, UsagePage } from './ui/activity.mjs';
 import { ConnectionsPage, WorkspacePage, AntigravityDialog, ClearConversationDialog, ImportDialog } from './ui/settings.mjs';
+import { LocalReleaseNotice } from './ui/local-release.mjs';
 import { syncWithState } from './ui/agent.mjs';
 import { JobPanel, ConfirmSubmissionDialog } from './ui/jobpanel.mjs';
 import { TaskCard } from './ui/conversation.mjs';
@@ -212,6 +213,7 @@ function App() {
     <a class="skip-link" href="#main">Skip to content</a>
     <${Header} />
     ${pwa.updateReady ? html`<div class="update-banner" role="status"><${Icon} name="refresh" /><span>A new version of Plainhand is ready.</span><button type="button" class="button small primary" onClick=${applyUpdate}>Reload</button></div>` : null}
+    ${store.state.releaseNotices && !store.state.cloud && !store.state.desktop && !store.demo ? html`<${LocalReleaseNotice} />` : null}
     ${store.demo ? html`<div class="demo-banner" role="note"><${Icon} name="spark" /><span><strong>Sample workspace.</strong> Fictional candidate and roles · no live actions.</span><button type="button" class="button small" onClick=${exitDemo}>Back to my workspace</button></div>` : null}
     <div class="frame">
       <${Nav} />
