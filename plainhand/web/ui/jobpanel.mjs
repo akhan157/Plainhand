@@ -331,9 +331,14 @@ function ApplyTab({ job }) {
         const id = 'answer-' + f.key.replace(/[^\w-]/g, '_');
         const text = f.sectionContext ? `${f.sectionContext.label} ${f.sectionContext.index + 1}/${f.sectionContext.count} — ${f.label}` : f.label;
         const value = plan.answers[f.key] || '';
+        if (f.candidateOnly) return html`<div class="field full" key=${f.key}><span>${text}${f.required ? html`<small class="req-tag">Required by portal</small>` : null}</span><p class="muted-text">${f.options?.length ? `${f.options.map(o => typeof o === 'string' ? o : o.label).filter(Boolean).slice(0, 8).join(' · ')}. ` : ''}You answer this in the application browser; Plainhand never does.</p></div>`;
+        const choices = f.type === 'radio' || (f.type === 'combobox' && f.options?.length) ? f.options.map(o => typeof o === 'string' ? { value: o, label: o } : o).filter(o => o.value) : null;
+        // Radios without distinct values (Ashby's are all "on") cannot be told apart by value: the candidate picks them in the browser.
+        if (choices && new Set(choices.map(o => o.value)).size !== choices.length) return html`<div class="field full" key=${f.key}><span>${text}${f.required ? html`<small class="req-tag">Required by portal</small>` : null}</span><p class="muted-text">${choices.map(o => o.label).filter(Boolean).slice(0, 8).join(' · ')}. Choose this in the application browser.</p></div>`;
         return html`<div class="field full" key=${f.key}><label for=${id}>${text}${f.required ? html`<small class="req-tag">Required by portal</small>` : null}</label>${f.type === 'file'
           ? html`<select id=${id} value=${value} onChange=${e => setAnswer(f.key, e.currentTarget.value)}><option value="">Do not upload</option><option value="__resume__">Upload this role’s approved resume PDF</option>${(job.artifacts || []).some(a => /cover-letter.*\.pdf$/.test(a)) ? html`<option value="__cover_letter__">Upload this role’s approved cover letter PDF</option>` : null}</select>`
           : f.type === 'select-one' ? html`<select id=${id} value=${value} onChange=${e => setAnswer(f.key, e.currentTarget.value)}><option value="">Leave for me to answer</option>${f.options.filter(o => o.value).map(o => html`<option value=${o.value}>${o.label}</option>`)}</select>`
+          : choices ? html`<select id=${id} value=${value} onChange=${e => setAnswer(f.key, e.currentTarget.value)}><option value="">Leave for me to answer</option>${choices.map(o => html`<option value=${o.value}>${o.label || o.value}</option>`)}</select>`
           : SHORT_TYPES.includes(f.type) ? html`<input id=${id} type=${f.type === 'email' ? 'email' : 'text'} value=${value} placeholder="Leave blank to answer in the browser" onInput=${e => setAnswer(f.key, e.currentTarget.value)} />`
           : html`<textarea id=${id} value=${value} placeholder="Leave blank to answer in the browser" onInput=${e => setAnswer(f.key, e.currentTarget.value)}></textarea>`}</div>`;
       })}</div>

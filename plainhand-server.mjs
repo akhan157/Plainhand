@@ -116,16 +116,18 @@ export async function createPlainhand({ root = APP_ROOT, workflowOptions = {}, b
   async function formPlan(state, job, fields) {
     const empty = fields.filter(field => !populatedField(field));
     const answers = suggestFormAnswers(empty, state.profile, job.packet, { bank: await new AnswerBank(workspace).load(), job });
+    // Legal, demographic and pay questions, by their wording or their options.
+    const sensitive = f => isSensitiveLabel([f.label, ...(['radio', 'checkbox'].includes(f.type) ? (f.options || []).map(o => typeof o === 'string' ? o : (o.label || '')) : [])].join(' '));
+    // Plainhand never ticks a box or picks a sensitive radio (fillNativeChoices refuses
+    // them), so the review form shows those as the candidate's, not as a text box.
+    const candidateOnly = f => f.type === 'checkbox' || (f.type === 'radio' && sensitive(f));
     for (const field of empty) {
       const listedChoice = field.type === 'select-one' || field.type === 'radio' || (field.type === 'combobox' && field.options?.length);
       if (listedChoice && !validFieldAnswer(field, answers[field.key])) delete answers[field.key];
+      if (field.type === 'checkbox') delete answers[field.key];
     }
-    const plan = { id: job.id, fields, observation: browser.status ? await browser.status(job.id) : { state: 'ready' }, answers, approval: job.approvedHash };
-    const unanswered = empty.filter(f => {
-      if (answers[f.key] || f.type === 'file') return false;
-      const radioLabels = f.type === 'radio' ? (f.options || []).map(o => typeof o === 'string' ? o : (o.label || '')) : [];
-      return !isSensitiveLabel([f.label, ...radioLabels].join(' '));
-    });
+    const plan = { id: job.id, fields: fields.map(f => candidateOnly(f) ? { ...f, candidateOnly: true } : f), observation: browser.status ? await browser.status(job.id) : { state: 'ready' }, answers, approval: job.approvedHash };
+    const unanswered = empty.filter(f => !answers[f.key] && f.type !== 'file' && f.type !== 'checkbox' && !sensitive(f));
     if (unanswered.length) {
       try {
         const context = await workspace.context(state);
@@ -508,7 +510,11 @@ export async function createPlainhand({ root = APP_ROOT, workflowOptions = {}, b
                 plan = await formPlan(state, job, fields);
                 if (resolution.solver) plan.observation.solver = resolution.solver;
               }
-              if (plan.observation.state !== 'ready' || plan.warning || plan.questions?.length) return { ...plan, steps, navigation };
+              if (plan.observation.state !== 'ready') return { ...plan, steps, navigation };
+              // A question Plainhand cannot answer (a LinkedIn URL the profile lacks) is
+              // left for the candidate; it never holds back the answers it does have.
+              // The run stops on this page so the candidate answers before moving on.
+              const waiting = Boolean(plan.warning || plan.questions?.length);
               const { result, check } = await fillPage(state, job, plan, plan.answers);
               steps.push({ at: now(), filled: result.filled, skipped: result.skipped });
               job.browserCheckpoint = { at: now(), packetHash: job.approvedHash, result, steps, navigation, check };
@@ -517,6 +523,11 @@ export async function createPlainhand({ root = APP_ROOT, workflowOptions = {}, b
               await workspace.saveBrowserCheckpoint(job);
               if (result.failed?.length || result.validation?.length || (!result.formChanged && check.summary.mismatched)) return { ...plan, check, steps, navigation, observation: { state: 'needs-answers', message: 'Some fields did not retain their answers or reported validation errors. Review them before continuing.' } };
               if (result.formChanged) { fields = await browser.inspect(job); continue; }
+              if (waiting) {
+                job.stage = 'awaiting-user-submit';
+                await syncTracker(workspace, state);
+                return { ...plan, check, steps, navigation, observation: { state: 'needs-answers', message: 'Plainhand filled what it could on this page. Answer the questions left for you in the application browser, then continue.' } };
+              }
               job.stage = 'awaiting-user-submit';
               await syncTracker(workspace, state);
               const next = await browser.advance(job);

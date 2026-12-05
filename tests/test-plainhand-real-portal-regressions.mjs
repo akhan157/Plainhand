@@ -2,8 +2,39 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { chromium } from 'playwright';
+import { readFile } from 'node:fs/promises';
 import { ApplicationBrowser, defaultFieldAnswers } from '../plainhand/jobs.mjs';
 import { presubmitCheck } from '../plainhand/presubmit.mjs';
+
+const fixture = name => readFile(new URL(`./fixtures/${name}`, import.meta.url), 'utf8');
+// The fictional audit candidate (output/ux-audit/persona.md): no LinkedIn.
+const dana = { name: 'Dana Whitfield', email: 'dana.whitfield@example.com', phone: '(312) 555-0147', location: 'Chicago, IL', links: '' };
+
+// Serves saved pages by URL prefix; every other request is aborted by the page.
+async function openFixture(url, pages) {
+  const runtime = new ApplicationBrowser({ launch: async options => {
+    const browser = await chromium.launch(options);
+    const newContext = browser.newContext.bind(browser);
+    browser.newContext = async contextOptions => {
+      const context = await newContext(contextOptions);
+      const newPage = context.newPage.bind(context);
+      context.newPage = async () => {
+        const page = await newPage();
+        await page.route('**/*', route => {
+          const request = route.request();
+          const body = request.method() === 'GET' && Object.entries(pages).find(([prefix]) => request.url().startsWith(prefix))?.[1];
+          return body ? route.fulfill({ contentType: 'text/html; charset=utf-8', body }) : route.abort();
+        });
+        return page;
+      };
+      return context;
+    };
+    return browser;
+  } });
+  const job = { id: 'fixture', url };
+  const fields = await runtime.open(job, true);
+  return { runtime, job, fields };
+}
 
 async function setup(html, captchaBody = '<p>captcha</p>') {
   const runtime = new ApplicationBrowser({ launch: async options => {
@@ -190,4 +221,52 @@ test('Greenhouse bare "Attach" file inputs map to resume/cover letter only when 
   assert.equal(answers['0:9'], '__resume__');
   assert.equal(answers['0:10'], '__cover_letter__');
   assert.equal(answers['0:29'], undefined);
+});
+
+// Live audit, Ashby (Harvey, 2026-12-05): Location was "Unlabelled field", the sponsorship
+// and work-model radios were labelled with internal ids, the required yes/no work
+// authorization question was never listed, and "Legal First and Last Name" got only the
+// last name.
+test('Ashby: question titles, required marks and the yes/no question are read; legal name is the full name (audit 2026-12)', async () => {
+  const { runtime, job, fields } = await openFixture('https://jobs.ashbyhq.com/synthetic/00000000-0000-4000-8000-000000000000/application', {
+    'https://jobs.ashbyhq.com/': await fixture('ashby-application-2026-12.html'),
+  });
+  try {
+    const by = label => fields.find(field => field.label === label);
+    assert.equal(fields.some(field => field.label === 'Unlabelled field'), false, JSON.stringify(fields.map(f => f.label)));
+    assert.equal(fields.some(field => /^[0-9a-f-]{20,}|_[0-9a-f]{8}-/.test(field.label)), false, 'No internal ids as labels.');
+    const location = by('Location');
+    assert.equal(location.type, 'combobox');
+    assert.equal(location.required, true, 'Ashby marks Location required on its question title only.');
+    const sponsorship = by('Will you now or will you in the future require employment visa sponsorship?');
+    assert.equal(sponsorship.type, 'radio');
+    assert.equal(sponsorship.required, true);
+    assert.deepEqual(sponsorship.options.map(option => option.label), ['Yes, I will require Harvey to sponsor my employment', 'No, I do not require sponsorship to work in the country where this role is located']);
+    assert.equal(by('Are you currently based in the listed location and able to work in person 3 days per week?').required, true);
+    const authorization = by('Are you legally authorized to work in the country where this role is located, for any employer?');
+    assert.ok(authorization, 'The yes/no work authorization question is listed.');
+    assert.equal(authorization.type, 'checkbox');
+    assert.equal(authorization.required, true);
+
+    const answers = defaultFieldAnswers(fields, dana);
+    assert.equal(answers[by('Legal First and Last Name').key], 'Dana Whitfield');
+    assert.equal(answers[location.key], 'Chicago, IL');
+    assert.equal(answers[authorization.key], undefined);
+    assert.equal(answers[by('LinkedIn').key], undefined, 'No LinkedIn in the profile: left for her.');
+    // The review form could still send an answer for the box; Plainhand never ticks it.
+    const fill = await runtime.fill(job, { ...answers, [authorization.key]: 'Yes', [sponsorship.key]: sponsorship.options[1].value }, null);
+    assert.ok(fill.filled.includes('Location'), JSON.stringify(fill));
+    assert.equal(fill.readback[location.key], 'Chicago, Illinois, United States');
+    assert.equal(fill.readback[by('Legal First and Last Name').key], 'Dana Whitfield');
+    const page = runtime.sessions.get(job.id).page;
+    assert.equal(await page.locator('input[type=checkbox]').isChecked(), false);
+    assert.equal(await page.locator('input[type=radio]:checked').count(), 0, 'Sponsorship is never answered by Plainhand.');
+    const check = presubmitCheck({ fields, answers, fill, profile: dana });
+    const item = label => check.items.find(entry => entry.label === label);
+    assert.equal(item('Location').status, 'filled');
+    assert.equal(item(authorization.label).status, 'flagged');
+    assert.equal(item(authorization.label).reason, 'sensitive');
+    assert.equal(item('LinkedIn').status, 'flagged');
+    assert.equal(check.ready, false);
+  } finally { await runtime.closeAll(); }
 });

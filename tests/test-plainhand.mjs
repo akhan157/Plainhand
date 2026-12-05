@@ -471,6 +471,44 @@ test('autofill reinspects conditional questions before attempting next-step navi
   } finally { await h.close(); }
 });
 
+// Live Ashby (Harvey, 2026-12-05): the profile has no LinkedIn URL, the form requires one,
+// and autofill returned with 0 fields filled until the candidate pressed "Fill these
+// reviewed answers". The answers it has are filled; the question is left for the candidate.
+test('autofill fills what it can and leaves an unanswerable required question for the candidate', async () => {
+  const fields = [
+    { key: '0:0', label: 'Legal First and Last Name', type: 'text', required: true },
+    { key: '0:1', label: 'Email', type: 'email', required: true },
+    { key: '0:2', label: 'LinkedIn', type: 'text', required: true },
+  ];
+  const fills = []; let advances = 0;
+  const h = await harness({ browser: {
+    open: async () => fields, inspect: async () => fields, status: async () => ({ state: 'ready' }),
+    fill: async (job, answers) => { fills.push(answers); return { filled: ['Legal First and Last Name', 'Email'], skipped: ['LinkedIn'], failed: [], validation: [], note: 'Synthetic test; no submission.' }; },
+    advance: async () => { advances++; return { advanced: false, state: 'review', message: 'Final review.' }; },
+    closeAll: async () => {},
+  } });
+  try {
+    await h.configure();
+    const id = (await h.request('jobs', { company: 'Test', title: 'Engineer', url: 'https://jobs.ashbyhq.com/test/1' })).data.id;
+    await h.run('evaluate', id); await h.request('jobs/update', { id, selected: true }); await h.run('prepare', id); await h.request('packet/approve', { id });
+    const original = h.app.workflow.agent;
+    h.app.workflow.agent = (provider, instruction, data) => instruction.includes('Draft answers for these actual') ? { suggestions: [], questions: [{ key: '0:2', question: 'What is your LinkedIn URL?' }] } : original(provider, instruction, data);
+    const response = await h.request('browser/autofill', { id });
+    assert.equal(response.status, 200, JSON.stringify(response.data));
+    assert.equal(fills.length, 1, 'The known answers are filled without waiting for the candidate.');
+    assert.equal(fills[0]['0:0'], candidate.name, 'The full legal name, not only the last name.');
+    assert.equal(fills[0]['0:1'], candidate.email);
+    assert.equal(fills[0]['0:2'], undefined);
+    assert.equal(advances, 0, 'The run stops on this page so the candidate answers first.');
+    assert.equal(response.data.observation.state, 'needs-answers');
+    assert.deepEqual(response.data.questions, [{ key: '0:2', question: 'What is your LinkedIn URL?' }]);
+    const left = response.data.check.items.find(item => item.key === '0:2');
+    assert.equal(left.status, 'flagged');
+    assert.equal(response.data.check.ready, false);
+    assert.equal((await h.app.workspace.load()).jobs[0].browserCheckpoint.steps.length, 1);
+  } finally { await h.close(); }
+});
+
 test('usage API attributes calls to jobs and exports metadata without inventing token counts', async () => {
   const h = await harness();
   try {

@@ -205,6 +205,14 @@ export function validFieldAnswer(field, answer) {
   return !listedChoice || Boolean(field.options?.some(option => (typeof option === 'string' ? option : option.value) === answer));
 }
 
+// "Chicago, IL" as a location picker lists it: "Chicago, Illinois, …" (Ashby).
+const US_STATES = { AL: 'Alabama', AK: 'Alaska', AZ: 'Arizona', AR: 'Arkansas', CA: 'California', CO: 'Colorado', CT: 'Connecticut', DE: 'Delaware', DC: 'District of Columbia', FL: 'Florida', GA: 'Georgia', HI: 'Hawaii', ID: 'Idaho', IL: 'Illinois', IN: 'Indiana', IA: 'Iowa', KS: 'Kansas', KY: 'Kentucky', LA: 'Louisiana', ME: 'Maine', MD: 'Maryland', MA: 'Massachusetts', MI: 'Michigan', MN: 'Minnesota', MS: 'Mississippi', MO: 'Missouri', MT: 'Montana', NE: 'Nebraska', NV: 'Nevada', NH: 'New Hampshire', NJ: 'New Jersey', NM: 'New Mexico', NY: 'New York', NC: 'North Carolina', ND: 'North Dakota', OH: 'Ohio', OK: 'Oklahoma', OR: 'Oregon', PA: 'Pennsylvania', RI: 'Rhode Island', SC: 'South Carolina', SD: 'South Dakota', TN: 'Tennessee', TX: 'Texas', UT: 'Utah', VT: 'Vermont', VA: 'Virginia', WA: 'Washington', WV: 'West Virginia', WI: 'Wisconsin', WY: 'Wyoming' };
+export function spelledOutPlace(value) {
+  const match = String(value || '').trim().match(/^(.+?),\s*([A-Za-z]{2})$/);
+  const state = match && US_STATES[match[2].toUpperCase()];
+  return state ? `${match[1]}, ${state}` : '';
+}
+
 // Serialized into the page for both inspection and post-fill readback.
 function controlValue(node) {
   if (node.type === 'file') return node.files?.length ? node.files[0].name : '';
@@ -237,13 +245,35 @@ export async function fieldsOn(page) {
     const frameUrl = frame.url() === 'about:blank' ? page.url() : frame.url();
     if (!portalFrame(frameUrl, root)) continue;
     for (let attempt = 0; attempt < 2; attempt++) {
-      const form = await extractForm(frame);
+      // A frame can detach mid-read (reCAPTCHA re-creates its frames): skip it.
+      const form = await extractForm(frame).catch(() => null);
+      if (!form) break;
       const frameFields = [];
       let stale = false;
       for (const field of form.fields) {
-        if (['password', 'checkbox'].includes(field.type)) continue;
+        if (field.type === 'password') continue;
         const selector = `[data-co-field="${field.id}"]`;
         const locator = frame.locator(selector);
+        // A required checkbox question (Ashby's yes/no work authorization, Greenhouse's
+        // countries list) is listed so the candidate sees it; Plainhand never ticks a
+        // box. Optional boxes (marketing opt-ins) stay out of the list, as before.
+        if (field.type === 'checkbox') {
+          if (!field.required) continue;
+          const boxes = await locator.evaluateAll((nodes, allFields) => {
+            const all = [...document.querySelectorAll(allFields)];
+            return nodes.filter(node => !node.disabled && (node.checkVisibility() || node.parentElement?.checkVisibility())).map(node => ({
+              value: node.value, label: node.getAttribute('data-co-option'), index: all.indexOf(node), checked: node.checked, name: node.name,
+              // Ashby's yes/no renders Yes/No buttons over a hidden box; the pressed one is the answer.
+              pressed: node.parentElement?.querySelector(':scope > button[aria-pressed="true"]')?.textContent?.trim() || '',
+            }));
+          }, FIELD_SELECTOR).catch(() => null);
+          if (boxes === null) { stale = true; if (attempt === 0) break; continue; }
+          if (boxes.length) frameFields.push({ ...field, type: 'checkbox', name: boxes[0].name, selector, frameIndex, key: `${frameIndex}:${boxes[0].index}`,
+            label: field.label || field.nativeName || 'Unlabelled field', sectionContext: null,
+            options: field.options.length ? boxes.map(({ value, label, index }) => ({ value, label, index })) : [],
+            value: boxes.length === 1 && boxes[0].pressed ? boxes[0].pressed : boxes.filter(box => box.checked).map(box => box.label || box.value).join(', ') });
+          continue;
+        }
         if (field.type === 'radio') {
           const radios = await locator.evaluateAll(nodes => {
             const all = [...document.querySelectorAll('input[type=radio]')];
@@ -706,6 +736,8 @@ export class ApplicationBrowser {
           continue;
         }
         if (populatedField(field)) { kept.push(field.key); skipped.push(field.label); continue; }
+        // Checkbox questions are listed for the candidate, never ticked.
+        if (field.type === 'checkbox') { skipped.push(field.label); continue; }
         if (field.native) {
           const choices = await fillNativeChoices(frame, [field], answers);
           filled.push(...choices.filled); skipped.push(...choices.skipped); failed.push(...choices.failed);
@@ -745,6 +777,7 @@ export class ApplicationBrowser {
           await options.first().waitFor({ timeout: 2000 }).catch(() => {});
           const labels = await options.allTextContents();
           let option = pickComboboxOption(labels, value);
+          if (option < 0 && spelledOutPlace(value)) option = pickComboboxOption(labels, spelledOutPlace(value));
           const negation = /\b(?:not|no|never|non)\b/i;
           if (option >= 0 && canonicalValue(labels[option]) !== canonicalValue(value) &&
               negation.test(labels[option]) !== negation.test(value)) option = -1;
@@ -826,9 +859,11 @@ export function defaultFieldAnswers(fields, profile) {
     const label = field.label.toLowerCase();
     const contactContext = [field.label, field.name, field.nativeName, field.sectionContext?.label].join(' ')
       .replace(/([a-z])([A-Z])/g, '$1 $2').replace(/[_-]/g, ' ');
-    if (populatedField(field) || thirdParty.test(contactContext)) continue;
+    if (populatedField(field) || thirdParty.test(contactContext) || field.type === 'checkbox') continue;
     if (field.sectionContext && /education|employment|experience|project/i.test(field.sectionContext.label)) continue;
     const name = !personal.test(label) && field.type !== 'file';
+    // "Legal First and Last Name" (Ashby) asks for the whole name in one box.
+    if (name && /\b(?:first|given)\s*(?:and|&|\+|\/)\s*(?:last|family|sur)\s*name/.test(label)) { answers[field.key] = profile.name; continue; }
     if (name && /(first|given) ?name/.test(label)) { answers[field.key] = profile.name.split(' ')[0]; continue; }
     if (name && /(last|family) ?name|surname/.test(label)) { answers[field.key] = profile.name.split(' ').slice(1).join(' '); continue; }
     if (name && /^\W*(full |legal |your )?(full )?name\W*$|^\W*(full|legal) name/.test(label)) { answers[field.key] = profile.name; continue; }

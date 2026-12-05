@@ -90,23 +90,28 @@ export async function extractForm(ctx              )                         {
     const els = Array.from(document.querySelectorAll(SELECTOR));
     const eligible = new Set(els.filter(isEligibleControl));
 
-    // Radios group by (form owner, name); an unnamed radio is its own group.
-    const radioGroups = new Map                    ();
-    {
+    // Radios (and checkboxes) group by (form owner, name); an unnamed one is its own
+    // group. A checkbox group is one question with several choices (Greenhouse's
+    // "countries you anticipate working in"), never thirty separate fields.
+    const choiceGroups = (kind        ) => {
+      const groups = new Map                    ();
       const byOwner = new Map                                        ();
       for (const r of els) {
-        if (r.tagName.toLowerCase() !== "input" || typeOf(r) !== "radio") continue;
+        if (r.tagName.toLowerCase() !== "input" || typeOf(r) !== kind) continue;
         const name = (r                    ).name;
-        if (!name) { radioGroups.set(r, [r]); continue; }
+        if (!name) { groups.set(r, [r]); continue; }
         const owner = (r                    ).form || null;
         let names = byOwner.get(owner);
         if (!names) byOwner.set(owner, (names = new Map()));
         let group = names.get(name);
         if (!group) names.set(name, (group = []));
         group.push(r);
-        radioGroups.set(r, group);
+        groups.set(r, group);
       }
-    }
+      return groups;
+    };
+    const radioGroups = choiceGroups("radio");
+    const checkboxGroups = choiceGroups("checkbox");
 
     // Distinct form fields: a radio group counts once, and a composite widget
     // (combobox / react-select wrapper with its dummy <input>) counts once, so a
@@ -134,6 +139,7 @@ export async function extractForm(ctx              )                         {
         if (p === scope) break;
       }
       if (key === ctrl && radioGroups.has(ctrl)) key = (radioGroups.get(ctrl)            )[0];
+      else if (key === ctrl && checkboxGroups.has(ctrl)) key = (checkboxGroups.get(ctrl)            )[0];
       perScope.set(scope, key);
       return key;
     }
@@ -171,7 +177,11 @@ export async function extractForm(ctx              )                         {
     function foreignLabel(lab         , el         , scope         )          {
       if (lab.tagName === "LABEL") {
         const f = lab.getAttribute("for");
-        if (f !== null && (f === "" || f !== (el               ).id)) return true;
+        // A for= naming a different element labels that element. One naming no
+        // element at all (Ashby's question titles point at the field path, while the
+        // radios, yes/no box and location combobox carry other ids or none) proves
+        // nothing; the structural checks below decide.
+        if (f !== null && (f === "" || (f !== (el               ).id && document.getElementById(f)))) return true;
       }
       const mine = controlKey(el, scope);
       if (controlsIn(lab).some((ctrl) => controlKey(ctrl, scope) !== mine)) return true;
@@ -357,6 +367,18 @@ export async function extractForm(ctx              )                         {
       return "";
     }
 
+    // Required although the control carries no required attribute: Ashby marks the
+    // question title (class `_required_…`) of its location, radio and yes/no fields;
+    // Greenhouse marks a checkbox group's fieldset with aria-required.
+    function requiredMark(el         )          {
+      const fieldset = el.closest("fieldset");
+      if (fieldset && fieldset.getAttribute("aria-required") === "true" && !multiField(fieldset)) return true;
+      const grp = el.closest('[class*="field-entry" i], [class*="fieldEntry" i], fieldset');
+      if (!grp || multiField(grp)) return false;
+      const title = grp.querySelector('[class*="question-title" i], legend');
+      return !!title && /(?:^|[\s_-])required(?:[\s_-]|$)/i.test(title.getAttribute("class") || "");
+    }
+
     const fields                                 = [];
     const seenRadio = new Set          ();
     let n = 0;
@@ -367,7 +389,7 @@ export async function extractForm(ctx              )                         {
       const itype = typeOf(el);
       const isCombobox = el.getAttribute("role") === "combobox";
 
-      const required = (el                    ).required || el.getAttribute("aria-required") === "true";
+      const required = (el                    ).required || el.getAttribute("aria-required") === "true" || requiredMark(el);
       const nativeId = (el               ).id || undefined;
       const nativeName = (el                    ).name || undefined;
       const fid = `co${n++}`;
@@ -397,7 +419,26 @@ export async function extractForm(ctx              )                         {
           r.setAttribute("data-co-field", fid);
           r.setAttribute("data-co-option", rawOptions[i]);
         });
-        fields.push({ id: fid, type: "radio", label: cleanLabel(groupLabel(el, options)) || name, required: group.some(r => r.required || r.getAttribute('aria-required') === 'true'), options });
+        fields.push({ id: fid, type: "radio", label: cleanLabel(groupLabel(el, options)) || name, required: required || group.some(r => r.required || r.getAttribute('aria-required') === 'true'), options });
+        continue;
+      }
+
+      if (itype === "checkbox") {
+        const group = checkboxGroups.get(el) || [el];
+        if (seenRadio.has(group)) {
+          n--;
+          continue;
+        }
+        seenRadio.add(group);
+        const rawOptions = group.map((r) => clean(radioOptionLabel(r) || (r                    ).value));
+        group.forEach((r, i) => {
+          r.setAttribute("data-co-field", fid);
+          r.setAttribute("data-co-option", rawOptions[i]);
+        });
+        // One box is a yes/no or an attestation: its own label (or question title)
+        // is the question. Several boxes are choices under a group question.
+        const label = group.length > 1 ? groupLabel(el, rawOptions.filter(Boolean)) : labelFor(el);
+        fields.push({ id: fid, type: "checkbox", label: cleanLabel(label) || (el                    ).name || "", required: required || group.some(r => r.required || r.getAttribute('aria-required') === 'true'), options: group.length > 1 ? rawOptions.filter(Boolean) : [], nativeId, nativeName });
         continue;
       }
 
