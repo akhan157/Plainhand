@@ -364,7 +364,8 @@ try {
   log(`Work directory: ${work}`);
 
   // The release remote, with two synthetic releases on top of this branch. Only VERSION
-  // differs, so the code under test is this branch.
+  // differs, so the code under test is this branch. A branch already at 1.2.0 (the 1.2.0
+  // release commit itself) gives an empty first commit, which is still a new release.
   phase('Build the release remote');
   git(work, ['clone', '--quiet', '--bare', '--no-hardlinks', ROOT, release]);
   // Prevent receive-pack background gc from racing the immediate local clone on tmp_pack_* hardlinks.
@@ -374,7 +375,7 @@ try {
   for (const tag of RELEASES) {
     await writeFile(path.join(releaseWork, 'VERSION'), `${tag.slice(1, -6)} # x-release-please-version\n`);
     git(releaseWork, ['add', 'VERSION']);
-    git(releaseWork, ['-c', 'user.name=U15 Proof', '-c', 'user.email=proof@example.invalid', 'commit', '--quiet', '-m', `Release ${tag}`]);
+    git(releaseWork, ['-c', 'user.name=U15 Proof', '-c', 'user.email=proof@example.invalid', 'commit', '--quiet', '--allow-empty', '-m', `Release ${tag}`]);
     git(releaseWork, ['tag', tag]);
   }
   git(releaseWork, ['push', '--quiet', 'origin', ...RELEASES]);
