@@ -1,0 +1,67 @@
+<!doctype html>
+<!-- Minimized from the live Greenhouse embedded application (job-boards.greenhouse.io
+     /embed/job_app) for a Customer Success Manager posting, 2026-12-05. Kept as observed:
+     react-select comboboxes with aria-activedescendant="", the phone fieldset whose country
+     picker drops a hidden helper input when opened (renumbering every later control) and
+     then shows "+1", a location picker that lists the same place twice, a required
+     checkbox group, and the screening questions. Options are trimmed. No personal data. -->
+<html lang="en"><head><meta charset="utf-8"><title>Job Application for Customer Success Manager</title></head><body>
+<div id="application"><form id="application-form" class="application--form">
+<div class="application--questions">
+<div class="field-wrapper"><div class="text-input-wrapper"><div class="input-wrapper input-wrapper--outside-label"><label id="first_name-label" for="first_name" class="label label--outside-label">First Name<span aria-hidden="true">*</span></label><input id="first_name" class="input input--outside-label" aria-label="First Name" aria-required="true" type="text" maxlength="255" autocomplete="given-name" value=""></div></div></div>
+<div class="field-wrapper"><div class="text-input-wrapper"><div class="input-wrapper input-wrapper--outside-label"><label id="last_name-label" for="last_name" class="label label--outside-label">Last Name<span aria-hidden="true">*</span></label><input id="last_name" class="input input--outside-label" aria-label="Last Name" aria-required="true" type="text" maxlength="255" autocomplete="family-name" value=""></div></div></div>
+<div class="field-wrapper"><div class="text-input-wrapper"><div class="input-wrapper input-wrapper--outside-label"><label id="email-label" for="email" class="label label--outside-label">Email<span aria-hidden="true">*</span></label><input id="email" class="input input--outside-label" aria-label="Email" aria-required="true" type="text" maxlength="255" autocomplete="email" value=""></div></div></div>
+<div><fieldset class="phone-input"><legend class="visually-hidden">Phone</legend><div class="phone-input__country"><input type="hidden" id="phone-helper" value=""><div class="field-wrapper"><div class="select"><div class="select__container select__container--outside-label"><label id="country-label" for="country" class="label select__label">Country<span aria-hidden="true">*</span></label><div class="select-shell"><div class="select__control"><div class="select__value-container"><div class="select__placeholder">Select...</div><div class="select__input-container" data-value=""><input class="select__input" autocomplete="off" id="country" type="text" aria-autocomplete="list" aria-expanded="false" aria-haspopup="true" aria-labelledby="country-label" aria-required="true" role="combobox" aria-activedescendant="" data-options="United Kingdom +44=+44|United States +1=+1" data-drop-helper="phone-helper" value=""></div></div><div class="select__indicators"><button type="button" class="icon-button" aria-label="Toggle flyout" tabindex="-1"></button></div></div><input required tabindex="-1" aria-hidden="true" class="requiredInput" value=""></div></div></div></div></div>
+<div class="phone-input__phone"><div class="input-wrapper"><label id="phone-label" for="phone" class="label">Phone<span aria-hidden="true">*</span></label><input id="phone" class="input" aria-label="Phone" aria-required="true" type="tel" value=""></div></div></fieldset></div>
+<div class="field-wrapper"><div class="select"><div class="select__container select__container--outside-label"><label id="candidate-location-label" for="candidate-location" class="label select__label">Location (City)<span aria-hidden="true">*</span></label><div class="select-shell"><div class="select__control"><div class="select__value-container"><div class="select__placeholder">Select...</div><div class="select__input-container" data-value=""><input class="select__input" autocomplete="off" id="candidate-location" type="text" aria-autocomplete="list" aria-expanded="false" aria-haspopup="true" aria-labelledby="candidate-location-label" aria-required="true" role="combobox" aria-activedescendant="" data-options="Chicago, Illinois, United States|North Chicago, Illinois, United States|Chicago, Illinois, United States"  value=""></div></div><div class="select__indicators"><button type="button" class="icon-button" aria-label="Toggle flyout" tabindex="-1"></button></div></div><input required tabindex="-1" aria-hidden="true" class="requiredInput" value=""></div></div></div></div>
+<div class="file-upload"><div class="file-upload__label"><span id="upload-label-resume" class="label">Resume/CV</span></div><div class="file-upload__wrapper"><label for="resume" class="visually-hidden">Attach</label><input id="resume" class="visually-hidden" type="file" accept=".pdf,.doc,.docx,.txt,.rtf"></div></div>
+<div class="field-wrapper"><div class="select"><div class="select__container select__container--outside-label"><label id="school--0-label" for="school--0" class="label select__label">School<span aria-hidden="true">*</span></label><div class="select-shell"><div class="select__control"><div class="select__value-container"><div class="select__placeholder">Select...</div><div class="select__input-container" data-value=""><input class="select__input" autocomplete="off" id="school--0" type="text" aria-autocomplete="list" aria-expanded="false" aria-haspopup="true" aria-labelledby="school--0-label" aria-required="true" role="combobox" aria-activedescendant="" data-options="Example State University|Other"  value=""></div></div><div class="select__indicators"><button type="button" class="icon-button" aria-label="Toggle flyout" tabindex="-1"></button></div></div><input required tabindex="-1" aria-hidden="true" class="requiredInput" value=""></div></div></div></div>
+<hr>
+<div class="field-wrapper"><div class="select"><div class="select__container select__container--outside-label"><label id="question_7001-label" for="question_7001" class="label select__label">Please select the country where you currently reside.<span aria-hidden="true">*</span></label><div class="select-shell"><div class="select__control"><div class="select__value-container"><div class="select__placeholder">Select...</div><div class="select__input-container" data-value=""><input class="select__input" autocomplete="off" id="question_7001" type="text" aria-autocomplete="list" aria-expanded="false" aria-haspopup="true" aria-labelledby="question_7001-label" aria-required="true" role="combobox" aria-activedescendant="" data-options="Canada|United Kingdom|United States|Other"  value=""></div></div><div class="select__indicators"><button type="button" class="icon-button" aria-label="Toggle flyout" tabindex="-1"></button></div></div><input required tabindex="-1" aria-hidden="true" class="requiredInput" value=""></div></div></div></div>
+<div class="field-wrapper"><fieldset class="checkbox" id="question_7002[]" aria-required="true"><legend class="label checkbox__description">Please select the country or countries you anticipate working in for the role in which you are applying. <span class="required">*</span></legend><div class="checkbox__wrapper"><div class="checkbox__input"><input required type="checkbox" id="question_7002[]_81" name="question_7002[]" value="81"></div><label for="question_7002[]_81">Canada</label></div><div class="checkbox__wrapper"><div class="checkbox__input"><input required type="checkbox" id="question_7002[]_82" name="question_7002[]" value="82"></div><label for="question_7002[]_82">UK</label></div><div class="checkbox__wrapper"><div class="checkbox__input"><input required type="checkbox" id="question_7002[]_83" name="question_7002[]" value="83"></div><label for="question_7002[]_83">US</label></div></fieldset></div>
+<div class="field-wrapper"><div class="select"><div class="select__container select__container--outside-label"><label id="question_7003-label" for="question_7003" class="label select__label">Will you require us to sponsor you for a work permit now or in the future for the location(s) you selected in your previous response?<span aria-hidden="true">*</span></label><div class="select-shell"><div class="select__control"><div class="select__value-container"><div class="select__placeholder">Select...</div><div class="select__input-container" data-value=""><input class="select__input" autocomplete="off" id="question_7003" type="text" aria-autocomplete="list" aria-expanded="false" aria-haspopup="true" aria-labelledby="question_7003-label" aria-required="true" role="combobox" aria-activedescendant="" data-options="Yes|No"  value=""></div></div><div class="select__indicators"><button type="button" class="icon-button" aria-label="Toggle flyout" tabindex="-1"></button></div></div><input required tabindex="-1" aria-hidden="true" class="requiredInput" value=""></div></div></div></div>
+<div class="field-wrapper"><div class="text-input-wrapper"><div class="input-wrapper input-wrapper--outside-label"><label id="question_7004-label" for="question_7004" class="label label--outside-label">Who is your current or previous employer?<span aria-hidden="true">*</span></label><input id="question_7004" class="input input--outside-label" aria-label="Who is your current or previous employer?" aria-required="true" type="text" maxlength="255"  value=""></div></div></div>
+<div class="field-wrapper"><div class="text-input-wrapper"><div class="input-wrapper input-wrapper--outside-label"><label id="question_7005-label" for="question_7005" class="label label--outside-label">If located in the US, in what city and state do you reside?<span aria-hidden="true">*</span></label><input id="question_7005" class="input input--outside-label" aria-label="If located in the US, in what city and state do you reside?" aria-required="true" type="text" maxlength="255"  value=""></div></div></div>
+<div class="field-wrapper"><div class="select"><div class="select__container select__container--outside-label"><label id="gender-label" for="gender" class="label select__label">Gender</label><div class="select-shell"><div class="select__control"><div class="select__value-container"><div class="select__placeholder">Select...</div><div class="select__input-container" data-value=""><input class="select__input" autocomplete="off" id="gender" type="text" aria-autocomplete="list" aria-expanded="false" aria-haspopup="true" aria-labelledby="gender-label"  role="combobox" aria-activedescendant="" data-options="Female|Male|Decline to self-identify"  value=""></div></div><div class="select__indicators"><button type="button" class="icon-button" aria-label="Toggle flyout" tabindex="-1"></button></div></div></div></div></div></div>
+</div>
+<button type="submit" class="btn btn--pill">Submit application</button>
+</form></div>
+<script>
+  // Stands in for react-select: a listbox opens on click or typing; choosing an option
+  // shows its display text in a single-value element and clears the typed text.
+  for (const input of document.querySelectorAll('input[role="combobox"][data-options]')) {
+    const container = input.closest('.select__container');
+    const close = () => { document.getElementById(input.id + '-listbox')?.remove(); input.removeAttribute('aria-controls'); input.setAttribute('aria-expanded', 'false'); };
+    const show = text => {
+      container.querySelector('.select__placeholder').textContent = '';
+      let single = container.querySelector('.select__single-value');
+      if (!single) { single = document.createElement('div'); single.className = 'select__single-value'; container.querySelector('.select__value-container').prepend(single); }
+      single.textContent = text;
+    };
+    const open = () => {
+      close();
+      if (input.dataset.dropHelper) document.getElementById(input.dataset.dropHelper)?.remove();
+      const menu = document.createElement('div');
+      menu.id = input.id + '-listbox';
+      menu.setAttribute('role', 'listbox');
+      const typed = input.value.split(',')[0].trim().toLowerCase();
+      for (const entry of input.dataset.options.split('|')) {
+        const [label, short] = entry.split('=');
+        if (typed && !label.toLowerCase().includes(typed)) continue;
+        const option = document.createElement('div');
+        option.setAttribute('role', 'option');
+        option.textContent = label;
+        option.addEventListener('click', () => { show(short || label); input.value = ''; close(); });
+        menu.append(option);
+      }
+      input.setAttribute('aria-controls', menu.id);
+      input.setAttribute('aria-expanded', 'true');
+      container.append(menu);
+    };
+    input.addEventListener('click', open);
+    input.addEventListener('input', open);
+    input.addEventListener('keydown', event => { if (event.key === 'Escape') close(); });
+  }
+  document.getElementById('application-form').addEventListener('submit', event => { event.preventDefault(); window.submits = (window.submits || 0) + 1; });
+</script>
+</body></html>

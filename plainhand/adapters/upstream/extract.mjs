@@ -26,7 +26,9 @@ export async function extractForm(ctx              )                         {
     const clean = (s                           ) => (s || "").replace(/\s+/g, " ").trim().slice(0, 160);
     const isUuid = (s        ) => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(s.trim());
     // generic placeholders that masquerade as labels (Ashby/react-select)
-    const isGenericPh = (s        ) => /^(start typing|select\b|choose|search\b|type\b|--|please select|e\.?g\.?)/i.test(s.trim());
+    // Only a short prompt is a placeholder: "Please select the country where you
+    // currently reside." (Greenhouse) is the question itself.
+    const isGenericPh = (s        ) => s.trim().length <= 30 && /^(start typing|select\b|choose|search\b|type\b|--|please select|e\.?g\.?)/i.test(s.trim());
     // a usable label: not empty, not a UUID, not a generic placeholder
     const ok = (s                           ) => {
       const t = (s || "").trim();

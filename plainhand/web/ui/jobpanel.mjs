@@ -259,6 +259,16 @@ function ManualKit({ job, title }) {
   </${Section}>`;
 }
 
+// One count for the page, the same one the pre-submit check shows. The fill result's
+// own lists count only this pass: fields already filled earlier sit in "skipped", which
+// read as "6 left for you" beside "9 filled · 0 for you".
+export function checkpointCounts(checkpoint) {
+  const s = checkpoint?.check?.summary;
+  if (s) return `${s.filled} filled · ${s.flagged} left for you${s.mismatched ? ` · ${s.mismatched} to check` : ''}`;
+  const kept = new Set(checkpoint?.result?.kept || []);
+  return `${checkpoint.result.filled.length} fields filled · ${checkpoint.result.skipped.length - kept.size} left for you`;
+}
+
 const CHECK_REASONS = { sensitive: 'Personal or legal', 'no-information': 'Not in your profile', document: 'Document', choice: 'Your choice' };
 function PresubmitCheck({ check, preview }) {
   if (!check?.items?.length) return null;
@@ -346,7 +356,7 @@ function ApplyTab({ job }) {
     </form>` : null}
     ${checkpoint?.check ? html`<${PresubmitCheck} check=${checkpoint.check} />` : plan?.check ? html`<${PresubmitCheck} check=${plan.check} preview=${true} />` : null}
     ${checkpoint ? html`<${Section} title="Last browser checkpoint" id="ap-checkpoint">
-      <p class="muted-text">${checkpoint.result.filled.length} fields filled · ${checkpoint.result.skipped.length} left for you${checkpoint.navigation?.length ? ` · ${checkpoint.navigation.length} navigation steps` : ''} · ${ago(checkpoint.at)}</p>
+      <p class="muted-text">${checkpointCounts(checkpoint)}${checkpoint.navigation?.length ? ` · ${checkpoint.navigation.length} navigation steps` : ''} · ${ago(checkpoint.at)}</p>
       ${checkpoint.result.note ? html`<${Notice}>${checkpoint.result.note}</${Notice}>` : null}
       ${checkpoint.result.uploads?.length ? html`<ul class="plain-list uploads">${checkpoint.result.uploads.map((u, i) => html`<li key=${i}>${u.label}: ${UPLOAD_STATES[u.state] || 'check attachment in browser'}</li>`)}</ul>` : null}
       ${checkpoint.result.failed?.length ? html`<${Notice} tone="danger">Could not verify: ${checkpoint.result.failed.join(', ')}</${Notice}>` : null}

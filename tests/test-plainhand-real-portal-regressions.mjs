@@ -270,3 +270,62 @@ test('Ashby: question titles, required marks and the yes/no question are read; l
     assert.equal(check.ready, false);
   } finally { await runtime.closeAll(); }
 });
+
+// Live audit, Greenhouse embedded in an employer page (Stripe, 2026-12-05): the footer
+// newsletter was proposed as the application; first/last name, email and phone came out
+// blank; Country, Location, School and the screening questions were never listed; and the
+// summary said "Ready for your final review · 9 filled · 0 for you" beside "3 filled · 6
+// left". Causes: inspection read the host page before the Greenhouse frame loaded;
+// aria-activedescendant="" made every react-select unreadable, so it was dropped; the
+// phone-country picker removed a hidden input when opened, which renumbered every later
+// key and stopped the fill as a "changed form"; checkboxes were never listed.
+test('Greenhouse embedded on an employer page: only the application is read, identity fills, every required question is listed (audit 2026-12)', async () => {
+  const { runtime, job, fields } = await openFixture('https://careers.synthetic-payments.com/careers/apply/customer-success-manager/1', {
+    'https://careers.synthetic-payments.com/': await fixture('greenhouse-embed-host-2026-12.html'),
+    'https://job-boards.greenhouse.io/embed/job_app': await fixture('greenhouse-embed-form-2026-12.html'),
+  });
+  try {
+    const labels = fields.map(field => field.label);
+    assert.equal(labels.some(label => /work email|company website|choose your country/i.test(label)), false, 'Footer controls are not application fields: ' + JSON.stringify(labels));
+    assert.ok(fields.every(field => field.frameIndex > 0), 'Every field comes from the embedded application.');
+    const by = label => fields.find(field => field.label === label);
+    for (const label of ['Country', 'Location (City)', 'School', 'Please select the country where you currently reside.', 'Will you require us to sponsor you for a work permit now or in the future for the location(s) you selected in your previous response?', 'Gender'])
+      assert.equal(by(label)?.type, 'combobox', `${label} is listed: ${JSON.stringify(labels)}`);
+    const countries = by('Please select the country or countries you anticipate working in for the role in which you are applying.');
+    assert.equal(countries?.type, 'checkbox', 'The checkbox group is one listed question.');
+    assert.equal(countries.required, true);
+    assert.deepEqual(countries.options.map(option => option.label), ['Canada', 'UK', 'US']);
+
+    const answers = defaultFieldAnswers(fields, dana);
+    const answer = label => answers[by(label).key];
+    assert.equal(answer('First Name'), 'Dana');
+    assert.equal(answer('Last Name'), 'Whitfield');
+    assert.equal(answer('Email'), 'dana.whitfield@example.com');
+    assert.equal(answer('Phone'), '(312) 555-0147');
+    assert.equal(answer('Country'), 'United States');
+    assert.equal(answer('Location (City)'), 'Chicago, IL');
+    assert.equal(answer('If located in the US, in what city and state do you reside?'), 'Chicago, IL');
+    assert.equal(answer('Please select the country where you currently reside.'), undefined, 'Residence questions stay hers.');
+    assert.equal(answers[countries.key], undefined);
+
+    const fill = await runtime.fill(job, answers, null);
+    assert.equal(fill.formChanged, false, 'A renumbering widget is not a changed form.');
+    assert.deepEqual(fill.failed, []);
+    for (const label of ['First Name', 'Last Name', 'Email', 'Country', 'Phone', 'Location (City)', 'If located in the US, in what city and state do you reside?'])
+      assert.ok(fill.filled.includes(label), `${label} filled: ${JSON.stringify(fill)}`);
+    assert.equal(fill.readback[by('Country').key], '+1', 'The short display of "United States +1" counts as kept.');
+    assert.equal(fill.readback[by('Location (City)').key], 'Chicago, Illinois, United States');
+    const frame = runtime.sessions.get(job.id).page.frames().find(f => f.url().startsWith('https://job-boards.greenhouse.io/'));
+    assert.equal(await frame.locator('input[type=checkbox]:checked').count(), 0);
+    assert.equal(await frame.evaluate(() => window.submits || 0), 0);
+
+    const check = presubmitCheck({ fields, answers, fill, profile: dana });
+    const flagged = check.items.filter(item => item.status === 'flagged' && item.required).map(item => item.label);
+    for (const label of ['School', 'Please select the country where you currently reside.', countries.label, 'Will you require us to sponsor you for a work permit now or in the future for the location(s) you selected in your previous response?', 'Who is your current or previous employer?'])
+      assert.ok(flagged.includes(label), `${label} is left for her: ${JSON.stringify(flagged)}`);
+    assert.equal(check.summary.mismatched, 0);
+    assert.equal(check.summary.filled, 7);
+    assert.equal(check.summary.flagged, check.items.length - 7);
+    assert.equal(check.ready, false, 'Never ready while required questions are empty.');
+  } finally { await runtime.closeAll(); }
+});
