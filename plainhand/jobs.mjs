@@ -150,9 +150,7 @@ export async function guardBrowser(context, root = null) {
       if (ashbySchemaRead(req)) return route.fallback();
       const transfer = await transfers.get(context).allow(req);
       if (transfer) return route.fallback(transfer);
-      const active = transfers.get(context).active;
-      const ashbyFormSync = url.origin === 'https://jobs.ashbyhq.com' && url.pathname === '/api/non-user-graphql' && ['ApiSetFormValue', 'ApiSetFormValueToFile'].includes(url.searchParams.get('op'));
-      if (active && !ashbyFormSync) active.events.push({ kind: 'blocked', state: 'failed' });
+      transfers.get(context).refused(req);
       return route.abort();
     }
     const portalHost = root && (url.hostname === root || url.hostname.endsWith('.' + root));
@@ -717,7 +715,8 @@ export class ApplicationBrowser {
         const locator = frame.locator(field.selector).first();
         if (field.type === 'file') {
           if (!file) { skipped.push(field.label); continue; }
-          const policy = transfers.get(session.context), transfer = await policy.begin(file, frame);
+          const fieldPath = await locator.evaluate(el => el.closest('[data-field-path]')?.getAttribute('data-field-path') || '').catch(() => '');
+          const policy = transfers.get(session.context), transfer = await policy.begin(file, frame, { fieldPath });
           let upload;
           try { await locator.setInputFiles(file); }
           finally { upload = await policy.finish(transfer); uploads.push({ label: field.label, ...upload }); }
