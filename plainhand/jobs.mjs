@@ -762,14 +762,32 @@ export class ApplicationBrowser {
     const sameQuestions = list => identityShape(list) === identityShape(current);
     const filled = [], skipped = [], failed = [], uploads = [], kept = [];
     const expected = {}, acceptedUploads = new Set();
+    // An accepted upload may relabel or replace its file control (Greenhouse shows the
+    // file name instead). With every other question unchanged and no new question, that
+    // is not a changed form; fields are then located among the unchanged questions.
+    const nonFile = list => list.filter(f => f.type !== 'file');
+    const uploadsOnly = list => acceptedUploads.size > 0 && list.length <= current.length && identityShape(nonFile(list)) === identityShape(nonFile(current));
+    // undefined: the form really changed. null: this file control is gone.
+    const locate = (list, field) => {
+      if (sameQuestions(list)) return list[current.indexOf(field)];
+      if (!uploadsOnly(list)) return undefined;
+      if (field.type !== 'file') return nonFile(list)[nonFile(current).indexOf(field)];
+      return list.find(f => f.type === 'file' && identity(f) === identity(field)) || null;
+    };
     session.uploads ??= new Map();
     let formChanged = false;
-    for (const original of current) {
+    // Text and choices first, files last: an accepted upload can re-render its file
+    // control (Greenhouse shows the file name), which reads as a changed form and ends
+    // this pass; answers after it in page order would wait for another pass.
+    const ordered = [...current.filter(f => f.type !== 'file'), ...current.filter(f => f.type === 'file')];
+    for (const original of ordered) {
       // Conditional fields can be inserted between answers. Match the shape before
       // locating anything by position again.
       const latest = await fieldsOn(session.page);
-      if (!sameQuestions(latest)) { formChanged = true; break; }
-      const field = { ...latest[current.indexOf(original)], key: original.key };
+      const found = locate(latest, original);
+      if (found === undefined) { formChanged = true; break; }
+      if (found === null) { skipped.push(original.label); continue; }
+      const field = { ...found, key: original.key };
       const frame = session.page.frames()[field.frameIndex];
       let value = answers[field.key];
       if (typeof value === 'string' && field.type !== 'file') value = value.slice(0, field.maxLength > 0 ? Math.min(field.maxLength, 20000) : 20000);
@@ -852,10 +870,12 @@ export class ApplicationBrowser {
     }
     await new Promise(resolve => setTimeout(resolve, 200));
     const after = await fieldsOn(session.page);
-    if (!sameQuestions(after)) formChanged = true;
+    const sameAfter = sameQuestions(after);
+    if (!sameAfter && !uploadsOnly(after)) formChanged = true;
     const readback = {}, attachments = {};
     for (const field of current) {
-      const actual = sameQuestions(after) ? after[current.indexOf(field)] : null;
+      if (field.type === 'file' && acceptedUploads.has(field.key) && !sameAfter) { attachments[field.key] = true; continue; }
+      const actual = locate(after, field);
       if (!actual) continue;
       if (field.type !== 'file') {
         readback[field.key] = actual.value;

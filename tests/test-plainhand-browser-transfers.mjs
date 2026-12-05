@@ -213,7 +213,7 @@ test('approved Greenhouse presigned S3 attachment transfer accepts approved PDF 
         const context = await original(options);
         await context.route('**/*', async route => {
           const request = route.request();
-          if (request.isNavigationRequest()) return route.fulfill({ contentType: 'text/html', body: `<h1>Synthetic Greenhouse application</h1><label>Attach<input id="resume" type="file"></label><button type="submit">Submit application</button><script>
+          if (request.isNavigationRequest()) return route.fulfill({ contentType: 'text/html', body: `<h1>Synthetic Greenhouse application</h1><label>Attach<input id="resume" type="file"></label><label>Full name<input id="name"></label><button type="submit">Submit application</button><script>
             window.finished=false;window.presigned=null;
             const ready = fetch('https://boards.greenhouse.io/uncacheable_attributes/presigned_fields?fields[]=resume').then(r=>r.json()).then(j=>{window.presigned=j;});
             document.querySelector('#resume').onchange=async e=>{try{
@@ -223,6 +223,8 @@ test('approved Greenhouse presigned S3 attachment transfer accepts approved PDF 
               data.append('key', ${mode === 'wrong-key' ? "'other/path/resume.pdf'" : "'stash/applications/resumes/123-abc'"});
               data.append('authenticity_token','1234'); data.append('Content-Type','application/octet-stream'); data.append('file',file);
               const r=await fetch(p.url,{method:'POST',body:data}); if(!r.ok) throw Error('rejected');
+              // Like live Greenhouse: the accepted file replaces its control with the file name.
+              e.target.closest('label').replaceWith(Object.assign(document.createElement('p'),{textContent:file.name}));
             }catch(e){}finally{window.finished=true}};
           </script>` });
           observed.push({ url: request.url(), method: request.method(), containsApprovedBytes: !!request.postDataBuffer()?.includes(Buffer.from('%PDF-1.4\nSynthetic approved resume, not a candidate.\n')) });
@@ -243,10 +245,16 @@ test('approved Greenhouse presigned S3 attachment transfer accepts approved PDF 
       await browser.open(job, true);
       await page.waitForFunction(() => !!window.presigned);
       const fields = await browser.inspect(job);
-      const result = await browser.fill(job, { [fields[0].key]: '__resume__' }, pdf);
+      const name = fields.find(field => field.label === 'Full name');
+      const result = await browser.fill(job, { [fields[0].key]: '__resume__', [name.key]: 'Dana Whitfield' }, pdf);
       await page.waitForFunction(() => window.finished);
       if (mode === 'success') {
         assert.equal(result.uploads[0].state, 'server-accepted', JSON.stringify(result));
+        // The file control re-rendering after an accepted upload is not a changed form.
+        assert.equal(result.formChanged, false, JSON.stringify(result));
+        assert.deepEqual(result.filled, ['Full name', fields[0].label]);
+        assert.equal(result.readback[name.key], 'Dana Whitfield');
+        assert.equal(result.attachments[fields[0].key], true);
         assert.deepEqual(result.failed, []);
         assert.equal(observed.find(r => isS3Url(r.url)).containsApprovedBytes, true);
       } else {
