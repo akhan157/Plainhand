@@ -7,6 +7,11 @@
 (() => {
   const root = document.documentElement;
   root.classList.add('js');
+  const websiteSection = /^#(?:checked|how|features|sites|control|faq|start)$/.test(location.hash);
+  const websiteRequested = new URLSearchParams(location.search).get('view') === 'website' || websiteSection;
+  if (websiteRequested) root.dataset.landingView = 'website';
+  else if (navigator.standalone || navigator.userAgent.includes('PlainhandAndroid/')
+    || window.Capacitor?.isNativePlatform?.()) root.dataset.landingView = 'app';
   let pref = 'system';
   try { const saved = localStorage.getItem('plainhand.theme'); if (saved === 'light' || saved === 'dark' || saved === 'system') pref = saved; } catch { /* storage blocked */ }
   root.dataset.themePreference = pref;

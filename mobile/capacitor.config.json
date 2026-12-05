@@ -8,6 +8,7 @@
     "errorPath": "offline.html"
   },
   "android": {
+    "appendUserAgent": "PlainhandAndroid/1",
     "allowMixedContent": false,
     "captureInput": false,
     "webContentsDebuggingEnabled": false
