@@ -20,6 +20,8 @@ const pwaState = {
 
 let deferredPrompt = null;
 let waitingWorker = null;
+let reloadRequested = false;
+let registration;
 let initialized = false;
 
 function notifyPwa() {
@@ -64,11 +66,19 @@ export async function promptInstall() {
 }
 
 export function applyUpdate() {
-  if (waitingWorker) {
+  if (waitingWorker?.state === 'installed') {
+    reloadRequested = true;
     waitingWorker.postMessage({ type: 'SKIP_WAITING' });
     return;
   }
   window.location.reload();
+}
+
+export async function checkForWebUpdate() {
+  const reg = await registration;
+  if (!reg) return false;
+  await reg.update();
+  return true;
 }
 
 export function initPwa() {
@@ -103,17 +113,21 @@ export function initPwa() {
   const secureLocal = location.protocol === 'https:' || location.hostname === '127.0.0.1' || location.hostname === 'localhost';
   if ('serviceWorker' in navigator && secureLocal) {
     let hadController = Boolean(navigator.serviceWorker.controller);
-    let reloading = false;
     navigator.serviceWorker.addEventListener('controllerchange', () => {
       if (!hadController) {
         hadController = true;
         return;
       }
-      if (reloading) return;
-      reloading = true;
-      window.location.reload();
+      if (reloadRequested) {
+        reloadRequested = false;
+        window.location.reload();
+        return;
+      }
+      waitingWorker = null;
+      pwaState.updateReady = true;
+      notifyPwa();
     });
-    navigator.serviceWorker.register('/sw.js', { scope: '/' }).then(reg => {
+    registration = navigator.serviceWorker.register('/sw.js', { scope: '/', updateViaCache: 'none' }).then(reg => {
       pwaState.swRegistered = true;
       if (reg.waiting && navigator.serviceWorker.controller) {
         waitingWorker = reg.waiting;
@@ -132,8 +146,13 @@ export function initPwa() {
         });
       });
       notifyPwa();
+      return reg;
     }).catch(() => {
       // Service workers are progressive enhancement; keep the app silent if blocked.
+      return null;
+    });
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden) checkForWebUpdate().catch(() => {});
     });
   }
 }

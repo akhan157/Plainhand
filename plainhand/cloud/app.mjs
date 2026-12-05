@@ -8,6 +8,7 @@
 //   stepRunner(options) builds a runner for one workspace (createStepRunner from steps.mjs).
 //   makeAgent({ userId, workspace }) returns the workflow agent; without it model calls
 //   fail with a plain "connect your AI" message.
+import { versionedServiceWorker } from '../web-revision.mjs';
 import androidAssetLinks from './android-asset-links.json' with { type: 'json' };
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -250,6 +251,7 @@ export function createCloudApp(deps) {
     try { decoded = decodeURIComponent(rawUrl || ''); } catch { return true; }
     return decoded.split(/[\\/]/).some(part => part === '..' || part === '.');
   }
+  let workerContent;
   async function serveAsset(res, pathname) {
     let relative;
     try { relative = decodeURIComponent(pathname).replace(/^\/+/, ''); } catch { return false; }
@@ -257,7 +259,12 @@ export function createCloudApp(deps) {
     const file = path.resolve(WEB_ROOT, relative), type = ASSET_TYPES[path.extname(file)];
     if (!file.startsWith(WEB_ROOT + path.sep) || !type) return false;
     let content;
-    try { content = await readFile(file); } catch { return false; }
+    try {
+      content = relative === 'sw.js'
+        ? await (workerContent ||= versionedServiceWorker(WEB_ROOT, env.VERCEL_DEPLOYMENT_ID || env.VERCEL_GIT_COMMIT_SHA || '')
+          .catch(error => { workerContent = null; throw error; }))
+        : await readFile(file);
+    } catch { return false; }
     const headers = {
       'Content-Type': type + (/^text\/|json|svg/.test(type) ? '; charset=utf-8' : ''),
       'Cache-Control': relative === 'sw.js' ? 'no-cache' : 'public, max-age=300',

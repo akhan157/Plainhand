@@ -171,16 +171,16 @@ async function runSwScenarios(kind) {
 
 function assertSwScenarios(out, kind) {
   const app = kind === 'app';
-  assert.deepEqual(out.listeners, app ? ['activate', 'fetch', 'install', 'message'] : ['activate', 'fetch', 'install']);
+  assert.deepEqual(out.listeners, ['activate', 'fetch', 'install', 'message']);
   const precache = app
     ? ['/css/app.css', '/css/tokens.css', '/favicon.svg', '/manifest.webmanifest', '/offline.html', '/theme.js']
     : ['/assets/favicon.svg', '/assets/login.css', '/assets/terminal.css', '/manifest.webmanifest', '/offline.html'];
   assert.deepEqual(out.precached, precache, 'precache keeps going past a failed URL and caches only public shell files');
   assert.equal(out.firstInstallSkips, 1, 'the first install takes over at once');
-  assert.equal(out.updateInstallSkips, app ? 0 : 1, app ? 'an update waits for the Reload button' : 'the dashboard update takes over at once');
+  assert.equal(out.updateInstallSkips, 0, 'an update waits for the Reload button');
   assert.deepEqual(out.deleted, app ? ['plainhand-shell-v-old', 'plainhand-shell-v0'] : ['plainhand-dashboard-shell-v-old', 'plainhand-dashboard-shell-v0']);
   assert.equal(out.claimed, 1);
-  if (app) assert.equal(out.messageSkips, 1, 'only SKIP_WAITING activates the waiting worker');
+  assert.equal(out.messageSkips, 1, 'only SKIP_WAITING activates the waiting worker');
   for (const [p, result] of Object.entries(out.bypassed)) assert.equal(result, null, `${p} is never answered by the service worker`);
   assert.equal(out.bypassedNavigate, null);
   assert.deepEqual(out.fetchedPrivate, [], 'the worker never fetched a private path itself');
@@ -318,7 +318,7 @@ function dashboardPayload({ generation = 1 } = {}) {
 }
 
 async function startDashboard() {
-  const control = { mode: 'ok', generation: 1, dataRequests: 0 };
+  const control = { mode: 'ok', generation: 1, dataRequests: 0, workerVersion: 1 };
   const site = await serve(async (req, res, url) => {
     const p = url.pathname;
     if (p === '/api/apps') {
@@ -329,7 +329,10 @@ async function startDashboard() {
       return res.end(JSON.stringify(dashboardPayload(control)));
     }
     if (p === '/' || p === '/index.html') return sendFile(res, path.join(DASH, 'terminal.html'));
-    if (p === '/sw.js') return sendFile(res, DASH_SW, { 'Service-Worker-Allowed': '/', 'Cache-Control': 'no-cache' });
+    if (p === '/sw.js') {
+      res.writeHead(200, { 'Content-Type': 'text/javascript', 'Service-Worker-Allowed': '/', 'Cache-Control': 'no-cache' });
+      return res.end(`// dashboard shell ${control.workerVersion}\n` + await readFile(DASH_SW, 'utf8'));
+    }
     if (['/offline.html', '/manifest.webmanifest', '/apple-touch-icon.png'].includes(p) || p.startsWith('/icons/')) return sendFile(res, inside(DASH, p.slice(1)));
     if (p.endsWith('.css') && p.startsWith('/assets/')) {
       // As the static (Vercel) build does when the optional fonts/ directory is absent:
@@ -630,6 +633,16 @@ test('dashboard-web registers its real service worker: shell cached, tracker dat
     });
     for (const p of ['/offline.html', '/assets/terminal.css', '/assets/login.css', '/assets/app.js', '/manifest.webmanifest']) assert.ok(cached.includes(p), `${p} cached (${cached})`);
     assert.equal(cached.some(p => p.startsWith('/api/') || p === '/' || p.startsWith('/file/')), false, 'tracker data and pages are never cached');
+    dash.control.workerVersion++;
+    await page.evaluate(async () => (await navigator.serviceWorker.getRegistration()).update());
+    const reload = page.getByRole('button', { name: 'Reload dashboard' });
+    await reload.waitFor();
+    assert.ok(await page.evaluate(async () => (await navigator.serviceWorker.getRegistration()).waiting));
+    const loaded = page.waitForEvent('load');
+    await reload.click();
+    await loaded;
+    await page.locator('#appRows tr[data-id]').first().waitFor();
+    await reload.waitFor({ state: 'hidden' });
     await context.setOffline(true);
     await page.goto(dash.base + '/', { waitUntil: 'domcontentloaded' });
     await page.getByRole('heading', { name: 'You’re offline' }).waitFor();
