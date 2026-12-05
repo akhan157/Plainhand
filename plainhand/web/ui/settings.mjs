@@ -4,6 +4,7 @@ import { html, useEffect, useState, store, api, refresh, toast, loadProviders, n
 import { ActionButton, Button, IconButton, LinkButton, Card, PageHeading, Notice, Pill, Empty, Dialog, Spinner } from './components.mjs';
 import { startDemo } from './home.mjs';
 import { agentClient } from './agent.mjs';
+import { localReleaseCommand } from './local-release.mjs';
 import { applyUpdate, checkForWebUpdate, MobileAppCard, usePwa } from './pwa.mjs';
 
 async function copy(text) {
@@ -380,7 +381,7 @@ function UpdatesCard({ cloud, desktop }) {
         ${result?.version ? html`<p>Running version ${result.version}</p>` : null}
         ${cloud && updateReady ? html`<p>A new web version is ready.</p>` : result ? html`<p>${result.message}</p>` : null}
       </div>
-      ${result?.updateAvailable ? html`<p>Finish your work, then run <code>${result.kind === 'checkout' ? 'npm run update' : 'plainhand update'}</code> in your terminal and restart Plainhand.</p>` : null}
+      ${result?.updateAvailable ? html`<p>Finish your work, then run <code>${localReleaseCommand(result.kind)}</code> in your terminal and restart Plainhand.</p>` : null}
     `}
   </${Card}>`;
 }

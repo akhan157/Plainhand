@@ -39,6 +39,7 @@ On the first message of each session, run silently:
 
 ```bash
 node lib/doctor.mjs --json
+node lib/plainhand-update.mjs check --json
 node lib/update-system.mjs check
 ```
 
@@ -54,7 +55,16 @@ standard table if `data/applications.md` is absent. Then collect narrative,
 deal-breakers, achievements, and proof points into user-layer files. Learn from
 post-evaluation feedback in those same files.
 
-Update JSON handling:
+Plainhand release JSON (`plainhand-update.mjs check --json`) is
+`{"kind","version","latest","updateAvailable"}`:
+- `updateAvailable: true`: in one short line, tell the user Plainhand `latest` is
+  available (they run `version`) and that their CV, profile, tracker, reports and
+  workspace data are kept. Offer to run `npm run update` for `kind: "checkout"` or
+  `plainhand update` for `kind: "installer"`, and run it only if they say yes. After it
+  finishes, tell them to restart the local Plainhand server. Mention it once per session.
+- `updateAvailable: false`, or the command fails offline: say nothing.
+
+Upstream career-ops JSON (`update-system.mjs check`):
 - `update-available`: tell the user the local and remote versions and that CV,
   profile, tracker, and reports will not be touched; ask before `node lib/update-system.mjs apply`.
 - If declined, run `node lib/update-system.mjs dismiss`.

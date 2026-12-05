@@ -62,7 +62,7 @@ const FORMAT_SAMPLE = {
   ],
 };
 
-export async function createPlainhand({ root = APP_ROOT, workflowOptions = {}, browser, providers = inspectProviders, features = FEATURES, startFeatures = true, chatgptOptions = {} } = {}) {
+export async function createPlainhand({ root = APP_ROOT, workflowOptions = {}, browser, providers = inspectProviders, features = FEATURES, startFeatures = true, chatgptOptions = {}, releaseNotices = false } = {}) {
   const workspace = new Workspace(root);
   // A workspace written by an older Plainhand is migrated before anything reads it. The
   // state file is backed up first; a corrupt or newer-than-this-code state is refused.
@@ -212,7 +212,7 @@ export async function createPlainhand({ root = APP_ROOT, workflowOptions = {}, b
         // receives it. The provider context above still honours the exclusions.
         const fullContext = await workspace.context({ ...state, contextPrefs: {} });
         const memory = memoryReport(state, fullContext.sources);
-        return json(res, 200, { ...state, desktop: Boolean(process.env.PLAINHAND_RUNTIME), memory: { conflicts: memory.conflicts, questions: memory.questions }, memoryConflicts: memory.open,
+        return json(res, 200, { ...state, desktop: Boolean(process.env.PLAINHAND_RUNTIME), releaseNotices, memory: { conflicts: memory.conflicts, questions: memory.questions }, memoryConflicts: memory.open,
           // Each story carries the key the edit and delete routes accept, including an
           // older message that has no id of its own.
           conversation: (state.conversation || []).map(message => ({ ...message, key: storyKey(message) })),
@@ -597,7 +597,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   const rootIndex = process.argv.indexOf('--data-root');
   const port = portIndex >= 0 ? Number(process.argv[portIndex + 1]) : Number(process.env.PLAINHAND_PORT || 3210);
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('Choose a port between 1 and 65535.');
-  const app = await createPlainhand({ root: rootIndex >= 0 ? path.resolve(process.argv[rootIndex + 1]) : APP_ROOT });
+  const app = await createPlainhand({ root: rootIndex >= 0 ? path.resolve(process.argv[rootIndex + 1]) : APP_ROOT, releaseNotices: true });
   app.server.on('error', error => { console.error(`Plainhand could not start: ${error.message}`); process.exit(1); });
   app.server.listen(port, '127.0.0.1', () => console.log(`\n  Plainhand is ready → http://127.0.0.1:${port}\n  Workspace files are saved locally. Ctrl+C to stop.\n`));
   for (const signal of ['SIGINT', 'SIGTERM']) process.on(signal, async () => { await app.close(); process.exit(0); });
