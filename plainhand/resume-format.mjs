@@ -472,14 +472,19 @@ const RECORD_BREAK = /^(?:#{1,6}\s|[-*•]\s)|\s[—–|]\s/;
 function sourceRecords(sources) {
   const records = [];
   for (const source of Array.isArray(sources) ? sources : [{ text: sources }]) {
-    let record = null;
+    let record = null, dated = false;
     for (const line of String(source.text ?? '').split(/\r?\n|(?<!\b\p{Lu}\.)(?<=\.)\s+(?=\p{Lu})/u).map(line => line.trim())) {
       if (!line) { record = null; continue; }
       const metadata = /^(?:title|role|position|location|dates?|start(?:_date)?|end(?:_date)?)\s*:/i.test(line)
         || (!RECORD_BREAK.test(line) && !!parseDates(line))
-        || /^[\p{L}\p{M}\s,.]+\s+\|\s+\d/u.test(line);
+        || /^[\p{L}\p{M}\s,.]+\s+\|\s+\d/u.test(line)
+        // "Employer, City" then "Title | Mar 2022 - Jun 2025": a short line that ends in
+        // dates completes a role whose record has no dates yet. A second dated line
+        // starts the next role, so two roles are never merged.
+        || (!dated && line.length <= 120 && !/^(?:#{1,6}\s|[-*•]\s)/.test(line) && !!parseDates(line.split(/\s[—–|]\s|,\s+/).at(-1)));
       if (record && metadata) record.push(line);
-      else { record = [line]; records.push(record); }
+      else { record = [line]; records.push(record); dated = false; }
+      if (parseDates(line)) dated = true;
     }
   }
   return records.map(record => record.map(line => ` ${headingWords(line)} `));

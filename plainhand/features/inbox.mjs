@@ -166,7 +166,7 @@ const REJECT = [
   /\bno longer (?:being )?considered?\b/i,
 ];
 const INTERVIEW = [
-  /\b(?:invit\w+|would like to (?:schedule|set up|arrange)|like to (?:schedule|set up|arrange)|schedul\w+|arrang\w+|book\w*|confirm\w*)\b[^.!?\n]{0,80}\b(?:interview|phone screen|screening call|on-?site|technical (?:screen|round)|final round)\b/i,
+  /\b(?:invit\w+|would like to (?:schedule|set up|arrange)|like to (?:schedule|set up|arrange)|schedul\w+|arrang\w+|book\w*|confirm\w*)\b[^.!?\n]{0,80}\b(?:interview|phone screen|screening call|on-?site|technical (?:screen|round)|final round|(?:recruiter|recruiting|initial|intro(?:ductory)?|first[- ]round) (?:screen|call|chat|conversation)|screening)\b/i,
   /\binterview (?:is )?(?:scheduled|confirmed|booked)\b/i,
 ];
 const RESPONDED = [/\b(?:love|like|would like|happy|glad) to (?:chat|talk|speak|connect|learn more|set up a call|schedule a call|have a call)\b/i, /\b(?:schedule|set up|arrange) (?:a|an) (?:quick |short |intro )?(?:call|chat|conversation)\b/i];
@@ -252,8 +252,15 @@ const asProposal = p => ({ id: randomUUID(), kind: p.kind, value: p.value, quote
 const addFlags = (item, flags) => { for (const f of flags) if (!item.flags.some(x => x.text === f.text)) item.flags.push(f); };
 
 // Open while it needs the candidate: unmatched, a proposal waiting, or a conflict to read.
+// An email nothing was proposed from stays open: the rules may have missed it, so the
+// provider still reads it, and afterwards the candidate sees it and dismisses it.
+const NOTHING_FOUND = 'Plainhand found no change to make from this email. Read it yourself, update the application if needed, then dismiss it.';
 function settle(item) {
   if (item.status === 'closed') return;
+  if (item.jobId && !item.proposals.length) {
+    if (item.classified === 'rules+provider') addFlags(item, [{ kind: 'note', text: NOTHING_FOUND }]);
+    return;
+  }
   if (item.jobId && !item.proposals.some(p => p.status === 'pending') && !item.flags.some(f => f.kind === 'conflict')) item.status = 'closed';
 }
 const referenceDay = item => { const t = Date.parse(item.date); return Number.isNaN(t) ? new Date(item.receivedAt) : new Date(t); };
