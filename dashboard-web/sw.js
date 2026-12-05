@@ -26,7 +26,7 @@ self.addEventListener('install', event => {
   event.waitUntil(
     caches.open(CACHE)
       .then(cache => Promise.allSettled(PRECACHE.map(url => cache.add(url))))
-      .then(() => self.skipWaiting()),
+      .then(() => { if (!self.registration.active) return self.skipWaiting(); }),
   );
 });
 
@@ -38,6 +38,10 @@ self.addEventListener('activate', event => {
   );
 });
 
+self.addEventListener('message', event => {
+  if (event.data && event.data.type === 'SKIP_WAITING') self.skipWaiting();
+});
+
 self.addEventListener('fetch', event => {
   const { request } = event;
   if (request.method !== 'GET') return;
@@ -47,7 +51,7 @@ self.addEventListener('fetch', event => {
 
   if (request.mode === 'navigate') {
     event.respondWith(
-      fetch(request).catch(async () => {
+      fetch(request, { cache: 'no-cache' }).catch(async () => {
         const fallback = await caches.match('/offline.html');
         return fallback || new Response('Offline. Reconnect and try again.', {
           status: 503,
@@ -62,7 +66,7 @@ self.addEventListener('fetch', event => {
     event.respondWith(
       caches.open(CACHE).then(async cache => {
         try {
-          const response = await fetch(request);
+          const response = await fetch(request, { cache: 'no-cache' });
           if (response.ok && response.type === 'basic') cache.put(request, response.clone());
           return response;
         } catch {

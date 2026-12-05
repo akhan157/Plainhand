@@ -4,7 +4,7 @@ import { html, useEffect, useState, store, api, refresh, toast, loadProviders, n
 import { ActionButton, Button, IconButton, LinkButton, Card, PageHeading, Notice, Pill, Empty, Dialog, Spinner } from './components.mjs';
 import { startDemo } from './home.mjs';
 import { agentClient } from './agent.mjs';
-import { MobileAppCard } from './pwa.mjs';
+import { applyUpdate, checkForWebUpdate, MobileAppCard, usePwa } from './pwa.mjs';
 
 async function copy(text) {
   try {
@@ -348,10 +348,47 @@ function AutonomyCard() {
   </${Card}>`;
 }
 
+function UpdatesCard({ cloud, desktop }) {
+  const { updateReady } = usePwa();
+  const [checking, setChecking] = useState(false);
+  const [result, setResult] = useState(null);
+  const check = async () => {
+    setChecking(true);
+    setResult(null);
+    try {
+      if (cloud) {
+        const checked = await checkForWebUpdate();
+        setResult({ message: checked ? 'Checked for a new web version.' : 'Reload this page to get the latest web version.' });
+      } else {
+        const info = await api('update/check');
+        setResult({
+          ...info,
+          message: !info.latest ? 'Could not check for a release. Try again when you are online.'
+            : info.updateAvailable ? `Plainhand ${info.latest.replace(/^v/, '')} is available.` : 'You have the latest local release.',
+        });
+      }
+    } catch {
+      setResult({ message: 'Could not check for updates. Try again later.' });
+    } finally { setChecking(false); }
+  };
+  return html`<${Card} title=${cloud ? 'Web app updates' : 'Local app updates'} icon="refresh">
+    ${desktop ? html`<p>In the desktop app, open <strong>Help → Check for updates</strong>.</p>` : html`
+      ${cloud ? html`<p>Plainhand updates online. Reload when a new web version is ready.</p>` : null}
+      <div class="action-row"><${Button} disabled=${checking} onClick=${check}>${checking ? 'Checking…' : cloud ? 'Check web version' : 'Check local release'}</${Button}>
+        ${cloud && updateReady ? html`<${Button} onClick=${applyUpdate}>Reload web app</${Button}>` : null}</div>
+      <div role="status">
+        ${result?.version ? html`<p>Running version ${result.version}</p>` : null}
+        ${cloud && updateReady ? html`<p>A new web version is ready.</p>` : result ? html`<p>${result.message}</p>` : null}
+      </div>
+      ${result?.updateAvailable ? html`<p>Finish your work, then run <code>${result.kind === 'checkout' ? 'npm run update' : 'plainhand update'}</code> in your terminal and restart Plainhand.</p>` : null}
+    `}
+  </${Card}>`;
+}
+
 export function WorkspacePage() {
   const state = store.state;
   const theme = useTheme();
-  if (state.cloud) return html`<${PageHeading} title="Online workspace" subtitle="Your candidate data is stored in Supabase on the server, rather than on this computer. Your connected AI receives context for the tasks you request." /><${Card} title="Your account and data"><p>Export your saved workspace before switching to the desktop app. A desktop installer has not been released yet.</p><div class="action-row"><${ActionButton} icon="download" onClick=${exportWorkspace}>Export workspace</${ActionButton}><label class="button"><${Icon} name="upload" /><span>Upload a workspace export</span><input type="file" accept="application/json,.json" class="visually-hidden" aria-label="Upload a workspace export" onChange=${chooseImport} /></label><a class="button" href="/account/delete">Delete my account</a><a class="button" href="#help">Get help</a></div></${Card}><${MobileAppCard} cloud=${true} /><${DataPanel} />`;
+  if (state.cloud) return html`<${PageHeading} title="Online workspace" subtitle="Your candidate data is stored in Supabase on the server, rather than on this computer. Your connected AI receives context for the tasks you request." /><${Card} title="Your account and data"><p>Export your saved workspace before switching to the desktop app. A desktop installer has not been released yet.</p><div class="action-row"><${ActionButton} icon="download" onClick=${exportWorkspace}>Export workspace</${ActionButton}><label class="button"><${Icon} name="upload" /><span>Upload a workspace export</span><input type="file" accept="application/json,.json" class="visually-hidden" aria-label="Upload a workspace export" onChange=${chooseImport} /></label><a class="button" href="/account/delete">Delete my account</a><a class="button" href="#help">Get help</a></div></${Card}><${UpdatesCard} cloud=${true} /><${MobileAppCard} cloud=${true} /><${DataPanel} />`;
   return html`
     <${PageHeading} title="Workspace" subtitle="Your data is inspectable, portable and kept separate from the application code." />
     <${Card} title="Appearance" icon=${theme.resolved === 'dark' ? 'moon' : 'sun'} id="appearance-title" subtitle="Your choice is saved in this browser and shared between its tabs.">
@@ -359,6 +396,7 @@ export function WorkspacePage() {
         <select id="theme-preference" value=${theme.preference} onChange=${e => window.plainhandTheme.set(e.currentTarget.value)}>${[['system', 'Follow system'], ['light', 'Light'], ['dark', 'Dark']].map(([v, l]) => html`<option value=${v}>${l}</option>`)}</select>
         <small>Follow system tracks your device, including changes while Plainhand is open.</small></div>
     </${Card}>
+    <${UpdatesCard} desktop=${state.desktop} />
     <${MobileAppCard} cloud=${false} />
     <${RoleOrderCard} />
     <${AutonomyCard} />

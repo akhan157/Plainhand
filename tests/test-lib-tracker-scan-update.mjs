@@ -1166,6 +1166,11 @@ test('plainhand-update check compares the checkout VERSION with the newest remot
   result = run('plainhand-update.mjs', ['check', '--remote', untagged]);
   assert.equal(result.status, 1);
   assert.match(result.stderr, /No release tag \(vX\.Y\.Z\) was found/);
+
+  const offline = run('plainhand-update.mjs', ['check', '--remote', path.join(remote, 'missing'), '--json']);
+  assert.equal(offline.status, 0, offline.out);
+  assert.equal(JSON.parse(offline.stdout).latest, null, 'a failed remote check must not report the latest release');
+
 });
 
 test('plainhand-update status, migrate and rollback guards work on a synthetic workspace', () => {

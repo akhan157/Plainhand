@@ -4,7 +4,18 @@ Your workspace is yours. An update replaces Plainhand's code; it does not touch
 your profile, resume, stories, applications, settings, writing samples or the
 AI sign-in on your computer. You do not set Plainhand up again.
 
-## One command
+## Update by app
+
+| Where you use Plainhand | How updates arrive |
+| --- | --- |
+| Hosted web app and installed iPhone or Android PWA | Deployments are served by the hosted site. Open **Workspace → Web app updates → Check web version** for a manual check, then use **Reload** when a new version is ready. Each open tab can reload when you are ready. |
+| Local browser app | **Workspace → Local app updates → Check local release** checks the release feed. Follow the terminal command displayed in the app, then restart the local server. |
+| Windows desktop installer and Linux AppImage | Open **Help → Check for updates**. The updater asks before downloading, then asks before restarting to install. Windows updates require published signed installers. |
+| Native Android app | Open **Workspace → Android app updates → Check for updates**. Open the GitHub release to download the APK and confirm the install in Android. Release APKs must use the same signing key. A debug APK needs to be replaced separately. |
+| Read-only remote dashboard | The dashboard offers **Reload dashboard** after its web interface changes. **Refresh** fetches the current tracker data. |
+| Chrome or Edge extension | The browser manages updates for a store-installed extension. For an unpacked copy, replace the extension files with the new build and click **Reload** on the browser's Extensions page. |
+
+## Local update command
 
 ```sh
 plainhand update
@@ -144,14 +155,8 @@ update also includes the release download.
 The whole proof — two releases, one full update, two rollbacks and three server
 starts — took 15.2 s and 33.0 s in the two runs, and passed 169 checks each time.
 
-## What is not covered yet
+## Hosted and platform notes
 
-- **Hosted Plainhand** (the optional online workspace) stores one workspace per
-  account in its own database. It uses the same state version and the same
-  migrations, but it has no updater screen yet; its workspace migration runs on
-  the server at start.
-- **Windows** uses the PowerShell installer for installed copies. Rollback of
-  code on Windows re-runs that installer for the previous version. The
-  measured proof ran the Linux/macOS paths.
-- **Old releases**: the update command ships from 1.2.0. Older copies update
-  once with the installer or `git`, as described above.
+- Hosted workspace migrations run on the server. The web update notice reloads the interface after deployment.
+- The measured update and rollback proof used Linux/macOS paths. Windows uses its PowerShell installer for local CLI updates and rollbacks.
+- Copies older than 1.2.0 update once with the installer or Git, as described above.

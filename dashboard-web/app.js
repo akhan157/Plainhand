@@ -83,7 +83,39 @@ window.addEventListener('resize', () => {
 });
 
 if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === '127.0.0.1' || location.hostname === 'localhost')) {
-  navigator.serviceWorker.register('/sw.js', { scope: '/' }).catch(() => {});
+  const notice = document.querySelector('#dashboardUpdate');
+  let waiting;
+  let reloadRequested = false;
+  let hadController = Boolean(navigator.serviceWorker.controller);
+  const offerReload = worker => {
+    waiting = worker;
+    if (notice) notice.hidden = false;
+  };
+  document.querySelector('#reloadDashboard')?.addEventListener('click', () => {
+    if (waiting?.state === 'installed') {
+      reloadRequested = true;
+      waiting.postMessage({ type: 'SKIP_WAITING' });
+    } else location.reload();
+  });
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (reloadRequested) {
+      reloadRequested = false;
+      location.reload();
+    } else if (hadController) offerReload(null);
+    hadController = true;
+  });
+  navigator.serviceWorker.register('/sw.js', { scope: '/', updateViaCache: 'none' }).then(reg => {
+    if (reg.waiting && navigator.serviceWorker.controller) offerReload(reg.waiting);
+    reg.addEventListener('updatefound', () => {
+      const worker = reg.installing;
+      worker?.addEventListener('statechange', () => {
+        if (worker.state === 'installed' && navigator.serviceWorker.controller) offerReload(reg.waiting || worker);
+      });
+    });
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden) reg.update().catch(() => {});
+    });
+  }).catch(() => {});
 }
 
 await load();

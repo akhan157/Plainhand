@@ -5,7 +5,7 @@
 // and WCAG 2.1 AA accessibility via axe-core.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { tmpdir } from 'node:os';
 import { chromium } from 'playwright';
@@ -15,6 +15,7 @@ import { createPlainhand } from '../plainhand-server.mjs';
 import { fixtureProviders } from '../plainhand/test-fixtures.mjs';
 import { buildStaticDashboard } from '../dashboard/node/build-dashboard-static.mjs';
 import { startHostedFixture } from './helpers/hosted-onboarding.mjs';
+import { versionedServiceWorker } from '../plainhand/web-revision.mjs';
 import { detectPlatform, extractLaunchAction } from '../plainhand/web/ui/pwa-helpers.mjs';
 
 const ROOT = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..');
@@ -133,6 +134,7 @@ test('local server, hosted cloud app, and static remote dashboard serve PWA asse
   const hosted = await startHostedFixture();
   await new Promise(resolve => local.server.listen(0, '127.0.0.1', resolve));
   const localBase = `http://127.0.0.1:${local.server.address().port}`;
+  assert.equal((await fetch(localBase + '/api/update/check')).status, 403);
   try {
     for (const [label, base] of [['local', localBase], ['hosted', hosted.base]]) {
       const manifest = await fetch(base + '/manifest.webmanifest');
@@ -144,6 +146,7 @@ test('local server, hosted cloud app, and static remote dashboard serve PWA asse
       assert.match(sw.headers.get('content-type'), /text\/javascript/);
       assert.equal(sw.headers.get('cache-control'), 'no-cache');
       assert.equal(sw.headers.get('service-worker-allowed'), '/');
+      assert.match(await sw.text(), /^\/\/ Plainhand web revision [0-9a-f]{64}\n/);
       assert.match(sw.headers.get('content-security-policy'), /worker-src 'self'/);
       assert.match(sw.headers.get('content-security-policy'), /manifest-src 'self'/);
 
@@ -170,7 +173,7 @@ test('local server, hosted cloud app, and static remote dashboard serve PWA asse
     assert.match(builtIndex, /rel="manifest" href="\/manifest\.webmanifest"/);
     assert.match(builtIndex, /viewport-fit=cover/);
     await readFile(path.join(dashOut, 'manifest.webmanifest'));
-    await readFile(path.join(dashOut, 'sw.js'));
+    assert.match(await readFile(path.join(dashOut, 'sw.js'), 'utf8'), /^\/\/ Plainhand web revision [0-9a-f]{64}\n/);
     await readFile(path.join(dashOut, 'offline.html'));
     await readFile(path.join(dashOut, 'apple-touch-icon.png'));
     await readFile(path.join(dashOut, 'icons/icon-maskable-512.png'));
@@ -430,4 +433,20 @@ test('a service worker update waits for the Reload button instead of taking over
   assert.match(sw, /SKIP_WAITING'\) self\.skipWaiting\(\)/, 'Reload still activates the waiting worker');
   const pwa = await readFile(path.join(ROOT, 'plainhand', 'web', 'ui', 'pwa.mjs'), 'utf8');
   assert.match(pwa, /reg\.waiting && navigator\.serviceWorker\.controller/, 'the page offers the banner for a waiting worker');
+});
+
+
+test('a web deployment or changed shell file produces a new worker without editing sw.js', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'plainhand-web-revision-'));
+  try {
+    await writeFile(path.join(root, 'sw.js'), 'self.addEventListener("fetch", () => {});');
+    await mkdir(path.join(root, 'ui'));
+    const module = path.join(root, 'ui', 'view.mjs');
+    await writeFile(module, 'export const title = "First";');
+    const first = await versionedServiceWorker(root);
+    assert.equal(await versionedServiceWorker(root), first, 'identical builds keep the same worker');
+    assert.notEqual(await versionedServiceWorker(root, 'new-hosted-deploy'), first);
+    await writeFile(module, 'export const title = "Second";');
+    assert.notEqual(await versionedServiceWorker(root), first);
+  } finally { await rm(root, { recursive: true, force: true }); }
 });

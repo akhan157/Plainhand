@@ -32,11 +32,13 @@ import { createLocalChatgpt } from './plainhand/chatgpt-local.mjs';
 import { NAVIGATION_INSTRUCTION } from './plainhand/browser-driver.mjs';
 import { configuredBrowserLaunch } from './plainhand/browser-backends.mjs';
 import { ApplicationBrowser, applicationTarget, isBoardUrl, populatedField, validFieldAnswer } from './plainhand/jobs.mjs';
+import { versionedServiceWorker } from './plainhand/web-revision.mjs';
 import { remoteStatus, beginVercelLogin, cancelVercelLogin, publishDashboard, updateRemoteSettings, forgetRemote, rotateRemotePassword, startAutoPublish } from './plainhand/remote.mjs';
 
 const APP_ROOT = path.dirname(fileURLToPath(import.meta.url));
 const WEB_ROOT = path.join(APP_ROOT, 'plainhand/web');
 const ASSET_TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.mjs': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.json': 'application/json', '.webmanifest': 'application/manifest+json', '.woff2': 'font/woff2', '.png': 'image/png' };
+let workerContent;
 const EVENT_HEARTBEAT_MS = 5000;
 export const LOCAL_API_FILE = 'data/plainhand/local-api.json';
 // Static front-end files: anything under plainhand/web with a known type, no traversal or dotfiles.
@@ -89,6 +91,17 @@ export async function createPlainhand({ root = APP_ROOT, workflowOptions = {}, b
   const stops = [];
   const appBrowserPlans = new Map();
   let providerCache = null;
+  let releaseCheck;
+  let releaseCheckedAt = 0;
+  function checkLocalRelease() {
+    if (!releaseCheck || Date.now() - releaseCheckedAt >= 60_000) {
+      releaseCheckedAt = Date.now();
+      releaseCheck = runProcess(process.execPath, [path.join(APP_ROOT, 'lib/plainhand-update.mjs'), 'check', '--json'], {
+        cwd: APP_ROOT, timeout: 20_000, maxOutput: 4096, env: { ...process.env, PLAINHAND_APP_ROOT: APP_ROOT },
+      }).then(({ stdout }) => JSON.parse(stdout)).catch(() => ({ latest: null }));
+    }
+    return releaseCheck;
+  }
   function json(res, status, data) { res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' }); res.end(JSON.stringify(data)); }
   async function body(req) {
     let text = '';
@@ -154,7 +167,11 @@ export async function createPlainhand({ root = APP_ROOT, workflowOptions = {}, b
       const asset = req.method === 'GET' && !url.pathname.startsWith('/api/') ? assetFile(url.pathname) : null;
       if (asset) {
         let content;
-        try { content = await readFile(asset); } catch { return json(res, 404, { error: 'Not found.' }); }
+        try {
+          content = asset === path.join(WEB_ROOT, 'sw.js')
+            ? await (workerContent ||= versionedServiceWorker(WEB_ROOT).catch(error => { workerContent = null; throw error; }))
+            : await readFile(asset);
+        } catch { return json(res, 404, { error: 'Not found.' }); }
         if (path.basename(asset) === 'index.html') content = Buffer.from(content.toString().replace('__SESSION_TOKEN__', token));
         const type = ASSET_TYPES[path.extname(asset)];
         const headers = { 'Content-Type': type + (/^text\/|json|svg/.test(type) ? '; charset=utf-8' : '') };
@@ -181,6 +198,9 @@ export async function createPlainhand({ root = APP_ROOT, workflowOptions = {}, b
       }
       const supplied = Buffer.from(req.headers['x-plainhand-token'] || url.searchParams.get('token') || '');
       if (supplied.length !== token.length || !timingSafeEqual(supplied, Buffer.from(token))) return json(res, 403, { error: 'Your session expired. Reload Plainhand.' });
+      if (req.method === 'GET' && url.pathname === '/api/update/check' && !process.env.PLAINHAND_RUNTIME) {
+        return json(res, 200, await checkLocalRelease());
+      }
       if (req.method === 'GET' && url.pathname === '/api/state') {
         const state = await workspace.load();
         const context = await workspace.context(state);
@@ -192,7 +212,7 @@ export async function createPlainhand({ root = APP_ROOT, workflowOptions = {}, b
         // receives it. The provider context above still honours the exclusions.
         const fullContext = await workspace.context({ ...state, contextPrefs: {} });
         const memory = memoryReport(state, fullContext.sources);
-        return json(res, 200, { ...state, memory: { conflicts: memory.conflicts, questions: memory.questions }, memoryConflicts: memory.open,
+        return json(res, 200, { ...state, desktop: Boolean(process.env.PLAINHAND_RUNTIME), memory: { conflicts: memory.conflicts, questions: memory.questions }, memoryConflicts: memory.open,
           // Each story carries the key the edit and delete routes accept, including an
           // older message that has no id of its own.
           conversation: (state.conversation || []).map(message => ({ ...message, key: storyKey(message) })),

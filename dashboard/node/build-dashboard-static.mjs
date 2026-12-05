@@ -2,6 +2,7 @@ import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { versionedServiceWorker } from '../../plainhand/web-revision.mjs';
 import { canonicalPath, isInside, replaceGeneratedDirectory, statIfPresent } from '../../lib/generated-output.mjs';
 import { artifactPath, buildDashboardPayload, loadArtifactMap } from './dashboard-data.mjs';
 import { filterFontFacesFor, fontFileName } from './font-face.mjs';
@@ -96,7 +97,7 @@ async function prepareDashboard({ rootPath, codeRoot, outDir, artifactMapPath })
   await copyFile(path.join(codeRoot, 'dashboard-web', 'app.js'), path.join(outDir, 'assets', 'app.js'));
   await copyFile(path.join(codeRoot, 'dashboard-web', 'favicon.svg'), path.join(outDir, 'assets', 'favicon.svg'));
   await copyFile(path.join(codeRoot, 'dashboard-web', 'manifest.webmanifest'), path.join(outDir, 'manifest.webmanifest'));
-  await copyFile(path.join(codeRoot, 'dashboard-web', 'sw.js'), path.join(outDir, 'sw.js'));
+  await fs.writeFile(path.join(outDir, 'sw.js'), await versionedServiceWorker(path.join(codeRoot, 'dashboard-web')));
   await copyFile(path.join(codeRoot, 'dashboard-web', 'offline.html'), path.join(outDir, 'offline.html'));
   await copyFile(path.join(codeRoot, 'dashboard-web', 'apple-touch-icon.png'), path.join(outDir, 'apple-touch-icon.png'));
   for (const iconName of ['icon-192.png', 'icon-512.png', 'icon-maskable-192.png', 'icon-maskable-512.png']) {

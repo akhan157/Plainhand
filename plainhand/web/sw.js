@@ -71,7 +71,7 @@ self.addEventListener('fetch', event => {
   // Only fall back to the branded offline page if the network itself fails.
   if (request.mode === 'navigate') {
     event.respondWith(
-      fetch(request).catch(async () => {
+      fetch(request, { cache: 'no-cache' }).catch(async () => {
         const fallback = await caches.match('/offline.html');
         return fallback || new Response('Offline. Reconnect and try again.', {
           status: 503,
@@ -102,7 +102,7 @@ self.addEventListener('fetch', event => {
     event.respondWith(
       caches.open(CACHE).then(async cache => {
         try {
-          const response = await fetch(request);
+          const response = await fetch(request, { cache: 'no-cache' });
           if (response.ok && response.type === 'basic') cache.put(request, response.clone());
           return response;
         } catch {

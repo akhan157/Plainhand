@@ -3,6 +3,7 @@ import http from 'node:http';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { versionedServiceWorker } from '../../plainhand/web-revision.mjs';
 import { buildDashboardPayload } from './dashboard-data.mjs';
 import { filterFontFacesFor } from './font-face.mjs';
 
@@ -14,6 +15,7 @@ const careerOpsPath = path.resolve(args.path || path.resolve(__dirname, '../..')
 const host = args.host || '127.0.0.1';
 const port = Number(args.port || 3760);
 
+let workerContent;
 const staticRoot = path.join(careerOpsPath, 'dashboard-web');
 const outputRoot = path.join(careerOpsPath, 'output');
 const reportsRoot = path.join(careerOpsPath, 'reports');
@@ -69,7 +71,13 @@ const server = http.createServer(async (req, res) => {
       return serveFile(res, path.join(staticRoot, 'favicon.svg'));
     }
 
-    if (['/manifest.webmanifest', '/sw.js', '/offline.html', '/apple-touch-icon.png'].includes(url.pathname)) {
+    if (url.pathname === '/sw.js') {
+      const content = await (workerContent ||= versionedServiceWorker(staticRoot).catch(error => { workerContent = null; throw error; }));
+      res.writeHead(200, { 'Content-Type': mimeTypes.get('.js'), 'Cache-Control': 'no-cache', 'Service-Worker-Allowed': '/' });
+      return res.end(content);
+    }
+
+    if (['/manifest.webmanifest', '/offline.html', '/apple-touch-icon.png'].includes(url.pathname)) {
       return serveFile(res, path.join(staticRoot, url.pathname.slice(1)));
     }
 

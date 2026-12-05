@@ -319,6 +319,11 @@ test('the real service worker in Chromium: caches only public shell files, serve
     assert.deepEqual(offline, { css: 200, icon: 200, api: 'failed', missing: 'failed' }, 'offline: shell from cache, private API never answered');
     await context.setOffline(false);
 
+    const otherTab = await context.newPage();
+    await otherTab.goto(local.base);
+    await otherTab.waitForFunction(() => navigator.serviceWorker.controller?.state === 'activated');
+    await otherTab.evaluate(() => { window.testUnsavedWork = 'open in another tab'; });
+
     // A new worker version installs and waits; the banner offers Reload, survives a page
     // reload, and Reload activates the new worker and reloads once.
     bump = '\n// version 2\n';
@@ -333,6 +338,9 @@ test('the real service worker in Chromium: caches only public shell files, serve
     await page.getByRole('heading', { name: 'Your next chapter starts here.' }).waitFor();
     await page.waitForFunction(() => navigator.serviceWorker.getRegistration().then(reg => !reg.waiting && !!reg.active));
     assert.equal(await banner.count(), 0, 'the banner is gone once the new version runs');
+    await otherTab.getByRole('button', { name: 'Reload', exact: true }).waitFor();
+    assert.equal(await otherTab.evaluate(() => window.testUnsavedWork), 'open in another tab');
+    await otherTab.close();
     assert.deepEqual(external, []);
     // The test itself asked for /api/state without a session (403) and fetched while
     // offline; Chromium logs those requests. Anything else is a real error.

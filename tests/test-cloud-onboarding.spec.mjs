@@ -144,6 +144,15 @@ test('local app keeps EventSource, local navigation and CLI connections', async 
     await nav(page, 'Connections').click();
     await expect(page.getByRole('button', { name: 'Check and use', exact: true })).toBeVisible();
     expect(events).toBeGreaterThan(0); await expect(page.getByText('Local workspace', { exact: true })).toBeVisible();
+    await page.route('**/api/update/check', async route => {
+      expect(route.request().method()).toBe('GET');
+      await route.fulfill({ json: { kind: 'checkout', version: '1.1.2', latest: 'v1.2.0', updateAvailable: true } });
+    });
+    await nav(page, 'Workspace').click();
+    await page.getByRole('button', { name: 'Check local release' }).click();
+    await expect(page.getByText('Plainhand 1.2.0 is available.')).toBeVisible();
+    await expect(page.getByText('npm run update', { exact: true })).toBeVisible();
+
   } finally { await page.close(); await local.close(); await rm(root, { recursive: true, force: true }); }
 });
 test('public privacy, terms, support and sign-in links work without a session and pass axe', async ({page,context}) => {
