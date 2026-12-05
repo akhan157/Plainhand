@@ -20,6 +20,7 @@ import { PACKET_INSTRUCTION, STANDARD_INSTRUCTION } from '../plainhand/agents.mj
 import { holdoutPersonas } from '../plainhand/evaluation/corpus-holdout.mjs';
 import { holdout2Personas } from '../plainhand/evaluation/corpus-holdout-2.mjs';
 import { jobById } from '../plainhand/evaluation/corpus.mjs';
+import { relevantMissingExperience } from '../plainhand/experience-relevance.mjs';
 
 const SEPARATOR = /\s+[—–]\s+|\s+-\s+/;
 const parseHeading = line => {
@@ -596,5 +597,44 @@ test('a credential the master writes two ways is carried once', async () => {
     assert.equal((await h.lastTask()).status, 'complete', (await h.lastTask()).message);
     const packet = (await h.app.workspace.load()).jobs.find(item => item.id === jobId).packet;
     assert.equal(packet.resume.filter(entry => /PMP/.test(entry.text)).length, 1, 'one PMP line');
+  } finally { await h.close(); }
+});
+
+// Live Anduril packet (2026-12-03): the draft dropped "Fabricated recovery bay components
+// using precision machining" for a posting that prefers machining, and nothing caught it.
+test('master experience the posting asks for, dropped from the packet, is named in the one retry', async () => {
+  const persona = holdout2Personas.find(item => item.id === 'holdout2-stem-assay');
+  const job = jobById('holdout2-job-stem-assay');
+  const base = controlledAgent({ scenario: { id: 'u03-packet-experience', roleOrder: 'recent' }, persona, job });
+  const prompts = [];
+  let packetCalls = 0, dropped = null;
+  const agent = async (id, instruction, data, options) => {
+    const reply = await base(id, instruction, data, options);
+    if (instruction !== PACKET_INSTRUCTION) return reply;
+    packetCalls += 1;
+    prompts.push(data);
+    if (packetCalls > 1) return reply;
+    // Drop the first kept line whose removal takes a posting requirement off the page.
+    const jobText = `${data.job.title}\n${data.job.description}`;
+    const candidate = reply.resume.find(entry => entry.text && relevantMissingExperience({ master: data.master, packet: { resume: reply.resume.filter(other => other !== entry) }, jobText }).some(gap => gap.text === entry.text));
+    assert.ok(candidate, 'the fixture packet has a line only it covers');
+    dropped = candidate.text;
+    return { ...reply, resume: reply.resume.filter(entry => entry !== candidate) };
+  };
+  const h = await harness({ persona, job, agent, verifier: async () => ({ state: 'active', legitimacy: 'official-ats-unconfirmed-employer', description: job.description, checkedAt: new Date().toISOString(), reason: 'Fixture.' }) });
+  try {
+    await h.ui('tasks.standard', {}); await h.settle();
+    await h.ui('standard.approve', {});
+    const jobId = await h.addJob(job);
+    await h.ui('tasks.evaluate', { jobId }); await h.settle();
+    await h.ui('jobs.setContext', { jobId, overrideReason: 'Fixture proceeds to the packet.' });
+    await h.ui('jobs.select', { jobId, selected: true });
+    await h.ui('tasks.prepare', { jobId }); await h.settle();
+    const task = await h.lastTask();
+    assert.equal(task.status, 'complete', task.message);
+    assert.equal(packetCalls, 2, 'the dropped experience triggers exactly one retry');
+    assert.ok(prompts[1].reviewFeedback.some(line => line.includes(dropped) && /The posting asks for/.test(line)), 'the retry names the dropped line and the requirement');
+    const prepared = (await h.app.workspace.load()).jobs.find(item => item.id === jobId);
+    assert.ok(prepared.packet.resume.some(entry => entry.text === dropped), 'the accepted packet keeps the line');
   } finally { await h.close(); }
 });
