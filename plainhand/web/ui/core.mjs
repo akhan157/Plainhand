@@ -275,6 +275,7 @@ export function queues(state) {
 }
 export function openJob(id, tab = 'fit') { restoreFocus = null; update({ focus: { type: 'job', id, tab: JOB_TABS.includes(tab) ? tab : 'fit' }, navOpen: false }); }
 export function setJobTab(tab) { if (store.focus) update({ focus: { ...store.focus, tab } }); }
+export { panelAfterNavigation } from './view-rules.mjs';
 export function closePanel() { restoreFocus = null; update({ focus: null }); }
 export function openDialog(dialog) { update({ dialog }); }
 export function closeDialog() { update({ dialog: null }); }

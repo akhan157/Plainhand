@@ -16,7 +16,7 @@ import { profileStrength } from './plainhand/profile-strength.mjs';
 import { memoryReport } from './plainhand/memory-checks.mjs';
 import { currentCalibration } from './plainhand/claim-calibration.mjs';
 import { candidateLine } from './plainhand/claim-line.mjs';
-import { presubmitCheck } from './plainhand/presubmit.mjs';
+import { presubmitCheck, indistinctChoices } from './plainhand/presubmit.mjs';
 import { extractText as extractPdfBytes } from './plainhand/pdf-text.mjs';
 import { deriveFormat, cleanFormat, DEFAULT_FORMAT, renderResumeHtml } from './plainhand/resume-format.mjs';
 import { isSensitiveLabel } from './plainhand/field-policy.mjs';
@@ -31,7 +31,8 @@ import { providerById, inspectProviders, installProvider, providerCommand, runPr
 import { createLocalChatgpt } from './plainhand/chatgpt-local.mjs';
 import { NAVIGATION_INSTRUCTION } from './plainhand/browser-driver.mjs';
 import { configuredBrowserLaunch } from './plainhand/browser-backends.mjs';
-import { ApplicationBrowser, applicationTarget, isBoardUrl, populatedField, validFieldAnswer } from './plainhand/jobs.mjs';
+import { ApplicationBrowser, applicationTarget, isBoardUrl, jobUrl, populatedField, validFieldAnswer } from './plainhand/jobs.mjs';
+import { lookupPosting } from './plainhand/posting-lookup.mjs';
 import { versionedServiceWorker } from './plainhand/web-revision.mjs';
 import { remoteStatus, beginVercelLogin, cancelVercelLogin, publishDashboard, updateRemoteSettings, forgetRemote, rotateRemotePassword, startAutoPublish } from './plainhand/remote.mjs';
 
@@ -121,14 +122,16 @@ export async function createPlainhand({ root = APP_ROOT, workflowOptions = {}, b
     const sensitive = f => isSensitiveLabel([f.label, ...(['radio', 'checkbox'].includes(f.type) ? (f.options || []).map(o => typeof o === 'string' ? o : (o.label || '')) : [])].join(' '));
     // Plainhand never ticks a box or picks a sensitive radio (fillNativeChoices refuses
     // them), so the review form shows those as the candidate's, not as a text box.
-    const candidateOnly = f => f.type === 'checkbox' || (f.type === 'radio' && sensitive(f));
+    const candidateOnly = f => f.type === 'checkbox' || (f.type === 'radio' && (sensitive(f) || indistinctChoices(f)));
     for (const field of empty) {
       const listedChoice = field.type === 'select-one' || field.type === 'radio' || (field.type === 'combobox' && field.options?.length);
       if (listedChoice && !validFieldAnswer(field, answers[field.key])) delete answers[field.key];
       if (field.type === 'checkbox') delete answers[field.key];
     }
     const plan = { id: job.id, fields: fields.map(f => candidateOnly(f) ? { ...f, candidateOnly: true } : f), observation: browser.status ? await browser.status(job.id) : { state: 'ready' }, answers, approval: job.approvedHash };
-    const unanswered = empty.filter(f => !answers[f.key] && f.type !== 'file' && f.type !== 'checkbox' && !sensitive(f));
+    // Options that cannot be told apart are the candidate's pick; the model is not asked,
+    // so it cannot write its own explanation of the form's internals.
+    const unanswered = empty.filter(f => !answers[f.key] && f.type !== 'file' && f.type !== 'checkbox' && !sensitive(f) && !indistinctChoices(f));
     if (unanswered.length) {
       try {
         // This role's own answers are evidence for its own form, like its packet.
@@ -385,8 +388,25 @@ export async function createPlainhand({ root = APP_ROOT, workflowOptions = {}, b
       if (url.pathname === '/api/understanding/approve') { await ui('understanding.approve'); return json(res, 200, { ok: true }); }
       if (url.pathname === '/api/sources') { await ui('sources.add', { name: input.name, url: input.url }); return json(res, 200, { ok: true }); }
       if (url.pathname === '/api/sources/remove') { await ui('sources.remove', { sourceId: input.id }); return json(res, 200, { ok: true }); }
+      if (url.pathname === '/api/jobs/lookup') {
+        // The posting's company, role and location from its public ATS data, so Add a job
+        // needs only the link. Nothing found is not an error: the person types them.
+        let found = null;
+        try { found = await lookupPosting(jobUrl(input.url)); } catch {}
+        return json(res, 200, { found: Boolean(found?.title), company: found?.company || '', title: found?.title || '', location: found?.location || '' });
+      }
       if (url.pathname === '/api/jobs') {
-        const { id } = await ui('jobs.add', { company: input.company, title: input.title, url: input.url, description: input.description, location: input.location });
+        let { company, title, location } = input;
+        // A link alone is enough for a Greenhouse, Lever or Ashby posting.
+        if (!String(company || '').trim() || !String(title || '').trim()) {
+          let found = null;
+          try { found = await lookupPosting(jobUrl(input.url)); } catch {}
+          company = String(company || '').trim() || found?.company || '';
+          title = String(title || '').trim() || found?.title || '';
+          location = String(location || '').trim() || found?.location || '';
+          if (!company || !title) throw new Error('Plainhand could not read the company and role from that link. Type them in, then save.');
+        }
+        const { id } = await ui('jobs.add', { company, title, url: input.url, description: input.description, location });
         return json(res, 201, { id });
       }
       if (url.pathname === '/api/jobs/update') {

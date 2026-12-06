@@ -50,7 +50,7 @@ function ChatgptCard({ p }) {
     } catch (error) { tab?.close(); throw error; }
   };
   const signOut = async () => { const result = await api('providers/chatgpt/signout', {}); setSignIn(result); toast(result.message); await loadProviders(); refresh(); };
-  const test = async () => { toast('Checking ChatGPT… this takes a few seconds.'); await api('provider/test', { id: p.id }); await loadProviders(); toast('ChatGPT works. Plainhand will use your ChatGPT plan.'); refresh(); };
+  const test = async () => { toast('Checking ChatGPT… this takes a few seconds.'); await api('provider/test', { id: p.id }); await loadProviders(); toast('ChatGPT works. Plainhand will use your ChatGPT plan. Next: build your profile.'); refresh(); };
   const step = (n, done, title, body) => html`<li class=${'conn-step' + (done ? ' done' : '')}><span class="step-number">${done ? html`<${Icon} name="check" />` : n}</span><div><strong>${title}</strong>${body}</div></li>`;
   return html`<section class=${'provider' + (selected ? ' selected' : '')} aria-labelledby=${'provider-' + p.id}>
     <header><span class="provider-logo" aria-hidden="true">${providerSymbol(p.id)}</span><div><h2 id=${'provider-' + p.id}>Sign in with ChatGPT</h2><small>Uses ${ACCOUNT[p.id]}</small></div>${selected ? html`<${Pill} tone="success" icon="check">Using ChatGPT plan</${Pill}>` : null}</header>
@@ -104,7 +104,7 @@ function ProviderCard({ p }) {
     } catch (error) { toast(error.message, true); }
     finally { setSetupBusy(false); }
   };
-  const test = async () => { toast(`Checking ${providerNames[p.id]}… this takes a few seconds.`); await api('provider/test', { id: p.id }); await loadProviders(); toast(`${providerNames[p.id]} works. Plainhand will use it.`); refresh(); };
+  const test = async () => { toast(`Checking ${providerNames[p.id]}… this takes a few seconds.`); await api('provider/test', { id: p.id }); await loadProviders(); toast(`${providerNames[p.id]} works. Plainhand will use it. Next: build your profile.`); refresh(); };
   const step = (n, done, title, body) => html`<li class=${'conn-step' + (done ? ' done' : '')}><span class="step-number">${done ? html`<${Icon} name="check" />` : n}</span><div><strong>${title}</strong>${body}</div></li>`;
   return html`<section class=${'provider' + (selected ? ' selected' : '')} aria-labelledby=${'provider-' + p.id}>
     <header><span class="provider-logo" aria-hidden="true">${providerSymbol(p.id)}</span><div><h2 id=${'provider-' + p.id}>${p.name}</h2><small>Uses ${ACCOUNT[p.id] || 'your account'}</small></div>${selected ? html`<${Pill} tone="success" icon="check">In use</${Pill}>` : null}</header>
@@ -112,7 +112,7 @@ function ProviderCard({ p }) {
       ${step(1, p.installed, 'Set up', p.installed
         ? html`<p class="muted-text">Ready on this computer.</p>`
         : p.installable
-          ? html`<p class="muted-text">Plainhand downloads the connector once. No terminal needed.</p><${ActionButton} class="small" icon="download" disabled=${setupBusy} onClick=${setup}>${setupBusy ? html`<${Spinner} />Setting up…` : `Set up ${p.name}`}</${ActionButton}>`
+          ? html`<p class="muted-text">Plainhand downloads ${p.name} for you, once. No terminal needed.</p><${ActionButton} class="small" icon="download" disabled=${setupBusy} onClick=${setup}>${setupBusy ? html`<${Spinner} />Setting up…` : `Set up ${p.name}`}</${ActionButton}>`
           : installCommand
             ? html`<p class="muted-text">Run this once in a terminal, then press Recheck at the top.</p><div class="code-box"><code>${installCommand}</code><${IconButton} icon="copy" label=${'Copy the ' + p.name + ' install command'} onClick=${() => copy(installCommand)} /></div>`
             : html`<p class="muted-text">Install it from the official guide, then press Recheck at the top.</p><${LinkButton} class="small" href=${safeLink(p.docs)} external>Open the install guide</${LinkButton}>`)}
@@ -136,7 +136,7 @@ function ProviderCard({ p }) {
 // account were lost among four provider cards; one question first, then one card.
 const AI_CHOICES = [
   { id: 'chatgpt', title: 'ChatGPT Plus or Pro', text: 'Sign in with your ChatGPT account. Nothing to install.' },
-  { id: 'claude', title: 'Claude Pro or Max', text: 'Plainhand installs Claude’s helper for you, then you sign in.' },
+  { id: 'claude', title: 'Claude Pro or Max', text: 'Plainhand installs Claude for you, then you sign in.' },
   { id: 'antigravity', title: 'A Google account (Antigravity)', text: 'Needs Google’s Antigravity app installed once from a terminal.' },
   { id: 'none', title: 'None of these yet', text: 'See which one to get and what each needs.' },
 ];
@@ -151,7 +151,7 @@ function NoAiYet() {
     <p>Plainhand has no AI of its own. It runs on an AI subscription in your name, so the usage and the bill stay in your account and Plainhand never holds a card or a password. You need one of these:</p>
     <ul class="no-ai-list">
       <li><strong>ChatGPT Plus</strong><span>The easiest to set up: one sign-in in your browser, nothing to install. If you are choosing only for Plainhand, start here.</span><a href="https://chatgpt.com/pricing" target="_blank" rel="noreferrer">ChatGPT plans</a></li>
-      <li><strong>Claude Pro</strong><span>Very good at careful writing. Plainhand downloads Claude’s helper for you with one button, then you sign in in your browser.</span><a href="https://claude.com/pricing" target="_blank" rel="noreferrer">Claude plans</a></li>
+      <li><strong>Claude Pro</strong><span>Very good at careful writing. Plainhand downloads Claude for you with one button, then you sign in in your browser.</span><a href="https://claude.com/pricing" target="_blank" rel="noreferrer">Claude plans</a></li>
       <li><strong>Antigravity, with a Google account</strong><span>Google’s agent app. It must be installed once from a terminal before Plainhand can use it, so it has the most steps.</span><a href="https://www.antigravity.google/docs/install?tab=cli" target="_blank" rel="noreferrer">Antigravity setup</a></li>
     </ul>
     <p class="muted-text">A free ChatGPT or Claude account is not enough. After you subscribe, come back here, choose it above and follow the steps. Prices and limits are set by each company; check their page before you pay.</p>
@@ -182,6 +182,7 @@ export function ConnectionsPage() {
           <span class="provider-logo small" aria-hidden="true">${c.id === 'none' ? '?' : providerSymbol(c.id)}</span>
           <span><strong>${c.title}</strong><small>${c.text}</small></span></label>`)}
       </fieldset>
+      ${state.provider ? html`<${Notice} tone="success" title="Next: build your profile">${providerNames[state.provider] || 'Your AI'} is connected. Add your resume and tell Plainhand about your work so it can write for you.<div class="action-row"><${Button} class="primary small" iconEnd="arrow" onClick=${() => navigate('profile')}>Go to Profile</${Button}></div></${Notice}>` : null}
       <div class="provider-grid single">
         ${current === 'none' ? html`<${NoAiYet} />` : current ? card(shown) : html`<p class="muted-text">Choose one above to see its steps. Not sure? Choose None of these yet.</p>`}
       </div>

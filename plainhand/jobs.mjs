@@ -221,6 +221,49 @@ export function spelledOutPlace(value, { phone, optionText = false } = {}) {
   if (STATE_OR_COUNTRY.has(code) && !optionText && !NANP_PHONE.test(String(phone || ''))) return '';
   return `${match[1]}, ${state}`;
 }
+// "Please select the country where you currently reside", "Country of residence",
+// "Which country do you live in?".
+const RESIDENCE_COUNTRY = /\bcountry\b.*\b(?:reside|resid(?:es|ing|ence)|live|lives|living|located|based)\b|\b(?:reside|live|living|located|based)\b.*\bcountry\b|\bcountry of residence\b/;
+const UNITED_STATES = /^(?:united states(?: of america)?|u\.?s\.?a?\.?|america)$/i;
+// The United States, when the profile's location is a US place; '' when it cannot say.
+// A listed choice gets the option's own value (Greenhouse lists "United States" or "US").
+export function residenceCountry(profile, field = {}) {
+  const location = String(profile?.location || '');
+  const american = spelledOutPlace(location, { phone: profile?.phone }) || /\b(?:united states|usa|u\.s\.a?\.?)\s*$/i.test(location);
+  if (!american) return '';
+  const options = (field.options || []).map(option => typeof option === 'string' ? { value: option, label: option } : option);
+  if (!options.length) return 'United States';
+  const hits = options.filter(option => UNITED_STATES.test(String(option.label || '').trim()) || UNITED_STATES.test(String(option.value || '').trim()));
+  return hits.length === 1 ? hits[0].value : '';
+}
+
+// "School", "University or school attended", "College / university name".
+const SCHOOL_LABEL = /^\W*(?:name of )?(?:your )?(?:school|university|college)(?: name| attended)?\W*$|^\W*(?:university|college|school)(?: or | \/ |\/ ?)(?:university|college|school)(?: name| attended)?\W*$|^\W*school or university\b|^\W*university or school\b/;
+const INSTITUTION = /\b(?:university|college|institute(?: of technology)?|polytechnic|school of)\b/i;
+// The school the resume's education entry names, when there is exactly one. Several
+// schools (or none) stay the candidate's to pick, since a form takes one.
+export function schoolFromResume(resume) {
+  const lines = String(resume || '').split(/\r?\n/);
+  const start = lines.findIndex(line => /^\W*(?:education(?: (?:&|and) training)?|academic background)\W*$/i.test(line.trim()));
+  if (start < 0) return '';
+  const body = [];
+  for (const line of lines.slice(start + 1)) {
+    // The next all-caps or heading-like section ends education.
+    if (/^\W*(?:experience|work experience|professional experience|employment|skills|projects|certifications?|summary|profile|volunteer\w*|awards|publications|languages|interests)\W*$/i.test(line.trim())) break;
+    body.push(line);
+  }
+  const names = new Set();
+  for (const line of body) {
+    const text = line.replace(/^[\s*•·\-–—]+/, '').trim();
+    if (!text) continue;
+    // "Example State University — B.A. Communication, 2015" or "B.A., Example State University (2015)"
+    const parts = text.split(/\s+[|—–-]\s+|,\s+(?=[A-Z])|\s*\(|\s*\|\s*/).map(part => part.trim().replace(/[)\s.]+$/, '')).filter(Boolean);
+    const found = parts.find(part => INSTITUTION.test(part) && part.length <= 80 && !/\b(?:bachelor|master|degree|diploma|b\.?[as]\.?\b|m\.?[as]\.?\b)/i.test(part.replace(INSTITUTION, '')));
+    if (found) names.add(found.replace(/^\W+/, ''));
+  }
+  return names.size === 1 ? [...names][0] : '';
+}
+
 // The suggestion that is this place: "Chicago, Illinois[, …]", never "North Chicago, …".
 // Pickers can list the same place twice (Greenhouse); identical texts are one choice.
 export function pickPlaceOption(labels, value) {
@@ -766,8 +809,22 @@ export class ApplicationBrowser {
     const identity = f => JSON.stringify([f.frameIndex, f.type, f.nativeId || '', f.name || '', f.label, f.required, (f.options || []).map(o => typeof o === 'string' ? o : [o.value, o.label]), f.sectionContext]);
     const identityShape = list => JSON.stringify(list.map(identity));
     const fresh = await fieldsOn(session.page);
-    if (formShape(fresh) !== formShape(session.fields) && identityShape(fresh) !== identityShape(session.fields)) throw new Error('The form changed. Inspect it again before filling.');
-    const current = fresh.map((field, index) => ({ ...field, key: session.fields[index].key }));
+    // A file control that now shows its file name (Greenhouse) or was re-rendered by
+    // an accepted upload is the same form; so is a form whose questions are unchanged.
+    // Only an added, removed or reworded question needs a new inspection.
+    const nonFiles = list => list.filter(f => f.type !== 'file');
+    const sameForm = formShape(fresh) === formShape(session.fields) || identityShape(fresh) === identityShape(session.fields) ||
+      identityShape(nonFiles(fresh)) === identityShape(nonFiles(session.fields));
+    if (!sameForm) throw new Error('The form changed. Inspect it again before filling.');
+    const savedFiles = session.fields.filter(f => f.type === 'file');
+    let freshFiles = 0;
+    const current = fresh.length === session.fields.length
+      ? fresh.map((field, index) => ({ ...field, key: session.fields[index].key }))
+      : fresh.flatMap(field => {
+        if (field.type !== 'file') return [{ ...field, key: nonFiles(session.fields)[nonFiles(fresh).indexOf(field)].key }];
+        const saved = savedFiles[freshFiles++];
+        return [{ ...field, key: saved ? saved.key : field.key }];
+      });
     const sameQuestions = list => identityShape(list) === identityShape(current);
     const filled = [], skipped = [], failed = [], uploads = [], kept = [];
     const expected = {}, acceptedUploads = new Set();
@@ -966,6 +1023,17 @@ export function defaultFieldAnswers(fields, profile) {
     // A bare "Country" (Greenhouse's phone and address country) for a profile located
     // in a US "City, ST". Residence or work-eligibility country questions never match.
     else if (/^\W*country\W*$/.test(label) && field.type !== 'select-one' && spelledOutPlace(profile.location, { phone: profile.phone })) answers[field.key] = 'United States';
+    // "Country where you currently reside" is a fact the location settles: a US state or
+    // city and state means the United States. Where you may work or were born is not.
+    else if (RESIDENCE_COUNTRY.test(label) && !/\b(?:work|working|authori[sz]|birth|born|citizen|nationality|sponsor|anticipate|relocat)/.test(label) && field.type !== 'checkbox') {
+      const country = residenceCountry(profile, field);
+      if (country) answers[field.key] = country;
+    }
+    // "School" on an application form is the school in the resume's education entry.
+    else if (SCHOOL_LABEL.test(label) && !field.sectionContext && field.type !== 'select-one') {
+      const school = schoolFromResume(profile?.resume);
+      if (school) answers[field.key] = school;
+    }
   }
   for (const key of Object.keys(answers)) if (!answers[key]) delete answers[key];
   return answers;

@@ -16,6 +16,7 @@ import { approveStandard, autonomyOf, standardStatus } from './standard.mjs';
 import { cleanFormat } from './resume-format.mjs';
 import { providerDescription } from './posting-integrity.mjs';
 import { writeManualKit } from './manual-kit.mjs';
+import { storyReplies } from './web/ui/profile-progress.mjs';
 
 // One definition per Plainhand capability, shared by the screens, the in-app agent
 // and the MCP server. Tiers are enforced here, never by the caller.
@@ -200,7 +201,7 @@ export function createRegistry({ workspace, workflow, usage = workflow?.usage, f
       const excluded = new Set(state.contextPrefs?.excludedFields || []);
       const { resume = '', ...rest } = profile;
       const fields = Object.fromEntries(Object.entries(rest).filter(([key]) => !PRIVATE_PROFILE_FIELDS.includes(key) && !excluded.has(key)).map(([key, value]) => [key, redactDeep(value, profile)]));
-      return { profile: fields, resumeCharacters: resume.length, statements: (state.conversation || []).filter(m => m.role === 'user').length,
+      return { profile: fields, resumeCharacters: resume.length, statements: storyReplies(state.conversation).length,
         understanding: state.understanding && !(state.contextPrefs?.excludedSources || []).includes('reviewed-understanding')
           ? redactDeep({ ...state.understanding.result, approved: Boolean(state.understanding.approved) }, profile) : null };
     } });

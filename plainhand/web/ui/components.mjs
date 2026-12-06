@@ -3,6 +3,8 @@ import { html, useEffect, useRef, useState, Icon, toast, focusables, initials } 
 
 const cx = (...parts) => parts.filter(Boolean).join(' ');
 
+export { clipWords } from './view-rules.mjs';
+
 export function Spinner({ label }) {
   return html`<span class="spinner" role=${label ? 'status' : undefined} aria-label=${label} aria-hidden=${label ? undefined : 'true'}></span>`;
 }
@@ -59,15 +61,15 @@ export function PageHeading({ title, subtitle, actions, eyebrow }) {
 }
 
 // Labelled form controls. `form` prefixes the id so several forms can share names.
-export function Field({ form = 'f', name, label, value = '', onInput, type = 'text', area, large, hint, required, placeholder, full, options, disabled, autocomplete, id, labelExtra }) {
+export function Field({ form = 'f', name, label, value = '', onInput, type = 'text', area, large, hint, required, placeholder, full, options, disabled, autocomplete, id, labelExtra, onBlur }) {
   const fieldId = id || `${form}-${name}`;
   const hintId = hint ? fieldId + '-hint' : undefined;
   const handle = event => onInput?.(event.currentTarget.value, event);
   let control;
   if (options) control = html`<select id=${fieldId} name=${name} value=${value} onChange=${handle} required=${required} disabled=${disabled} aria-describedby=${hintId}>${options.map(([v, l]) => html`<option value=${v} selected=${v === value}>${l}</option>`)}</select>`;
   else if (area) control = html`<textarea id=${fieldId} name=${name} value=${value} onInput=${handle} required=${required} placeholder=${placeholder} class=${large ? 'large' : ''} disabled=${disabled} aria-describedby=${hintId}></textarea>`;
-  else control = html`<input id=${fieldId} name=${name} type=${type} value=${value} onInput=${handle} required=${required} placeholder=${placeholder} disabled=${disabled} autocomplete=${autocomplete} aria-describedby=${hintId} />`;
-  return html`<div class=${cx('field', full && 'full')}><label for=${fieldId}>${label}${labelExtra || null}</label>${control}${hint ? html`<small id=${hintId}>${hint}</small>` : null}</div>`;
+  else control = html`<input id=${fieldId} name=${name} type=${type} value=${value} onInput=${handle} required=${required} placeholder=${placeholder} disabled=${disabled} autocomplete=${autocomplete} onBlur=${onBlur} aria-describedby=${hintId} />`;
+  return html`<div class=${cx('field', full && 'full')}><label for=${fieldId}>${label}${labelExtra || null}</label>${control}${hint ? html`<small id=${hintId} aria-live="polite">${hint}</small>` : null}</div>`;
 }
 
 // Modal dialog: labelled, focus trapped, focus restored on close. Escape is

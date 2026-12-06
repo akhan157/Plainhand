@@ -101,6 +101,37 @@ export function askedAndAnswered(history = []) {
   return done;
 }
 
+// Questions the assistant already asked that the candidate then answered (any answer,
+// including "no"), oldest first, as the short question text. The interview must not
+// ask these again, even when the topic is not one of the fixed areas (a gap between
+// jobs, a date range).
+export function answeredQuestions(history = []) {
+  const seen = [];
+  history.forEach((message, index) => {
+    if (message?.role !== 'assistant' || !history.slice(index + 1).some(next => next?.role === 'user')) return;
+    const question = finalQuestion(message.text);
+    if (question && !seen.includes(question)) seen.push(question);
+  });
+  return seen;
+}
+
+const STOP_WORDS = new Set('the a an and or of to in on at for with your you did do does was were is are have had has what which when where how who why about any other that this it as be from by into than then there their they them can could would should tell me us more also still else'.split(' '));
+const contentWords = text => new Set(String(text || '').toLowerCase().replace(/[\u2018\u2019]/g, "'").match(/[a-z0-9][a-z0-9'+#-]*/g)?.filter(word => word.length > 1 && !STOP_WORDS.has(word)) || []);
+// True when `question` asks again what an answered question already asked: most of its
+// meaningful words (months, years, names) appear in one earlier question.
+export function repeatsAnswered(question, answered = []) {
+  const words = contentWords(question);
+  if (words.size < 2) return false;
+  return answered.some(earlier => {
+    const before = contentWords(earlier);
+    let shared = 0;
+    for (const word of words) if (before.has(word)) shared++;
+    // Most of the new question is the old one, or the old one is wholly contained in it
+    // (the same question with something added).
+    return (shared / words.size >= 0.7 && shared / (before.size || 1) >= 0.5) || (shared >= 3 && shared / (before.size || 1) >= 0.8);
+  });
+}
+
 export function uncoveredAreas(state = {}, history = []) {
   const profile = state.profile || {};
   const texts = candidateStatements(state);
@@ -110,7 +141,7 @@ export function uncoveredAreas(state = {}, history = []) {
 
 export function profileCoverage(state = {}, history = []) {
   const uncovered = uncoveredAreas(state, history);
-  return { covered: PROFILE_AREAS.length - uncovered.length, total: PROFILE_AREAS.length, complete: uncovered.length === 0, uncovered: uncovered.map(area => area.label) };
+  return { covered: PROFILE_AREAS.length - uncovered.length, total: PROFILE_AREAS.length, complete: uncovered.length === 0, uncovered: uncovered.map(area => area.label), answeredQuestions: answeredQuestions(history).slice(-12) };
 }
 
 // The candidate can ask for the summary at any point; the assistant may only offer it

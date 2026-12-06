@@ -6,6 +6,7 @@
 // the always-sent agent digest.
 
 import { memoryReport } from './memory-checks.mjs';
+import { describesExperience, storyReplies } from './web/ui/profile-progress.mjs';
 
 const FOUNDATION = [['name', 'your name'], ['resume', 'your resume'], ['roles', 'the roles you want'], ['location', 'your location'], ['story', 'the story your resume doesn’t tell'], ['voice', 'a sample of how you write']];
 const MIN_EVALUATIONS = 3;
@@ -31,7 +32,8 @@ function foundation(profile = {}, hasStatements = false, hasSamples = false) {
 }
 
 function depth(state) {
-  const statements = candidateStatements(state);
+  // A reply that only answers ("No, nothing else") is not a story.
+  const statements = candidateStatements(state).filter(describesExperience);
   // In conversation a story and its follow-up details arrive as separate short
   // messages, so depth counts total words rather than long single statements.
   const total = statements.reduce((n, text) => n + words(text), 0);
@@ -88,7 +90,7 @@ function review(state) {
 
 export function profileStrength(state) {
   const memory = memoryReport(state);
-  const result = { foundation: foundation(state.profile, (state.conversation || []).some(m => m.role === 'user'), (state.writingSamples || []).length > 0), depth: depth(state), coverage: coverage(state.jobs), review: review(state) };
+  const result = { foundation: foundation(state.profile, storyReplies(state.conversation).length > 0, (state.writingSamples || []).length > 0), depth: depth(state), coverage: coverage(state.jobs), review: review(state) };
   const next = [];
   const { foundation: f, depth: d, coverage: c, review: r } = result;
   if (memory.conflicts.open) next.push({ kind: 'conflict', text: `${memory.conflicts.open} ${memory.conflicts.open === 1 ? 'fact disagrees' : 'facts disagree'} between your sources. Edit the source or record which is right.` });

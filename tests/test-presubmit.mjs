@@ -42,7 +42,7 @@ test('the check marks each field filled, flagged with a reason, or mismatched, a
   assert.equal(by[5].source, 'your approved resume');
   assert.equal(by[6].reason, 'choice');
   assert.equal(by[7].source, 'your profile');
-  assert.deepEqual(preview.summary, { total: 7, filled: 0, flagged: 4, mismatched: 0, requiredFlagged: 4 });
+  assert.deepEqual(preview.summary, { total: 7, filled: 0, planned: 3, flagged: 4, mismatched: 0, requiredFlagged: 4 });
   assert.equal(preview.ready, false);
   const after = presubmitCheck({ fields, answers: { ...answers, 2: 'Your test rigs.', 6: 'linkedin' }, fill: { failed: ['Email'] }, readback: { 7: 'https://www.linkedin.com/in/someone-else' }, profile, resume: { attached: 'a', approved: 'b' } });
   const now = Object.fromEntries(after.items.map(i => [i.key, i]));

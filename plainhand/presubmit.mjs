@@ -17,8 +17,17 @@ function sourceOf(value, profile) {
   return 'your application materials';
 }
 
+// Radio buttons whose options carry the same form value (Ashby's are all "on") cannot be
+// told apart by the page's values, so Plainhand cannot pick one.
+export function indistinctChoices(field) {
+  if (!['radio', 'checkbox'].includes(field.type) || !field.options?.length) return false;
+  const values = field.options.map(o => typeof o === 'string' ? o : o.value);
+  return new Set(values).size !== values.length;
+}
+
 function flagReason(field, question) {
   if (isSensitiveLabel(field.label)) return { reason: 'sensitive', text: 'Answer this yourself; Plainhand never does.' };
+  if (indistinctChoices(field)) return { reason: 'choice', text: 'Choose one of these yourself; Plainhand can’t tell the options apart.' };
   if (question) return { reason: 'no-information', text: question.question };
   if (field.type === 'file') return { reason: 'document', text: 'Attach this document yourself.' };
   if (['select-one', 'combobox', 'radio', 'checkbox'].includes(field.type)) return { reason: 'choice', text: 'Choose the option that applies to you.' };
@@ -72,6 +81,8 @@ export function presubmitCheck({ fields = [], answers = {}, questions = [], fill
   const summary = {
     total: items.length,
     filled: count(i => i.status === 'filled'),
+    // Before any fill: answers Plainhand has ready and will enter when asked.
+    planned: count(i => i.status === 'planned'),
     flagged: count(i => i.status === 'flagged'),
     mismatched: count(i => i.status === 'mismatch'),
     requiredFlagged: count(i => (i.status === 'flagged' || i.status === 'planned') && i.required),
