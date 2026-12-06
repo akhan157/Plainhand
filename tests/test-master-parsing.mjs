@@ -1,0 +1,261 @@
+// Master-resume parsing regressions from a new-user audit with a fictional persona.
+//
+// The master resume check reads roles, credentials, degrees and results out of the
+// candidate's own resume and chat. These tests pin the layouts a real resume uses, the
+// credential and degree false matches, and the false alarms on the Profile card. All
+// data is fictional.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { masterCompleteness, completeMasterResume, namesCredential } from '../plainhand/master-completeness.mjs';
+import { masterCoverage } from '../plainhand/standard.mjs';
+import { titleCaseName, contactFromResume } from '../plainhand/web/ui/resume-contact.mjs';
+import { failedMasterTask } from '../plainhand/web/ui/master-status.mjs';
+
+const roles = text => masterCompleteness([{ id: 'cv', text }], []).roles.map(({ org, title, dates }) => ({ org, title, dates }));
+const only = (text, expected) => assert.deepEqual(roles(text), [expected], text);
+const BRIGHT = { org: 'Brightline Payroll', title: 'Customer Success Manager' };
+
+test('role layout: employer and city on one line, then title | dates (the audit blocker)', () => {
+  const found = masterCompleteness([{ id: 'cv', text: 'EXPERIENCE\nBrightline Payroll, Chicago, IL\nCustomer Success Manager | Mar 2022 - Jun 2025' }], []).roles;
+  assert.equal(found.length, 1);
+  assert.equal(found[0].org, 'Brightline Payroll');
+  assert.equal(found[0].title, 'Customer Success Manager');
+  assert.equal(found[0].dates, 'Mar 2022 - Jun 2025', 'the date range is one unit, never split at its own dash');
+  assert.equal(found[0].start, 2022);
+  assert.equal(found[0].end, 2025);
+  only('EXPERIENCE\nBrightline Payroll, Chicago, IL\nCustomer Success Manager, Mid-Market | Mar 2022 - Jun 2025', { org: 'Brightline Payroll', title: 'Customer Success Manager, Mid-Market', dates: 'Mar 2022 - Jun 2025' });
+});
+
+test('role layout: Org, Title, Month YYYY – Month YYYY on one line', () => {
+  only('EXPERIENCE\nBrightline Payroll, Customer Success Manager, March 2022 – June 2025', { ...BRIGHT, dates: 'March 2022 – June 2025' });
+  only('EXPERIENCE\nCustomer Success Manager, Brightline Payroll, March 2022 – June 2025', { ...BRIGHT, dates: 'March 2022 – June 2025' });
+});
+
+test('role layout: three lines, Org / Title / dates', () => {
+  only('EXPERIENCE\nBrightline Payroll\nCustomer Success Manager\nMar 2022 - Jun 2025\n- Ran QBRs for 20 accounts', { ...BRIGHT, dates: 'Mar 2022 - Jun 2025' });
+  only('EXPERIENCE\nBrightline Payroll, Chicago, IL\nCustomer Success Manager\nMar 2022 – Jun 2025', { ...BRIGHT, dates: 'Mar 2022 – Jun 2025' });
+});
+
+test('role layout: Org — Title — dates with em and en dashes, "to", and hyphens', () => {
+  only('EXPERIENCE\nBrightline Payroll — Customer Success Manager — Mar 2022 — Jun 2025', { ...BRIGHT, dates: 'Mar 2022 — Jun 2025' });
+  only('EXPERIENCE\nBrightline Payroll – Customer Success Manager – Mar 2022 – Jun 2025', { ...BRIGHT, dates: 'Mar 2022 – Jun 2025' });
+  only('EXPERIENCE\nBrightline Payroll — Customer Success Manager — Mar 2022 to Jun 2025', { ...BRIGHT, dates: 'Mar 2022 to Jun 2025' });
+  only('EXPERIENCE\nBrightline Payroll - Customer Success Manager - Mar 2022 - Jun 2025', { ...BRIGHT, dates: 'Mar 2022 - Jun 2025' });
+  only('EXPERIENCE\nBrightline Payroll | Customer Success Manager | 2022-2025', { ...BRIGHT, dates: '2022-2025' });
+});
+
+test('role layout: Title at Org (dates), and Present / Current', () => {
+  only('EXPERIENCE\nCustomer Success Manager at Brightline Payroll (Mar 2022 - Jun 2025)', { ...BRIGHT, dates: 'Mar 2022 - Jun 2025' });
+  const present = masterCompleteness([{ id: 'cv', text: 'EXPERIENCE\nCustomer Success Manager at Brightline Payroll (Mar 2022 - Present)' }], []).roles[0];
+  assert.equal(present.ongoing, true);
+  const current = masterCompleteness([{ id: 'cv', text: 'EXPERIENCE\nBrightline Payroll — Customer Success Manager — Mar 2022 – Current' }], []).roles[0];
+  assert.equal(current.ongoing, true);
+  assert.equal(current.end, null);
+});
+
+test('role layout: two titles under one employer keep that employer, and unsectioned headings still read', () => {
+  const found = roles('EXPERIENCE\nTallgrass Fleet Software, Milwaukee, WI\nImplementation Consultant | Jan 2021 - Feb 2022\nCustomer Onboarding Specialist | Aug 2019 - Dec 2020\n- Led 34 implementations');
+  assert.deepEqual(found, [
+    { org: 'Tallgrass Fleet Software', title: 'Implementation Consultant', dates: 'Jan 2021 - Feb 2022' },
+    { org: 'Tallgrass Fleet Software', title: 'Customer Onboarding Specialist', dates: 'Aug 2019 - Dec 2020' },
+  ]);
+  only('Brightline Payroll — Customer Success Manager — 2022 to 2025', { ...BRIGHT, dates: '2022 to 2025' });
+});
+
+test('a full fictional resume yields every role with its title and dates', () => {
+  const resume = `DANA EXAMPLE
+Springfield, IL | (555) 010-0147 | dana@example.com
+
+EXPERIENCE
+
+Brightline Payroll, Chicago, IL
+Customer Success Manager, Mid-Market | Mar 2022 - Jun 2025
+- Managed a book of 62 mid-market accounts
+
+Tallgrass Fleet Software, Milwaukee, WI
+Implementation Consultant | Jan 2021 - Feb 2022
+Customer Onboarding Specialist | Aug 2019 - Dec 2020
+- Wrote 14 help-center articles
+
+Harbor Street Bank, Milwaukee, WI
+Client Service Representative | Jun 2017 - Jul 2019
+- Trained 4 new reps
+
+EDUCATION
+B.A. Communication, Example University, 2017
+
+CERTIFICATIONS
+Salesforce Certified Associate (2025)`;
+  const report = masterCompleteness([{ id: 'cv', text: resume }], []);
+  assert.deepEqual(report.roles.map(role => [role.org, role.title, role.dates]), [
+    ['Brightline Payroll', 'Customer Success Manager, Mid-Market', 'Mar 2022 - Jun 2025'],
+    ['Tallgrass Fleet Software', 'Implementation Consultant', 'Jan 2021 - Feb 2022'],
+    ['Tallgrass Fleet Software', 'Customer Onboarding Specialist', 'Aug 2019 - Dec 2020'],
+    ['Harbor Street Bank', 'Client Service Representative', 'Jun 2017 - Jul 2019'],
+  ]);
+  assert.equal(report.certifications.length, 1);
+  assert.equal(report.degrees.length, 1);
+  assert.equal(report.degrees[0].text, 'B.A. Communication, Example University, 2017');
+});
+
+test('a line that cannot be read with confidence is not a role, and prose is never a heading', () => {
+  assert.deepEqual(roles('EXPERIENCE\nI led the 2019 migration from March 2019 - June 2019 and trained the whole team afterwards.'), []);
+  assert.deepEqual(roles('EXPERIENCE\nCustomer Success Manager | Mar 2022 - Jun 2025'), [], 'a title with no employer anywhere is not a heading');
+  assert.deepEqual(roles('EXPERIENCE\n- Won the 2019 regional award for onboarding'), []);
+  assert.deepEqual(roles('EXPERIENCE\nCareer break | Aug 2025 - Oct 2025'), [], 'a dated career break is a gap, not a job');
+  assert.deepEqual(roles('EXPERIENCE\nCareer break for family care\nAug 2025 - Oct 2025'), []);
+});
+
+test('completeMasterResume adds a missing role as a heading that matches its source, never a bogus one', () => {
+  const text = 'EXPERIENCE\nBrightline Payroll, Chicago, IL\nCustomer Success Manager | Mar 2022 - Jun 2025\n- Ran QBRs for 20 accounts';
+  const sources = [{ id: 'cv', text }];
+  const done = completeMasterResume(sources, []);
+  assert.equal(done.added.length, 1);
+  const [row] = done.added;
+  assert.deepEqual(row.heading, { org: 'Brightline Payroll', title: 'Customer Success Manager', location: 'Chicago, IL', dates: 'Mar 2022 - Jun 2025' });
+  assert.ok(text.includes(row.evidence[0].quote), 'the evidence quote is exact source text');
+  assert.ok(/Brightline Payroll/.test(row.evidence[0].quote) && /Customer Success Manager/.test(row.evidence[0].quote), 'the quote names both employer and title');
+  assert.equal(masterCompleteness(sources, done.resume).counts.roles.missing, 0);
+  // A role the parser cannot read adds nothing.
+  assert.equal(completeMasterResume([{ id: 'cv', text: 'EXPERIENCE\nCustomer Success Manager | Mar 2022 - Jun 2025' }], []).added.length, 0);
+});
+
+test('a master that states the role without the city still holds it', () => {
+  const sources = [{ id: 'cv', text: 'EXPERIENCE\nBrightline Payroll, Chicago, IL\nCustomer Success Manager | Mar 2022 - Jun 2025' }];
+  const master = [{ section: 'Experience', heading: { org: 'Brightline Payroll', title: 'Customer Success Manager', location: '', dates: 'Mar 2022 to Jun 2025' }, text: 'Ran QBRs.' }];
+  assert.equal(masterCompleteness(sources, master).counts.roles.missing, 0);
+});
+
+// --- Credentials and degrees ------------------------------------------------------
+
+test('a chat sentence that only mentions the word "certification" is not a credential', () => {
+  const chat = "I'm comfortable with it being described as a career break for family care and certification, but I'd rather not go into detail.";
+  const report = masterCompleteness([{ id: 'interview', text: chat }], []);
+  assert.deepEqual(report.certifications, []);
+  assert.deepEqual(report.degrees, []);
+  assert.equal(completeMasterResume([{ id: 'interview', text: chat }], []).added.length, 0, 'no row is added from it');
+  for (const sentence of ['Certification was on my list for next year.', "I'm studying for a certification and plan to take it in spring.", 'My certification plans are still open.', 'That is a licensing question for the lawyer.']) {
+    assert.equal(namesCredential(sentence), false, sentence);
+  }
+});
+
+test('a chat sentence that names a credential is one', () => {
+  for (const sentence of [
+    'I also finished the Salesforce Certified Associate certification in September 2025.',
+    'I earned a Lean Six Sigma Green Belt certification in 2019.',
+    'I am PMP certified since 2021.',
+    'I hold the Example Cloud Practitioner certificate (2024).',
+  ]) {
+    assert.equal(namesCredential(sentence), true, sentence);
+    const report = masterCompleteness([{ id: 'interview', text: sentence }], []);
+    assert.equal(report.certifications.length, 1, sentence);
+    assert.equal(report.degrees.length, 0, sentence);
+  }
+});
+
+test('"Associate" is a degree only in degree context', () => {
+  const credential = masterCompleteness([{ id: 'cv', text: 'CERTIFICATIONS\nSalesforce Certified Associate (2025)' }], []);
+  assert.deepEqual(credential.certifications.map(item => item.text), ['Salesforce Certified Associate (2025)'], 'section context wins');
+  assert.deepEqual(credential.degrees, []);
+  const inChat = masterCompleteness([{ id: 'interview', text: 'I hold a Salesforce Certified Associate credential (2025).' }], []);
+  assert.equal(inChat.certifications.length, 1);
+  assert.equal(inChat.degrees.length, 0);
+  for (const degree of ['Associate of Arts, Example College, 2014', 'Associate in Applied Science, Example College, 2014', 'A.A.S. Nursing, Example College, 2014', "Associate's degree, Example College, 2014"]) {
+    const report = masterCompleteness([{ id: 'cv', text: `EDUCATION\n${degree}` }], []);
+    assert.equal(report.degrees.length, 1, degree);
+    assert.equal(report.certifications.length, 0, degree);
+  }
+  // Not degrees: a state code, a software name, a job level.
+  for (const text of ['I live in Boston, MA and work remotely.', 'I use MS Office every day for reports.', 'I was a sales associate at a store.', 'I wrote a master resume with my agent.']) {
+    assert.deepEqual(masterCompleteness([{ id: 'interview', text }], []).degrees, [], text);
+  }
+  assert.equal(masterCompleteness([{ id: 'interview', text: 'I hold an MS in Statistics from Example University.' }], []).degrees.length, 1);
+});
+
+test('a resume certification ends up in the master', () => {
+  const resume = 'EXPERIENCE\nBrightline Payroll — Customer Success Manager — 2022 to 2025\n\nCERTIFICATIONS\nSalesforce Certified Associate (2025)';
+  const chat = 'I also finished the Salesforce Certified Associate certification in September 2025.';
+  const sources = [{ id: 'cv', text: resume }, { id: 'interview', text: chat }];
+  const done = completeMasterResume(sources, []);
+  const certifications = done.resume.filter(entry => entry.section === 'Certifications');
+  assert.equal(certifications.length, 1, 'the resume line and the same credential told in chat make one row');
+  assert.equal(certifications[0].text, 'Salesforce Certified Associate (2025)');
+  assert.ok(resume.includes(certifications[0].evidence[0].quote));
+  assert.equal(done.completeness.counts.certifications.missing, 0);
+});
+
+// --- Card false alarms --------------------------------------------------------------
+
+test('a redacted contact line is not a missing resume line', () => {
+  const resume = 'DANA EXAMPLE\nChicago, IL | [phone withheld] | [email withheld]\nCustomer success manager with six years in onboarding and renewals for payroll software.';
+  const missing = masterCoverage(resume, [{ section: 'Summary', text: 'Customer success manager with six years in onboarding and renewals for payroll software.' }]).missing;
+  assert.deepEqual(missing, []);
+  const real = masterCoverage('Chicago, IL | (312) 555-0147 | dana@example.com\nBuilt dashboards for the onboarding team every quarter.', []);
+  assert.deepEqual(real.missing, ['Built dashboards for the onboarding team every quarter.'], 'a real omission is still reported');
+});
+
+test('honest-gap sentences are not results the master must repeat', () => {
+  const chat = [
+    "I can't say how much each piece contributed, so please don't claim the health score caused the 94%.",
+    "I've never managed true enterprise accounts; my largest account was about $310K ARR.",
+    "I don't know the contract value, but it was over 20 seats.",
+    'I raised retention from 88% to 94% on my book of 62 accounts.',
+    "I never missed a renewal target and closed $2M in expansion.",
+  ].join(' ');
+  const results = masterCompleteness([{ id: 'interview', text: chat }], []).results.map(item => item.text);
+  assert.deepEqual(results, ['I raised retention from 88% to 94% on my book of 62 accounts.', 'I never missed a renewal target and closed $2M in expansion.']);
+});
+
+test('a result in reworded form is found, with arrows and percent signs normalised', () => {
+  const master = [
+    { section: 'Experience', heading: { org: 'Brightline Payroll', title: 'Customer Success Manager', location: '', dates: '2022 to 2025' }, text: 'Increased gross revenue retention on the book from 88% (FY2023) to 94% (FY2024).' },
+    { section: 'Experience', heading: { org: 'Brightline Payroll', title: 'Customer Success Manager', location: '', dates: '2022 to 2025' }, text: 'Managed a book of 62 mid-market accounts (~$4.1M ARR).' },
+    { section: 'Experience', heading: { org: 'Harbor Street Bank', title: 'Client Service Representative', location: '', dates: '2017 to 2019' }, text: 'Handled ~60 inbound calls/day.' },
+    { section: 'Experience', heading: { org: 'Harbor Street Bank', title: 'Client Service Representative', location: '', dates: '2017 to 2019' }, text: 'Earned a 4.8/5 CSAT in 2018.' },
+  ];
+  for (const text of [
+    'GRR 88→94',
+    'Increased gross revenue retention from 88% to 94% (FY23 to FY24)',
+    'I also raised gross revenue retention on my book of 62 mid-market accounts (about $4.1M ARR) from 88% in FY2023 to 94% in FY2024.',
+    'Handled ~60 inbound calls/day; 4.8/5 CSAT in 2018',
+  ]) {
+    const report = masterCompleteness([{ id: /^Handled/.test(text) ? 'cv' : 'interview', text }], master);
+    assert.deepEqual(report.results.filter(item => !item.present).map(item => item.text), [], text);
+  }
+});
+
+test('a real omission is still reported: a number the master does not state', () => {
+  const master = [{ section: 'Experience', heading: { org: 'Brightline Payroll', title: 'Customer Success Manager', location: '', dates: '2022 to 2025' }, text: 'Increased gross revenue retention from 88% to 91%.' }];
+  const missing = masterCompleteness([{ id: 'interview', text: 'Increased gross revenue retention from 88% to 94% (FY23 to FY24).' }], master).missing;
+  assert.equal(missing.length, 1, 'a different number is not the same result');
+  const dropped = masterCompleteness([{ id: 'cv', text: 'EXPERIENCE\nBrightline Payroll — Customer Success Manager — 2022 to 2025\n- Cut time to first payroll from 41 to 26 days' }], master);
+  assert.deepEqual(dropped.results.map(item => item.present), [false]);
+  assert.equal(dropped.roles[0].present, true);
+});
+
+// --- Banner and name -----------------------------------------------------------------
+
+test('the failed-master banner clears once a newer master run succeeded', () => {
+  const failed = { kind: 'standard', status: 'failed', createdAt: '2026-12-06T10:00:00.000Z', finishedAt: '2026-12-06T10:05:00.000Z', message: 'The factual review found issues' };
+  const complete = { kind: 'standard', status: 'complete', createdAt: '2026-12-06T10:10:00.000Z', finishedAt: '2026-12-06T10:15:00.000Z' };
+  assert.equal(failedMasterTask({ tasks: [failed], standard: null })?.message, failed.message, 'a failed first attempt is shown');
+  assert.equal(failedMasterTask({ tasks: [complete, failed], standard: { createdAt: '2026-12-06T10:15:00.000Z' } }), null, 'a later success hides it');
+  // Order is not trusted: a master written after the failure started also hides it.
+  assert.equal(failedMasterTask({ tasks: [failed, complete], standard: { createdAt: '2026-12-06T10:15:00.000Z' } }), null);
+  // A failed revision after a good master is still shown: the earlier version is unchanged.
+  const revision = { ...failed, createdAt: '2026-12-06T10:20:00.000Z', finishedAt: '2026-12-06T10:25:00.000Z' };
+  assert.equal(failedMasterTask({ tasks: [revision, complete, failed], standard: { createdAt: '2026-12-06T10:15:00.000Z' } })?.createdAt, revision.createdAt);
+  assert.equal(failedMasterTask({ tasks: [{ ...revision, status: 'running' }, complete], standard: { createdAt: '2026-12-06T10:15:00.000Z' } }), null, 'a run in progress replaces it');
+});
+
+test('an all-caps name is title-cased on import, and a typed name is left alone', () => {
+  assert.equal(titleCaseName('DANA WHITFIELD'), 'Dana Whitfield');
+  assert.equal(titleCaseName('JOHN MCDONALD'), 'John McDonald');
+  assert.equal(titleCaseName("SINEAD O'NEIL"), "Sinead O'Neil");
+  assert.equal(titleCaseName('ANNA SMITH-JONES'), 'Anna Smith-Jones');
+  assert.equal(titleCaseName('ANA DE LA CRUZ'), 'Ana de la Cruz');
+  assert.equal(titleCaseName('JAMES T. KIRK III'), 'James T. Kirk III');
+  for (const typed of ['Dana McDonald', 'DeShawn Wright', "Sinead O'Neil", 'Ana de la Cruz', 'dana whitfield']) assert.equal(titleCaseName(typed), typed);
+  assert.equal(contactFromResume('DANA WHITFIELD\nChicago, IL | dana@example.com\n').name, 'Dana Whitfield');
+  assert.equal(contactFromResume('Dana McDonald\nChicago, IL\n').name, 'Dana McDonald');
+});

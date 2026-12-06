@@ -16,6 +16,28 @@ const URLS = /(?:https?:\/\/|www\.)[^\s<>()|,;]+|(?<![\w@.\/-])(?:[a-z0-9-]+\.)?
 const clean = value => String(value ?? '').replace(/[​﻿]/g, '').trim();
 const segments = line => line.split(/\s*[|•·●▪◦]\s*|\t+|\s{3,}/).map(part => part.replace(/^[\s#*_>-]+|[\s*_]+$/g, '')).filter(Boolean);
 
+const NAME_PARTICLES = /^(?:de|del|della|da|di|van|von|der|den|la|le|bin|al|el)$/i;
+const NAME_NUMERAL = /^(?:II|III|IV|VI|VII|VIII)$/;
+// A resume that sets the name in capitals ("DANA WHITFIELD") imports as a name, not a
+// shout. Only an all-caps name changes; "Dana McDonald" and "DeShawn Wright" stay as typed.
+// Each piece after a hyphen or apostrophe is capitalised ("O'NEIL" -> "O'Neil",
+// "SMITH-JONES" -> "Smith-Jones"), "Mc" keeps its second capital ("MCDONALD" -> "McDonald"),
+// particles stay lower case, and initials and numerals stay as they are.
+export function titleCaseName(name) {
+  const value = String(name ?? '').trim();
+  if (!value || value !== value.toUpperCase() || value === value.toLowerCase()) return value;
+  return value.split(/\s+/).map((word, index) => {
+    if (NAME_NUMERAL.test(word)) return word;
+    if (index > 0 && NAME_PARTICLES.test(word)) return word.toLowerCase();
+    return word.split(/([-'’])/).map(piece => {
+      if (!/\p{L}/u.test(piece) || /^[-'’]$/.test(piece)) return piece;
+      const lower = piece.toLowerCase();
+      const cased = lower.charAt(0).toUpperCase() + lower.slice(1);
+      return /^Mc[a-z]{3,}/.test(cased) ? 'Mc' + cased.charAt(2).toUpperCase() + cased.slice(3) : cased;
+    }).join('');
+  }).join(' ');
+}
+
 function nameFrom(line) {
   const candidate = segments(line)[0] || '';
   if (!candidate || candidate.length > 60 || /[\d@:/\\,]/.test(candidate) || NOT_A_NAME.test(candidate)) return '';
@@ -25,7 +47,7 @@ function nameFrom(line) {
   // "de" or "van" in the middle are fine); a sentence or a section title is not.
   const particle = /^(?:de|del|da|di|van|von|der|den|la|le|bin|al|el|st\.?)$/i;
   const ok = words.every((word, index) => /^\p{Lu}[\p{L}.'’-]*$/u.test(word) || (index > 0 && index < words.length - 1 && particle.test(word)));
-  return ok ? candidate : '';
+  return ok ? titleCaseName(candidate) : '';
 }
 
 function locationFrom(lines) {
