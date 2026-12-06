@@ -58,7 +58,8 @@ export function contactFromResume(text) {
   // reference's phone number further down is never taken as the candidate's own.
   const sectionAt = lines.findIndex((line, index) => index > 0 && SECTION.test(line.replace(/^[\s#*_]+|[\s*_:]+$/g, '')));
   const header = lines.slice(0, sectionAt > 0 ? Math.min(sectionAt, HEADER_LINES) : HEADER_LINES);
-  const email = (lines.join('\n').match(EMAIL) || [''])[0];
+  // The header's email first; a reference's address further down is never the candidate's.
+  const email = (header.join('\n').match(EMAIL) || [''])[0];
   return {
     name: lines.length ? nameFrom(lines[0]) : '',
     email,

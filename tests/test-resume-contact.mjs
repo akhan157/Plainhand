@@ -62,3 +62,8 @@ test('importing fills only empty fields and never overwrites what was typed', ()
   assert.deepEqual(fillEmptyContact({ name: 'A', email: 'b@example.com', phone: '1', location: 'C', links: 'd' }, RESUME), { name: 'A', email: 'b@example.com', phone: '1', location: 'C', links: 'd' });
   assert.deepEqual(fillEmptyContact({ name: '' }, 'no contact details here at all'), { name: '' }, 'nothing is invented when the resume states nothing');
 });
+
+test('an email that appears only under References is not taken as the candidate’s', () => {
+  const text = 'Riley Example\nBoston, MA | 555-010-0100\n\nExperience\nAnalyst at Example Co\n\nReferences\nPat Reference, pat.reference@example.com';
+  assert.equal(contactFromResume(text).email, '');
+});
