@@ -2,6 +2,31 @@
 
 ## Unreleased
 
+### Master resume parsing
+
+- **A normal resume layout no longer blocks the master resume.** Role headings
+  are read with the date range kept whole, so `Customer Success Manager | Mar
+  2022 - Jun 2025` under `Brightline Payroll, Chicago, IL` gives the right
+  employer, title and dates. Also read: `Org, Title, Month YYYY – Month YYYY`,
+  three lines (`Org` / `Title` / dates), `Org — Title — dates`, `Title at Org
+  (dates)`, two titles under one employer, Present or Current, en and em
+  dashes, and "to". A line that cannot be read with confidence is skipped
+  instead of becoming a heading the factual review rejects.
+- **Credentials and degrees are no longer guessed from a word.** A chat
+  sentence is a credential only when it names one ("Salesforce Certified
+  Associate"), not when it says "certification" in passing. Lines under
+  CERTIFICATIONS are certifications, "Associate" is a degree only in degree
+  context, and a resume certification now reaches the master.
+- **Fewer false alarms on the Profile completeness card.** The redacted contact
+  line, honest-gap sentences ("I can't say…", "I've never managed…") and
+  results written differently ("GRR 88→94" for "88% to 94%", FY23 for FY2023,
+  or one line split into two bullets) are no longer listed as missing. A result
+  with a number the master does not state is still reported.
+- **The failed-master banner clears** once a newer master has been written.
+- **An all-caps name imports in title case** ("DANA WHITFIELD" becomes "Dana
+  Whitfield"; "McDonald", "O'Neil" and hyphenated names keep their capitals).
+  A name typed in mixed case is left as typed.
+
 ### Easier first setup
 
 - **No Node.js needed beforehand.** When a computer has no Node.js 22 or

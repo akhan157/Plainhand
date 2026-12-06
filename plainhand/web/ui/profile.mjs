@@ -6,6 +6,7 @@ import { CopyRequest } from './onboarding.mjs';
 import { MessageList, Composer } from './conversation.mjs';
 import { agentAvailable, agentClient } from './agent.mjs';
 import { fillEmptyContact } from './resume-contact.mjs';
+import { failedMasterTask } from './master-status.mjs';
 
 export function brainChecks(state) {
   return [
@@ -224,8 +225,7 @@ function Standard() {
   const s = state.standard, status = state.standardStatus || 'none';
   const writing = runningTask('standard'), blocked = (!state.provider && !state.cloud) || !state.profile.resume || !!writing;
   // The newest master-resume task: when it failed, say so on this card, not only in Activity.
-  const last = (state.tasks || []).find(t => t.kind === 'standard');
-  const failed = !writing && last && ['failed', 'interrupted'].includes(last.status) ? last : null;
+  const failed = writing ? null : failedMasterTask(state);
   const pill = STANDARD_PILL[status];
   return html`<${Card} title="Your master resume" icon="file" id="standard-title" subtitle="Everything you have done, in wording you approve once. It is never sent as it is: each application picks and orders what fits that job." actions=${pill ? html`<${Pill} tone=${pill[0]}>${pill[1]}</${Pill}>` : null}>
     ${failed ? html`<${Notice} tone="danger" title="Your master resume did not finish">${failed.message || 'The last attempt stopped before it finished.'} ${s ? 'Your earlier version is unchanged. ' : ''}Try again below.</${Notice}>` : null}
