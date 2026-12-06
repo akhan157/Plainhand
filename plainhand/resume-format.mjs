@@ -6,6 +6,7 @@ import path from 'node:path';
 import { tmpdir } from 'node:os';
 import { runProcess } from './agents.mjs';
 import { parseDates, newestFirstOrder, isReversedRange } from './evaluation/roles.mjs';
+import { CLOSING } from './letter-checks.mjs';
 
 export const DEFAULT_FORMAT = {
   source: 'default',
@@ -442,7 +443,7 @@ export function renderResumeHtml(format, profile, packet, title = 'Resume') {
     const h = block.heading;
     const head = h ? (f.entry.datesRight
       ? `<div class="head"><span class="org">${esc(h.org || h.title || '')}</span><span class="where">${esc(h.location || '')}</span></div>${h.org && h.title ? `<div class="head"><span class="title">${esc(h.title)}</span><span class="dates">${esc(h.dates || '')}</span></div>` : h.dates ? `<div class="head"><span></span><span class="dates">${esc(h.dates)}</span></div>` : ''}`
-      : `<div class="head"><span><span class="org">${esc(h.org || '')}</span>${h.title ? `, <span class="title">${esc(h.title)}</span>` : ''}${h.location ? `, ${esc(h.location)}` : ''}${h.dates ? ` (${esc(h.dates)})` : ''}</span></div>`) : '';
+      : `<div class="head"><span>${[h.org ? `<span class="org">${esc(h.org)}</span>` : '', h.title ? `<span class="title">${esc(h.title)}</span>` : '', h.location ? esc(h.location) : ''].filter(Boolean).join(', ')}${h.dates ? `${h.org || h.title || h.location ? ' ' : ''}(${esc(h.dates)})` : ''}</span></div>`) : '';
     // A heading-only entry (an education or credential row whose heading carries the
     // school or issuer, the credential and the dates) has no line to bullet.
     const lines = block.lines.filter(line => String(line ?? '').trim());
@@ -454,7 +455,9 @@ export function renderResumeHtml(format, profile, packet, title = 'Resume') {
 
 export function renderLetterHtml(format, profile, job, letter) {
   const f = cleanFormat(format);
-  const paragraphs = String(letter).split(/\n\s*\n|\n/).map(p => p.trim()).filter(Boolean).map(p => `<p>${prose(p)}</p>`).join('');
+  const parts = String(letter).split(/\n\s*\n|\n/).map(p => p.trim()).filter(Boolean);
+  // A closing line ("Sincerely,") and the name under it are one block, not two paragraphs.
+  const paragraphs = parts.map((p, i) => CLOSING.test(p) && i === parts.length - 2 ? `<p>${prose(p)}<br>${prose(parts[i + 1])}</p>` : (CLOSING.test(parts[i - 1] || '') && i === parts.length - 1 ? '' : `<p>${prose(p)}</p>`)).join('');
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>${esc(profile.name)} — ${esc(job.title)}</title><style>${formatCss(f)}</style></head><body>${header(profile, f)}<div class="letter">${paragraphs}</div></body></html>`;
 }
 

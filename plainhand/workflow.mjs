@@ -19,7 +19,7 @@ import { HUMANIZE_INSTRUCTION, humanizeItems, applyHumanized, aiTells } from './
 import { voiceTargetOf } from './voice-target.mjs';
 import { AgentCache } from './agent-cache.mjs';
 import { atsCheckPdf, extractPdfText } from './ats-check.mjs';
-import { letterOverlaps, letterRetryFeedback, overlapSuggestion } from './letter-checks.mjs';
+import { letterOverlaps, letterRetryFeedback, overlapSuggestion, frameLetter, hiringManagerName } from './letter-checks.mjs';
 import { DEFAULT_FORMAT, renderResumeHtml, renderLetterHtml, verifyHeadings, headingLinkedToEvidence, headingKey, normalizeResume, repairMisplacedAccomplishments, orderRolesNewestFirst } from './resume-format.mjs';
 import { pluralScopeIssues, scopeRetryFeedback, scopeSuggestions } from './scope-checks.mjs';
 import { relevantMissingCredentials, credentialRetryFeedback, credentialSuggestion, credentialName, masterCredentialRows, packetHasCredential } from './credential-relevance.mjs';
@@ -969,6 +969,11 @@ export class Workflow {
         job.humanizer = humanizer;
         // The evaluation runner persists the packet, not the job: carry the call log on
         // the packet so a live run shows which purpose produced a second attempt.
+        // The model writes the body; the greeting and sign-off are added here so a
+        // forgotten one never reaches the candidate. Done after every check above so
+        // none of them judges the frame, and before the documents are rendered, so the
+        // PDF, the Packet tab and the manual kit all carry the same letter.
+        packet.coverLetter = frameLetter(packet.coverLetter, { name: state.profile.name, manager: hiringManagerName(job, providerDescription(job.description || '')) });
         packet.callLog = job.callLog;
         job.packet = packet; job.packetJobHash = digest([job.url, job.company, job.title, job.description]);
         await this.progress(id, 'Rendering your application documents');
