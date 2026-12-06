@@ -189,7 +189,9 @@ if (args[0] === 'deploy') {
   appendFileSync(process.env.FAKE_VERCEL_PIDS, child.pid + '\\n');
   const tries = Number(process.env.FAKE_VERCEL_START_TRIES) || 200;
   for (let i = 0; i < tries; i++) {
-    if (existsSync(portFile)) { child.unref(); console.log('Production: http://127.0.0.1:' + readFileSync(portFile, 'utf8')); process.exit(0); }
+    // The server creates the file before writing the port, so wait for a number, not just the file.
+    const port = existsSync(portFile) ? readFileSync(portFile, 'utf8').trim() : '';
+    if (/^\\d+$/.test(port)) { child.unref(); console.log('Production: http://127.0.0.1:' + port); process.exit(0); }
     await new Promise(r => setTimeout(r, 25));
   }
   // Startup timed out: kill the server's process group and reap it before failing.
