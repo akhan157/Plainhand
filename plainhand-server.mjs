@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { randomUUID, randomBytes, timingSafeEqual } from 'node:crypto';
 import { readFile, rm } from 'node:fs/promises';
 import { Workspace, digest, now, requireText, cleanText, syncTracker, hasEvidence, storyKey } from './plainhand/store.mjs';
-import { Workflow, assertPacketFresh, packetIdentity, suggestFormAnswers } from './plainhand/workflow.mjs';
+import { Workflow, assertPacketFresh, packetIdentity, packetIsStale, suggestFormAnswers } from './plainhand/workflow.mjs';
 import { AnswerBank } from './plainhand/answer-bank.mjs';
 import { Corrections, offerTypedAnswers } from './plainhand/corrections.mjs';
 import { AuditLog } from './plainhand/audit.mjs';
@@ -131,7 +131,8 @@ export async function createPlainhand({ root = APP_ROOT, workflowOptions = {}, b
     const unanswered = empty.filter(f => !answers[f.key] && f.type !== 'file' && f.type !== 'checkbox' && !sensitive(f));
     if (unanswered.length) {
       try {
-        const context = await workspace.context(state);
+        // This role's own answers are evidence for its own form, like its packet.
+        const context = await workspace.context(state, { jobId: job.id });
         const descriptors = unanswered.map(({ key, label, type, required, maxLength, options, sectionContext }) => ({
           key, label, type, required, maxLength, sectionContext,
           options: options?.map(option => typeof option === 'string' ? { value: option, label: option } : { value: option.value, label: option.label }),
@@ -207,7 +208,7 @@ export async function createPlainhand({ root = APP_ROOT, workflowOptions = {}, b
       if (req.method === 'GET' && url.pathname === '/api/state') {
         const state = await workspace.load();
         const context = await workspace.context(state);
-        for (const job of state.jobs) job.stale = !!job.packet && (job.contextHash !== context.hash || job.packetJobHash !== digest([job.url, job.company, job.title, job.description]));
+        for (const job of state.jobs) job.stale = packetIsStale(job, context);
         for (const job of state.jobs) markStalePrep(job);
         // Calibration as seen through the candidate's current line and choices.
         for (const job of state.jobs) if (job.calibration) job.calibration = currentCalibration(state, job);

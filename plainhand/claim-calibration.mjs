@@ -35,8 +35,14 @@ const tierOf = (text, tiers) => {
 // Numbers as written ("18%", "$2,000", "40", "7075"), normalized; years are dates, not results.
 // Each occurrence is kept with its position, because whose number it is depends on
 // where it sits, not only on its value.
+// A ratio such as "1:many", "3:1" or "many:1" names a shape, never a quantity the
+// candidate achieved, so its digits are not numbers to ground.
+const RATIO_AFTER = /^:[\p{L}\d]/u;
+const RATIO_BEFORE = /[\p{L}\d]:$/u;
 export function numberOccurrences(text) {
-  return [...String(text || '').matchAll(/(?:(\p{Sc}|\bUSD)\s*)?(\d(?:\d|,(?=\d))*(?:\.\d+)?)(?:\s*(%|percent\b|per cent\b|dollars?\b|USD\b))?/giu)]
+  const value = String(text || '');
+  return [...value.matchAll(/(?:(\p{Sc}|\bUSD)\s*)?(\d(?:\d|,(?=\d))*(?:\.\d+)?)(?:\s*(%|percent\b|per cent\b|dollars?\b|USD\b))?/giu)]
+    .filter(match => !RATIO_AFTER.test(value.slice(match.index + match[0].length, match.index + match[0].length + 2)) && !RATIO_BEFORE.test(value.slice(Math.max(0, match.index - 2), match.index)))
     .map(match => {
       const [raw, prefix, digits, suffix] = match;
       const value = digits.replace(/,/g, '');
@@ -136,8 +142,20 @@ function intentFrame(tail) {
   rest = /\bto\s*$/i.test(match[0]) ? rest.replace(/^\s+[A-Za-z][A-Za-z'\u2019-]*\b/, '') : rest.replace(/^\s+to\s+[A-Za-z][A-Za-z'\u2019-]*\b/i, '');
   return !CANDIDATE_SUBJECT.test(rest) && !CLAIM_VERB.test(rest) && !MEASURE.test(rest);
 }
+// A sentence that reports what the posting says ("The posting names Chicago as an
+// office and expects at least 50% of each month there"): a posting speaks, and no
+// "I", "my" or accomplishment verb makes the number the candidate's own.
+const POSTING_SPEAKS = /\b(?:expects?|requires?|requiring|asks?|calls? for|needs?|wants?|offers?|lists?|names?|states?|says?|describes?|seeks?|prefers?|specif(?:y|ies)|mentions?|notes?)\b/i;
+const POSTING_SUBJECT = /\b(?:the (?:posting|job description|listing|role|position|team|company|employer|office|job)|this (?:role|position|team|job)|your (?:posting|team|company|office|role)|they)\b/i;
+function postingDescribes(text, occurrence) {
+  const sentence = sentenceAt(text, occurrence.index);
+  if (CANDIDATE_SUBJECT.test(sentence) || CLAIM_VERB.test(sentence)) return false;
+  if (CANDIDATE_AFTER.test(clauseAfter(text, occurrence.index, occurrence.raw.length))) return false;
+  return POSTING_SUBJECT.test(sentence) && POSTING_SPEAKS.test(sentence);
+}
 function employerAttributed(text, occurrence, postingNumbers) {
   if (!postingNumbers.has(occurrence.token)) return false;
+  if (postingDescribes(text, occurrence)) return true;
   const tail = clauseBefore(text, occurrence.index);
   const ref = lastEmployerRef(tail);
   if (!ref) return false;

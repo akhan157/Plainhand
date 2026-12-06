@@ -860,7 +860,7 @@ test('interview prep: build a pack (running, failed, ready, stale), practice ans
     await panel.getByLabel('Why pursue this role despite the fit score?').fill('The team builds the test rigs I want to work on.');
     const contextRefresh = page.waitForResponse('**/api/state');
     await panel.getByRole('button', { name: 'Save context' }).click();
-    await toastSays(page, 'Context saved. Re-evaluate with the updated evidence.');
+    await toastSays(page, 'Saved for this role only. It is used when you prepare the application');
     // Save context toasts before refresh() updates job.overrideReason in client state.
     await contextRefresh;
     await page.waitForFunction(async id => Boolean((await import('/ui/core.mjs')).store.state.jobs.find(j => j.id === id)?.overrideReason), ws.ids.beta);

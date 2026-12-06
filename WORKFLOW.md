@@ -156,6 +156,21 @@ integrations. Final submission always remains manual.
   judged in its own clause, so a candidate claim never hides behind an employer
   fact. Consumers: `jobs.get`, `calibration.decide`, the Packet tab and the
   hosted re-derivation.
+- Role answers (Plainhand app, `jobs.setContext` → `job.roleAnswers`). Producer: the
+  candidate, on the role's Fit tab. Consumers: that role's evaluate, prepare and
+  revise tasks only, through `workspace.context(state, { jobId })`, which appends the
+  answers to the `interview` source for that task. They are never part of the shared
+  fingerprint (`context.hash`, `baseHash`) or the shared interview, so saving them
+  invalidates nothing for any other role; the role's own packet goes stale through
+  `job.packetAnswersHash` (`packetIsStale`).
+- Packet review notes (`plainhand/packet-notes.mjs`), stored in `packet.suggestions`
+  and `job.review`. Producer: the prepare task. Only an unsupported candidate fact
+  fails a packet (`review.issues`, with `review.problems` naming each sentence);
+  wording concerns are `review.softened` and become notes. Notes pass `cleanNotes`
+  and `guardSuggestions` against the final packet before they are saved. Consumers:
+  the Packet tab. "Use suggested wording" (`calibration.decide`,
+  `Workflow.applySuggestedWording`) rewrites one packet sentence and rebuilds the
+  documents; the approval is cleared.
 - Contract: `docs/artifact-contract.md` defines exact naming, metadata,
   freshness, and apply-resolution behavior for all per-job artifacts
 - Contract enforcement now treats malformed metadata values as blockers too,

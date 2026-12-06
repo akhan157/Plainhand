@@ -26,6 +26,37 @@
   pdfjs reader when it is not, so Mac and Windows users no longer need to install
   anything. The "install Poppler" hint appears only if the built-in reader cannot run.
 
+### Application packets that stop less and say more
+
+- **Fewer false factual-review failures.** A number the posting states about the
+  job ("at least 50% of each month in the office") and a ratio such as "1:many"
+  are no longer read as results the candidate claims. Two titles at one employer
+  written above one block of bullets are one valid place for those bullets. Only
+  an unsupported candidate fact stops a packet; a wording concern about a sourced
+  sentence (a single client that reads as several, a letter line that pairs the
+  candidate's work with a posting duty) becomes a note on the Packet tab. When a
+  packet still stops, the message and the Packet tab name the sentence and the
+  two ways forward: add the fact under "Your answers or corrections", or prepare
+  again.
+- **Answers for one role stay with that role.** Saving "Your answers or
+  corrections" on a role no longer changes the profile fingerprint, so other roles
+  keep their evaluations, packets and approvals, and the text no longer reaches
+  other roles' prompts or notes. The role itself needs a new packet, not a new
+  evaluation. Text saved before this release stays in the shared interview.
+- **Packet notes match the packet.** A note that says something was added is
+  checked against the final resume and letter; "Left out" notes name the whole
+  item; reviewer and drafting chatter ("fixed from the last review", "scope
+  check") is not shown.
+- **"Use suggested wording" works.** It rewrites that sentence in the packet,
+  rebuilds the documents, clears the approval so the new text is read again,
+  records the choice and says so. A rewrite that states a number the sources do
+  not give is refused.
+- **The career-break line is placed the same way every time**: a dated entry
+  under Experience, or left off the resume with a note when it has no dates.
+- **Email proposals keep the time.** An interview invitation that says
+  "2:00pm CT" is saved with 14:00 and its time zone, so the calendar entry is
+  timed. Emails the rules already read confidently no longer queue a provider task.
+
 ## 1.2.0 (2026-12-04)
 
 Release notes: [docs/releases/v1.2.0.md](docs/releases/v1.2.0.md).
