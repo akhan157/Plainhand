@@ -1,20 +1,26 @@
 # Installing Plainhand
 
-Plainhand runs on your computer. You need Node.js, a copy of Plainhand, and one
-AI account. Plainhand sets up the AI connector from its own screen.
+Plainhand runs on your computer. You need one paid AI plan (ChatGPT Plus or
+Pro, Claude Pro or Max) or a Google account with Antigravity. The installer
+brings everything else, and Plainhand sets up the AI from its own Connections
+screen.
 
 ## One command
 
-With [Node.js 22 or newer](https://nodejs.org), this downloads, sets up and
-starts Plainhand, then opens it:
+This downloads, sets up and starts Plainhand, then opens it. If your computer
+has no Node.js 22 or newer, the installer downloads the official build into
+`~/.plainhand/node` (checksum-verified, no admin rights) and uses it only for
+Plainhand.
 
-macOS or Linux:
+macOS: open **Terminal** (Cmd+Space, type Terminal, Return), paste the line and
+press Return. Linux: your terminal app.
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/akhan157/Plainhand/main/install.sh | sh
 ```
 
-Windows PowerShell:
+Windows: open **PowerShell** (Windows key, type PowerShell, Enter), paste the
+line and press Enter.
 
 ```powershell
 irm https://raw.githubusercontent.com/akhan157/Plainhand/main/install.ps1 | iex
@@ -46,7 +52,9 @@ be pointed elsewhere with `PLAINHAND_HOME=/path` and
 
 Plan on about 15 minutes for the full first-time setup.
 
-## 1. Install Node.js 22 or newer
+## 1. Install Node.js 22 or newer (development checkout only)
+
+The one-command installer above does this for you.
 
 - **macOS:** download the LTS installer from [nodejs.org](https://nodejs.org),
   or `brew install node`.

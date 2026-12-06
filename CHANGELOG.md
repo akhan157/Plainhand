@@ -1,5 +1,24 @@
 # Changelog
 
+## Unreleased
+
+### Easier first setup
+
+- **No Node.js needed beforehand.** When a computer has no Node.js 22 or
+  newer, `install.sh` and `install.ps1` download the official build into
+  `~/.plainhand/node`, check it against pinned checksums, and the `plainhand`
+  launcher uses it. CI installs on Linux and Windows machines with no Node.
+- **Connections asks one question first.** "Which AI do you have?" shows only
+  that AI's steps instead of four provider cards. **None of these yet**
+  explains what to get and what each one needs. Codex is offered as another
+  way to connect ChatGPT, not as a second ChatGPT card. An AI already signed in
+  on the computer is suggested.
+- **Claude sign-in finishes even when Claude shows a code.** The code can be
+  pasted into Plainhand, a stuck sign-in can be canceled, and a failed one
+  says so on the card.
+- Plain wording: "This AI is not signed in" instead of a reference to a
+  terminal command, and "Your AI" instead of "Bring your own agent".
+
 ## 1.2.0 (2026-12-04)
 
 Release notes: [docs/releases/v1.2.0.md](docs/releases/v1.2.0.md).

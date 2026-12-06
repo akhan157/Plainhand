@@ -93,7 +93,7 @@ const NOTICE_LINES = /^.*(?:connectors are disabled|takes precedence over your c
 export function exitReason(output, code) {
   const text = String(output || '').replace(NOTICE_LINES, '');
   if (/quota|rate.?limit|usage.?limit|limit (?:reached|exceeded)|too many requests|\b429\b|overloaded|\b529\b|(?:out of|insufficient|no) credits?|credits? (?:exhausted|used up|depleted)|credit balance|billing/i.test(text)) return 'Your provider reported a usage or billing limit. Check your account before retrying.';
-  if (/not (?:logged|signed) in|please (?:log|sign) ?in|(?:log|sign) ?in (?:required|again)|authenticat\w* (?:failed|error|required)|invalid (?:api key|credentials?|token)|unauthori[sz]ed|\b401\b(?!\s*\(?k)|credentials? (?:expired|missing|not found)|session expired/i.test(text)) return 'Sign in using the command on the Connections page.';
+  if (/not (?:logged|signed) in|please (?:log|sign) ?in|(?:log|sign) ?in (?:required|again)|authenticat\w* (?:failed|error|required)|invalid (?:api key|credentials?|token)|unauthori[sz]ed|\b401\b(?!\s*\(?k)|credentials? (?:expired|missing|not found)|session expired/i.test(text)) return 'This AI is not signed in. Open Connections, press Sign in and finish in your browser, then check again.';
   return `The agent exited with code ${code}. Check its CLI in your terminal, then retry.`;
 }
 
@@ -103,7 +103,7 @@ export function exitReason(output, code) {
 const STREAM_OUTPUT_LIMIT = 8000000;
 // How long a canceled or timed-out agent gets to exit after SIGTERM before SIGKILL.
 const KILL_GRACE_MS = 5000;
-export function runProcess(command, args, { input = '', cwd, signal, timeout = 180000, env = process.env, onOutput, onStderr = onOutput, shell = false, maxOutput = 2000000, killGrace = KILL_GRACE_MS, onSpawn } = {}) {
+export function runProcess(command, args, { input = '', cwd, signal, timeout = 180000, env = process.env, onOutput, onStderr = onOutput, shell = false, maxOutput = 2000000, killGrace = KILL_GRACE_MS, onSpawn, keepStdin = false } = {}) {
   return new Promise((resolve, reject) => {
     const child = spawn(command, args, { cwd, env, shell, stdio: ['pipe', 'pipe', 'pipe'], detached: process.platform !== 'win32', windowsHide: true });
     onSpawn?.(child);
@@ -155,7 +155,8 @@ export function runProcess(command, args, { input = '', cwd, signal, timeout = 1
       } else finish(null, { stdout, stderr, code });
     });
     child.stdin.on('error', () => {});
-    child.stdin.end(input);
+    // A sign-in that may ask for a pasted code keeps stdin open; the caller writes to it.
+    if (keepStdin) { if (input) child.stdin.write(input); } else child.stdin.end(input);
     if (signal?.aborted) aborted(); else signal?.addEventListener('abort', aborted, { once: true });
   });
 }

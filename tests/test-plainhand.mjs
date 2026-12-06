@@ -590,3 +590,41 @@ test('a canceled or timed-out agent that ignores SIGTERM is killed after the gra
     assert.equal(exit, 'SIGKILL', `${mode}: the child was force-killed`);
   }
 });
+
+test('a Claude sign-in that ends on a code page takes the pasted code, and a stuck sign-in can be canceled', async () => {
+  const bin = await mkdtemp(path.join(tmpdir(), 'plainhand-fake-claude-'));
+  // A stand-in for `claude auth login`: prints the sign-in link, then waits for a pasted code.
+  await writeFile(path.join(bin, 'claude'), `#!/usr/bin/env node
+if (process.argv[2] !== 'auth') process.exit(0);
+process.stdout.write('If the browser did not open, visit:\\nhttps://claude.ai/oauth/authorize?fixture\\nPaste code here if prompted > ');
+let input = '';
+process.stdin.on('data', chunk => { input += chunk; if (input.includes('\\n')) process.exit(input.trim() === 'fixture-code-123456' ? 0 : 1); });
+`, { mode: 0o755 });
+  const previousPath = process.env.PATH;
+  process.env.PATH = `${bin}${path.delimiter}${previousPath}`;
+  const h = await harness();
+  try {
+    const sessions = async () => (await h.request('state')).data.loginSessions;
+    const until = async check => { for (let i = 0; i < 100; i++) { const found = (await sessions()).find(check); if (found) return found; await new Promise(r => setTimeout(r, 50)); } assert.fail('sign-in state did not change'); };
+    const started = await h.request('provider/login', { id: 'claude' });
+    assert.equal(started.status, 202);
+    const waiting = await until(l => l.id === started.data.id && l.acceptsCode);
+    assert.equal(waiting.url, 'https://claude.ai/oauth/authorize?fixture');
+    assert.equal((await h.request('provider/login/code', { id: waiting.id, code: 'short' })).status, 400);
+    assert.equal((await h.request('provider/login/code', { id: waiting.id, code: 'fixture-code-123456' })).status, 200);
+    await until(l => l.id === waiting.id && l.status === 'complete');
+    assert.equal((await h.request('provider/login/code', { id: waiting.id, code: 'fixture-code-123456' })).status, 400, 'A finished sign-in takes no more codes.');
+
+    const second = await h.request('provider/login', { id: 'claude' });
+    await until(l => l.id === second.data.id && l.acceptsCode);
+    assert.equal((await h.request('provider/login/cancel', { id: second.data.id })).status, 200);
+    const canceled = await until(l => l.id === second.data.id && l.status !== 'running');
+    assert.equal(canceled.status, 'canceled');
+    await new Promise(r => setTimeout(r, 200));
+    assert.equal((await sessions()).find(l => l.id === second.data.id).status, 'canceled', 'The killed process does not turn a cancel into a failure.');
+  } finally {
+    process.env.PATH = previousPath;
+    await h.close();
+    await rm(bin, { recursive: true, force: true });
+  }
+});
