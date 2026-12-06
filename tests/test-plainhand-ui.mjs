@@ -338,6 +338,10 @@ try {
   const appliedColumn = column('Applied');
   await appliedColumn.locator('.board-card', { hasText: 'Graduate Engineer' }).waitFor();
   assert.equal(await column('Interview').locator('.board-card').count(), 0);
+  // At 1440 px the stage columns wrap onto more rows: nothing scrolls sideways, on the
+  // page or inside the board. (A narrow screen scrolls inside the board; checked below.)
+  const boardFit = await page.evaluate(() => { const board = document.querySelector('.board'); return { page: document.documentElement.scrollWidth > innerWidth, board: board.scrollWidth > board.clientWidth + 1, columns: board.children.length }; });
+  assert.deepEqual(boardFit, { page: false, board: false, columns: 9 }, 'the board has no horizontal scroll at 1440 px');
   await shot(page, '06d-board.png');
   const trackerCard = page.locator('section.card').filter({ has: page.locator('#tracker-title') });
   const trackerSubtitle = trackerCard.locator('.card-title p');
