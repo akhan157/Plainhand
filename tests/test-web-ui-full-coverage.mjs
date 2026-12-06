@@ -868,6 +868,10 @@ test('interview prep: build a pack (running, failed, ready, stale), practice ans
     await toastSays(page, 'Role selected. You can now prepare its application.');
     await panel.getByRole('button', { name: 'Selected for application' }).click();
     await toastSays(page, 'Role removed from your selected applications.');
+    // Saving only the reason for pursuing a role does not change fit, so it never asks for a re-run.
+    await panel.getByLabel('Why pursue this role despite the fit score?').fill('The team builds the test rigs I want to work on, and I can start in June.');
+    await panel.getByRole('button', { name: 'Save context' }).click();
+    await toastSays(page, 'Your reason is saved. The fit evaluation is unchanged.');
     await page.getByRole('button', { name: 'Close panel' }).click();
     panel = await openRole(page, 'Design Engineer', 'Record');
     await panel.getByText('Add an interview round above to build a prep pack for it.').waitFor();
