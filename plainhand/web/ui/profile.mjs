@@ -73,7 +73,7 @@ function Foundation() {
         <label class="upload-box" for="resume-file"><${Icon} name="upload" /><span>Import a PDF, Markdown or text file</span><small>up to ${state.cloud ? 2 : 5} MB</small></label>
         <input type="file" class="visually-hidden" id="resume-file" accept=".pdf,.md,.txt" onChange=${importResume} />
         <textarea id="profile-resume" name="resume" class="large" required placeholder="Or paste your resume here. Keep real dates, project details and achievements." value=${values.resume || ''} onInput=${e => set('resume')(e.currentTarget.value)} aria-describedby="profile-resume-hint"></textarea>
-        <small id="profile-resume-hint">${state.cloud ? 'PDFs up to 20 pages with selectable text are supported. Paste text for scanned or encrypted PDFs.' : 'PDF import needs Poppler.'} Imported text appears here for your review before saving.</small>
+        <small id="profile-resume-hint">PDFs up to 20 pages with selectable text are supported. Paste text for scanned or encrypted PDFs. Imported text appears here for your review before saving.</small>
       </div>
       ${STORY.map(([name, label, placeholder, hint]) => html`<${Field} key=${name} form="profile" name=${name} label=${label} placeholder=${placeholder} hint=${hint} area full value=${values[name] || ''} onInput=${set(name)} />`)}
       <div class="form-footer full"><small>${dirty ? html`<strong>Unsaved changes</strong> · ` : state.cloud ? 'Saved online when you choose Save · ' : 'Saved locally when you choose Save · '}You control the facts.</small><button type="submit" class="button primary"><${Icon} name="check" />Save my profile</button></div>

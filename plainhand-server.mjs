@@ -3,8 +3,7 @@ import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { randomUUID, randomBytes, timingSafeEqual } from 'node:crypto';
-import { readFile, mkdtemp, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { readFile, rm } from 'node:fs/promises';
 import { Workspace, digest, now, requireText, cleanText, syncTracker, hasEvidence, storyKey } from './plainhand/store.mjs';
 import { Workflow, assertPacketFresh, packetIdentity, suggestFormAnswers } from './plainhand/workflow.mjs';
 import { AnswerBank } from './plainhand/answer-bank.mjs';
@@ -18,6 +17,7 @@ import { memoryReport } from './plainhand/memory-checks.mjs';
 import { currentCalibration } from './plainhand/claim-calibration.mjs';
 import { candidateLine } from './plainhand/claim-line.mjs';
 import { presubmitCheck } from './plainhand/presubmit.mjs';
+import { extractText as extractPdfBytes } from './plainhand/pdf-text.mjs';
 import { deriveFormat, cleanFormat, DEFAULT_FORMAT, renderResumeHtml } from './plainhand/resume-format.mjs';
 import { isSensitiveLabel } from './plainhand/field-policy.mjs';
 import { standardStatus, autonomyOf, roleOrderOf } from './plainhand/standard.mjs';
@@ -294,14 +294,10 @@ export async function createPlainhand({ root = APP_ROOT, workflowOptions = {}, b
         if (buffer.length > 5 * 1024 * 1024) throw new Error('Resume files must be under 5 MB.');
         if (!name.toLowerCase().endsWith('.pdf')) return json(res, 200, { text: buffer.toString('utf8').slice(0, 100000) });
         if (!buffer.subarray(0, 5).equals(Buffer.from('%PDF-'))) throw new Error('This file is not a PDF.');
-        const temp = await mkdtemp(path.join(tmpdir(), 'plainhand-resume-'));
-        try {
-          await writeFile(path.join(temp, 'resume.pdf'), buffer, { mode: 0o600 });
-          const result = await runProcess('pdftotext', ['-layout', path.join(temp, 'resume.pdf'), '-'], { timeout: 15000 });
-          if (result.stdout.trim().length < 30) throw new Error('This PDF has no readable text. Paste the resume text instead.');
-          return json(res, 200, { text: result.stdout.slice(0, 100000) });
-        } catch (error) { if (error.code === 'ENOENT') throw new Error('Install Poppler (pdftotext) to import PDFs, or paste your resume text.'); throw error; }
-        finally { await rm(temp, { recursive: true, force: true }); }
+        // Poppler's pdftotext when installed, the built-in pdfjs reader otherwise.
+        const { text } = await extractPdfBytes(buffer, { layout: true, maxPages: 20 });
+        if (text.trim().length < 30) throw new Error('This PDF has no readable text. Paste the resume text instead.');
+        return json(res, 200, { text: text.slice(0, 100000) });
       }
       if (url.pathname === '/api/provider') {
         const p = providerById(input.id);

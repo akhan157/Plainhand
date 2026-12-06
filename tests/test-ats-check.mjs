@@ -99,11 +99,12 @@ test('posting text comes from the cleaned copy: a sentence aimed at AI tools yie
   assert.ok(!terms.includes('haskell') && !terms.includes('rust'));
 });
 
-test('a missing pdftotext is recorded as unavailable with an install hint, never thrown', async () => {
+test('with no pdftotext and no pdfjs, the check is unavailable with an install hint, never thrown', async () => {
   const enoent = async () => { throw Object.assign(new Error('spawn pdftotext ENOENT'), { code: 'ENOENT' }); };
-  const extracted = await extractPdfText(Buffer.from('%PDF-1.4'), { runner: enoent });
+  const noPdfjs = async () => { throw Object.assign(new Error('missing'), { code: 'PDFJS_UNAVAILABLE' }); };
+  const extracted = await extractPdfText(Buffer.from('%PDF-1.4'), { runner: enoent, pdfjs: noPdfjs });
   assert.equal(extracted.unavailable, INSTALL_HINT);
-  const result = await atsCheckPdf(Buffer.from('x'), { profile, lines }, { extract: () => extractPdfText(Buffer.from('x'), { runner: enoent }) });
+  const result = await atsCheckPdf(Buffer.from('x'), { profile, lines }, { extract: () => extractPdfText(Buffer.from('x'), { runner: enoent, pdfjs: noPdfjs }) });
   assert.equal(result.state, 'unavailable');
   assert.deepEqual(result.checks, []);
   assert.equal(result.hint, INSTALL_HINT);
