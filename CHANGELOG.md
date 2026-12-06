@@ -27,6 +27,31 @@
 - **Connections in plain words**, with a "Next: build your profile" prompt once
   an AI is connected.
 
+### Master resume parsing
+
+- **A normal resume layout no longer blocks the master resume.** Role headings
+  are read with the date range kept whole, so `Customer Success Manager | Mar
+  2022 - Jun 2025` under `Brightline Payroll, Chicago, IL` gives the right
+  employer, title and dates. Also read: `Org, Title, Month YYYY – Month YYYY`,
+  three lines (`Org` / `Title` / dates), `Org — Title — dates`, `Title at Org
+  (dates)`, two titles under one employer, Present or Current, en and em
+  dashes, and "to". A line that cannot be read with confidence is skipped
+  instead of becoming a heading the factual review rejects.
+- **Credentials and degrees are no longer guessed from a word.** A chat
+  sentence is a credential only when it names one ("Salesforce Certified
+  Associate"), not when it says "certification" in passing. Lines under
+  CERTIFICATIONS are certifications, "Associate" is a degree only in degree
+  context, and a resume certification now reaches the master.
+- **Fewer false alarms on the Profile completeness card.** The redacted contact
+  line, honest-gap sentences ("I can't say…", "I've never managed…") and
+  results written differently ("GRR 88→94" for "88% to 94%", FY23 for FY2023,
+  or one line split into two bullets) are no longer listed as missing. A result
+  with a number the master does not state is still reported.
+- **The failed-master banner clears** once a newer master has been written.
+- **An all-caps name imports in title case** ("DANA WHITFIELD" becomes "Dana
+  Whitfield"; "McDonald", "O'Neil" and hyphenated names keep their capitals).
+  A name typed in mixed case is left as typed.
+
 ### Easier first setup
 
 - **No Node.js needed beforehand.** When a computer has no Node.js 22 or
@@ -50,6 +75,37 @@
   derivation use `pdftotext` when it is installed and fall back to the built-in
   pdfjs reader when it is not, so Mac and Windows users no longer need to install
   anything. The "install Poppler" hint appears only if the built-in reader cannot run.
+
+### Application packets that stop less and say more
+
+- **Fewer false factual-review failures.** A number the posting states about the
+  job ("at least 50% of each month in the office") and a ratio such as "1:many"
+  are no longer read as results the candidate claims. Two titles at one employer
+  written above one block of bullets are one valid place for those bullets. Only
+  an unsupported candidate fact stops a packet; a wording concern about a sourced
+  sentence (a single client that reads as several, a letter line that pairs the
+  candidate's work with a posting duty) becomes a note on the Packet tab. When a
+  packet still stops, the message and the Packet tab name the sentence and the
+  two ways forward: add the fact under "Your answers or corrections", or prepare
+  again.
+- **Answers for one role stay with that role.** Saving "Your answers or
+  corrections" on a role no longer changes the profile fingerprint, so other roles
+  keep their evaluations, packets and approvals, and the text no longer reaches
+  other roles' prompts or notes. The role itself needs a new packet, not a new
+  evaluation. Text saved before this release stays in the shared interview.
+- **Packet notes match the packet.** A note that says something was added is
+  checked against the final resume and letter; "Left out" notes name the whole
+  item; reviewer and drafting chatter ("fixed from the last review", "scope
+  check") is not shown.
+- **"Use suggested wording" works.** It rewrites that sentence in the packet,
+  rebuilds the documents, clears the approval so the new text is read again,
+  records the choice and says so. A rewrite that states a number the sources do
+  not give is refused.
+- **The career-break line is placed the same way every time**: a dated entry
+  under Experience, or left off the resume with a note when it has no dates.
+- **Email proposals keep the time.** An interview invitation that says
+  "2:00pm CT" is saved with 14:00 and its time zone, so the calendar entry is
+  timed. Emails the rules already read confidently no longer queue a provider task.
 
 ## 1.2.0 (2026-12-04)
 

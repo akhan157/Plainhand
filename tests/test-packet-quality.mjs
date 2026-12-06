@@ -81,7 +81,7 @@ test('the letter detector flags a long repeated run and leaves an original lette
   assert.match(feedback[0], /repeats resume lines word for word/);
   assert.ok(feedback.slice(1).some(line => line.includes('Alpha bravo charlie delta echo foxtrot golf hotel')));
   assert.ok(feedback.slice(1).some(line => line.includes('alpha bravo charlie delta echo foxtrot golf hotel')));
-  assert.match(overlapSuggestion(repeated), /^Cover letter quality \(not a factual issue\)/);
+  assert.match(overlapSuggestion(repeated), /^Cover letter: .* restate the resume word for word/);
 });
 
 test('one accomplishment is listed once, under the same heading only', () => {
@@ -183,7 +183,7 @@ test('the one evidence retry carries the repeated letter sentences, and the fina
     assert.ok(feedback.some(line => line.includes('repeats resume lines word for word')), 'the letter finding is named');
     assert.ok(feedback.some(line => line.includes(ATLAS)), 'the overlapping sentence is named');
 
-    assert.ok(job.packet.suggestions.some(line => /^Cover letter quality \(not a factual issue\)/.test(line)), 'the final packet records the overlap in suggestions');
+    assert.ok(job.packet.suggestions.some(line => /^Cover letter: .* restate the resume word for word/.test(line)), 'the final packet records the overlap in suggestions');
     assert.equal(job.packet.coverLetter, `Dear Hiring Team,\n\n${ATLAS}\n\nSincerely,\n${candidate.name}`, 'a quality finding never blocks or rewrites the letter body; only the greeting and sign-off are added');
   } finally { await h.close(); }
 });
@@ -257,8 +257,8 @@ test('the suggestion guard runs before review and keeps a true inclusion note', 
     assert.equal((await h.lastTask()).status, 'complete', (await h.lastTask()).message);
     const reviewCall = h.calls.filter(call => call.instruction === REVIEW_INSTRUCTION).at(-1);
     assert.ok(reviewCall, 'the reviewer ran');
-    assert.ok(reviewCall.data.packet.suggestions.some(line => line.startsWith('Scope check')), 'the letter’s unsupported plural is a suggestion, not a gate');
-    assert.deepEqual(reviewCall.data.packet.suggestions.filter(line => !line.startsWith('Scope check')), [
+    assert.ok(reviewCall.data.packet.suggestions.some(line => line.startsWith('Check the')), 'the letter’s unsupported plural is a suggestion, not a gate');
+    assert.deepEqual(reviewCall.data.packet.suggestions.filter(line => !line.startsWith('Check the')), [
       'Left out: Google Data Analytics Certificate.',
       'Included the Atlas reporting tool in Projects.',
     ], 'the reviewer sees the corrected note and the true one');

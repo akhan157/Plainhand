@@ -67,7 +67,7 @@ test('the plural check flags only a plural the item evidence never uses', () => 
   assert.deepEqual(flagged.map(issue => [issue.kind, issue.index, issue.word, issue.singular]), [['resume', 0, 'assays', 'assay']]);
   assert.match(scopeRetryFeedback(flagged)[1], /Resume entry 1/);
   assert.match(scopeRetryFeedback(flagged)[1], /"assays" must stay "assay"/);
-  assert.match(scopeSuggestions(flagged)[0], /not a factual issue/);
+  assert.match(scopeSuggestions(flagged)[0], /where your sources say/);
 
   // A plural the evidence itself uses is supported, with or without a number.
   assert.deepEqual(pluralScopeIssues({ resume: [{ section: 'Experience', text: 'Ran three programmes.', evidence: evidence('Ran three programmes.') }], answers: [], coverLetter: '' }), []);
@@ -154,7 +154,7 @@ test('one packet draft stretches to assays; the existing retry keeps the source 
     assert.ok(retry.reviewFeedback.some(line => line.includes('"assays" must stay "assay"')), 'the retry names the word and the line');
     assert.match(retry.reviewFeedback.join(' '), /Resume entry 1/);
     assert.ok(job.packet.resume.some(entry => entry.text.includes('the cell-based potency assay')), 'the accepted packet keeps the source count');
-    assert.ok(!job.packet.suggestions.some(line => line.startsWith('Scope check')), 'a corrected draft needs no scope suggestion');
+    assert.ok(!job.packet.suggestions.some(line => line.startsWith('Check the')), 'a corrected draft needs no scope suggestion');
   } finally { await h.close(); }
 });
 
@@ -348,7 +348,7 @@ test('review cec2918: own-name credential matching, carried-row notes, negated n
   // A long line is quoted around the flagged word.
   const long = `${'Ran the weekly quality control panel and maintained the cell culture lines for the group, '.repeat(3)}and validated two assays.`;
   const [note] = scopeSuggestions([{ kind: 'resume', index: 0, text: long, word: 'assays', singular: 'assay' }]);
-  assert.match(note, /"[^"]*assays[^"]*" says "assays"/);
+  assert.match(note, /“[^”]*assays[^”]*”: it says “assays”/);
 });
 
 test('review e03f483: acronyms inside names, generic suffixes, Registered titles, issuers, negated clauses', async () => {
@@ -443,7 +443,7 @@ test('a raised verb its own evidence never uses is a scope stretch, unless the c
   const issues = pluralScopeIssues(packet, { sources });
   assert.deepEqual(issues.map(issue => [issue.kind, issue.index, issue.word]), [['resume', 0, 'built']]);
   assert.match(scopeRetryFeedback(issues).join('\n'), /"built" is a stronger verb than the cited evidence uses/);
-  assert.match(scopeSuggestions(issues)[0], /says "built", a verb its cited evidence does not use/);
+  assert.match(scopeSuggestions(issues)[0], /“built” is a stronger verb than your sources use/);
   assert.deepEqual(pluralScopeIssues(packet, { sources, allowVerbs: true }), []);
 });
 

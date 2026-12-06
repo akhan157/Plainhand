@@ -19,8 +19,18 @@ const RESUME_SOURCE_IDS = new Set(['cv', 'structured-resume']);
 const STORY_SOURCE_IDS = new Set(['interview', 'stories', 'narrative', 'proof-points', 'profile']);
 const SEPARATOR = /\s+[—–]\s+|\s+-\s+/;
 const GAP_HEADING = /^(?:career break|career gap|family care|parental leave|sabbatical|break|time off|gap)\b/i;
-const DEGREE = /\b(?:bachelor|master(?:'s|s)?|mba|ph\.?d|doctor(?:al|ate)?|associate(?:'s|s)?|b\.?s\.?|m\.?s\.?|b\.?a\.?|m\.?a\.?|degree)\b/i;
+// A degree is named by its own words, never by a word that is also a job level or a
+// US state. "Associate" is a degree only as "Associate of/in …" or "Associate's"
+// ("Salesforce Certified Associate" is a certification), and a bare "MA", "MS" or "BA"
+// only when a field follows ("MS in Statistics"), so "Boston, MA" and "MS Office" are not.
+const DEGREE_WORDS_RE = /\b(?:bachelor(?:'s|’s|s)?|master(?:'s|’s|s)\b|master\s+(?:of|in)\b|master(?:'s|’s)?\s+degree|mba|ph\.?d|doctor(?:al|ate)?|associate(?:'s|’s)\s|associate(?:'s|’s|s)?\s+(?:of|in|degree)\b|degree)\b/i;
+const DEGREE_ABBREVIATION = /(?<![\w.])(?:B\.S\.|M\.S\.|B\.A\.|M\.A\.|A\.A\.S\.|A\.A\.|A\.S\.|(?:BS|MS|BA|MA|BSc|MSc)(?=\s+(?:in|of)\b))/;
+const DEGREE = { test: text => DEGREE_WORDS_RE.test(String(text ?? '')) || DEGREE_ABBREVIATION.test(String(text ?? '')) };
 const CREDENTIAL_HINT = /\b(?:certif\w*|licen[cs]\w*|chartered|six sigma|green belt|accreditation)\b/i;
+const CREDENTIAL_SIGNAL = /\b(?:certif\w*|licen[cs]\w*|accreditation)\b/gi;
+const CREDENTIAL_TITLE = /\b(?:six sigma|green belt|black belt|chartered)\b/i;
+const NOT_AN_ISSUER = new Set(['i', 'my', 'the', 'a', 'an', 'his', 'her', 'their', 'our', 'your', 'this', 'that', 'these', 'those', 'new', 'no', 'any', 'some', 'its', 'and', 'or', 'with', 'for', 'of', 'in', 'a', 'also', 'finished']);
+const MONTH_NAMES = /^(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\b/i;
 const DEGREE_WORDS = new Set(['bachelor', 'bachelors', 'master', 'masters', 'doctoral', 'doctor', 'doctorate', 'associate', 'associates', 'philosophy', 'degree', 'major', 'minor']);
 const CREDENTIAL_GENERIC = new Set(['certified', 'certification', 'certifications', 'certificate', 'licence', 'licenses', 'license', 'licensed', 'active', 'since', 'earned', 'completed', 'professional', 'the', 'and', 'of', 'in', 'for', 'with', 'year', 'years', 'credential', 'credentials']);
 // Contact data is never an accomplishment, even when it carries digits.
@@ -36,7 +46,13 @@ const normalizedLine = value => normalize(value).replace(/\s+/g, ' ');
 // Content words: long enough to carry meaning, or a number. Shared with the
 // existing lexical coverage check, so the two views agree about what a phrase
 // is about.
-const contentWords = text => (String(text || '').toLowerCase().match(/[a-z0-9%$&+#.]+/g) || []).map(w => w.replace(/^\.+|\.+$/g, '')).filter(w => w.length >= 4 || /\d/.test(w));
+// Numbers and arrows are normalised so a result reworded as "GRR 88→94" still matches
+// "from 88% to 94%": an arrow reads as "to", "%" and "$" do not separate a number from
+// its twin, and a fiscal year ("FY23", "FY2023") is one token.
+const ARROW = /\s*(?:→|➔|➜|⇒|->|=>)\s*/g;
+const FISCAL_YEAR = /\bfy\s?'?(?:20)?(\d{2})\b/gi;
+const contentWords = text => (String(text || '').toLowerCase().replace(ARROW, ' to ').replace(FISCAL_YEAR, 'fy$1').match(/[a-z0-9%$&+#.]+/g) || [])
+  .map(w => w.replace(/[%$]/g, '').replace(/^\.+|\.+$/g, '')).filter(w => w.length >= 4 || /\d/.test(w));
 
 // Identity words for credentials and degrees: short acronyms and field names
 // count, generic credential words and years do not.
@@ -47,8 +63,10 @@ function identityTokens(text) {
 }
 const acronymsOf = text => [...new Set([...String(text || '').matchAll(/\b([A-Z]{2,6})\b/g)].map(match => match[1].toLowerCase()))];
 
+// A fiscal-year tag is a date like any other year, not a result the master must repeat.
+const withoutFiscalYears = text => String(text || '').replace(FISCAL_YEAR, ' ');
 function numbersOf(text) {
-  return (String(text || '').match(/\d[\d,]*(?:\.\d+)?/g) || [])
+  return (withoutFiscalYears(text).match(/\d[\d,]*(?:\.\d+)?/g) || [])
     .map(token => token.replace(/,/g, '').replace(/\.$/, ''))
     .filter(token => !YEAR_ONLY.test(token));
 }
@@ -72,97 +90,316 @@ const splitHeading = line => line.split(SEPARATOR).map(part => part.trim()).filt
 
 // A packed heading keeps the period of its sentence; the date field is the date only.
 const dateField = value => String(value ?? '').replace(/[.,;]+$/, '');
-function roleItem(parts, sourceId, line = '') {
-  const dates = dateField(parts.at(-1));
-  const parsed = parseDates(dates);
-  if (!parsed) return null;
-  const org = parts[0] || '';
-  const title = parts.length >= 3 ? parts[1] : '';
-  if (GAP_HEADING.test(org) || GAP_HEADING.test(title)) return { gap: true };
-  return { kind: 'role', org, title, dates, start: parsed.start, end: parsed.end, ongoing: parsed.ongoing, label: [...parts.slice(0, -1), dates].join(' — '), line, sourceId };
+
+// ---------------------------------------------------------------------------
+// Role headings. A date range is one unit: it is found first and taken out of the
+// line, and only then are the remaining fields (employer, title, location) separated,
+// so "Mar 2022 - Jun 2025" is never split at its own dash. The layouts a resume uses:
+//   Org, City                 then   Title | Mon YYYY - Mon YYYY
+//   Org, Title, Month YYYY – Month YYYY
+//   Org  /  Title  /  dates                     (three lines)
+//   Org — Title — dates
+//   Title at Org (dates)
+// A second title under the same employer ("Title | dates" on its own line) keeps that
+// employer. A line that cannot be read with confidence is not a role: a heading the
+// sources do not clearly state must never become a row the master is required to hold.
+// ---------------------------------------------------------------------------
+const MONTH_RE = '(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\\.?';
+const YEAR_RE = '(?:19|20)\\d{2}';
+const POINT_RE = `(?:${MONTH_RE}\\s+${YEAR_RE}|(?:0?[1-9]|1[0-2])[/.]${YEAR_RE}|${YEAR_RE})`;
+const END_RE = `(?:${POINT_RE}|present|current|now|ongoing|today)`;
+const JOIN_RE = '(?:\\s*[-–—]\\s*|\\s+(?:to|until|through|thru)\\s+)';
+const DATES_RE = new RegExp(`(?<![\\w/])(?:${MONTH_RE}\\s*[-–—]\\s*${MONTH_RE}\\s+${YEAR_RE}|${POINT_RE}(?:${JOIN_RE}${END_RE})?)(?![\\w/])`, 'gi');
+const STRONG_SEPARATOR = /\s*\|\s*|\s+[—–-]\s+|\s*—\s*|\s+[·•]\s+/;
+const EDGE_JUNK = /^[\s()[\]|,;·•—–-]+|[\s()[\]|,;·•—–-]+$/g;
+const TITLE_WORD = /\b(?:manager|director|specialist|consultant|representative|rep|engineer|analyst|associate|coordinator|assistant|officer|developer|designer|intern|scientist|architect|administrator|executive|president|vp|ceo|cto|cfo|coo|founder|co-founder|teacher|instructor|professor|nurse|technician|supervisor|clerk|advisor|adviser|agent|accountant|attorney|lawyer|paralegal|editor|writer|researcher|strategist|recruiter|trainer|auditor|controller|apprentice|volunteer|freelancer|contractor|lead|head|csm|sdr|bdr|tutor|planner|buyer|operator|driver|mechanic|cashier|barista)\b/i;
+const bulletLine = raw => /^\s*(?:[•·▪◦‣●■○*]|[-–—]\s)\s*\S/.test(raw);
+const titleish = text => TITLE_WORD.test(String(text || ''));
+const wordsOf = text => String(text || '').split(/\s+/).filter(Boolean);
+const containsDates = text => [...String(text || '').matchAll(DATES_RE)].some(match => parseDates(match[0]));
+const SEPARATOR_BEFORE = /[|,;·•—–(\[-]\s*$/;
+const SEPARATOR_AFTER = /^\s*[|,;·•—–)\]-]/;
+
+// The date range in a heading line and the text around it. A range may sit at either
+// end of the line (even when only spaces set it apart) or between separators; a lone
+// year counts only when a separator or parentheses set it apart, so "Won the 2019
+// award" is not a date field.
+function splitDates(line) {
+  const text = String(line || '');
+  const found = [...text.matchAll(DATES_RE)].filter(match => parseDates(match[0]));
+  for (const match of found.reverse()) {
+    const before = text.slice(0, match.index), after = text.slice(match.index + match[0].length);
+    const ranged = Boolean(parseDates(match[0])) && (match[0].match(new RegExp(POINT_RE, 'gi')) || []).length + (/present|current|now|ongoing|today/i.test(match[0]) ? 1 : 0) >= 2 || /^[a-z]+\.?\s*[-–—]/i.test(match[0]);
+    const atEnd = !after.replace(/[\s).,;\]]+/g, ''), atStart = !before.replace(/[\s([]+/g, '');
+    const marked = SEPARATOR_BEFORE.test(before) || SEPARATOR_AFTER.test(after);
+    if (ranged ? !(atEnd || atStart || marked) : !marked) continue;
+    const rest = [before, after].map(part => part.replace(EDGE_JUNK, '')).filter(Boolean).join(' | ');
+    return { dates: dateField(match[0].trim()), ranged, rest };
+  }
+  return null;
 }
 
-// A pasted or seeded resume can carry no section headers at all and pack several
-// headings into one line ("Example University — Master of Science, Molecular Biology
-// — 2012. Example Bioinstruments — Applications Scientist — 2025 to 2026."). Split it
-// at sentence ends only when a segment reads as a dated heading, so ordinary prose is
-// never cut into headings.
+const CONNECTOR = /^(?:of|and|the|for|at|in|on|de|la|du|van|von|&|to|a|an)$/i;
+function looksLikeHeadingText(text) {
+  const value = clean(text);
+  if (!value || value.length > 110 || /[.:;!?]$/.test(value) || CONTACT.test(value) || sectionOf(value)) return false;
+  const words = wordsOf(value);
+  if (words.length > 12) return false;
+  const letters = words.filter(word => /[A-Za-z]/.test(word) && !CONNECTOR.test(word));
+  return letters.length > 0 && letters.filter(word => /^[^a-z]*[A-Z0-9]/.test(word)).length / letters.length >= 0.6;
+}
+
+// "Brightline Payroll, Chicago, IL" is an employer and its location.
+function orgAndLocation(text) {
+  const value = clean(text).replace(/^[\s|,;-]+|[\s|,;-]+$/g, '');
+  const match = value.match(/^(.+?),\s*((?:[A-Z][\w.'’-]*\s+)*[A-Z][\w.'’-]*,\s*[A-Z]{2}(?:\s+\d{5}(?:-\d{4})?)?)$/);
+  if (match && /[A-Za-z]{3}/.test(match[1])) return { org: match[1].trim(), location: match[2].trim() };
+  return { org: value, location: '' };
+}
+
+const sentenceLike = text => /[.!?]\s+\S/.test(clean(text).replace(/\b(?:Inc|Ltd|Co|Corp|LLC|St|Mr|Ms|Dr|Jr|Sr)\./g, '')) || wordsOf(text).length > 14;
+function confident({ org, title }) {
+  if (!org || org.length > 90 || title.length > 110) return false;
+  return [org, title].every(field => !field || (/[A-Za-z]{2}/.test(field) && !/\|/.test(field) && !sentenceLike(field) && !containsDates(field)));
+}
+
+function roleItem({ org, title, location = '', dates, sourceId, line, dateLine }) {
+  const parsed = parseDates(dates);
+  if (!parsed) return null;
+  if (GAP_HEADING.test(org) || GAP_HEADING.test(title)) return { gap: true };
+  if (!confident({ org, title })) return null;
+  return { kind: 'role', org, title, location, dates, start: parsed.start, end: parsed.end, ongoing: parsed.ongoing, label: [org, title, dates].filter(Boolean).join(' — '), line: line || dateLine, dateLine, sourceId };
+}
+
+// One dated line, read with up to two undated heading lines directly above it (`above`,
+// nearest first) and the employer the previous heading established (`context`, set when
+// this line directly follows another heading: a second title under the same employer).
+// Returns { org, title, location, used } or null when nothing confident can be said.
+function readHeading(found, above, context) {
+  const fields = found.rest ? found.rest.split(STRONG_SEPARATOR).map(part => part.trim()).filter(Boolean) : [];
+  const [near, far] = above;
+  const result = (org, title, location, used = []) => ({ org, title, location: location || '', used });
+  if (fields.length >= 2) {
+    let [first, second, ...more] = fields;
+    // "Customer Success Manager | Mid-Market | dates" under an employer line.
+    if (near && titleish(first) && !titleish(near.text)) { const place = orgAndLocation(near.text); return result(place.org, fields.join(', '), place.location, [near]); }
+    // "Title — Org — dates".
+    if (titleish(first) && !titleish(second)) [first, second] = [second, first];
+    const place = orgAndLocation(first);
+    return result(place.org, second, place.location || more.join(', '));
+  }
+  if (fields.length === 1) {
+    const [text] = fields;
+    const at = text.match(/^(.+?)\s+(?:at|@)\s+(.+)$/i);
+    if (at && titleish(at[1])) { const place = orgAndLocation(at[2]); return result(place.org, at[1].trim(), place.location); }
+    if (near) {
+      // "Title" above, "Org | dates" below: the title is the line that reads as one.
+      if (titleish(near.text) && !titleish(text)) { const place = orgAndLocation(text); return result(place.org, near.text, place.location, [near]); }
+      const place = orgAndLocation(near.text);
+      return result(place.org, text, place.location, [near]);
+    }
+    if (context.org) return result(context.org, text, context.location);
+    // "Org, Title, dates", "Title, Org, dates" or "Org, City, ST, dates" with nothing above it.
+    const place = orgAndLocation(text);
+    if (place.location) return result(place.org, '', place.location);
+    const commas = text.split(/,\s*/).map(part => part.trim()).filter(Boolean);
+    if (commas.length >= 2) {
+      const [first, ...rest] = commas;
+      if (titleish(first) && !titleish(rest[0])) return result(rest[0], first, '');
+      return result(first, rest.join(', '));
+    }
+    // A single field is an employer only when a dash set it apart ("Org — 2012 to 2015");
+    // a bare title with no employer is not a heading.
+    return titleish(text) ? null : result(text, '');
+  }
+  // Dates alone: the two lines above are the employer and the title, in either order.
+  if (near && far) {
+    const [orgLine, titleLine] = titleish(far.text) && !titleish(near.text) ? [near, far] : [far, near];
+    const place = orgAndLocation(orgLine.text);
+    return result(place.org, titleLine.text, place.location, [near, far]);
+  }
+  if (near) {
+    if (titleish(near.text)) return context.org ? result(context.org, near.text, context.location, [near]) : null;
+    const place = orgAndLocation(near.text);
+    return result(place.org, '', place.location, [near]);
+  }
+  return null;
+}
+
+// Every role heading among consecutive lines (blank lines already dropped). Returns
+// the heading read at each dated line, and the undated lines those headings used.
+function readRoles(lines, sourceId, newline) {
+  const roles = new Map();
+  const consumed = new Set();
+  const dated = lines.map(entry => entry.bullet ? null : splitDates(entry.text));
+  let context = { org: '', location: '' };
+  let lastHeading = -2;
+  lines.forEach((entry, i) => {
+    const info = dated[i];
+    if (!info) return;
+    const above = [];
+    for (let j = i - 1; j >= 0 && above.length < 2; j--) {
+      if (consumed.has(j) || dated[j] || lines[j].bullet || !looksLikeHeadingText(lines[j].text)) break;
+      above.push({ text: lines[j].text, index: j });
+    }
+    const read = readHeading(info, above, lastHeading === i - 1 ? context : { org: '', location: '' });
+    const item = read && roleItem({ org: read.org, title: read.title, location: read.location, dates: info.dates, sourceId, dateLine: entry.raw,
+      line: (() => {
+        const first = Math.min(i, ...read.used.map(used => used.index));
+        const run = lines.slice(first, i + 1);
+        return run.every((line, offset) => line.number === run[0].number + offset) ? run.map(line => line.raw).join(newline) : entry.raw;
+      })() });
+    if (!item) { roles.set(i, { skipped: true }); context = { org: '', location: '' }; lastHeading = -2; return; }
+    if (item.gap) { roles.set(i, item); context = { org: '', location: '' }; lastHeading = i; return; }
+    for (const used of read.used) consumed.add(used.index);
+    roles.set(i, item);
+    context = { org: item.org, location: item.location };
+    lastHeading = i;
+  });
+  return { roles, consumed, dated };
+}
+
+// A packed line ("Example University — Master of Science, Molecular Biology — 2012.
+// Example Bioinstruments — Applications Scientist — 2025 to 2026.") holds several
+// headings. Split it at sentence ends only when a segment reads as a dated heading, so
+// ordinary prose is never cut into headings.
 function headingSegments(line) {
   const segments = clean(line).split(/(?<=\.)\s+/).map(part => part.trim()).filter(Boolean);
   if (segments.length < 2) return [line];
-  const dated = segment => { const parts = splitHeading(segment); return parts.length >= 2 && Boolean(parseDates(dateField(parts.at(-1)))); };
+  const dated = segment => { const found = splitDates(segment); return Boolean(found && found.rest.split(STRONG_SEPARATOR).filter(Boolean).length >= 2); };
   return segments.some(dated) ? segments : [line];
 }
 
-// The roles, credentials, degrees and numbered results the candidate's own
-// resume states. Roles are the lines whose last field parses as dates; a dated
-// career break is a gap, never a job.
-function resumeItems(text, sourceId, items) {
-  let section = '';
-  let role = null;
-  for (const raw of String(text || '').split(/\r?\n/)) {
-    const line = stripLine(raw);
-    if (!line) continue;
-    const next = sectionOf(line);
-    if (next) { section = next; role = null; continue; }
-    // Without a section header, only a dated heading line is readable; the same
-    // line may hold several of them.
-    const lines = section ? [line] : headingSegments(line);
-    for (const entry of lines) {
-      if (section === 'experience') {
-        const parts = splitHeading(entry);
-        const heading = parts.length >= 2 ? roleItem(parts, sourceId, entry) : null;
-        if (heading) {
-          role = heading.gap ? null : heading;
-          if (role) items.roles.push(role);
-          continue;
-        }
-        if (role && isNumberBearing(entry)) items.results.push({ kind: 'result', text: entry, role: role.label, sourceId });
-        continue;
-      }
-      if (section === 'education' || section === 'credentials') {
-        const parts = splitHeading(entry);
-        const label = parts.length >= 2 ? parts.join(' — ') : entry;
-        // A certifications section is a list of credentials by definition. An
-        // education section may also carry coursework, so only a degree word or an
-        // institution — programme — date line is a degree item.
-        if (section === 'education' && !DEGREE.test(entry) && !(parts.length >= 2 && parseDates(parts.at(-1)))) continue;
-        if (DEGREE.test(entry)) items.degrees.push({ kind: 'degree', text: entry, label, sourceId });
-        else items.certifications.push({ kind: 'credential', text: entry, label, sourceId });
-        continue;
-      }
-      if (section === 'other' && isNumberBearing(entry)) { items.results.push({ kind: 'result', text: entry, role: null, sourceId }); continue; }
-      if (section) continue;
-      // No headers: a dated "institution — degree — year" line is a degree, a dated
-      // "employer — title — dates" line is a role. Nothing else is claimed.
-      const parts = splitHeading(entry);
-      if (parts.length < 2 || !parseDates(dateField(parts.at(-1)))) continue;
-      if (DEGREE.test(entry)) items.degrees.push({ kind: 'degree', text: entry, label: [...parts.slice(0, -1), dateField(parts.at(-1))].join(' — '), sourceId });
-      else { const heading = roleItem(parts, sourceId, entry); if (heading && !heading.gap) items.roles.push(heading); }
-    }
-  }
+// A resume line can pack two results behind a semicolon ("Handled ~60 inbound calls/day;
+// 4.8/5 CSAT in 2018"), and a master may well state them in two lines. Each clause that
+// carries a number is a result of its own.
+function resultClauses(line) {
+  const clauses = clean(line).split(/\s*;\s+/).map(part => part.trim()).filter(Boolean);
+  return clauses.length > 1 ? clauses.filter(isNumberBearing) : isNumberBearing(line) ? [clean(line)] : [];
 }
 
-// Stories and conversation: numbered results and credentials the candidate
-// told the app, in their own words. Headings and questions are not claims.
+function otherSectionItem(entry, section, sourceId, items) {
+  if (section === 'other') { for (const clause of resultClauses(entry)) items.results.push({ kind: 'result', text: clause, role: null, sourceId }); return; }
+  const parts = splitHeading(entry);
+  const label = parts.length >= 2 ? parts.join(' — ') : entry;
+  // A certifications section is a list of credentials by definition: the section wins
+  // over any word in the line ("Salesforce Certified Associate" is not a degree).
+  if (section === 'credentials') { items.certifications.push({ kind: 'credential', text: entry, label, sourceId }); return; }
+  // An education section may also carry coursework, so only a degree, a stated
+  // credential, or an institution — programme — date line is an item.
+  if (DEGREE.test(entry)) items.degrees.push({ kind: 'degree', text: entry, label, sourceId });
+  else if (CREDENTIAL_HINT.test(entry)) items.certifications.push({ kind: 'credential', text: entry, label, sourceId });
+  else if (parts.length >= 2 && parseDates(dateField(parts.at(-1)))) items.degrees.push({ kind: 'degree', text: entry, label, sourceId });
+  else if (splitDates(entry)?.rest.split(STRONG_SEPARATOR).filter(Boolean).length >= 2) items.degrees.push({ kind: 'degree', text: entry, label, sourceId });
+}
+
+// The roles, credentials, degrees and numbered results the candidate's own resume
+// states. Roles are read from dated heading lines (see above); a dated career break is a
+// gap, never a job.
+function resumeItems(text, sourceId, items) {
+  const newline = /\r\n/.test(text) ? '\r\n' : '\n';
+  let section = '';
+  let block = [];
+  const flush = () => { if (block.length && (section === 'experience' || !section)) readBlock(block, section, sourceId, items, newline); block = []; };
+  String(text || '').split(/\r?\n/).forEach((rawLine, number) => {
+    const raw = rawLine.trim(), line = stripLine(raw);
+    if (!line) return;
+    const next = sectionOf(line);
+    if (next) { flush(); section = next; return; }
+    if (section === 'education' || section === 'credentials' || section === 'other') { otherSectionItem(line, section, sourceId, items); return; }
+    if (section === 'skip') return;
+    // Without a section header, only a dated heading line is readable, and the same
+    // line may hold several of them.
+    const segments = section ? [line] : headingSegments(line);
+    segments.forEach((segment, index) => block.push({ text: segment, raw: segments.length > 1 ? segment : raw, bullet: bulletLine(rawLine), number: segments.length > 1 ? number + index / 100 : number }));
+  });
+  flush();
+}
+
+function readBlock(block, section, sourceId, items, newline) {
+  const { roles, consumed } = readRoles(block, sourceId, newline);
+  let role = null;
+  block.forEach((entry, index) => {
+    const read = roles.get(index);
+    if (read) {
+      role = null;
+      if (read.skipped || read.gap) return;
+      if (!section) {
+        // No headers: a dated "institution — degree — year" line is a degree, a dated
+        // credential is a credential, a dated "employer — title — dates" line is a role.
+        const parts = [read.org, read.title].filter(Boolean);
+        if (DEGREE.test(entry.text)) { items.degrees.push({ kind: 'degree', text: entry.text, label: [...parts, read.dates].join(' — '), sourceId }); return; }
+        if (CREDENTIAL_HINT.test(entry.text)) { items.certifications.push({ kind: 'credential', text: entry.text, label: entry.text, sourceId }); return; }
+      }
+      role = read;
+      items.roles.push(read);
+      return;
+    }
+    if (!section || consumed.has(index) || !role) return;
+    for (const clause of resultClauses(entry.text)) items.results.push({ kind: 'result', text: clause, role: role.label, sourceId });
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Stories and conversation: numbered results and credentials the candidate told the
+// app, in their own words. Headings and questions are not claims.
+// ---------------------------------------------------------------------------
+// A sentence that states a limit is an honest gap, not a result the master must repeat:
+// "I can't say how much each piece contributed, so please don't claim the health score
+// caused the 94%." and "I've never managed true enterprise accounts; my largest account
+// was about $310K ARR." The sentence has to open with the limit, so a result that
+// merely contains a negation ("I never missed quota and closed $2M") still counts.
+const GAP_LABEL = /^(?:(?:honest )?gaps?|one more result i can(?:'|’)?t put a number on|caveat|to be clear|note)\s*[:—–-]\s*/i;
+const GAP_SENTENCE = /^(?:(?:and|but|also|so|honestly|though)[, ]+)?(?:i(?:(?:'|’)ve| have)?\s+never\s+(?:managed|used|worked|done|had|led|owned|run|built|written|handled|supported|sold|trained|supervised|reported|coded|programmed|touched|held)|i\s+(?:can(?:'|’)?t|cannot|could\s?n(?:'|’)?t)\s+(?:say|put|tell|claim|quantify|measure|prove|show|point|attribute|give|promise|debug)|i\s+(?:don(?:'|’)?t|do\s+not)\s+(?:know|have|remember|claim)|i\s+(?:haven(?:'|’)?t|have\s+not|hadn(?:'|’)?t)\s+(?:worked|managed|used|done|had|led|owned|run|built|written|handled|supported|sold|trained|supervised|touched)|i\s+(?:have|had|got)\s+no\s|i(?:'|’)?ve\s+no\s|(?:please\s+)?(?:don(?:'|’)?t|do\s+not)\s+(?:claim|say|state|write|credit|call|describe|imply|present)|no\s+one\s+measured)/i;
+const isHonestGap = sentence => GAP_SENTENCE.test(String(sentence || '').replace(GAP_LABEL, '').trim());
+
+const NOT_HELD = /\b(?:studying for|preparing for|planning to|plan to|hope to|hoping to|want to|wanted to|working toward|working towards|thinking about|considering|will (?:take|sit|get)|about to|going to|intend to|looking (?:at|into) (?:getting|taking))\b/i;
+const NAMED_BEFORE = /((?:[A-Z][\w&+.’'-]*)(?:\s+(?:[A-Z][\w&+.’'-]*|of|in|and|for|&))*)\s+(?:[Cc]ertified|[Cc]ertification|[Cc]ertificate|[Ll]icen[cs]ed?|[Ll]icen[cs]e)\b/;
+const NAMED_AFTER = /\b(?:certified|certificate|certification|licen[cs]ed?|licen[cs]e)\s+(?:in|as|for|from|by|:)\s+(?:an?\s+|the\s+)?([A-Z][\w&+.’'-]*(?:\s+[A-Z][\w&+.’'-]*)*)/;
+const SENTENCE_START = new Set(['i', 'it', 'this', 'that', 'my', 'we', 'he', 'she', 'they', 'also', 'after', 'before', 'during', 'since', 'then', 'and', 'but', 'so', 'yes', 'no', 'the', 'a', 'an', 'in', 'on', 'for', 'with', 'as', 'while', 'when', 'if', 'to', 'at', 'by', 'from', 'one']);
+
+// True only when the sentence names the credential: an issuer or title beside the word
+// "certified", "certification", "certificate" or "licence" ("Salesforce Certified
+// Associate", "a Lean Six Sigma Green Belt certification"), or a known credential title.
+// "…described as a career break for family care and certification" names nothing.
+export function namesCredential(sentence) {
+  const text = String(sentence || '');
+  if (!CREDENTIAL_HINT.test(text) || NOT_HELD.test(text)) return false;
+  if (CREDENTIAL_TITLE.test(text) && /\b(?:certif\w*|belt|chartered|licen[cs]\w*|earned|completed|holds?|passed)\b/i.test(text)) return true;
+  const before = text.match(NAMED_BEFORE);
+  if (before) {
+    const words = before[1].split(/\s+/).filter(word => /^[A-Z]/.test(word) && !SENTENCE_START.has(word.toLowerCase()) && !MONTH_NAMES.test(word));
+    if (words.length) return true;
+  }
+  const after = text.match(NAMED_AFTER);
+  return Boolean(after && !SENTENCE_START.has(after[1].split(/\s+/)[0].toLowerCase()));
+}
+
 function storyItems(text, sourceId, items) {
+  let section = '';
   for (const raw of String(text || '').split(/\r?\n/)) {
-    if (/^#{1,6}\s/.test(raw.trim())) continue;
-    // One conversation message can carry several facts. A sentence is the
-    // smallest claim a master line can be expected to repeat.
+    const trimmed = raw.trim();
+    if (/^#{1,6}\s/.test(trimmed)) { section = sectionOf(trimmed) || ''; continue; }
+    // A bare label on its own line ("Certifications:") sets the context for the lines below.
+    const label = sectionOf(trimmed);
+    if (label && !/[a-z]\s+[a-z]+\s+[a-z]/i.test(trimmed)) { section = label; continue; }
+    // One conversation message can carry several facts. A sentence is the smallest
+    // claim a master line can be expected to repeat.
     for (const sentence of stripLine(raw).split(/(?<=[.!?])\s+/)) {
       const line = sentence.trim();
       if (!line || line.endsWith('?')) continue;
-      if (isNumberBearing(line)) items.results.push({ kind: 'result', text: line, role: null, sourceId });
-      if (DEGREE.test(line) && !CONTACT.test(line)) {
-        const parts = splitHeading(line);
-        const label = parts.length >= 2 ? parts.join(' — ') : line;
-        items.degrees.push({ kind: 'degree', text: line, label, sourceId });
-      } else if (CREDENTIAL_HINT.test(line) && !CONTACT.test(line)) {
-        const parts = splitHeading(line);
-        const label = parts.length >= 2 ? parts.join(' — ') : line;
-        items.certifications.push({ kind: 'credential', text: line, label, sourceId });
-      }
+      const gap = isHonestGap(line);
+      if (!gap) for (const clause of resultClauses(line)) items.results.push({ kind: 'result', text: clause, role: null, sourceId });
+      if (CONTACT.test(line) || gap) continue;
+      const parts = splitHeading(line);
+      const itemLabel = parts.length >= 2 ? parts.join(' — ') : line;
+      // Section context wins: a line under CERTIFICATIONS is a certification, and one
+      // under EDUCATION a degree. In conversation the words themselves decide, and a
+      // credential must be named, not merely mentioned.
+      if (section === 'credentials') items.certifications.push({ kind: 'credential', text: line, label: itemLabel, sourceId });
+      else if (section === 'education' ? DEGREE.test(line) || !CREDENTIAL_HINT.test(line) : DEGREE.test(line) && !namesCredential(line)) {
+        if (DEGREE.test(line)) items.degrees.push({ kind: 'degree', text: line, label: itemLabel, sourceId });
+      } else if (namesCredential(line)) items.certifications.push({ kind: 'credential', text: line, label: itemLabel, sourceId });
     }
   }
 }
@@ -219,12 +456,15 @@ function fieldPresent(expected, actual) {
   const want = normalize(expected), have = normalize(actual);
   return Boolean(want && have) && (want === have || have.includes(want));
 }
+// An employer is also present without the text after its first comma, which is usually
+// a location the source line carried ("Brightline Payroll, Chicago").
+const orgPresent = (expected, actual) => fieldPresent(expected, actual) || fieldPresent(String(expected ?? '').split(',')[0], actual);
 
 function roleIndex(role, master) {
   return master.findIndex(entry => {
     const heading = entryHeading(entry);
     if (!heading.org && !heading.title) return false;
-    if (!fieldPresent(role.org, heading.org)) return false;
+    if (!orgPresent(role.org, heading.org)) return false;
     if (role.title && !fieldPresent(role.title, heading.title)) return false;
     if (role.dates) {
       const dates = parseDates(heading.dates);
@@ -235,17 +475,42 @@ function roleIndex(role, master) {
   });
 }
 
+// Words of a source line an acronym in the master stands for: "GRR 88→94" states
+// "gross revenue retention from 88% to 94%". Only an all-caps token of three to six
+// letters counts, and only when the line has consecutive words with those initials.
+function acronymCovered(sourceText, masterText) {
+  const acronyms = [...new Set(String(masterText || '').match(/\b[A-Z]{3,6}\b/g) || [])].map(token => token.toLowerCase());
+  const tokens = String(sourceText || '').toLowerCase().match(/[a-z]+/g) || [];
+  const covered = new Set();
+  for (const acronym of acronyms) {
+    for (let start = 0; start + acronym.length <= tokens.length; start++) {
+      if ([...acronym].every((letter, offset) => tokens[start + offset][0] === letter)) tokens.slice(start, start + acronym.length).forEach(token => covered.add(token));
+    }
+  }
+  return covered;
+}
+
+// A result is present when the master states its numbers and most of its words in one
+// row, or in up to three consecutive rows of the same role (a master may split one
+// source line into separate bullets). Every number still has to be there.
 function resultIndex(result, master) {
   const need = [...new Set(contentWords(result.text))];
   if (!need.length) return -1;
   const numbers = numbersOf(result.text);
-  return master.findIndex(entry => {
-    const text = entryText(entry), have = new Set(contentWords(text));
-    const hit = need.filter(word => have.has(word)).length / need.length;
-    if (hit < 0.6) return false;
-    const presentNumbers = allNumbers(text);
-    return numbers.every(number => presentNumbers.has(number));
-  });
+  const headingKey = entry => JSON.stringify(entryHeading(entry));
+  for (let start = 0; start < master.length; start++) {
+    for (let width = 1; width <= 3 && start + width <= master.length; width++) {
+      const group = master.slice(start, start + width);
+      if (width > 1 && group.some(entry => headingKey(entry) !== headingKey(group[0]))) break;
+      const text = group.map(entryText).join(' '), have = new Set(contentWords(text));
+      const stands = acronymCovered(result.text, text);
+      const hit = need.filter(word => have.has(word) || stands.has(word)).length / need.length;
+      if (hit < 0.6) continue;
+      const presentNumbers = allNumbers(text);
+      if (numbers.every(number => presentNumbers.has(number))) return start;
+    }
+  }
+  return -1;
 }
 
 export function credentialIdentity(text) {
@@ -326,7 +591,7 @@ export function masterCompleteness(sources, master) {
 // clause that names it. A role becomes a heading-only Experience row (the master may
 // state a role it has no line for; a packet may not). Nothing is invented: a row is
 // only added when a source contains its quote exactly.
-const CREDENTIAL_NAME = /\b(?:earned|completed|obtained|received|holds?|has|have)\s+(?:an?\s+|my\s+|the\s+)?(.+?)\s+(certification|certificate|licen[cs]e)\s+(?:in|since|during)\s+((?:19|20)\d{2})\b/i;
+const CREDENTIAL_NAME = /\b(?:earned|completed|finished|passed|obtained|received|gained|achieved|holds?|has|have)\s+(?:an?\s+|my\s+|the\s+)?(.+?)\s+(certification|certificate|licen[cs]e)\s+(?:in|since|during)\s+(?:[A-Za-z]+\s+)?((?:19|20)\d{2})\b/i;
 const shortestClause = text => {
   const clauses = String(text || '').split(/[,;]|\s+(?:and|but|while|whereas|so)\s+/i).map(clause => clause.trim()).filter(Boolean);
   return clauses.filter(clause => CREDENTIAL_HINT.test(clause)).sort((a, b) => a.length - b.length)[0] || clean(text);
@@ -354,6 +619,9 @@ export function completeMasterResume(sources, master) {
   const report = masterCompleteness(sources, entries);
   const added = [];
   for (const item of report.missing) {
+    // An earlier repair in this pass may already state this item (the resume's
+    // "Salesforce Certified Associate (2025)" and the same credential told in chat).
+    if (item.kind === 'credential' && credentialIndex(item, entries) >= 0) continue;
     if (item.kind === 'credential') {
       // The sentence may be attributed to the resume after dedupe; it is still the
       // candidate's statement, and the exact quote is what makes the row safe.
@@ -370,9 +638,12 @@ export function completeMasterResume(sources, master) {
         : { section: 'Certifications', heading: null, text: shortestClause(stated.quote), evidence: [stated] });
       added.push(entries.at(-1));
     } else if (item.kind === 'role') {
-      const stated = exactQuote(sources, item.sourceId, item.line) || exactQuote(sources, item.sourceId, item.label);
+      // A heading must be read with confidence from the source: a role with no employer
+      // or no dates is reported, never added as a row the reviewer would reject.
+      if (!item.org || !item.dates) continue;
+      const stated = exactQuote(sources, item.sourceId, item.line) || exactQuote(sources, item.sourceId, item.dateLine) || exactQuote(sources, item.sourceId, item.label);
       if (!stated) continue;
-      entries.push({ section: 'Experience', heading: { org: item.org, title: item.title, location: '', dates: item.dates }, text: '', evidence: [stated] });
+      entries.push({ section: 'Experience', heading: { org: item.org, title: item.title, location: item.location || '', dates: item.dates }, text: '', evidence: [stated] });
       added.push(entries.at(-1));
     }
   }

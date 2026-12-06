@@ -10,7 +10,7 @@ import { createPlainhand } from '../plainhand-server.mjs';
 import { digest } from '../plainhand/store.mjs';
 import { candidate, fixtureAgent, fixtureProviders } from '../plainhand/test-fixtures.mjs';
 import { WITHHELD } from '../plainhand/posting-integrity.mjs';
-import { INBOX_CLASSIFY_INSTRUCTION, attention, matchEmail, classifyByRules, statusCheck, datesIn } from '../plainhand/features/inbox.mjs';
+import { INBOX_CLASSIFY_INSTRUCTION, attention, matchEmail, classifyByRules, statusCheck, datesIn, timeIn, parseProposals } from '../plainhand/features/inbox.mjs';
 
 const pad = n => String(n).padStart(2, '0');
 const inDays = n => { const d = new Date(); d.setDate(d.getDate() + n); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`; };
@@ -74,7 +74,12 @@ test('rules: a recruiter screen invitation is an interview round with its date',
   const { proposals } = classifyByRules({ subject: 'Next steps', body: "Thanks for applying. We'd like to set up a 30-minute recruiter screen. Would Thursday, December 10 at 2:00pm CT work?" }, { ref: new Date(2026, 11, 5) });
   assert.deepEqual(proposals.map(p => p.kind), ['status', 'interview']);
   assert.equal(proposals[0].value, 'Interview');
-  assert.deepEqual(proposals[1].value, { stage: 'Phone screen', date: '2026-12-10' });
+  // The email's own time and zone are kept: 2:00pm CT is 14:00 in America/Chicago.
+  assert.deepEqual(proposals[1].value, { stage: 'Phone screen', date: '2026-12-10', time: '14:00', timeZone: 'America/Chicago', timeLabel: '2:00 PM CT' });
+  assert.deepEqual(timeIn('Would 9:30 am work, or 14:15?'), { time: '09:30', timeLabel: '9:30 AM' });
+  assert.deepEqual(timeIn('at 11am PT on Friday'), { time: '11:00', timeZone: 'America/Los_Angeles', timeLabel: '11:00 AM PT' });
+  assert.equal(timeIn('at 3pm CET on Friday'), null, 'a zone Plainhand cannot convert is never read as the candidate’s own');
+  assert.equal(timeIn('on December 10 or 2026-12-11'), null, 'dates are not times');
   assert.deepEqual(classifyByRules({ subject: 'Hi', body: 'Thanks for your patience while the team reviews applications this week.' }).proposals, []);
   // A rejection that mentions screening is not an interview.
   assert.deepEqual(classifyByRules({ subject: 'Update', body: 'I wanted to confirm that after screening your application we will not move forward.' }).proposals.filter(p => p.value === 'Interview'), []);
@@ -184,20 +189,48 @@ test('an assessment becomes a proposed next action, applied through the record',
 });
 
 test('an offer is proposed as Offer at most; accepting or declining is never proposed, even if the provider tries', async () => {
-  const h = await harness({ script: { proposals: [
-    { kind: 'status', value: { status: 'Accepted' }, quote: 'We are pleased to offer you the Graduate Engineer role.' },
-    { kind: 'status', value: { status: 'Applied' }, quote: 'We are pleased to offer you the Graduate Engineer role.' },
-    { kind: 'status', value: { status: 'Offer' }, quote: 'We are pleased to offer you the Graduate Engineer role.' },
-  ] } });
+  // The rules read this email with confidence, so no provider call is made for it.
+  const h = await harness({ script: { proposals: [] } });
   try {
     const { item } = await h.add({ from: 'hr@acmerobotics.example', subject: 'Your offer', body: 'We are pleased to offer you the Graduate Engineer role. Please let us know by 2026-11-30 whether you accept.' });
-    const statuses = item.proposals.filter(p => p.kind === 'status').map(p => p.value);
-    assert.deepEqual(statuses, ['Offer']);
-    assert.ok(item.proposals.every(p => !/accept|declin/i.test(JSON.stringify(p.value).replace(/Reply to the employer/, ''))));
-    assert.equal(item.classified, 'rules+provider');
+    assert.deepEqual(item.proposals.filter(p => p.kind === 'status').map(p => p.value), ['Offer']);
+    assert.equal(h.agent.calls.length, 0, 'a confident rules result queues no provider task');
+    assert.equal(item.classified, 'rules');
     await h.registry.run('inbox.apply', { itemId: item.id, proposalId: item.proposals.find(p => p.value === 'Offer').id }, { actor: 'ui' });
     assert.equal((await h.job()).status, 'Offer');
   } finally { await h.close(); }
+  // Whatever a provider returns, accepting or declining is never a proposal.
+  const quote = 'We are pleased to offer you the Graduate Engineer role.';
+  const parsed = parseProposals({ proposals: [
+    { kind: 'status', value: { status: 'Accepted' }, quote },
+    { kind: 'status', value: { status: 'Applied' }, quote },
+    { kind: 'status', value: { status: 'Offer' }, quote },
+  ] }, { subject: 'Your offer', excerpt: quote });
+  assert.deepEqual(parsed.map(p => p.value), ['Offer']);
+});
+
+test('the rules’ confident reading skips the provider; an email they could not read still reaches it', async () => {
+  const confident = await harness({ script: { proposals: [] } });
+  try {
+    const { item, result } = await confident.add({ from: 'hr@acmerobotics.example', subject: 'Phone screen', body: "We'd like to set up a phone screen. Would Thursday, December 10 at 2:00pm CT work?" }, 'ui');
+    assert.equal(confident.agent.calls.length, 0);
+    assert.equal(item.classified, 'rules');
+    assert.ok(result.proposals >= 2);
+    // Approving the round keeps the email's time and zone, so the calendar entry is timed.
+    const round = item.proposals.find(p => p.kind === 'interview');
+    assert.equal(round.value.time, '14:00');
+    await confident.registry.run('inbox.apply', { itemId: item.id, proposalId: round.id }, { actor: 'ui' });
+    const rounds = (await confident.job()).record.interviews;
+    assert.deepEqual([rounds[0].date, rounds[0].time, rounds[0].timeZone], ['2026-12-10', '14:00', 'America/Chicago']);
+    const { calendarIcs } = await import('../plainhand/exports.mjs');
+    const ics = calendarIcs(await confident.load());
+    assert.match(ics, /DTSTART:20261210T200000Z/, '2:00pm Central in December is 20:00 UTC');
+  } finally { await confident.close(); }
+  const unclear = await harness({ script: { proposals: [] } });
+  try {
+    await unclear.add({ from: 'hr@acmerobotics.example', subject: 'Hello', body: 'Thanks again for your patience with our hiring process this quarter.' });
+    assert.equal(unclear.agent.calls.length, 1, 'rules found nothing, so the provider reads it');
+  } finally { await unclear.close(); }
 });
 
 test('conflicting signals are flagged for manual review, not proposed', async () => {

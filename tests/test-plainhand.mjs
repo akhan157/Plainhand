@@ -115,8 +115,11 @@ test('changing candidate evidence invalidates packets and exact approvals', asyn
     await h.request('jobs/update', { id, roleAnswers: 'My availability starts in June 2027.' });
     assert.equal((await h.request('packet/approve', { id })).status, 400);
     assert.equal((await h.request('browser/open', { id })).status, 400);
+    // Answers for one role are evidence for that role's packet, not a profile change: the
+    // role can be prepared again straight away, and the new packet can be approved.
     const task = await h.run('prepare', id);
-    assert.equal(task.status, 'failed'); assert.match(task.message, /profile changed/i);
+    assert.equal(task.status, 'complete', task.message);
+    assert.equal((await h.request('packet/approve', { id })).status, 200);
   } finally { await h.close(); }
 });
 

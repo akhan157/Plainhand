@@ -161,7 +161,12 @@ export class Workspace {
     return result;
   }
 
-  async context(state) {
+  // `jobId` adds that one role's own answers ("Your answers or corrections" on its Fit
+  // tab) to the interview source for this role's tasks. They are the candidate's evidence
+  // for this application only: they never enter the fingerprint (`hash`, `baseHash`) that
+  // every other role, the master resume and the understanding depend on, and no other role's
+  // prompt, packet or notes can see them.
+  async context(state, { jobId = null } = {}) {
     // The candidate decides what reaches the provider: excluded sources and profile fields
     // are left out here, which also changes the fingerprint and so invalidates approvals.
     // Email and phone are always left out; documents and form fill read them locally.
@@ -189,7 +194,15 @@ export class Workspace {
     for (let i = sources.length - 1; i >= 0; i--) if (sources[i].id !== 'profile' && excludedSources.has(sources[i].id)) sources.splice(i, 1);
     const baseHash = digest(sources);
     if (!excludedSources.has('reviewed-understanding') && state.understanding?.approved && state.understanding.contextHash === baseHash) sources.push({ id: 'reviewed-understanding', text: safeJson(state.understanding.result) });
-    const context = { sources, hash: digest(sources), baseHash };
+    const roleAnswers = jobId ? cleanText(state.jobs?.find(job => job.id === jobId)?.roleAnswers || '', 15000) : '';
+    const hash = digest(sources);
+    if (roleAnswers && !excludedSources.has('interview')) {
+      const own = redact(roleAnswers), interviewAt = sources.findIndex(source => source.id === 'interview');
+      const heading = 'Your answers for this role:\n';
+      if (interviewAt >= 0) sources[interviewAt] = { ...sources[interviewAt], text: `${sources[interviewAt].text}\n\n${heading}${own}` };
+      else sources.push({ id: 'interview', text: heading + own });
+    }
+    const context = { sources, hash, baseHash };
     providerRedactors.set(context, (key, value) => key === 'conversation' && excludedSources.has('interview') ? [] : redactValue(key, value));
     return context;
   }

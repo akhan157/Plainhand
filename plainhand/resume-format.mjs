@@ -512,10 +512,18 @@ export function headingLinkedToEvidence(heading, quote, sourceText) {
   if (!dates) return false;
   // A quoted line is linked when it sits inside an explicitly headed source block.
   // Blank lines, section headings, and new dated role lines end that block.
-  let inRole = false;
+  // Two dated role lines at one employer stacked above one block of bullets (a promotion,
+  // or two titles held in a row) share that block: a line is linked to either title.
+  let inRole = false, stacked = false;
   for (const line of String(sourceText || '').split(/\r?\n/)) {
-    if (namesRole(line) && includes(line, dates)) inRole = true;
-    else if (!line.trim() || /^\s*#{1,6}\s/.test(line) || /(?:\s[—–|]\s|,\s+)(?:[a-z]{3,9}\s+)?(?:19|20)\d{2}\b/i.test(line)) inRole = false;
+    const dated = /(?:\s[—–|]\s|,\s+)(?:[a-z]{3,9}\s+)?(?:19|20)\d{2}\b/i.test(line);
+    if (namesRole(line) && includes(line, dates)) { inRole = true; stacked = true; }
+    else if (!line.trim() || /^\s*#{1,6}\s/.test(line)) { inRole = false; stacked = false; }
+    else if (dated) {
+      // Another dated line of the same employer straight under a matching one keeps the block open.
+      stacked = stacked && includes(line, org);
+      if (!stacked) inRole = false;
+    } else stacked = false;
     if (inRole && line.includes(quote)) return true;
   }
   return false;

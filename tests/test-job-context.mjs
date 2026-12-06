@@ -14,12 +14,24 @@ test('saving only a reason for pursuing the role does not ask for a re-evaluatio
   assert.equal(saved.changes.overrideReason, 'The team builds the rigs I want to work on.');
 });
 
-test('new posting text or new answers still ask for a re-evaluation', () => {
-  for (const change of [{ description: 'A different posting.' }, { roleAnswers: 'I also led the lab.' }, { roleAnswers: '' }, { description: 'Other text.', overrideReason: 'A reason.' }]) {
+test('new posting text asks for a re-evaluation', () => {
+  for (const change of [{ description: 'A different posting.' }, { description: 'Other text.', overrideReason: 'A reason.' }]) {
     const saved = contextSave(job, draft(change));
     assert.equal(saved.changesFit, true, JSON.stringify(change));
     assert.match(saved.notice, /Re-evaluate/);
   }
+});
+
+test('new answers for one role need a new packet, not a re-evaluation of the fit', () => {
+  for (const change of [{ roleAnswers: 'I also led the lab.' }, { roleAnswers: '' }]) {
+    const saved = contextSave({ ...job, packet: { resume: [] } }, draft(change));
+    assert.equal(saved.changesFit, false, JSON.stringify(change));
+    assert.equal(saved.changesPacket, true);
+    assert.match(saved.notice, /this role only/);
+    assert.match(saved.notice, /Prepare the application again/);
+    assert.equal('roleAnswers' in saved.changes, true);
+  }
+  assert.match(contextSave(job, draft({ roleAnswers: 'More.' })).notice, /used when you prepare/, 'no packet yet');
 });
 
 test('saving a form with no change says so instead of asking for a re-run', () => {

@@ -15,7 +15,7 @@ import { fileURLToPath } from 'node:url';
 import { readFile } from 'node:fs/promises';
 import { randomUUID, createHmac, createHash, timingSafeEqual } from 'node:crypto';
 import { digest, now as isoNow, requireText, cleanText, storyKey } from '../store.mjs';
-import { Workflow } from '../workflow.mjs';
+import { Workflow, packetIsStale } from '../workflow.mjs';
 import { AnswerBank } from '../answer-bank.mjs';
 import { Corrections } from '../corrections.mjs';
 import { AuditLog } from '../audit.mjs';
@@ -290,7 +290,7 @@ export function createCloudApp(deps) {
   async function stateFor({ workspace, workflow, registry }) {
     const state = await workspace.load();
     const context = await workspace.context(state);
-    for (const job of state.jobs) job.stale = !!job.packet && (job.contextHash !== context.hash || job.packetJobHash !== digest([job.url, job.company, job.title, job.description]));
+    for (const job of state.jobs) job.stale = packetIsStale(job, context);
     for (const job of state.jobs) markStalePrep(job);
     for (const job of state.jobs) if (job.calibration) job.calibration = currentCalibration(state, job);
     return { ...state,

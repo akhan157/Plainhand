@@ -268,18 +268,24 @@ export function createRegistry({ workspace, workflow, usage = workflow?.usage, f
       await workspace.mutate(state => { state.settings = { ...(state.settings || {}), roleOrder: input.order }; });
       return { result: { order: input.order } };
     } });
-  define({ name: 'calibration.decide', tier: 'candidate', title: 'Choose the wording', description: 'The candidate chooses, for one flagged claim in a packet, between the suggested wording (use-suggestion) and their own (keep-mine). Their choices teach Plainhand where they draw the line. Unsupported claims cannot be kept.', input: { jobId: 'string', claimId: 'string', decision: 'string' }, panel: input => ({ type: 'packet', id: input.jobId }),
+  define({ name: 'calibration.decide', tier: 'candidate', title: 'Choose the wording', description: 'The candidate chooses, for one flagged claim in a packet, between the suggested wording (use-suggestion) and their own (keep-mine). Using the suggestion rewrites that sentence in the packet and rebuilds its documents; the approval is cleared so the candidate reads it again. Their choices teach Plainhand where they draw the line. Unsupported claims cannot be kept.', input: { jobId: 'string', claimId: 'string', decision: 'string' }, panel: input => ({ type: 'packet', id: input.jobId }),
     run: async (ctx, input) => {
       if (!['use-suggestion', 'keep-mine'].includes(input.decision)) throw new ActionError('invalid_input', 'decision must be use-suggestion or keep-mine.');
+      const state = await workspace.load();
+      const job = findJob(state, input.jobId), claim = currentCalibration(state, job)?.claims.find(c => c.id === input.claimId);
+      if (!claim || claim.rating === 'balanced') throw new ActionError('failed', 'That claim is not flagged in the current packet.');
+      if (claim.rating === 'unsupported' && input.decision === 'keep-mine') throw new ActionError('failed', 'Nothing in your sources supports this claim, so it can’t be kept. Add evidence or let it be removed.');
+      if (input.decision === 'use-suggestion' && !claim.suggestion && claim.rating !== 'unsupported') throw new ActionError('failed', 'There is no suggested wording for this claim.');
+      // The suggested wording goes into the packet being reviewed before the choice is
+      // recorded, so a rewrite that cannot be applied never leaves a choice that looks done.
+      let applied = false;
+      if (input.decision === 'use-suggestion' && claim.suggestion && workflow?.applySuggestedWording) {
+        try { await workflow.applySuggestedWording(job.id, claim.id); applied = true; }
+        catch (error) { throw new ActionError('failed', error.message); }
+      }
       let entry;
-      await workspace.mutate(state => {
-        const job = findJob(state, input.jobId), claim = currentCalibration(state, job)?.claims.find(c => c.id === input.claimId);
-        if (!claim || claim.rating === 'balanced') throw new ActionError('failed', 'That claim is not flagged in the current packet.');
-        if (claim.rating === 'unsupported' && input.decision === 'keep-mine') throw new ActionError('failed', 'Nothing in your sources supports this claim, so it can’t be kept. Add evidence or let it be removed.');
-        if (input.decision === 'use-suggestion' && !claim.suggestion && claim.rating !== 'unsupported') throw new ActionError('failed', 'There is no suggested wording for this claim.');
-        entry = recordDecision(state, { jobId: job.id, claim, decision: input.decision });
-      });
-      return { result: entry };
+      await workspace.mutate(latest => { entry = recordDecision(latest, { jobId: job.id, claim, decision: input.decision }); });
+      return { result: { ...entry, applied } };
     } });
   define({ name: 'line.get', tier: 'read', title: 'Where you draw the line', description: 'How strongly the candidate is willing to word their experience within the truth: what they have said about it in their own words and what their choices on flagged claims show (kinds they keep stronger, hold strict, want stated fully or prefer understated).', input: {},
     run: async () => { const { tally, ...line } = candidateLine(await workspace.load()); return line; } });
@@ -502,7 +508,7 @@ export function createRegistry({ workspace, workflow, usage = workflow?.usage, f
     run: recordWrite((job, { jobId, ...contact }) => addContact(job, contact)) });
   define({ name: 'record.removeContact', tier: 'write', title: 'Remove contact', description: 'Remove a contact from one application.', input: { jobId: 'string', entryId: 'string' },
     summarize: () => 'Remove a contact', run: recordWrite((job, input) => removeEntry(job, 'contacts', input.entryId)) });
-  define({ name: 'record.addInterview', tier: 'write', title: 'Add interview round', description: 'Record an interview round. date is YYYY-MM-DD; time is optional HH:MM in your time zone; status: scheduled, completed, canceled. Never changes application status.', input: { jobId: 'string', stage: 'string', date: 'date', time: 'string?', status: 'enum:scheduled|completed|canceled?', interviewer: 'string?', preparation: 'string?', notes: 'string?' },
+  define({ name: 'record.addInterview', tier: 'write', title: 'Add interview round', description: 'Record an interview round. date is YYYY-MM-DD; time is optional HH:MM in your time zone, or in timeZone (an IANA name such as America/Chicago) when the invitation gave another; status: scheduled, completed, canceled. Never changes application status.', input: { jobId: 'string', stage: 'string', date: 'date', time: 'string?', timeZone: 'string?', status: 'enum:scheduled|completed|canceled?', interviewer: 'string?', preparation: 'string?', notes: 'string?' },
     summarize: input => `Add ${input.stage} interview on ${input.date}`,
     run: recordWrite((job, { jobId, ...interview }) => addInterview(job, interview)) });
   define({ name: 'record.setInterviewStatus', tier: 'write', title: 'Update interview round', description: 'Mark an interview round scheduled, completed or canceled.', input: { jobId: 'string', entryId: 'string', status: 'enum:scheduled|completed|canceled' },
@@ -562,7 +568,7 @@ export function createRegistry({ workspace, workflow, usage = workflow?.usage, f
       });
       return { result: { applyUrl, verification: verification?.state || null } };
     } });
-  define({ name: 'jobs.setContext', tier: 'write', title: 'Update role context', description: 'Change the posting text, your role-specific answers, or your reason for pursuing a below-4/5 role. Description or answer changes require re-evaluation and clear approvals.', input: { jobId: 'string', description: 'string?', roleAnswers: 'string?', overrideReason: 'string?' },
+  define({ name: 'jobs.setContext', tier: 'write', title: 'Update role context', description: 'Change the posting text, your role-specific answers, or your reason for pursuing a below-4/5 role. A new posting text requires re-evaluation. Role answers apply to this role only: its packet needs preparing again, and no other role changes.', input: { jobId: 'string', description: 'string?', roleAnswers: 'string?', overrideReason: 'string?' },
     summarize: input => ['description' in input && 'replace the posting text', 'roleAnswers' in input && 'save your role answers', 'overrideReason' in input && 'record your reason for pursuing'].filter(Boolean).join(', ') || 'Update role context',
     run: async (ctx, input) => {
       if (ctx?.actor === 'mcp' && typeof input.roleAnswers === 'string') throw new ActionError('candidate_only', 'Enter your own answers on this role’s page.', { panel: { type: 'job', id: input.jobId } });
@@ -571,9 +577,10 @@ export function createRegistry({ workspace, workflow, usage = workflow?.usage, f
         if (typeof input.description === 'string' && input.description !== job.description) { job.description = cleanText(input.description, 45000); job.evaluation = null; job.integrity = null; job.approvedHash = null; job.stage = 'inbox'; }
         if (typeof input.roleAnswers === 'string') {
           const answers = cleanText(input.roleAnswers, 15000);
-          job.roleAnswers = answers;
-          state.conversation.push({ id: randomUUID(), role: 'user', text: `For ${job.company} — ${job.title}:\n${answers}`, at: now() });
-          invalidateProfile(state);
+          // These answers belong to this role alone. They are kept on the job and join only
+          // this role's own prompts (store.context with a jobId), so saving them changes no
+          // other role's fingerprint, packet or approval, and nothing in the profile.
+          if (answers !== (job.roleAnswers || '')) { job.roleAnswers = answers; job.approvedHash = null; if (job.packet && !job.submittedAt) job.stage = 'needs-refresh'; }
         }
         if (typeof input.overrideReason === 'string') job.overrideReason = cleanText(input.overrideReason, 1000);
       });
