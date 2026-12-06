@@ -76,8 +76,8 @@ the final submit.
 
 An applicant tracking system reads the text layer embedded in a PDF, not the
 rendered page. After Plainhand renders the tailored resume, `plainhand/ats-check.mjs`
-extracts that text with Poppler `pdftotext` (default reading order, local only)
-and checks it the way a parser sees it. No model is involved.
+extracts that text (Poppler `pdftotext` when installed, otherwise the built-in
+pdfjs reader; default reading order, local only) and checks it the way a parser sees it. No model is involved.
 
 | Check | Fails when |
 | :--- | :--- |
@@ -97,8 +97,9 @@ overall state.
 
 **Result.** Stored on the job as `job.atsCheck = { state, checks, keywords:
 { covered, suggested, gaps }, checkedAt }`, with `state` of `passed`, `issues`
-(any failed check) or `unavailable` (plus a `hint`). If `pdftotext` is missing
-the state is `unavailable` with an install hint; the check never throws and never
+(any failed check) or `unavailable` (plus a `hint`). If `pdftotext` is missing the
+built-in reader is used; only if that cannot run either is the state `unavailable`
+with an install hint. The check never throws and never
 blocks preparing the packet. It is advisory.
 
 **Where it shows.** The Packet tab has a compact "Resume PDF check" summary. Contact,

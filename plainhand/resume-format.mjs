@@ -5,6 +5,7 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { tmpdir } from 'node:os';
 import { runProcess } from './agents.mjs';
+import { pdfjsLayout } from './pdf-text.mjs';
 import { parseDates, newestFirstOrder, isReversedRange } from './evaluation/roles.mjs';
 
 export const DEFAULT_FORMAT = {
@@ -128,23 +129,31 @@ export function formatFromLayout(layout, fontNames = []) {
   };
 }
 
-// Reads a format from the candidate's own resume PDF (Poppler tools, local only).
-export async function deriveFormat(pdf) {
+// Reads a format from the candidate's own resume PDF, locally. Poppler's tools are the
+// first choice; when pdftotext is not installed (ENOENT) the built-in pdfjs reader builds
+// the same layout, with the fonts' real sizes read straight from the PDF.
+export async function deriveFormat(pdf, { runner = runProcess } = {}) {
   const dir = await mkdtemp(path.join(tmpdir(), 'plainhand-format-'));
   try {
     const file = path.join(dir, 'resume.pdf');
     await writeFile(file, pdf, { mode: 0o600 });
     let xhtml, fonts = '';
-    try { xhtml = (await runProcess('pdftotext', ['-bbox-layout', '-l', '1', file, '-'], { timeout: 15000 })).stdout; }
-    catch (error) { if (error.code === 'ENOENT') throw new Error('Install Poppler (pdftotext) to read your resume format.'); throw error; }
-    try { fonts = (await runProcess('pdffonts', ['-l', '1', file], { timeout: 15000 })).stdout; } catch {}
+    try { xhtml = (await runner('pdftotext', ['-bbox-layout', '-l', '1', file, '-'], { timeout: 15000 })).stdout; }
+    catch (error) {
+      if (error.code !== 'ENOENT') throw error;
+      let layout;
+      try { layout = await pdfjsLayout(pdf); }
+      catch (reason) { throw new Error(reason?.code === 'PDFJS_UNAVAILABLE' ? 'Plainhand could not start its PDF reader to read your resume format. Run npm install, or install Poppler (pdftotext).' : reason.message); }
+      return formatFromLayout(layout, [layout.fontNames.find(n => !/bold|italic|oblique|symbol/i.test(n)) || layout.fontNames[0]]);
+    }
+    try { fonts = (await runner('pdffonts', ['-l', '1', file], { timeout: 15000 })).stdout; } catch {}
     // pdffonts: two header lines, then "name type encoding ..." rows; the most used is listed first often enough.
     const names = fonts.split('\n').slice(2).map(l => l.trim().split(/\s+/)[0]).filter(Boolean);
     const regular = names.find(n => !/bold|italic|oblique|symbol/i.test(n)) || names[0];
     // Real font sizes, when Poppler's pdftohtml is present; the estimate stands in otherwise.
     const layout = parseBboxLayout(xhtml);
     let runs = [];
-    try { runs = parseTextSizes((await runProcess('pdftohtml', ['-xml', '-i', '-stdout', '-q', '-f', '1', '-l', '1', '-zoom', '4', file], { timeout: 15000 })).stdout, layout.height); } catch {}
+    try { runs = parseTextSizes((await runner('pdftohtml', ['-xml', '-i', '-stdout', '-q', '-f', '1', '-l', '1', '-zoom', '4', file], { timeout: 15000 })).stdout, layout.height); } catch {}
     return formatFromLayout(attachFontSizes(layout, runs), [regular]);
   } finally { await rm(dir, { recursive: true, force: true }); }
 }
