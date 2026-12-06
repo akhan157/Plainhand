@@ -329,3 +329,14 @@ test('Greenhouse embedded on an employer page: only the application is read, ide
     assert.equal(check.ready, false, 'Never ready while required questions are empty.');
   } finally { await runtime.closeAll(); }
 });
+
+test('a two-letter code that is also a country is a US state only with a North American phone', async () => {
+  const { spelledOutPlace } = await import('../plainhand/jobs.mjs');
+  assert.equal(spelledOutPlace('Berlin, DE'), '');
+  assert.equal(spelledOutPlace('Bangalore, IN', { phone: '+91 98450 12345' }), '');
+  assert.equal(spelledOutPlace('Chicago, IL', { phone: '(312) 555-0142' }), 'Chicago, Illinois');
+  assert.equal(spelledOutPlace('Austin, TX'), 'Austin, Texas');
+  assert.equal(spelledOutPlace('Toronto, ON'), '');
+  // A picker's own option text decides, so the place match still finds Chicago.
+  assert.equal(spelledOutPlace('Chicago, IL', { optionText: true }), 'Chicago, Illinois');
+});

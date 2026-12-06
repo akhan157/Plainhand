@@ -76,6 +76,8 @@ test('rules: a recruiter screen invitation is an interview round with its date',
   assert.equal(proposals[0].value, 'Interview');
   assert.deepEqual(proposals[1].value, { stage: 'Phone screen', date: '2026-12-10' });
   assert.deepEqual(classifyByRules({ subject: 'Hi', body: 'Thanks for your patience while the team reviews applications this week.' }).proposals, []);
+  // A rejection that mentions screening is not an interview.
+  assert.deepEqual(classifyByRules({ subject: 'Update', body: 'I wanted to confirm that after screening your application we will not move forward.' }).proposals.filter(p => p.value === 'Interview'), []);
 });
 
 test('a deterministic match: company in the sender domain, job link and subject, with no provider call needed to choose', async () => {

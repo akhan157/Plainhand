@@ -207,15 +207,24 @@ export function validFieldAnswer(field, answer) {
 
 // "Chicago, IL" as a location picker lists it: "Chicago, Illinois, …" (Ashby).
 const US_STATES = { AL: 'Alabama', AK: 'Alaska', AZ: 'Arizona', AR: 'Arkansas', CA: 'California', CO: 'Colorado', CT: 'Connecticut', DE: 'Delaware', DC: 'District of Columbia', FL: 'Florida', GA: 'Georgia', HI: 'Hawaii', ID: 'Idaho', IL: 'Illinois', IN: 'Indiana', IA: 'Iowa', KS: 'Kansas', KY: 'Kentucky', LA: 'Louisiana', ME: 'Maine', MD: 'Maryland', MA: 'Massachusetts', MI: 'Michigan', MN: 'Minnesota', MS: 'Mississippi', MO: 'Missouri', MT: 'Montana', NE: 'Nebraska', NV: 'Nevada', NH: 'New Hampshire', NJ: 'New Jersey', NM: 'New Mexico', NY: 'New York', NC: 'North Carolina', ND: 'North Dakota', OH: 'Ohio', OK: 'Oklahoma', OR: 'Oregon', PA: 'Pennsylvania', RI: 'Rhode Island', SC: 'South Carolina', SD: 'South Dakota', TN: 'Tennessee', TX: 'Texas', UT: 'Utah', VT: 'Vermont', VA: 'Virginia', WA: 'Washington', WV: 'West Virginia', WI: 'Wisconsin', WY: 'Wyoming' };
-export function spelledOutPlace(value) {
+// Codes that are both a US state and a country (DE Germany, IN India, IL Israel, CA
+// Canada, ...): "Berlin, DE" is not Delaware. They count as a state only with a North
+// American phone number, or where a picker's own option text decides (Chicago,
+// Illinois).
+const STATE_OR_COUNTRY = new Set('AL AR AZ CA CO DE GA ID IL IN LA MA MD ME MN MO MS MT NC NE PA SC SD TN VA'.split(' '));
+const NANP_PHONE = /^\s*(?:\+?1[\s.-]?)?\(?\d{3}\)?[\s.-]?\d{3}[\s.-]?\d{4}\s*$/;
+export function spelledOutPlace(value, { phone, optionText = false } = {}) {
   const match = String(value || '').trim().match(/^(.+?),\s*([A-Za-z]{2})$/);
-  const state = match && US_STATES[match[2].toUpperCase()];
-  return state ? `${match[1]}, ${state}` : '';
+  const code = match?.[2].toUpperCase();
+  const state = match && US_STATES[code];
+  if (!state) return '';
+  if (STATE_OR_COUNTRY.has(code) && !optionText && !NANP_PHONE.test(String(phone || ''))) return '';
+  return `${match[1]}, ${state}`;
 }
 // The suggestion that is this place: "Chicago, Illinois[, …]", never "North Chicago, …".
 // Pickers can list the same place twice (Greenhouse); identical texts are one choice.
 export function pickPlaceOption(labels, value) {
-  const want = canonicalValue(spelledOutPlace(value));
+  const want = canonicalValue(spelledOutPlace(value, { optionText: true }));
   if (!want) return -1;
   const hits = labels.flatMap((label, index) => { const text = canonicalValue(label); return text === want || text.startsWith(want + ',') ? [index] : []; });
   return hits.length && new Set(hits.map(index => canonicalValue(labels[index]))).size === 1 ? hits[0] : -1;
@@ -953,10 +962,10 @@ export function defaultFieldAnswers(fields, profile) {
     else if (/portfolio|website|personal (site|url)/.test(label)) answers[field.key] = links.website;
     else if (/^\W*(current )?(location|city)\b/.test(label) && field.type !== 'select-one') answers[field.key] = profile.location;
     // "If located in the US, in what city and state do you reside?" (Stripe) asks the same.
-    else if (/\bcity,? (?:and|&) state\b/.test(label) && !/country/.test(label) && ['text', 'textarea'].includes(field.type)) answers[field.key] = profile.location;
+    else if (/\bcity,? (?:and|&) state\b/.test(label) && !/country/.test(label) && ['text', 'textarea'].includes(field.type) && spelledOutPlace(profile.location, { phone: profile.phone })) answers[field.key] = profile.location;
     // A bare "Country" (Greenhouse's phone and address country) for a profile located
     // in a US "City, ST". Residence or work-eligibility country questions never match.
-    else if (/^\W*country\W*$/.test(label) && field.type !== 'select-one' && spelledOutPlace(profile.location)) answers[field.key] = 'United States';
+    else if (/^\W*country\W*$/.test(label) && field.type !== 'select-one' && spelledOutPlace(profile.location, { phone: profile.phone })) answers[field.key] = 'United States';
   }
   for (const key of Object.keys(answers)) if (!answers[key]) delete answers[key];
   return answers;
