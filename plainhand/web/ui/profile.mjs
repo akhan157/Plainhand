@@ -6,14 +6,12 @@ import { CopyRequest } from './onboarding.mjs';
 import { MessageList, Composer } from './conversation.mjs';
 import { agentAvailable, agentClient } from './agent.mjs';
 import { fillEmptyContact } from './resume-contact.mjs';
+import { profileProgress, progressChecks, STORIES_NEEDED } from './profile-progress.mjs';
 
+// The side card lists the same steps, with the same done flags, as the Profile page
+// (profileProgress), so "3/5" here and "3 of 5" there cannot disagree.
 export function brainChecks(state) {
-  return [
-    [!!state.profile.resume, 'Experience & education'],
-    [!!state.profile.story, 'Projects & your story'],
-    [!!state.profile.voice, 'Your writing voice'],
-    [!!state.understanding?.approved, 'Understanding reviewed'],
-  ];
+  return progressChecks(state, { skipFormat: skipFormatChoice() });
 }
 
 const FIELDS = [
@@ -252,7 +250,7 @@ export { RequestBox };
 // The candidate's resume format (plainhand/resume-format.mjs): read from their own PDF,
 // adjusted here, and used for every resume and cover letter.
 const FORMAT_DEFAULT = { page: 'letter', margins: { top: 0.6, right: 0.7, bottom: 0.6, left: 0.7 }, font: { family: 'sans', name: 'Arial', size: 10.5, lineHeight: 1.3 }, name: { size: 22, align: 'left' }, contact: { separator: ' · ', align: 'left' }, headings: { case: 'upper', size: 11, rule: true }, sections: [], entry: { datesRight: true, titleItalic: true }, bullet: '•' };
-function Format() {
+function Format({ onSaved }) {
   const saved = store.state.resumeFormat;
   const [draft, setDraft, clear] = useDraft('resume-format', null);
   const [preview, setPreview] = useState(null);
@@ -292,7 +290,7 @@ function Format() {
     <div class="field full"><label for="fmt-sections">Section names, in order</label><input id="fmt-sections" value=${f.sections.join(', ')} placeholder="Education, Experience, Projects, Skills" onInput=${e => set('sections', e.currentTarget.value.split(',').map(s => s.trim()).filter(Boolean))} /><small>Your drafts use these names and this order.</small></div>
     <div class="action-row">
       <${ActionButton} icon="search" onClick=${() => show(f)}>Preview</${ActionButton}>
-      ${store.demo ? null : html`<${ActionButton} class="primary" icon="check" disabled=${!draft} onClick=${async () => { await api('format/save', { format: { ...f, margins: { ...f.margins, right: f.margins.left } } }); clear(); toast('Format saved. New resumes and cover letters use it.'); refresh(); }}>Save format</${ActionButton}>`}
+      ${store.demo ? null : html`<${ActionButton} class="primary" icon="check" disabled=${!draft} onClick=${async () => { await api('format/save', { format: { ...f, margins: { ...f.margins, right: f.margins.left } } }); clear(); toast('Format saved. New resumes and cover letters use it.'); await refresh(); onSaved?.(); }}>Save format</${ActionButton}>`}
       ${saved && !store.demo ? html`<${ActionButton} class="ghost" onClick=${async () => { await api('format/save', { reset: true }); clear(); setPreview(null); refresh(); }}>Use the default</${ActionButton}>` : null}
     </div>
     ${preview ? html`<img class="format-preview" src=${preview} alt="Preview of a resume in this format" />` : null}
@@ -335,26 +333,29 @@ function Line() {
 // Guided setup: one step open at a time, in the order that makes the next step work.
 let skipFormat = false;
 try { skipFormat = localStorage.getItem('plainhand:skip-format') === '1'; } catch {}
-function profileSteps(state) {
-  const statements = (state.conversation || []).filter(m => m.role === 'user').length;
-  const basics = !!(state.profile.name && state.profile.resume);
+const skipFormatChoice = () => skipFormat;
+function profileSteps(state, advance) {
+  const progress = Object.fromEntries(profileProgress(state, { skipFormat }).map(step => [step.key, step]));
+  const statements = progress.story.stories;
+  const basics = progress.basics.done;
   return [
-    { key: 'basics', title: 'Your basics and resume', why: 'Name, contact details, the roles you want, and your resume. Everything else builds on this.', done: basics, body: () => html`<${Foundation} />` },
-    { key: 'format', title: 'Your resume format', optional: true, why: 'Upload your own resume PDF so every resume and cover letter looks like yours. Optional.', done: !!state.resumeFormat || skipFormat, locked: !basics && 'Do step 1 first.',
-      body: () => html`<${Format} />${state.resumeFormat ? null : html`<div class="center-row"><${Button} class="ghost" onClick=${() => { skipFormat = true; try { localStorage.setItem('plainhand:skip-format', '1'); } catch {} refresh(); }}>Use the default format for now</${Button}></div>`}` },
-    { key: 'story', title: 'Tell your story', why: 'Talk about projects and jobs you’re proud of, and paste a few things you’ve written. Plainhand keeps your words exactly.', done: statements >= 3, progress: statements ? `${statements} so far · 3 or more works well` : '', locked: !basics ? 'Do step 1 first.' : !state.provider && 'Connect your AI account first (Connections).',
+    { key: 'basics', title: 'Your basics and resume', why: 'Name, contact details, the roles you want, and your resume. Everything else builds on this.', done: progress.basics.done, body: () => html`<${Foundation} />` },
+    { key: 'format', title: 'Your resume format', optional: true, why: 'Upload your own resume PDF so every resume and cover letter looks like yours. Optional.', done: progress.format.done, locked: !basics && 'Do step 1 first.',
+      body: () => html`<${Format} onSaved=${advance} />${state.resumeFormat ? null : html`<div class="center-row"><${Button} class="ghost" onClick=${async () => { skipFormat = true; try { localStorage.setItem('plainhand:skip-format', '1'); } catch {} await refresh(); advance?.(); }}>Use the default format for now</${Button}></div>`}` },
+    { key: 'story', title: 'Tell your story', why: 'Talk about projects and jobs you’re proud of, and paste a few things you’ve written. Plainhand keeps your words exactly.', done: progress.story.done, progress: statements ? `${statements} so far · ${STORIES_NEEDED} or more works well` : '', locked: !basics ? 'Do step 1 first.' : !state.provider && 'Connect your AI account first (Connections).',
       body: () => html`<${Interview} /><${Samples} />` },
-    { key: 'understanding', title: 'Check how Plainhand sees you', why: 'Plainhand sums up your strengths and voice. Approve it only if it’s right.', done: !!state.understanding?.approved, locked: statements < 1 && 'Tell your story first (step 3).', body: () => html`<${Understanding} />` },
-    { key: 'standard', title: 'Approve your master resume', why: 'Everything you have done, in wording you approve. Each application picks what fits the job from it.', done: state.standardStatus === 'approved', locked: !state.understanding?.approved && 'Approve how Plainhand sees you first (step 4).', body: () => html`<${Standard} />` },
+    { key: 'understanding', title: 'Check how Plainhand sees you', why: 'Plainhand sums up your strengths and voice. Approve it only if it’s right.', done: progress.understanding.done, locked: statements < 1 && 'Tell your story first (step 3).', body: () => html`<${Understanding} />` },
+    { key: 'standard', title: 'Approve your master resume', why: 'Everything you have done, in wording you approve. Each application picks what fits the job from it.', done: progress.standard.done, locked: !state.understanding?.approved && 'Approve how Plainhand sees you first (step 4).', body: () => html`<${Standard} />` },
   ];
 }
 function Steps() {
   const state = store.state;
-  const steps = profileSteps(state);
+  // Saving or skipping the format drops a manual choice, so the next step opens.
+  const [choice, setOpen] = useState(null);
+  const steps = profileSteps(state, () => setOpen(null));
   // A summary waiting for review comes first; otherwise the first step still to do.
   const current = state.understanding && !state.understanding.approved ? 'understanding' : steps.find(s => !s.done && !s.locked && !s.optional)?.key;
   // A manual choice holds until the next step changes, then the new step opens.
-  const [choice, setOpen] = useState(null);
   const open = choice && choice.for === current ? choice.key : null;
   return html`<ol class="profile-steps">${steps.map((step, i) => {
     const expanded = (open ?? current) === step.key;

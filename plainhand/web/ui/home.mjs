@@ -7,6 +7,7 @@ import { TaskCard } from './conversation.mjs';
 import { JobList } from './jobs.mjs';
 import { AssistantThread, AssistantLocked, agentAvailable, profileMissing } from './agent.mjs';
 import { demoState } from './demo.mjs';
+import { storyReplies, STORIES_NEEDED } from './profile-progress.mjs';
 
 const BRIEF_LIMIT = 4;
 const label = job => `${job.company} — ${job.title}`;
@@ -109,11 +110,11 @@ function BriefingItem({ item }) {
 }
 
 function SetupSteps({ state }) {
-  const statements = (state.conversation || []).filter(m => m.role === 'user').length;
+  const statements = storyReplies(state.conversation).length;
   const steps = [
     { done: !!state.provider, n: '1', title: 'Connect your AI account', text: 'ChatGPT, Claude or a Google account. No AI yet? Connections shows what to get.', action: () => navigate('connections'), label: 'Connect' },
     { done: !!(state.profile.name && state.profile.resume), n: '2', title: 'Add your basics and resume', text: 'Upload or paste your resume; add your own resume PDF to keep its format.', action: () => navigate('profile'), label: 'Open profile' },
-    { done: statements >= 3, n: '3', title: 'Tell your story', text: 'Talk about projects and jobs you’re proud of. Plainhand keeps your words.', action: () => navigate('profile'), label: 'Start talking' },
+    { done: statements >= STORIES_NEEDED, n: '3', title: 'Tell your story', text: 'Talk about projects and jobs you’re proud of. Plainhand keeps your words.', action: () => navigate('profile'), label: 'Start talking' },
     { done: state.standardStatus === 'approved', n: '4', title: 'Approve your master resume', text: 'Everything you have done, in wording you approve. Each application picks from it.', action: () => navigate('profile'), label: 'Open profile' },
     { done: state.jobs.length > 0, n: '5', title: 'Add a role you like', text: 'Paste a job link, or follow a company’s job board.', action: () => openDialog({ type: 'add-job' }), label: 'Add a job' },
   ];
@@ -140,7 +141,7 @@ export function HomePage() {
   const first = state.profile.name?.trim().split(/\s+/)[0];
   const items = briefing(state);
   const running = state.tasks.filter(t => ACTIVE.includes(t.status));
-  const setupNeeded = !state.provider || !state.profile.resume || (state.conversation || []).filter(m => m.role === 'user').length < 3 || state.standardStatus !== 'approved' || !state.jobs.length;
+  const setupNeeded = !state.provider || !state.profile.resume || storyReplies(state.conversation).length < STORIES_NEEDED || state.standardStatus !== 'approved' || !state.jobs.length;
   const counts = {
     roles: state.jobs.length,
     selected: state.jobs.filter(j => j.selected && !SUBMITTED.includes(j.status)).length,

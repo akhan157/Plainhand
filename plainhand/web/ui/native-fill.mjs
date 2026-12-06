@@ -9,7 +9,7 @@
 // It never submits. The page helper refuses any click on a submit control, and the
 // candidate taps the employer's Submit button themselves, then confirms here.
 import { html, useEffect, useState, api, token, toast, refresh } from './core.mjs';
-import { Button, Pill } from './components.mjs';
+import { Button, Pill, clipWords } from './components.mjs';
 import { nativeBrowser, fillOpenPage } from './native-fill-flow.mjs';
 
 export { nativeBrowser };
@@ -69,10 +69,10 @@ export function FillSummary({ summary }) {
   const yours = [...summary.left, ...summary.failed.map(item => ({ ...item, text: 'Plainhand could not fill this' }))];
   return html`<div class="fill-summary">
     <div class="cal-head"><${Pill} tone=${yours.length ? 'warn' : 'success'}>${yours.length ? `${yours.length} for you` : 'All covered'}</${Pill}><span>${summary.filled.length} filled · ${new Date(summary.at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}</span></div>
-    ${yours.length ? html`<h4>Left for you</h4><ul class="plain-list check-list-items">${yours.map((item, i) => html`<li key=${'y' + i}><strong>${item.label.slice(0, 160)}</strong>${item.required ? html` <${Pill} tone="warn">Required</${Pill}>` : null}${item.text ? html`<span class="muted-text">${item.text}</span>` : null}</li>`)}</ul>` : null}
+    ${yours.length ? html`<h4>Left for you</h4><ul class="plain-list check-list-items">${yours.map((item, i) => html`<li key=${'y' + i}><strong title=${item.label}>${clipWords(item.label)}</strong>${item.required ? html` <${Pill} tone="warn">Required</${Pill}>` : null}${item.text ? html`<span class="muted-text">${item.text}</span>` : null}</li>`)}</ul>` : null}
     <details class="cal-within" open=${!yours.length}><summary>${summary.filled.length} filled by Plainhand</summary>
-      <ul class="plain-list check-list-items">${summary.filled.map((item, i) => html`<li key=${'f' + i}><strong>${item.label.slice(0, 160)}</strong><span class="muted-text">${String(item.value ?? '').startsWith('__') ? (item.value === '__resume__' ? 'Your approved resume' : 'Your approved cover letter') : String(item.value ?? '').slice(0, 240)}</span></li>`)}</ul>
+      <ul class="plain-list check-list-items">${summary.filled.map((item, i) => html`<li key=${'f' + i}><strong title=${item.label}>${clipWords(item.label)}</strong><span class="muted-text">${String(item.value ?? '').startsWith('__') ? (item.value === '__resume__' ? 'Your approved resume' : 'Your approved cover letter') : String(item.value ?? '').slice(0, 240)}</span></li>`)}</ul>
     </details>
-    ${summary.skipped.length ? html`<details class="cal-within"><summary>${summary.skipped.length} left as they were</summary><ul class="plain-list check-list-items">${summary.skipped.map((item, i) => html`<li key=${'s' + i}><strong>${item.label.slice(0, 160)}</strong><span class="muted-text">${item.reason}</span></li>`)}</ul></details>` : null}
+    ${summary.skipped.length ? html`<details class="cal-within"><summary>${summary.skipped.length} left as they were</summary><ul class="plain-list check-list-items">${summary.skipped.map((item, i) => html`<li key=${'s' + i}><strong title=${item.label}>${clipWords(item.label)}</strong><span class="muted-text">${item.reason}</span></li>`)}</ul></details>` : null}
   </div>`;
 }

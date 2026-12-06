@@ -78,6 +78,8 @@ export const withScheme = value => {
 
 export function AddJobDialog({ prefill } = {}) {
   const [job, setJob, clear] = useDraft('new-job', { company: '', title: '', url: '', location: '', description: '' });
+  const [reading, setReading] = useState(false);
+  const [note, setNote] = useState('');
   useEffect(() => {
     if (!prefill) return;
     setJob(current => ({
@@ -89,20 +91,35 @@ export function AddJobDialog({ prefill } = {}) {
     }));
   }, [prefill]);
   const set = key => value => setJob({ ...job, [key]: value });
+  // With a Greenhouse, Lever or Ashby link, the company and role are read from the
+  // posting itself. What the person already typed is never replaced.
+  async function readPosting() {
+    const link = (job.url || '').trim();
+    if (!link || (job.company.trim() && job.title.trim())) return;
+    setReading(true); setNote('');
+    try {
+      const found = await api('jobs/lookup', { url: withScheme(link) });
+      if (found.found) {
+        setJob(current => ({ ...current, company: current.company.trim() || found.company, title: current.title.trim() || found.title, location: current.location.trim() || found.location }));
+        setNote('Company and role filled in from the posting. Check them before you save.');
+      } else setNote('Plainhand could not read the company and role from this link. Type them in.');
+    } catch { setNote('Plainhand could not read the company and role from this link. Type them in.'); }
+    finally { setReading(false); }
+  }
   async function submit(event) {
     event.preventDefault();
     const result = await api('jobs', { ...job, url: withScheme(job.url) });
     clear(); closeDialog(); await refresh(); openJob(result.id, 'fit');
     toast('Role saved. Evaluate it when you’re ready.');
   }
-  return html`<${Dialog} title="Add a job" description="Save the original link. Your agent helps you work out the fit." onClose=${closeDialog}>
+  return html`<${Dialog} title="Add a job" description="Paste the posting link. For Greenhouse, Lever and Ashby postings Plainhand fills in the company and role." onClose=${closeDialog}>
     <form class="form-grid" onSubmit=${e => submit(e).catch(error => toast(error.message, true))}>
-      <${Field} form="job" name="company" label="Company" placeholder="Company name" required value=${job.company} onInput=${set('company')} />
-      <${Field} form="job" name="title" label="Role" placeholder="Financial Analyst" required value=${job.title} onInput=${set('title')} />
-      <${Field} form="job" name="url" label="Job posting URL" autocomplete="url" placeholder="https://… or jobs.lever.co/…" required full value=${job.url} onInput=${set('url')} />
+      <${Field} form="job" name="url" label="Job posting URL" autocomplete="url" placeholder="https://… or jobs.lever.co/…" required full value=${job.url} onInput=${set('url')} onBlur=${readPosting} hint=${reading ? 'Reading the posting…' : note} />
+      <${Field} form="job" name="company" label="Company" placeholder="Filled in from the link, or type it" value=${job.company} onInput=${set('company')} />
+      <${Field} form="job" name="title" label="Role" placeholder="Filled in from the link, or type it" value=${job.title} onInput=${set('title')} />
       <${Field} form="job" name="location" label="Location" placeholder="City, country or remote" full value=${job.location} onInput=${set('location')} />
       <${Field} form="job" name="description" label="Job description" area full placeholder="Paste the full description when the posting is behind a sign-in or a script-only page." value=${job.description} onInput=${set('description')} />
-      <div class="form-footer full"><small>Saving a role does not start an application.</small><button type="submit" class="button primary">Save role<${Icon} name="arrow" /></button></div>
+      <div class="form-footer full"><small>Saving a role does not start an application.</small><button type="submit" class="button primary" disabled=${reading}>Save role<${Icon} name="arrow" /></button></div>
     </form>
   </${Dialog}>`;
 }

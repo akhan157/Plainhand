@@ -4,7 +4,7 @@ import { CopyRequest } from './onboarding.mjs';
 // approval UI only for a fresh packet with no open questions; Applied only
 // through the explicit confirmation dialog; browser actions only after approval.
 import { html, useEffect, useState, store, api, refresh, toast, token, setJobTab, closePanel, openDialog, closeDialog, runningTask, queueTask, Icon, ago, Day, safeLink, useDraft, SUBMITTED, STATUSES, ACTIVE, queues, openJob } from './core.mjs';
-import { ActionButton, Button, IconButton, LinkButton, Notice, Empty, Field, Tabs, Disclosure, Pill, Score, StagePill, Dialog } from './components.mjs';
+import { ActionButton, Button, IconButton, LinkButton, Notice, Empty, Field, Tabs, Disclosure, Pill, Score, StagePill, Dialog, clipWords } from './components.mjs';
 import { TaskCard } from './conversation.mjs';
 import { FollowUps } from './followups.mjs';
 import { InterviewPrep } from './interview-prep.mjs';
@@ -278,11 +278,11 @@ function PresubmitCheck({ check, preview }) {
   const filled = check.items.filter(i => i.status === 'filled');
   const s = check.summary;
   return html`<${Section} title=${preview ? 'What Plainhand will fill' : 'Before you submit'} id="ap-check">
-    <div class="cal-head"><${Pill} tone=${check.ready ? 'success' : 'warn'}>${check.ready ? (preview ? 'Required fields covered' : 'Ready for your final review') : s.mismatched ? `${s.mismatched} to check` : `${s.requiredFlagged} required need you`}</${Pill}><span>${s.filled} filled · ${s.flagged} for you${s.mismatched ? ` · ${s.mismatched} to check` : ''}</span></div>
+    <div class="cal-head"><${Pill} tone=${check.ready ? 'success' : 'warn'}>${check.ready ? (preview ? 'Required fields covered' : 'Ready for your final review') : s.mismatched ? `${s.mismatched} to check` : `${s.requiredFlagged} required need you`}</${Pill}><span>${preview ? `${s.planned ?? 0} ready to fill` : `${s.filled} filled`} · ${s.flagged} for you${s.mismatched ? ` · ${s.mismatched} to check` : ''}</span></div>
     ${docs.length ? html`<h4>Check your resume file</h4><ul class="plain-list check-list-items">${docs.map(i => html`<li key=${i.key}><strong>${i.label}</strong><span class="muted-text">${i.text}</span></li>`)}</ul>` : null}
     ${mismatch.length ? html`<h4>Check these on the page</h4><ul class="plain-list check-list-items">${mismatch.map(i => html`<li key=${i.key}><strong>${i.label}</strong><span class="muted-text">${i.text}</span></li>`)}</ul>` : null}
-    ${need.length ? html`<h4>For you to answer</h4><ul class="plain-list check-list-items">${need.map(i => html`<li key=${i.key}><strong>${i.label.slice(0, 160)}</strong>${i.required ? html` <small class="req-tag">Required</small>` : null}<span class="muted-text">${CHECK_REASONS[i.reason] || ''}${i.text ? ` · ${i.text}` : ''}</span></li>`)}</ul>` : null}
-    ${filled.length ? html`<details class="cal-within"><summary>${filled.length} filled by Plainhand</summary><ul class="plain-list check-list-items">${filled.map(i => html`<li key=${i.key}><strong>${i.label.slice(0, 160)}</strong><span class="muted-text">from ${i.source}</span></li>`)}</ul></details>` : null}
+    ${need.length ? html`<h4>For you to answer</h4><ul class="plain-list check-list-items">${need.map(i => html`<li key=${i.key}><strong title=${i.label}>${clipWords(i.label)}</strong>${i.required ? html` <small class="req-tag">Required</small>` : null}<span class="muted-text">${CHECK_REASONS[i.reason] || ''}${i.text ? ` · ${i.text}` : ''}</span></li>`)}</ul>` : null}
+    ${filled.length ? html`<details class="cal-within"><summary>${filled.length} filled by Plainhand</summary><ul class="plain-list check-list-items">${filled.map(i => html`<li key=${i.key}><strong title=${i.label}>${clipWords(i.label)}</strong><span class="muted-text">from ${i.source}</span></li>`)}</ul></details>` : null}
     <p class="muted-text">${preview ? 'Nothing is entered until you fill the form. ' : ''}Answers you type here can be saved for next time; you approve them in Workspace first.</p>
   </${Section}>`;
 }
@@ -344,7 +344,7 @@ function ApplyTab({ job }) {
         if (f.candidateOnly) return html`<div class="field full" key=${f.key}><span>${text}${f.required ? html`<small class="req-tag">Required by portal</small>` : null}</span><p class="muted-text">${f.options?.length ? `${f.options.map(o => typeof o === 'string' ? o : o.label).filter(Boolean).slice(0, 8).join(' · ')}. ` : ''}You answer this in the application browser; Plainhand never does.</p></div>`;
         const choices = f.type === 'radio' || (f.type === 'combobox' && f.options?.length) ? f.options.map(o => typeof o === 'string' ? { value: o, label: o } : o).filter(o => o.value) : null;
         // Radios without distinct values (Ashby's are all "on") cannot be told apart by value: the candidate picks them in the browser.
-        if (choices && new Set(choices.map(o => o.value)).size !== choices.length) return html`<div class="field full" key=${f.key}><span>${text}${f.required ? html`<small class="req-tag">Required by portal</small>` : null}</span><p class="muted-text">${choices.map(o => o.label).filter(Boolean).slice(0, 8).join(' · ')}. Choose this in the application browser.</p></div>`;
+        if (choices && new Set(choices.map(o => o.value)).size !== choices.length) return html`<div class="field full" key=${f.key}><span>${text}${f.required ? html`<small class="req-tag">Required by portal</small>` : null}</span><p class="muted-text">${choices.map(o => o.label).filter(Boolean).slice(0, 8).join(' · ')}. Choose one of these yourself; Plainhand can’t tell the options apart.</p></div>`;
         return html`<div class="field full" key=${f.key}><label for=${id}>${text}${f.required ? html`<small class="req-tag">Required by portal</small>` : null}</label>${f.type === 'file'
           ? html`<select id=${id} value=${value} onChange=${e => setAnswer(f.key, e.currentTarget.value)}><option value="">Do not upload</option><option value="__resume__">Upload this role’s approved resume PDF</option>${(job.artifacts || []).some(a => /cover-letter.*\.pdf$/.test(a)) ? html`<option value="__cover_letter__">Upload this role’s approved cover letter PDF</option>` : null}</select>`
           : f.type === 'select-one' ? html`<select id=${id} value=${value} onChange=${e => setAnswer(f.key, e.currentTarget.value)}><option value="">Leave for me to answer</option>${f.options.filter(o => o.value).map(o => html`<option value=${o.value}>${o.label}</option>`)}</select>`

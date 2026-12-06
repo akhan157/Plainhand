@@ -1400,6 +1400,9 @@ test('profile imports and reviews a resume, configures format and writing voice,
     await toastSays(page, 'Format saved.');
     const saved = (await local.app.workspace.load()).resumeFormat;
     assert.deepEqual([saved.page, saved.margins.left, saved.margins.right], ['a4', 0.8, 0.8]);
+    // Saving the format opens the next step (audit 2026-12); reopen this one to carry on.
+    await page.getByRole('button', { name: /^3 Tell your story/ }).and(page.locator('[aria-expanded="true"]')).waitFor();
+    await page.getByRole('button', { name: /Your resume format/ }).click();
     await format.getByRole('button', { name: 'Use the default', exact: true }).click();
     await format.getByRole('img').waitFor({ state: 'detached' });
 

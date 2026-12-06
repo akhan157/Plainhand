@@ -2,6 +2,31 @@
 
 ## Unreleased
 
+### Form filling and setup friction (new-user audit 2)
+
+- **Greenhouse fills more.** School comes from the resume's education entry
+  (only when it names one school), and "Country where you currently reside" is
+  United States when the location is a US city and state. Where you may work,
+  were born or are a citizen of stays yours.
+- **Counts that agree.** Before filling, the review says "N ready to fill · M
+  for you" instead of "0 filled" beside a Fill button. A second fill no longer
+  stops with "The form changed" after an upload only relabelled the file
+  control; a question that really appears still stops it.
+- **Plain words on Ashby.** Radio buttons Plainhand cannot tell apart say
+  "Choose one of these yourself; Plainhand can't tell the options apart."
+  Long questions are cut at a word boundary with the full text on hover.
+- **The interviewer stops repeating itself.** The interview keeps the questions
+  you already answered, including ones outside the usual areas such as a period
+  after your last job, and asks for a new question when it repeats one. Story
+  depth counts only replies that describe an experience, not "No, nothing else".
+- **One profile count.** The side card, Home and Profile read the same five
+  steps. Saving or skipping the resume format opens the next step.
+- **Add a job from a link.** Company and role are filled from Greenhouse, Lever
+  and Ashby postings, and are optional when the link is enough.
+- **Role sheet closes when you change page**, so Tab starts on the new page.
+- **Connections in plain words**, with a "Next: build your profile" prompt once
+  an AI is connected.
+
 ### Easier first setup
 
 - **No Node.js needed beforehand.** When a computer has no Node.js 22 or

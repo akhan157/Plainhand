@@ -9,6 +9,8 @@ import { presubmitCheck } from '../plainhand/presubmit.mjs';
 const fixture = name => readFile(new URL(`./fixtures/${name}`, import.meta.url), 'utf8');
 // The fictional audit candidate (output/ux-audit/persona.md): no LinkedIn.
 const dana = { name: 'Dana Whitfield', email: 'dana.whitfield@example.com', phone: '(312) 555-0147', location: 'Chicago, IL', links: '' };
+const RESUME = 'Dana Whitfield\nChicago, IL\n\nEXPERIENCE\nBrightline Payroll — Customer Success Manager — Mar 2022 to Jun 2025\n- Kept 88 accounts renewed.\n\nEDUCATION\nExample State University — B.A. Communication, 2015\n';
+const danaWithResume = { ...dana, resume: RESUME };
 
 // Serves saved pages by URL prefix; every other request is aborted by the page.
 async function openFixture(url, pages) {
@@ -296,7 +298,7 @@ test('Greenhouse embedded on an employer page: only the application is read, ide
     assert.equal(countries.required, true);
     assert.deepEqual(countries.options.map(option => option.label), ['Canada', 'UK', 'US']);
 
-    const answers = defaultFieldAnswers(fields, dana);
+    const answers = defaultFieldAnswers(fields, danaWithResume);
     const answer = label => answers[by(label).key];
     assert.equal(answer('First Name'), 'Dana');
     assert.equal(answer('Last Name'), 'Whitfield');
@@ -305,13 +307,15 @@ test('Greenhouse embedded on an employer page: only the application is read, ide
     assert.equal(answer('Country'), 'United States');
     assert.equal(answer('Location (City)'), 'Chicago, IL');
     assert.equal(answer('If located in the US, in what city and state do you reside?'), 'Chicago, IL');
-    assert.equal(answer('Please select the country where you currently reside.'), undefined, 'Residence questions stay hers.');
+    assert.equal(answer('Please select the country where you currently reside.'), 'United States', 'A Chicago, IL location settles the country of residence.');
+    assert.equal(answer('School'), 'Example State University', 'The school comes from the resume education entry.');
+    assert.equal(answers[by('Will you require us to sponsor you for a work permit now or in the future for the location(s) you selected in your previous response?').key], undefined);
     assert.equal(answers[countries.key], undefined);
 
     const fill = await runtime.fill(job, answers, null);
     assert.equal(fill.formChanged, false, 'A renumbering widget is not a changed form.');
     assert.deepEqual(fill.failed, []);
-    for (const label of ['First Name', 'Last Name', 'Email', 'Country', 'Phone', 'Location (City)', 'If located in the US, in what city and state do you reside?'])
+    for (const label of ['First Name', 'Last Name', 'Email', 'Country', 'Phone', 'Location (City)', 'If located in the US, in what city and state do you reside?', 'School', 'Please select the country where you currently reside.'])
       assert.ok(fill.filled.includes(label), `${label} filled: ${JSON.stringify(fill)}`);
     assert.equal(fill.readback[by('Country').key], '+1', 'The short display of "United States +1" counts as kept.');
     assert.equal(fill.readback[by('Location (City)').key], 'Chicago, Illinois, United States');
@@ -319,13 +323,13 @@ test('Greenhouse embedded on an employer page: only the application is read, ide
     assert.equal(await frame.locator('input[type=checkbox]:checked').count(), 0);
     assert.equal(await frame.evaluate(() => window.submits || 0), 0);
 
-    const check = presubmitCheck({ fields, answers, fill, profile: dana });
+    const check = presubmitCheck({ fields, answers, fill, profile: danaWithResume });
     const flagged = check.items.filter(item => item.status === 'flagged' && item.required).map(item => item.label);
-    for (const label of ['School', 'Please select the country where you currently reside.', countries.label, 'Will you require us to sponsor you for a work permit now or in the future for the location(s) you selected in your previous response?', 'Who is your current or previous employer?'])
+    for (const label of [countries.label, 'Will you require us to sponsor you for a work permit now or in the future for the location(s) you selected in your previous response?', 'Who is your current or previous employer?'])
       assert.ok(flagged.includes(label), `${label} is left for her: ${JSON.stringify(flagged)}`);
     assert.equal(check.summary.mismatched, 0);
-    assert.equal(check.summary.filled, 7);
-    assert.equal(check.summary.flagged, check.items.length - 7);
+    assert.equal(check.summary.filled, 9);
+    assert.equal(check.summary.flagged, check.items.length - 9);
     assert.equal(check.ready, false, 'Never ready while required questions are empty.');
   } finally { await runtime.closeAll(); }
 });

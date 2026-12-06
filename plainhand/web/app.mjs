@@ -1,6 +1,6 @@
 // Plainhand browser app entry. Preact + htm from ./vendor, no build step.
 // Layout: header (status region) · navigation · centre column · context panel.
-import { html, render, useEffect, useLayoutEffect, useRef, store, update, useStore, useMedia, useTheme, refresh, connectEvents, loadProviders, navigate, viewFromHash, openDialog, closePanel, closeDialog, VIEWS, Icon, initials, providerNames, providerSymbol, ACTIVE, api, toast } from './ui/core.mjs';
+import { html, render, useEffect, useLayoutEffect, useRef, store, update, useStore, useMedia, useTheme, refresh, connectEvents, loadProviders, navigate, viewFromHash, panelAfterNavigation, openDialog, closePanel, closeDialog, VIEWS, Icon, initials, providerNames, providerSymbol, ACTIVE, api, toast } from './ui/core.mjs';
 import { Button, IconButton, Meter, trapTab } from './ui/components.mjs';
 import { GetStartedPage, ConnectPage, HelpPage, ChatRequestDialog } from './ui/onboarding.mjs';
 import { HomePage } from './ui/home.mjs';
@@ -95,9 +95,9 @@ function DefaultContext() {
   return html`<div class="context-default">
     <div class="context-label">Workspace context</div>
     ${running.length ? html`<section class="ctx-card"><h2>Running now</h2>${running.map(t => html`<${TaskCard} key=${t.id} task=${t} compact onCancel=${async () => { await api('tasks/cancel', { id: t.id }); toast('Cancellation requested. Saved work is preserved.'); refresh(); }} />`)}</section>` : null}
-    ${store.view === 'profile' ? null : html`<section class="ctx-card"><div class="ctx-head"><h2>Your candidate brain</h2><span>${done}/4</span></div><${Meter} value=${done} max=${4} label="Candidate brain progress" />
+    ${store.view === 'profile' ? null : html`<section class="ctx-card"><div class="ctx-head"><h2>Your candidate brain</h2><span>${done}/${checks.length}</span></div><${Meter} value=${done} max=${checks.length} label="Candidate brain progress" />
       <ul class="check-list compact">${checks.map(([ok, text]) => html`<li class=${ok ? 'done' : ''}><${Icon} name=${ok ? 'checkCircle' : 'circle'} />${text}</li>`)}</ul>
-      <${Button} class="small wide" iconEnd="arrow" onClick=${() => navigate('profile')}>${done ? 'Keep building your profile' : 'Start with your story'}</${Button}></section>`}
+      <${Button} class="small wide" iconEnd="arrow" onClick=${() => navigate('profile')}>${done ? 'Keep building your profile' : 'Start your profile'}</${Button}></section>`}
     <section class="ctx-card"><div class="ctx-head"><h2>Your AI</h2></div>
       <div class="agent-mini"><span class="provider-logo small" aria-hidden="true">${providerSymbol(state.provider)}</span><div><strong>${state.provider ? providerNames[state.provider] : 'No AI connected yet'}</strong><small>${state.provider === 'chatgpt' ? 'Selected · uses your ChatGPT plan' : state.provider ? 'Selected · uses your own account' : 'ChatGPT, Claude or a Google account'}</small></div></div>
       <${Button} class="small wide ghost" iconEnd="arrow" onClick=${() => navigate('connections')}>${state.provider ? 'Manage connection' : 'Connect an AI'}</${Button}></section>
@@ -236,7 +236,13 @@ function exitDemo() {
 }
 
 initPwa();
-window.addEventListener('hashchange', () => { const view = viewFromHash(); if (view === 'help' && store.view !== 'help') store.helpScreen = store.view; update({ view, navOpen: false }); window.scrollTo(0, 0); });
+window.addEventListener('hashchange', () => {
+  const view = viewFromHash();
+  if (view === 'help' && store.view !== 'help') store.helpScreen = store.view;
+  const docked = window.matchMedia?.('(min-width: 1280px)').matches;
+  update({ view, navOpen: false, focus: panelAfterNavigation(store.focus, store.view, view, docked) });
+  window.scrollTo(0, 0);
+});
 update({ view: viewFromHash() });
 render(html`<${App} />`, document.getElementById('app'));
 await refresh(true);
