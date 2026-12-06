@@ -41,6 +41,9 @@ const heading = entry => entry?.heading && typeof entry.heading === 'object' ? e
 export function masterCredentials(master) {
   return (Array.isArray(master) ? master : []).flatMap(entry => {
     const h = heading(entry);
+    // "Career break for family care and certification" is a gap in employment, not a
+    // credential: carrying it as one would print an undated break the packet dropped.
+    if (/^\s*career (?:break|gap)\b/i.test(clean(entry?.text)) || /^\s*career (?:break|gap)\b/i.test(clean(h.title))) return [];
     const text = clean([entry?.text, h.org, h.title].filter(Boolean).join(' '));
     if (!text) return [];
     const named = CREDENTIAL_WORD.test(text);

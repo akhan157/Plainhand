@@ -22,6 +22,16 @@ export function describesExperience(text) {
 export const storyReplies = conversation => (conversation || []).filter(message => message?.role === 'user' && describesExperience(message.text));
 export const STORIES_NEEDED = 3;
 
+// The candidate's "use the default format for now" choice. It lives in their browser, and
+// every screen that counts the steps (Profile, the side card, Home) reads it from here.
+let formatSkipped = false;
+try { formatSkipped = typeof window !== 'undefined' && window.localStorage.getItem('plainhand:skip-format') === '1'; } catch { /* no browser storage: the choice lasts for this page */ }
+export const skipFormatChoice = () => formatSkipped;
+export function skipFormatNow() {
+  formatSkipped = true;
+  try { window.localStorage.setItem('plainhand:skip-format', '1'); } catch { /* kept in memory */ }
+}
+
 // The same steps as [done, label] pairs, for the side card.
 export const progressChecks = (state, options) => profileProgress(state, options).map(step => [step.done, step.label]);
 
@@ -38,4 +48,21 @@ export function profileProgress(state, { skipFormat = false } = {}) {
     { key: 'understanding', label: 'How Plainhand sees you', done: Boolean(state?.understanding?.approved) },
     { key: 'standard', label: 'Your master resume', done: state?.standardStatus === 'approved' },
   ];
+}
+
+// Home's "Get set up" list. The profile steps are exactly profileProgress's, so Home, the
+// Profile page and the side card give one count; connecting an AI account and adding a
+// role come before and after them and are counted on their own.
+export function setupChecklist(state, options = {}) {
+  const profile = profileProgress(state, options);
+  const connect = { key: 'connect', done: Boolean(state?.provider) };
+  const job = { key: 'job', done: (state?.jobs || []).length > 0 };
+  const around = [connect, job];
+  return {
+    profile, around, steps: [connect, ...profile, job],
+    profileDone: profile.filter(step => step.done).length, profileTotal: profile.length,
+    aroundDone: around.filter(step => step.done).length, aroundTotal: around.length,
+    // Setup is over when every required step is done; the optional format step never holds it open.
+    needed: !connect.done || profile.some(step => !step.done && !step.optional) || !job.done,
+  };
 }

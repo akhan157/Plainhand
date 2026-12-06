@@ -855,7 +855,11 @@ test('interview prep: build a pack (running, failed, ready, stale), practice ans
     await panel.getByText('Below 4/5').waitFor();
     await panel.getByText('Have you used a CNC mill?').waitFor();
     await panel.getByRole('button', { name: 'Choose this role' }).click();
-    await toastSays(page, 'Add your reason for pursuing this role');
+    await toastSays(page, 'Add your reason in the box called');
+    // The reason is its own field, apart from "Your answers or corrections": the cursor is taken there.
+    await page.waitForFunction(() => document.activeElement?.getAttribute('name') === 'overrideReason');
+    await panel.getByRole('button', { name: 'Go to that box' }).click();
+    await page.waitForFunction(() => document.activeElement?.getAttribute('name') === 'overrideReason');
     await panel.getByLabel('Your answers or corrections for this role').fill('I ran the CNC mill in the student machine shop.');
     await panel.getByLabel('Why pursue this role despite the fit score?').fill('The team builds the test rigs I want to work on.');
     const contextRefresh = page.waitForResponse('**/api/state');

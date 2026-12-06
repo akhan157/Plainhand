@@ -137,12 +137,13 @@ test('one role written with differently typed headings groups as one entry; diff
     { section: 'Experience', heading: retyped, text: 'Trained two interns' },
   ];
   const [section] = groupEntries(resume);
-  assert.deepEqual(section.blocks.map(block => block.lines.length), [2, 2, 1, 1], 'case and spacing only: one entry each way');
+  // Lines with no employer never sit under a role: they print last, in their own group.
+  assert.deepEqual(section.blocks.map(block => block.lines.length), [2, 1, 1, 2], 'case and spacing only: one entry each way');
   assert.deepEqual(section.blocks[0].lines, ['Wrote a test procedure', 'Ran 40 bench tests']);
-  assert.deepEqual(section.blocks[1].lines, ['A summary line with no heading', 'A skills line with no heading'], 'a blank heading is no heading');
-  assert.equal(section.blocks[1].heading, null);
-  assert.equal(section.blocks[2].lines[0], 'Ran the design review', 'a different title stays a different entry');
-  assert.equal(section.blocks[3].lines[0], 'Trained two interns', 'only consecutive lines of one role merge');
+  assert.equal(section.blocks[1].lines[0], 'Ran the design review', 'a different title stays a different entry');
+  assert.equal(section.blocks[2].lines[0], 'Trained two interns', 'only consecutive lines of one role merge');
+  assert.deepEqual(section.blocks[3].lines, ['A summary line with no heading', 'A skills line with no heading'], 'a blank heading is no heading');
+  assert.equal(section.blocks[3].heading.title, 'Selected highlights');
 
   const html = renderResumeHtml(DEFAULT_FORMAT, { name: 'Riley Example' }, { resume });
   assert.equal((html.match(/<li>/g) || []).length, 6, 'every line is still rendered');

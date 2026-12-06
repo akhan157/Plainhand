@@ -7,7 +7,7 @@ import { TaskCard } from './conversation.mjs';
 import { JobList } from './jobs.mjs';
 import { AssistantThread, AssistantLocked, agentAvailable, profileMissing } from './agent.mjs';
 import { demoState } from './demo.mjs';
-import { storyReplies, STORIES_NEEDED } from './profile-progress.mjs';
+import { setupChecklist, skipFormatChoice } from './profile-progress.mjs';
 
 const BRIEF_LIMIT = 4;
 const label = job => `${job.company} — ${job.title}`;
@@ -109,20 +109,28 @@ function BriefingItem({ item }) {
   </li>`;
 }
 
+// The profile steps are the ones the Profile page and the side card count, from the same
+// list (profile-progress.mjs), so "5 of 5" is the same number everywhere. Connecting an AI
+// account and adding a role are the two steps around the profile; they are listed here and
+// counted on their own, never folded into the profile's total.
+const PROFILE_STEP_HELP = {
+  basics: ['Add your basics and resume', 'Upload or paste your resume; add your own resume PDF to keep its format.', 'Open profile'],
+  format: ['Choose your resume format', 'Optional: upload your own resume PDF so every document looks like yours.', 'Open profile'],
+  story: ['Tell your story', 'Talk about projects and jobs you’re proud of. Plainhand keeps your words.', 'Start talking'],
+  understanding: ['Check how Plainhand sees you', 'Plainhand sums up your strengths and voice. Approve it only if it’s right.', 'Open profile'],
+  standard: ['Approve your master resume', 'Everything you have done, in wording you approve. Each application picks from it.', 'Open profile'],
+};
 function SetupSteps({ state }) {
-  const statements = storyReplies(state.conversation).length;
-  const steps = [
-    { done: !!state.provider, n: '1', title: 'Connect your AI account', text: 'ChatGPT, Claude or a Google account. No AI yet? Connections shows what to get.', action: () => navigate('connections'), label: 'Connect' },
-    { done: !!(state.profile.name && state.profile.resume), n: '2', title: 'Add your basics and resume', text: 'Upload or paste your resume; add your own resume PDF to keep its format.', action: () => navigate('profile'), label: 'Open profile' },
-    { done: statements >= STORIES_NEEDED, n: '3', title: 'Tell your story', text: 'Talk about projects and jobs you’re proud of. Plainhand keeps your words.', action: () => navigate('profile'), label: 'Start talking' },
-    { done: state.standardStatus === 'approved', n: '4', title: 'Approve your master resume', text: 'Everything you have done, in wording you approve. Each application picks from it.', action: () => navigate('profile'), label: 'Open profile' },
-    { done: state.jobs.length > 0, n: '5', title: 'Add a role you like', text: 'Paste a job link, or follow a company’s job board.', action: () => openDialog({ type: 'add-job' }), label: 'Add a job' },
-  ];
-  const done = steps.filter(s => s.done).length;
-  return html`<${Card} title="Get set up" id="setup-title" icon="spark" subtitle=${`${done} of ${steps.length} done. Each step takes a few minutes.`} actions=${!store.demo && !state.profile.resume ? html`<${Button} class="small" icon="spark" onClick=${startDemo}>Take a look around</${Button}>` : null}>
-    <ol class="setup-steps">${steps.map(s => html`<li key=${s.n} class=${s.done ? 'done' : ''}>
-      <span class="step-no" aria-hidden="true">${s.done ? html`<${Icon} name="check" />` : s.n}</span>
-      <div><strong>${s.title}</strong><p>${s.done ? 'Done' : s.text}</p></div>
+  const list = setupChecklist(state, { skipFormat: skipFormatChoice() });
+  const own = {
+    connect: { title: 'Connect your AI account', text: 'ChatGPT, Claude or a Google account. No AI yet? Connections shows what to get.', action: () => navigate('connections'), label: 'Connect' },
+    job: { title: 'Add a role you like', text: 'Paste a job link, or follow a company’s job board.', action: () => openDialog({ type: 'add-job' }), label: 'Add a job' },
+  };
+  const steps = list.steps.map(step => ({ ...step, ...(own[step.key] || { title: PROFILE_STEP_HELP[step.key][0], text: PROFILE_STEP_HELP[step.key][1], label: PROFILE_STEP_HELP[step.key][2], action: () => navigate('profile') }) }));
+  return html`<${Card} title="Get set up" id="setup-title" icon="spark" subtitle=${`Your profile: ${list.profileDone} of ${list.profileTotal} done. ${list.aroundDone} of ${list.aroundTotal} for connecting and adding a role. Each step takes a few minutes.`} actions=${!store.demo && !state.profile.resume ? html`<${Button} class="small" icon="spark" onClick=${startDemo}>Take a look around</${Button}>` : null}>
+    <ol class="setup-steps">${steps.map((s, n) => html`<li key=${s.key} class=${s.done ? 'done' : ''}>
+      <span class="step-no" aria-hidden="true">${s.done ? html`<${Icon} name="check" />` : n + 1}</span>
+      <div><strong>${s.title}${s.optional ? ' (optional)' : ''}</strong><p>${s.done ? 'Done' : s.text}</p></div>
       ${!s.done ? html`<${Button} class="small" onClick=${s.action} aria-label=${s.label + ': ' + s.title}>${s.label}</${Button}>` : null}
     </li>`)}</ol>
   </${Card}>`;
@@ -141,7 +149,7 @@ export function HomePage() {
   const first = state.profile.name?.trim().split(/\s+/)[0];
   const items = briefing(state);
   const running = state.tasks.filter(t => ACTIVE.includes(t.status));
-  const setupNeeded = !state.provider || !state.profile.resume || storyReplies(state.conversation).length < STORIES_NEEDED || state.standardStatus !== 'approved' || !state.jobs.length;
+  const setupNeeded = setupChecklist(state, { skipFormat: skipFormatChoice() }).needed;
   const counts = {
     roles: state.jobs.length,
     selected: state.jobs.filter(j => j.selected && !SUBMITTED.includes(j.status)).length,

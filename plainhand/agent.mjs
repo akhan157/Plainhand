@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { now, digest } from './store.mjs';
 import { ActionError, validateInput } from './actions.mjs';
-import { answeredQuestions, canOfferSummary, finalQuestion, PROFILE_AREAS, repeatsAnswered, uncoveredAreas } from './profile-coverage.mjs';
+import { answeredQuestions, answeredTopics, canOfferSummary, finalQuestion, PROFILE_AREAS, questionBlock, repeatsAnswered, uncoveredAreas } from './profile-coverage.mjs';
 
 // The conversational layer: the provider chooses registry actions, Plainhand runs them.
 // Reads run immediately; writes and tasks become proposals the candidate confirms.
@@ -272,7 +272,7 @@ export class AgentEngine {
             if (askedBefore) miss = { label: null, note: 'Do not ask for a writing sample again: it was already requested once in this conversation.' };
           }
           // A question the candidate already answered is never asked again, whatever the topic.
-          if (!miss && interviewReply && question && repeatsAnswered(question, answeredQuestions(spoken))) {
+          if (!miss && interviewReply && question && (repeatsAnswered(question, answeredQuestions(spoken)) || repeatsAnswered(questionBlock(reply.say) || question, answeredTopics(spoken)))) {
             miss = { label: openAreas[0]?.label || null, note: `The candidate already answered that question. Do not ask it again.${openAreas[0] ? ` End with one new question about: ${openAreas[0].label}.` : ' Move on, or offer the summary if they are done.'}` };
           }
           if (miss) {

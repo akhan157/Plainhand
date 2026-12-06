@@ -510,6 +510,38 @@ function resultIndex(result, master) {
       if (numbers.every(number => presentNumbers.has(number))) return start;
     }
   }
+  return employerResultIndex(result, master);
+}
+
+// A result the candidate told in the interview is a sentence of their own words, which the
+// master rewords into short lines ("about 60 calls a day with a 4.8 out of 5 satisfaction
+// score" becomes "Handled ~60 inbound calls per day." and "Earned 4.8/5 CSAT in 2018."). Its
+// content is present when the sentence names an employer the master has and every key
+// number it states is among that employer's lines. A denominator ("out of 5", "/5") is
+// part of its score, not a number of its own; a number no line of that employer states is
+// still missing.
+const DENOMINATOR = /\bout of\s+\d[\d,]*(?:\.\d+)?|(?<=\d)\s*\/\s*\d[\d,]*(?:\.\d+)?/gi;
+function employerResultIndex(result, master) {
+  if (RESUME_SOURCE_IDS.has(result.sourceId)) return -1;
+  const numbers = numbersOf(String(result.text || '').replace(DENOMINATOR, ' '));
+  if (!numbers.length) return -1;
+  const employers = new Map();
+  master.forEach((entry, index) => {
+    const org = clean(entryHeading(entry).org);
+    if (!org) return;
+    const key = normalize(org);
+    if (!employers.has(key)) employers.set(key, { names: new Set([key, normalize(org.split(',')[0])]), first: key.split(' ')[0], indexes: [] });
+    employers.get(key).indexes.push(index);
+  });
+  const text = ` ${normalize(result.text)} `;
+  const firsts = [...employers.values()].map(item => item.first);
+  for (const employer of employers.values()) {
+    const named = [...employer.names].some(name => name && text.includes(` ${name} `))
+      || (employer.first.length >= 6 && firsts.filter(first => first === employer.first).length === 1 && text.includes(` ${employer.first} `));
+    if (!named) continue;
+    const have = allNumbers(employer.indexes.map(index => entryText(master[index])).join(' '));
+    if (numbers.every(number => have.has(number))) return employer.indexes[0];
+  }
   return -1;
 }
 

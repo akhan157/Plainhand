@@ -87,6 +87,8 @@ try {
   await navLink(page, 'Home').click();
   await page.getByRole('heading', { name: 'Your next chapter starts here.' }).waitFor();
   await shot(page, '10-dark-overview-empty.png');
+  // Home counts the profile steps from the same list as the Profile page and the side card.
+  await page.getByText('Your profile: 0 of 5 done.', { exact: false }).waitFor();
   await page.getByRole('button', { name: 'Take a look around' }).click();
   await page.getByRole('heading', { name: 'Welcome back, Alex.' }).waitFor();
   await page.getByRole('heading', { name: 'Today’s briefing' }).waitFor();
