@@ -34,13 +34,13 @@ const NOT_A_NOUN = new Set([
   'gets', 'gives', 'helps', 'includes', 'increases', 'keeps', 'leads',
   'maintains', 'makes', 'manages', 'meets', 'needs', 'offers', 'owns',
   'performs', 'provides', 'reduces', 'requires', 'runs', 'serves', 'shows',
-  'takes', 'trains', 'uses', 'works', 'writes', 'achieves', 'coordinates',
+  'takes', 'trains', 'uses', 'works', 'writes', 'achieves', 'coordinates', 'lists', 'names', 'states', 'says', 'expects', 'notes', 'mentions', 'describes', 'seeks', 'prefers', 'asks', 'wants', 'looks',
   'drives', 'grows', 'hires', 'holds', 'improves', 'introduces', 'launches',
   'mentors', 'negotiates', 'partners', 'plans', 'presents', 'produces',
   'promotes', 'proposes', 'protects', 'publishes', 'reads', 'records',
   'recruits', 'reports', 'reviews', 'schedules', 'sells', 'solves', 'starts',
   'studies', 'teaches', 'tests', 'tracks', 'treats', 'wins',
-  'add', 'allow', 'apply', 'become', 'begin', 'bring', 'build', 'call',
+  'list', 'name', 'state', 'say', 'expect', 'note', 'mention', 'describe', 'seek', 'prefer', 'ask', 'want', 'look', 'add', 'allow', 'apply', 'become', 'begin', 'bring', 'build', 'call',
   'carry', 'come', 'contain', 'continue', 'create', 'deliver', 'demonstrate',
   'develop', 'enable', 'ensure', 'explain', 'focus', 'get', 'give', 'help',
   'include', 'increase', 'keep', 'lead', 'maintain', 'make', 'manage', 'meet',
@@ -379,10 +379,10 @@ export function scopeSuggestions(issues) {
   // "Resume entry 2" as a different line and reject the note as false.
   const where = issue => issue.kind === 'cover' ? 'the cover-letter sentence' : issue.kind === 'answer' ? 'the answer' : 'the resume line';
   return issues.map(issue => issue.since
-    ? `Scope check (not a factual issue): ${where(issue)} "${around(issue.text, issue.word)}" says "${issue.word}", but the sources date the ${issue.role} role ${issue.since} to ${issue.ended}. Use the sources' dates.`
+    ? `Check ${where(issue)} “${around(issue.text, issue.word)}”: it says “${issue.word}”, but your sources date the ${issue.role} role ${issue.since} to ${issue.ended}. Use the dates your sources give.`
     : issue.number
-    ? `Scope check (not a factual issue): ${where(issue)} "${around(issue.text, issue.word)}" says "${issue.word}", a number no source states. Write "a" or leave the count out.`
+    ? `Check ${where(issue)} “${around(issue.text, issue.word)}”: “${issue.word}” states a number your sources do not give. Write “a” or leave the count out.`
     : issue.verb
-    ? `Scope check (not a factual issue): ${where(issue)} "${around(issue.text, issue.word)}" says "${issue.word}", a verb its cited evidence does not use. Use the evidence's own verb or add a source that says "${issue.verb}".`
-    : `Scope check (not a factual issue): ${where(issue)} "${around(issue.text, issue.word)}" says "${issue.word}" where its cited evidence says "${issue.singular}". Keep the singular or add evidence for more than one.`);
+    ? `Check ${where(issue)} “${around(issue.text, issue.word)}”: “${issue.word}” is a stronger verb than your sources use. Use their own verb or add a source that says “${issue.verb}”.`
+    : `Check ${where(issue)} “${around(issue.text, issue.word)}”: it says “${issue.word}” where your sources say “${issue.singular}”. Keep the singular or add a source for more than one.`);
 }

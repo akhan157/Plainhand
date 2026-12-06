@@ -36,6 +36,12 @@ export function clockTime(value, label) {
   if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(result)) throw new Error(`Record the ${label} as a real time (HH:MM, 24-hour).`);
   return result;
 }
+// The zone an interview time was given in, when it is not the candidate's own.
+function zoneName(value) {
+  const zone = String(value ?? '').trim();
+  try { new Intl.DateTimeFormat('en-US', { timeZone: zone }); } catch { throw new Error('Record the time zone as a real zone name (for example America/Chicago).'); }
+  return zone;
+}
 function choice(value, options, fallback, label) {
   const result = String(value || fallback).trim().toLowerCase();
   if (!options.includes(result)) throw new Error(`Choose a valid ${label}.`);
@@ -76,6 +82,7 @@ export function addInterview(job, input, { id = randomUUID(), at = new Date().to
   const interview = {
     id, stage: text(input?.stage, 'interview stage', 200, { required: true }), date: calendarDate(input?.date, 'interview date', { required: true }),
     time: clockTime(input?.time, 'interview time'),
+    ...(clockTime(input?.time, 'interview time') && input?.timeZone ? { timeZone: zoneName(input.timeZone) } : {}),
     status: choice(input?.status, INTERVIEW_STATUSES, 'scheduled', 'interview status'), interviewer: text(input?.interviewer, 'interviewer', 200),
     preparation: text(input?.preparation, 'preparation notes', 2000, { multiline: true }), notes: text(input?.notes, 'interview notes', 4000, { multiline: true }), addedAt: at,
   };

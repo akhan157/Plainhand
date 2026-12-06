@@ -61,7 +61,7 @@ export function letterRetryFeedback(overlaps, limit = 3) {
 export function overlapSuggestion(overlaps) {
   const first = overlaps[0];
   const count = overlaps.length === 1 ? 'one sentence' : `${overlaps.length} sentences`;
-  return `Cover letter quality (not a factual issue): ${count} restate the resume word for word. "${condensed(first.sentence, 160)}" repeats a resume line; rewrite it as the story behind the line on the next draft.`;
+  return `Cover letter: ${count} restate the resume word for word. "${condensed(first.sentence, 160)}" repeats a resume line; rewrite it as the story behind the line on the next draft.`;
 }
 
 // ── Greeting and sign-off ───────────────────────────────────────────────────

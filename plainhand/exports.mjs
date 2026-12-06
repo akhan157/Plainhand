@@ -160,7 +160,7 @@ export function calendarEvents(state) {
       if (round.status !== 'scheduled' || !round.date) continue;
       const details = [title, round.interviewer && `With ${round.interviewer}`, round.preparation && `Prep: ${round.preparation}`].filter(Boolean).join('\n');
       events.push({ uid: `${job.id}-${round.id}@plainhand`, date: round.date, time: round.time || null,
-        start: round.time ? zonedInstant(round.date, round.time, state.profile?.timezone) : null,
+        start: round.time ? zonedInstant(round.date, round.time, round.timeZone || state.profile?.timezone) : null,
         summary: `${round.stage} interview — ${job.company}`, description: details });
     }
   }

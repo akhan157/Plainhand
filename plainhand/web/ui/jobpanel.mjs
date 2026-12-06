@@ -103,9 +103,9 @@ function FitTab({ job }) {
     <${Section} title="Job description & your context" id="fit-context">
       <form class="form-grid" onSubmit=${e => saveContext(e).catch(error => toast(error.message, true))}>
         <${Field} form=${'ctx-' + job.id} name="description" label="Posting text" area large full placeholder="Paste the full job description if the live page cannot be read." value=${draft.description} onInput=${set('description')} />
-        <${Field} form=${'ctx-' + job.id} name="roleAnswers" label="Your answers or corrections for this role" area full placeholder="Add only facts you want your agent to use." hint="Saved answers become candidate evidence. Re-evaluate after saving." value=${draft.roleAnswers} onInput=${set('roleAnswers')} />
+        <${Field} form=${'ctx-' + job.id} name="roleAnswers" label="Your answers or corrections for this role" area full placeholder="Add only facts you want your agent to use." hint="Saved answers are evidence for this role only. Prepare the application again to use them." value=${draft.roleAnswers} onInput=${set('roleAnswers')} />
         ${evaluation?.score < 4 ? html`<${Field} form=${'ctx-' + job.id} name="overrideReason" label="Why pursue this role despite the fit score?" full placeholder="A specific reason for your decision" value=${draft.overrideReason} onInput=${set('overrideReason')} />` : null}
-        <div class="form-footer full"><small>${dirty ? 'Unsaved changes · ' : ''}Changed facts need a fresh evaluation and packet.</small><button type="submit" class="button">Save context</button></div>
+        <div class="form-footer full"><small>${dirty ? 'Unsaved changes · ' : ''}New posting text needs a fresh evaluation; new answers need a fresh packet.</small><button type="submit" class="button">Save context</button></div>
       </form>
     </${Section}>`;
 }
@@ -137,9 +137,15 @@ function Calibration({ job }) {
   const under = flagged.filter(c => c.rating === 'undersold' && !c.withinLine);
   const within = flagged.filter(c => c.withinLine);
   const generic = [...new Set([...calibration.claims.flatMap(c => c.generic || []), ...(calibration.letterGeneric || [])])];
-  const decide = (c, decision) => async () => { await api('calibration/decide', { id: job.id, claimId: c.id, decision }); refresh(); };
+  const decide = (c, decision) => async () => {
+    const saved = await api('calibration/decide', { id: job.id, claimId: c.id, decision });
+    toast(decision === 'keep-mine' ? 'Kept your wording. Plainhand will remember the choice.'
+      : saved?.applied ? 'Suggested wording is now in your packet and the documents were rebuilt. Read it again, then approve.'
+        : 'Saved. Plainhand will use the suggested wording the next time it writes this packet.');
+    refresh();
+  };
   const choices = c => store.demo ? null : c.decision === 'use-suggestion'
-    ? html`<p class="cal-choice"><${Icon} name="check" />You chose the suggested wording. It’s used when you regenerate.</p>`
+    ? html`<p class="cal-choice"><${Icon} name="check" />You chose the suggested wording. It’s used the next time this packet is written.</p>`
     : c.rating === 'unsupported'
       ? html`<p class="cal-choice muted-text">Not in your sources, so it can’t be kept. Add evidence, or regenerate without it.</p>`
       : html`<div class="cal-actions">${c.suggestion ? html`<${ActionButton} class="small" onClick=${decide(c, 'use-suggestion')}>Use suggested wording</${ActionButton}>` : null}<${ActionButton} class="small ghost" onClick=${decide(c, 'keep-mine')}>Keep mine</${ActionButton}></div>`;
@@ -166,6 +172,23 @@ function QueueNav({ job, kind }) {
   return html`<div class="queue-nav"><span>${at >= 0 ? `${at + 1} of ${list.length} ${kind === 'review' ? 'to review' : 'to apply'}` : `${list.length} more ${kind === 'review' ? 'to review' : 'to apply'}`}</span>${next ? html`<${Button} class="small" iconEnd="arrow" onClick=${() => openJob(next, tab)}>Next</${Button}>` : null}</div>`;
 }
 
+// A prepare the factual review stopped: which sentence, why, and what to do about it.
+// Only a claim the sources do not back stops a packet; wording concerns arrive as notes.
+function ReviewFailure({ job, preparing }) {
+  const review = job.review;
+  if (!review || (review.passed && !(review.issues || []).length)) return null;
+  const problems = review.problems?.length ? review.problems : (review.issues || []).map(reason => ({ where: null, sentence: null, reason }));
+  return html`<${Notice} tone="danger" title=${problems.length > 1 ? 'Plainhand could not finish this packet: some sentences are not backed by your sources' : 'Plainhand could not finish this packet: one sentence is not backed by your sources'}>
+    <ul class="plain-list">${problems.map((p, k) => html`<li key=${k}>${p.where ? html`<strong>${p.where === 'cover letter' ? 'Cover letter' : p.where === 'answer' ? 'Answer' : 'Resume line'}</strong> ` : null}${p.sentence ? html`<q>${p.sentence}</q> ` : null}${p.reason ? html`<span class="muted-text">${p.reason}</span>` : null}</li>`)}</ul>
+    <p><strong>What you can do</strong></p>
+    <ul class="plain-list">
+      <li><strong>Edit:</strong> if it is true, add it under “Your answers or corrections” on the Fit tab. Your sources then back it.</li>
+      <li><strong>Try again:</strong> if it is not true or you can do without it, prepare again. The next draft is written without it.</li>
+    </ul>
+    <div class="action-row"><${Button} class="small" iconEnd="arrow" onClick=${() => setJobTab('fit')}>Add it on the Fit tab</${Button}><${ActionButton} class="small" icon="file" disabled=${!!preparing || !job.selected || !job.evaluation} onClick=${() => queueTask('prepare', job.id)}>Prepare again</${ActionButton}></div>
+  </${Notice}>`;
+}
+
 function PacketTab({ job }) {
   const packet = job.packet;
   const preparing = runningTask('prepare', job.id);
@@ -173,12 +196,13 @@ function PacketTab({ job }) {
   const [reviewed, setReviewed] = useState(false);
   useEffect(() => setReviewed(false), [identity]);
   if (!packet) return html`
-    ${job.review && (!job.review.passed || job.review.issues.length) ? html`<${Notice} tone="danger" title="The factual reviewer found issues">Add source evidence or corrections, then prepare again.<ul class="plain-list">${job.review.issues.map((i, k) => html`<li key=${k}>${i}</li>`)}</ul></${Notice}>` : null}
+    <${ReviewFailure} job=${job} preparing=${preparing} />
     <${Empty} icon="file" title="An application grounded in your story.">Evaluate this role and choose it. Your agent then writes a tailored resume, cover letter and answers, each traced to your evidence.</${Empty}>
     <div class="center-row"><${ActionButton} class="primary" icon="file" disabled=${!job.selected || !job.evaluation || !!preparing} onClick=${() => queueTask('prepare', job.id)}>Prepare application</${ActionButton}></div>`;
   const fresh = !job.stale && !packet.questions.length;
   return html`
     <${QueueNav} job=${job} kind="review" />
+    <${ReviewFailure} job=${job} preparing=${preparing} />
     ${job.stale ? html`<${Notice} tone="danger" title="This packet is out of date">Your profile or the job context changed. Re-evaluate and prepare again before using it.</${Notice}>`
       : html`<${Notice} tone="success">Source references and a separate factual review passed. Read the actual wording and documents before approving.</${Notice}>`}
     ${packet.questions.length ? html`<${Notice} tone="warn" title="Your agent needs a few answers before approval"><ul class="plain-list">${packet.questions.map((q, i) => html`<li key=${i}>${q}</li>`)}</ul><${Button} class="small" iconEnd="arrow" onClick=${() => setJobTab('fit')}>Add answers in role context</${Button}></${Notice}>` : null}

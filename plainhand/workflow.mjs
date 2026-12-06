@@ -11,7 +11,7 @@ import { providerJob } from './application-record.mjs';
 import { integrityRecord, providerDescription } from './posting-integrity.mjs';
 import { logUnderstanding } from './profile-strength.mjs';
 import { prepareMemoryCheck, recordQuestionChecks } from './memory-checks.mjs';
-import { gradePacket, blockingFindings, factualSources } from './claim-calibration.mjs';
+import { gradePacket, blockingFindings, factualSources, currentCalibration, summarize } from './claim-calibration.mjs';
 import { lineInput, candidateLine, markApplied } from './claim-line.mjs';
 import { STANDARD_JOB, standardInput, compareToStandard, autoPrepareDecision, masterCoverage, roleOrderOf, fitScore } from './standard.mjs';
 import { masterCompleteness, completeMasterResume } from './master-completeness.mjs';
@@ -23,6 +23,8 @@ import { letterOverlaps, letterRetryFeedback, overlapSuggestion, frameLetter, hi
 import { DEFAULT_FORMAT, renderResumeHtml, renderLetterHtml, verifyHeadings, headingLinkedToEvidence, headingKey, normalizeResume, repairMisplacedAccomplishments, orderRolesNewestFirst } from './resume-format.mjs';
 import { pluralScopeIssues, scopeRetryFeedback, scopeSuggestions } from './scope-checks.mjs';
 import { relevantMissingCredentials, credentialRetryFeedback, credentialSuggestion, credentialName, masterCredentialRows, packetHasCredential } from './credential-relevance.mjs';
+import { splitReviewIssues, wordingNote, problemOf, failureMessage, cleanNotes } from './packet-notes.mjs';
+import { placeCareerBreaks } from './career-break.mjs';
 
 export const slug = value => value.normalize('NFKD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'candidate';
 export const escapeHtml = value => String(value ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -37,6 +39,7 @@ const list = (value, label, limit = 40) => {
 // credentials) are ordinary input, not an error.
 const MASTER_RESUME_LIMIT = Number.POSITIVE_INFINITY;
 const strings = (value, label) => list(value, label).map(v => requireText(v, label, 15000));
+const CAREER_BREAK_NOTE = /^Left out the career break because it has no dates\./;
 const PACKET_EVIDENCE_ERROR = 'The packet contains a claim without an exact source reference. No packet was approved. Check your evidence and retry.';
 const MASTER_EVIDENCE_ERROR = 'The master resume contains a claim without an exact source reference. Check your evidence and retry.';
 // The evidence gate's retry feedback: each failing entry by kind and index, its text,
@@ -89,9 +92,13 @@ export function dedupeResume(resume) {
 const SUGGESTION_CLAIM = /^(?:also\s+|then\s+|finally\s+|i\s+|we\s+)?(?:included|added|kept|retained|preserved|reused|carried over)\s+(.+)$/i;
 const SUGGESTION_SUBJECT_CLAIM = /^(?:the\s+)?(?:resume|packet|letter|draft|master resume)\s+(?:also\s+)?(?:includes|included|adds|added|keeps|kept|retains|retained|preserves|preserved|reuses|reused)\s+(.+)$/i;
 const SUGGESTION_TAIL = /\s+(?:from|in|on|to|into|within|under)\s+(?:the|my|your|their|this|that)?\s*(?:cv|resume|master resume|letter|packet|draft|profile|application|sources?|skills?|summary)\b[\s\S]*$/i;
+// "… under CERTIFICATIONS": a section name written in capitals is a place, not part of the name.
+const SUGGESTION_SECTION_TAIL = /\s+under\s+(?:the\s+)?[A-Z][A-Z &]{3,}\b[\s\S]*$/;
 // Structural words name a place, not an item, so they never prove an inclusion claim.
 const SUGGESTION_GENERIC = new Set(['resume', 'cv', 'letter', 'packet', 'draft', 'profile', 'application', 'certificate', 'certification', 'certifications', 'license', 'licensure', 'degree', 'course', 'courses', 'project', 'projects', 'role', 'roles', 'skill', 'skills', 'section', 'summary', 'experience', 'education', 'publication', 'publications', 'award', 'awards', 'line', 'bullet', 'page', 'qualification', 'qualifications', 'credential', 'credentials', 'internship', 'position', 'job', 'company', 'employer', 'work']);
 const suggestionText = value => String(value ?? '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+// A sentence-opening word is never the name of the thing a note says it kept or left out.
+const SUGGESTION_PRONOUN = /^(?:It|It['’]s|This|That|These|Those|There|They|We|You|Your|I|I['’]m|I['’]ve|The|A|An|In|My)$/;
 // Two more phrasings the model uses to assert an inclusion: the document as the subject
 // ("The master resume includes X", "The resume lists X") and an enumeration ("Every role,
 // including X, is listed"). Advice, questions and conditionals ("Consider adding X",
@@ -105,8 +112,12 @@ const SUGGESTION_PASSIVE_CLAIM = /^(?:the\s+)?(.+?)\s+(?:is|was|are|were)\s+(?:a
 const CREDENTIAL_NOUN = /^(?:the\s+)?(?:certificat\w*|licen[cs]\w*|credential\w*)$/i;
 const CREDENTIAL_CONTENT = /(?:certif\w*|licen[cs]\w*|credential\w*)/i;
 const QUESTION_OR_ADVICE = /^\s*(?:could|would|can|should|consider|if|whether|please|do|does|is|are|will|may|might|confirm)\b|\bwhether\b|\?\s*$/i;
+// A note's claim is its first sentence: "Added the AWS Certified Associate (2025) under
+// CERTIFICATIONS. The previous packet left it out…" claims one thing, and the rest of the
+// note must not be read as part of the item's name.
+const firstSentence = value => String(value ?? '').trim().split(/(?<=[.!?])\s+(?=[A-Z“"'])/)[0].replace(/[.!?]+$/, '');
 function suggestionItem(suggestion) {
-  const text = String(suggestion ?? '');
+  const text = firstSentence(suggestion);
   // An enumeration ("Every role, including X, is listed") is read first, so its
   // subject is not mistaken for a passive claim. A question or conditional is advice,
   // never an inclusion claim, so the passive form ignores it.
@@ -114,10 +125,12 @@ function suggestionItem(suggestion) {
   const passive = !enumerated && !QUESTION_OR_ADVICE.test(text) ? text.match(SUGGESTION_PASSIVE_CLAIM) : null;
   const match = enumerated || passive || text.match(SUGGESTION_CLAIM) || text.match(SUGGESTION_SUBJECT_CLAIM) || text.match(SUGGESTION_DOC_CLAIM);
   if (!match) return null;
-  const item = match[1].replace(SUGGESTION_TAIL, '').replace(/[\s.;:!?]+$/, '').replace(/^(?:the|a|an|my|your|their|his|her|our)\s+/i, '').trim();
+  const item = match[1].replace(SUGGESTION_TAIL, '').replace(SUGGESTION_SECTION_TAIL, '').replace(/[\s.;:!?]+$/, '').replace(/^(?:the|a|an|my|your|their|his|her|our)\s+/i, '').trim();
   if (!item || item.length > 160 || item.split(/\s+/).length > 18) return null;
+  // "Added no coursework section" claims an absence, not an item that must appear.
+  if (/^(?:no|none|nothing|not|neither|nor)\b/i.test(item)) return null;
   if (passive && CREDENTIAL_NOUN.test(item)) return { item, named: [], credentialNoun: true };
-  const named = item.split(/[\s,();:]+/).filter(word => /^[A-Z0-9]/.test(word) && !SUGGESTION_GENERIC.has(suggestionText(word)) && suggestionText(word).length >= 2);
+  const named = item.split(/[\s,();:]+/).filter(word => /^[A-Z0-9]/.test(word) && !SUGGESTION_PRONOUN.test(word) && !SUGGESTION_GENERIC.has(suggestionText(word)) && suggestionText(word).length >= 2);
   return named.length ? { item, named } : null;
 }
 // The lines in a heading-less unknown section cannot be attached to a role when the
@@ -205,6 +218,10 @@ export function guardSuggestions(suggestions, resume = [], coverLetter = '') {
     }
     const missing = claim.named.filter(word => !haystack.includes(` ${suggestionText(word)} `));
     if (!missing.length) return suggestion;
+    // One named thing written as a phrase ("Salesforce Certified Associate") that the
+    // documents lack is reported whole, even when one of its words appears elsewhere.
+    const phrase = claim.named.join(' ');
+    if (claim.named.length > 1 && claim.item.replace(/[,();:]+/g, ' ').replace(/\s+/g, ' ').includes(phrase) && !haystack.includes(` ${suggestionText(phrase)} `)) return `Left out: ${claim.item}.`;
     // Name only what is actually absent: "includes AWS and Kubernetes" with AWS present
     // becomes "Left out: Kubernetes", never a false omission of AWS.
     if (missing.length < claim.named.length) return `Left out: ${missing.join(' ')}.`;
@@ -281,6 +298,23 @@ export const groundingSuggestions = issues => [...new Set(issues.map(issue => is
 // entries they name (by id, with their heading and text), and the approved master's
 // headings with the lines each one holds, so the redraft can put every line back under
 // the heading its source gives instead of guessing again.
+// Two titles at one employer written above one block of bullets: a bullet under either
+// title is bound to its role by the source itself. A reviewer who does not see that
+// reports the placement as unsupported; the source's own layout settles it.
+const HEADING_ISSUE = /\bheading\b|\bunder the\b|\bplaces?\b|\bbind(?:s|ing)?\b/i;
+export function dropSharedTitleIssues(review, packet, sources = []) {
+  const issues = Array.isArray(review?.issues) ? review.issues : [];
+  const kept = issues.filter(issue => {
+    if (!HEADING_ISSUE.test(issue)) return true;
+    const indexes = [...String(issue).matchAll(/\bresume\s*[:#]?\s*(\d+)\b/gi)].map(match => Number(match[1]));
+    if (!indexes.length) return true;
+    return !indexes.every(index => {
+      const entry = packet?.resume?.[index];
+      return entry?.heading && (entry.evidence || []).some(({ sourceId, quote }) => headingLinkedToEvidence(entry.heading, quote, sources.find(source => source.id === sourceId)?.text));
+    });
+  });
+  return kept.length === issues.length ? review : { ...review, issues: kept, passed: kept.length ? review.passed : true };
+}
 function enforceCalibration(packet, review, sources, line, jobText = '') {
   const blocking = blockingFindings(gradePacket(packet, sources, review.calibration, line, { jobText }));
   if (!blocking.length) return review;
@@ -342,9 +376,16 @@ export function taskChanges(before, after) {
   }
   return changes;
 }
+// A packet is out of date when the profile changed, the posting changed, or this role's own
+// answers changed after it was written. The answers belong to this role alone: changing
+// them never marks any other role's packet out of date.
+export const answersHash = job => digest(job?.roleAnswers || '');
+export const packetIsStale = (job, context) => !!job?.packet && (job.contextHash !== context.hash
+  || job.packetJobHash !== digest([job.url, job.company, job.title, job.description])
+  || (job.packetAnswersHash !== undefined && job.packetAnswersHash !== answersHash(job)));
 export function assertPacketFresh(job, context) {
   if (blockingFindings(job?.calibration).length) throw new Error('Resolve unsupported factual claims before using this packet.');
-  if (!job?.packet || job.contextHash !== context.hash || job.packetJobHash !== digest([job.url, job.company, job.title, job.description])) throw new Error('This packet needs to be regenerated from the current profile and job.');
+  if (!job?.packet || packetIsStale(job, context)) throw new Error('This packet needs to be regenerated from the current profile and job.');
 }
 export function packetIdentity(job) { return digest({ contextHash: job.contextHash, packet: job.packet, pdfHash: job.pdfHash, coverPdfHash: job.coverPdfHash, job: [job.url, job.company, job.title, job.description] }); }
 // Both rendered documents still match the hashes recorded when they were written.
@@ -521,7 +562,8 @@ export class Workflow {
       task = state.tasks.find(t => t.id === id);
       if (!task || !['queued', 'running'].includes(task.status) || this.stopped) return;
       check();
-      context = await this.workspace.context(state);
+      // The role's own answers join this task's sources, never the shared fingerprint.
+      context = await this.workspace.context(state, { jobId: task.jobId || null });
       // The candidate's own samples set this run's register target. An excluded source
       // never reaches the provider, so it must not shape the letter either.
       const voiceSamples = context.sources.some(source => source.id === 'writing-samples') ? state.writingSamples || [] : [];
@@ -587,7 +629,7 @@ export class Workflow {
         // sanitized posting. The rest of providerJob is bookkeeping (verification time,
         // stage, the previous evaluation) that this task itself changes, so including it
         // would make an otherwise identical re-evaluation miss its own cache entry.
-        const cacheKey = cache.key({ provider, instruction: EVALUATE_INSTRUCTION, data: { contextHash: context.hash, job: { url: job.url, company: job.company, title: job.title, description: providerDescription(job.description || '') } } });
+        const cacheKey = cache.key({ provider, instruction: EVALUATE_INSTRUCTION, data: { contextHash: context.hash, job: { url: job.url, company: job.company, title: job.title, description: providerDescription(job.description || ''), ...(job.roleAnswers ? { answers: job.roleAnswers } : {}) } } });
         const cached = await cache.get(cacheKey);
         const result = cached || await run(EVALUATE_INSTRUCTION, evaluationData);
         if (!Number.isFinite(result.score) || result.score < 0 || result.score > 5 || !['Apply', 'Investigate', 'Skip'].includes(result.recommendation)) throw new Error('The agent returned an invalid evaluation. Retry.');
@@ -763,7 +805,7 @@ export class Workflow {
           carriedRows = [];
           // roleOrder is the candidate's own order for experience; on a revision their request wins over it.
           packet = await run(PACKET_INSTRUCTION, { job: providerJob(job), roleAnswers: job.roleAnswers || '', ...lineData, ...foldInput(folded), ...(voiceTarget ? { voiceTarget } : {}), roleOrder: roleOrderOf(state), ...(standard && !revising ? { master: standard } : {}),
-            ...(revising ? { revisionRequest: request, revisionScope: scope, previousPacket: attempt ? packet : job.packet } : attempt ? { previousPacket: packet } : {}), ...(attempt ? { reviewFeedback: [...evidencePrompt, ...(review?.issues || [])] } : {}),
+            ...(revising ? { revisionRequest: request, revisionScope: scope, previousPacket: attempt ? packet : job.packet } : attempt ? { previousPacket: packet } : {}), ...(attempt ? { reviewFeedback: [...evidencePrompt, ...(review?.issues || []), ...(review?.softened || [])] } : {}),
             ...(attempt && repair ? { reviewRepair: repair } : {}),
             ...(attempt && credentialGaps.length ? { missingFromResume: credentialGaps.map(item => `Keep the relevant credential: ${item.label || item.text}`) } : {}) });
           if (kept) Object.assign(packet, structuredClone(kept));
@@ -807,6 +849,11 @@ export class Workflow {
             packet.resume = normalizeResume(dedupeResume(placement.resume.filter(keepResumeRow)), { sections: formatSections });
             if (!packet.resume.length) throw new Error(PACKET_EVIDENCE_ERROR);
           }
+          // A career break is a dated experience entry wherever the drafter first put it.
+          // One with no dates cannot be dated, so it stays off the resume and a note says so.
+          const breaks = placeCareerBreaks(packet.resume);
+          packet.resume = breaks.placed.length ? normalizeResume(breaks.resume, { sections: formatSections }) : breaks.resume;
+          packet.suggestions = [...packet.suggestions.filter(note => !CAREER_BREAK_NOTE.test(note)), ...breaks.dropped.map(() => 'Left out the career break because it has no dates. Add the months or years to your story and prepare again to list it.')].slice(0, 40);
           // The candidate's newest-first setting is a rule, not a hope: the roles are
           // put in date order here. "match" order and revisions stay as drafted.
           if (!revising && roleOrderOf(state) === 'recent') packet.resume = orderRolesNewestFirst(packet.resume);
@@ -882,7 +929,7 @@ export class Workflow {
           // text never enters a question.
           memory = prepareMemoryCheck({
             packet,
-            sources: (await this.workspace.context({ ...state, contextPrefs: {} })).sources,
+            sources: (await this.workspace.context({ ...state, contextPrefs: {} }, { jobId: job.id })).sources,
             profile: state.profile,
             decisions: state.conflictReview?.decisions || [],
             excludedSources: state.contextPrefs?.excludedSources || [],
@@ -925,8 +972,12 @@ export class Workflow {
           review.issues = strings(review.issues, 'review issues');
           // A number no factual source states is a deterministic unsupported finding: it
           // must be resolved like a reviewer issue, never left as advice in calibration.
-          review = enforceCalibration(packet, review, context.sources, candidateLine(state), jobText);
+          review = enforceCalibration(packet, dropSharedTitleIssues(review, packet, context.sources), context.sources, candidateLine(state), jobText);
           reviewAttempts.push({ attempt: attempt + 1, ...review });
+          // Only an unsupported candidate fact fails the packet. A wording concern about a
+          // sentence whose facts are sourced becomes a note the candidate reads.
+          const wording = splitReviewIssues(review, review.blockingCalibration?.length || 0);
+          if (wording.soft.length) review = { ...review, issues: wording.hard, passed: wording.hard.length ? review.passed : true, softened: wording.soft };
           // A review issue that clearly targets a suggestion or note is fixed by
           // dropping the notes, not by spending a full draft+humanize+review cycle.
           // Any issue naming a document fact still goes to the redraft.
@@ -951,6 +1002,13 @@ export class Workflow {
         // suggestions for the next draft.
         const repeatedInLetter = letterOverlaps(packet.coverLetter, packet.resume);
         if (repeatedInLetter.length) packet.suggestions = [overlapSuggestion(repeatedInLetter), ...packet.suggestions].slice(0, 40);
+        // Wording concerns and the reviewer's own notes, written for the candidate, join the
+        // drafter's notes. A note that claims something was added is checked against the
+        // final resume and letter, and process chatter or another role's text is dropped.
+        const reviewNotes = [...(Array.isArray(review.notes) ? review.notes.filter(note => typeof note === 'string') : []), ...(review.softened || []).map(wordingNote)];
+        packet.suggestions = guardSuggestions(cleanNotes([...reviewNotes, ...packet.suggestions], { company: job.company, otherCompanies: state.jobs.filter(other => other.id !== job.id).map(other => other.company) }), packet.resume, packet.coverLetter).slice(0, 40);
+        const problems = (review.issues || []).map(problemOf);
+        review = { ...review, problems };
         job.review = review;
         job.reviewAttempts = reviewAttempts;
         if (!review.passed || review.issues.length) {
@@ -959,7 +1017,7 @@ export class Workflow {
             assertJob(current);
             if (!current.approvedHash) Object.assign(current, { review, reviewAttempts, stage: 'review-blocked' });
           });
-          throw new Error(`The factual review found issues. ${review.issues.slice(0, 3).join(' ')} Add missing evidence before retrying.`);
+          throw new Error(failureMessage(problems, job.company));
         }
         // How each claim compares with its evidence: undersold, balanced, stretched or unsupported.
         // The saved description is never rewritten; grade against the same sanitized copy the
@@ -975,7 +1033,7 @@ export class Workflow {
         // PDF, the Packet tab and the manual kit all carry the same letter.
         packet.coverLetter = frameLetter(packet.coverLetter, { name: state.profile.name, manager: hiringManagerName(job, providerDescription(job.description || '')) });
         packet.callLog = job.callLog;
-        job.packet = packet; job.packetJobHash = digest([job.url, job.company, job.title, job.description]);
+        job.packet = packet; job.packetJobHash = digest([job.url, job.company, job.title, job.description]); job.packetAnswersHash = answersHash(job);
         await this.progress(id, 'Rendering your application documents');
         // Rendered to new, versioned paths before any state is committed: a failed render
         // or a canceled revision leaves the approved documents and state untouched.
@@ -1038,6 +1096,50 @@ export class Workflow {
       state.events.unshift({ at, text: `Preparing ${job.company} — ${job.title} on its own (fit ${job.evaluation.score}/5). Nothing is sent; review it when it's ready.` });
     });
     if (queue) await this.enqueue('prepare', jobId).catch(() => {});
+  }
+  // "Use suggested wording": the reviewer's rewrite of one flagged claim goes into the packet
+  // being reviewed. The claim's own evidence is unchanged, the numbers in the new wording are
+  // checked against the sources like any other, the documents are rebuilt, and the approval is
+  // cleared because the packet is no longer the one that was read. Returns the new text.
+  async applySuggestedWording(jobId, claimId) {
+    const state = await this.workspace.load();
+    const job = state.jobs.find(item => item.id === jobId);
+    if (!job?.packet) throw new Error('This role has no packet to change. Prepare the application first.');
+    if (job.submittedAt || ['Applied', 'Responded', 'Interview', 'Offer', 'Rejected'].includes(job.status)) throw new Error('This application was already submitted, so its packet is not changed.');
+    const claim = currentCalibration(state, job)?.claims.find(item => item.id === claimId);
+    if (!claim?.suggestion) throw new Error('There is no suggested wording for this claim.');
+    const context = await this.workspace.context(state, { jobId });
+    if (packetIsStale(job, context)) throw new Error('This packet is out of date. Prepare the application again before choosing wording.');
+    const before = digest(job.packet), packet = structuredClone(job.packet);
+    const [kind, position] = String(claimId).split(':'), at = Number(position);
+    const replaced = (text, from) => String(text ?? '').trim() === String(from ?? '').trim() ? claim.suggestion : null;
+    if (kind === 'resume' && packet.resume[at] && replaced(packet.resume[at].text, claim.text) !== null) packet.resume[at].text = claim.suggestion;
+    else if (kind === 'answer' && packet.answers[at] && replaced(packet.answers[at].answer, claim.text) !== null) packet.answers[at].answer = claim.suggestion;
+    else if (kind === 'cover' && claim.text && packet.coverLetter.split(claim.text).length === 2) packet.coverLetter = packet.coverLetter.replace(claim.text, () => claim.suggestion);
+    else throw new Error('That sentence is no longer in the packet as written. Prepare the application again.');
+    const jobText = `${job.title}\n${providerDescription(job.description || '')}`;
+    const graded = gradePacket(packet, context.sources, [], candidateLine(state), { jobText });
+    const unsupported = blockingFindings(graded).find(item => item.id === claimId || item.text === claim.suggestion);
+    if (unsupported) throw new Error(`The suggested wording says something your sources do not (${unsupported.reason || 'a number they do not state'}), so it was not applied. Edit the sentence yourself or keep yours.`);
+    const draft = structuredClone(job);
+    const artifacts = await this.renderer(this.workspace, state, draft, packet);
+    const atsCheck = await this.atsCheck(artifacts, state.profile, packet, draft, context);
+    await this.workspace.mutate(async latest => {
+      await this.assertContext(latest, context);
+      const current = latest.jobs.find(item => item.id === jobId);
+      if (!current?.packet || digest(current.packet) !== before) throw new Error('The packet changed while the wording was applied. Try again.');
+      if (artifacts.coverPdf || artifacts.coverPdfHash) await verifyPacketFiles(this.workspace, artifacts);
+      const claims = current.calibration.claims.map(item => item.id === claimId ? { ...item, text: claim.suggestion, rating: 'balanced', reason: '', suggestion: '', signals: [], withinLine: false, decision: null } : item);
+      const regraded = { ...current.calibration, claims, ...summarize(claims) };
+      Object.assign(current, artifacts, { packet: { ...packet, callLog: current.packet.callLog }, atsCheck, calibration: regraded, approvedHash: null, stage: packet.questions.length ? 'awaiting-answer' : 'packet-ready' });
+      current.packetJobHash = digest([current.url, current.company, current.title, current.description]);
+      await this.workspace.write(`output/packet-${current.id}.json`, JSON.stringify({ jobId: current.id, company: current.company, role: current.title, contextHash: context.hash, packet: current.packet, review: current.review, reviewAttempts: current.reviewAttempts, calibration: current.calibration, callLog: current.callLog, ...artifacts }, null, 2));
+      const report = current.reportPath ? await this.workspace.read(current.reportPath) : null;
+      if (report) await this.workspace.write(current.reportPath, report.replace(/^\*\*PDF:\*\* .+$/m, () => '**PDF:** ' + artifacts.pdf));
+      latest.events.unshift({ at: now(), text: `Used the suggested wording in the ${current.company} packet. The documents were rebuilt; read them again before approving.` });
+      await syncTracker(this.workspace, latest);
+    });
+    return { text: claim.suggestion, claim };
   }
   async assertContext(state, context) { if ((await this.workspace.context(state)).hash !== context.hash) throw new Error('Your profile changed during this task. Retry with the current profile.'); }
 }
