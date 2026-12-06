@@ -24,7 +24,7 @@ test('contact details come from the resume header', () => {
 
 test('a name needs the first line to look like one', () => {
   assert.equal(contactFromResume('# Jordan Q. Sample\nPortland, OR').name, 'Jordan Q. Sample');
-  assert.equal(contactFromResume('RILEY EXAMPLE\n').name, 'RILEY EXAMPLE');
+  assert.equal(contactFromResume('RILEY EXAMPLE\n').name, 'Riley Example', 'an all-caps name is title-cased');
   assert.equal(contactFromResume('Ana de la Cruz\n').name, 'Ana de la Cruz');
   assert.equal(contactFromResume('Riley Example | riley@example.com').name, 'Riley Example');
   for (const first of ['Resume', 'Curriculum Vitae', 'EXPERIENCE', 'Built reports for a finance team.', 'Riley', '2020 Annual Review', 'riley example', 'Riley Example, MBA']) {
