@@ -16,6 +16,8 @@ import { ResumeTransfers } from './browser-transfers.mjs';
 import { ashbySchemaRead } from './browser-schema.mjs';
 import { fillNativeChoices } from './adapters/native-choices.mjs';
 import { isSensitiveLabel } from './field-policy.mjs';
+import { postingKey } from './posting-lookup.mjs';
+import { pickCountryOption, pickNamedOption, pickDegreeOption, countryCode, countryAliases, schoolName, searchQueries } from './option-names.mjs';
 import { AuditLog } from './audit.mjs';
 export { isSensitiveLabel };
 const transfers = new WeakMap();
@@ -137,8 +139,17 @@ export async function discover(source, filter = '', location = '') {
 
 // Public ATS and the job's own portal root can receive browser navigation.
 // Writes stay blocked except a scoped approved-resume attachment transfer.
+const guardedRoots = new WeakMap();
+// The employer's own site a board link redirected to for the same posting joins the
+// hosts this browser may read and be interlocked on. Nothing else is widened.
+export async function allowPortalRoot(context, root) {
+  guardedRoots.get(context)?.add(root);
+  await setSubmissionGuard(context, true, [...ATS_HOSTS, root]);
+}
 export async function guardBrowser(context, root = null) {
-  await setSubmissionGuard(context, true, [...ATS_HOSTS, ...(root ? [root] : [])]);
+  const roots = new Set(root ? [root] : []);
+  guardedRoots.set(context, roots);
+  await setSubmissionGuard(context, true, [...ATS_HOSTS, ...roots]);
   if (!transfers.has(context)) transfers.set(context, new ResumeTransfers(context));
   await context.route('**/*', async route => {
     const req = route.request();
@@ -153,7 +164,7 @@ export async function guardBrowser(context, root = null) {
       transfers.get(context).refused(req);
       return route.abort();
     }
-    const portalHost = root && (url.hostname === root || url.hostname.endsWith('.' + root));
+    const portalHost = [...roots].some(host => url.hostname === host || url.hostname.endsWith('.' + host));
     // Portals load bundles, fonts and images from sibling infrastructure domains
     // (Workday: wd5.myworkday.com). Read-only static resources may come from any
     // HTTPS host; fetch/XHR stay restricted, so page code cannot pull arbitrary
@@ -162,6 +173,25 @@ export async function guardBrowser(context, root = null) {
     if (url.protocol === 'https:' && !challengeHost && !portalHost && !portalAsset(url) && !staticAsset && ![...ATS_HOSTS, ...API_HOSTS, 'fonts.googleapis.com', 'fonts.gstatic.com', 'cdnjs.cloudflare.com', 'cdn.jsdelivr.net', 'ajax.googleapis.com', 'cdn.greenhouse.io', 'boards.cdn.greenhouse.io'].includes(url.hostname)) return route.abort();
     return route.fallback();
   });
+}
+
+// Whether the page's heading is this role, for a title the candidate may have edited:
+// "Customer Success Manager (Chicago, company link)", "Senior Customer Success Manager",
+// "Customer Success Manager, Mid-Market". The role is the words before a bracket, comma
+// or dash tail; each of them must be on the page, or the page's whole heading must sit in
+// the title. A different role ("Account Executive") still fails.
+export function titleMatches(title, pageTitle) {
+  const strip = text => String(text || '').toLowerCase().replace(/[(\[][^)\]]*[)\]]/g, ' ');
+  const wordsOf = text => text.split(/[^\p{L}\p{N}]+/u).filter(word => word.length > 3);
+  const page = strip(pageTitle).replace(/&/g, ' and ');
+  const pageWords = wordsOf(page);
+  const role = strip(title).split(/\s+[-–—|]\s+|\s*[,;:/|]\s*|\s+@\s+/)[0];
+  const core = wordsOf(role);
+  if (core.length && core.every(word => page.includes(word))) return true;
+  const all = wordsOf(strip(title));
+  // The page names a role of two or more words, and all of them are in the title: the
+  // candidate added a level or a team ("Senior ...", "... Mid-Market").
+  return pageWords.length >= 2 && pageWords.every(word => all.includes(word));
 }
 
 export async function verifyJob(job, { launch = options => chromium.launch(options) } = {}) {
@@ -183,8 +213,7 @@ export async function verifyJob(job, { launch = options => chromium.launch(optio
     const hidden = await page.evaluate(collectHiddenText).catch(() => []);
     const snapshot = await page.evaluate(() => ({ title: document.querySelector('h1')?.innerText || document.title, text: document.body.innerText, apply: [...document.querySelectorAll('a,button,input[type=submit]')].some(e => /apply|submit application/i.test(e.innerText || e.value || '')) }));
     const expired = /job (?:is )?no longer available|job (?:has been|is) closed|position (?:has been|is) filled|job not found|opening (?:has been|is) closed/i.test(snapshot.text);
-    const titleWords = job.title.toLowerCase().split(/\W+/).filter(w => w.length > 3);
-    const titleMatch = titleWords.length > 0 && titleWords.every(w => snapshot.title.toLowerCase().includes(w));
+    const titleMatch = titleMatches(job.title, snapshot.title);
     const active = response?.ok() && !expired && titleMatch && snapshot.text.length > 400 && snapshot.apply;
     return { state: expired || response?.status() === 404 ? 'closed' : active ? 'active' : 'unconfirmed', legitimacy: active ? 'official-ats-unconfirmed-employer' : 'unconfirmed', reason: active ? 'Title, job description, and application control observed on a supported ATS. Employer identity is not independently verified.' : expired ? 'The posting appears closed.' : 'Could not confirm the exact role and a live application form. Review the original posting.', checkedAt: new Date().toISOString(), title: snapshot.title, ...(active ? { description: snapshot.text.slice(0, 45000), hidden } : {}), url: page.url() };
   } catch (error) { return { state: 'unconfirmed', legitimacy: 'unconfirmed', reason: /Executable|browserType.launch/.test(error.message) ? 'Install Chromium with npx playwright install chromium, then verify again.' : 'Browser verification could not finish. The site may need manual access; retry or paste the description.', checkedAt: new Date().toISOString() }; }
@@ -198,11 +227,35 @@ export function applicationFields(fields) {
 
 export const populatedField = field => field.attached === true || field.filled === true || Boolean(String(field.value ?? '').trim());
 
+const isListedChoice = field => field.type === 'select-one' || field.type === 'radio' ||
+  (field.type === 'combobox' && Array.isArray(field.options) && field.options.length > 0);
+// The option this answer is, in the portal's own value: the answer itself, or the one
+// option that is the same country ("United States" for "US"), school or degree under
+// another spelling. '' when no single option is. A field with no list takes any answer.
+export function canonicalChoice(field, answer) {
+  if (typeof answer !== 'string' || !answer.trim()) return '';
+  if (!isListedChoice(field)) return answer;
+  const options = (field.options || []).map(option => typeof option === 'string' ? { value: option, label: option } : { value: option.value, label: option.label ?? option.value });
+  if (options.some(option => option.value === answer)) return answer;
+  if (!options.length) return '';
+  // Radios and selects are "pick the listed one": only a naming difference is forgiven.
+  const labels = options.map(option => String(option.label || option.value));
+  const index = [pickCountryOption(labels, answer), pickNamedOption(labels, answer), pickDegreeOption(labels, answer)].find(found => found >= 0);
+  return index >= 0 ? options[index].value : '';
+}
+// An answer as the form takes it: a school without its graduation year or degree, a listed
+// choice in the portal's own option. '' when the answer cannot be given to this field.
+export function plannedAnswer(field, answer) {
+  if (typeof answer !== 'string' || !answer.trim()) return '';
+  if (SCHOOL_LABEL.test(String(field.label || '').toLowerCase()) && field.type !== 'file') {
+    const cleaned = schoolName(answer) || answer.trim();
+    return isListedChoice(field) ? canonicalChoice(field, cleaned) : cleaned;
+  }
+  return canonicalChoice(field, answer);
+}
 export function validFieldAnswer(field, answer) {
   if (typeof answer !== 'string' || !answer.trim()) return false;
-  const listedChoice = field.type === 'select-one' || field.type === 'radio' ||
-    (field.type === 'combobox' && Array.isArray(field.options) && field.options.length > 0);
-  return !listedChoice || Boolean(field.options?.some(option => (typeof option === 'string' ? option : option.value) === answer));
+  return !isListedChoice(field) || Boolean(canonicalChoice(field, answer));
 }
 
 // "Chicago, IL" as a location picker lists it: "Chicago, Illinois, …" (Ashby).
@@ -400,6 +453,28 @@ export async function fieldsOn(page) {
   return applicationFields(fields.filter(field => !embedded || field.atsFrame).map(({ atsFrame, ...field }) => field));
 }
 
+// The employer root a Greenhouse board link landed on, when the page is that same posting:
+// the board link's job id is the page's gh_jid. '' for a page still on the portal, one that
+// names another posting, or a site that is not public HTTPS: those stop as before.
+export function redirectedPosting(pageUrl, linkUrl, root) {
+  try {
+    const key = postingKey(linkUrl);
+    const landed = new URL(pageUrl);
+    if (!key.startsWith('greenhouse:') || landed.protocol !== 'https:' || portalFrame(pageUrl, root) || PRIVATE_HOST.test(landed.hostname)) return '';
+    return landed.searchParams.get('gh_jid') === key.slice('greenhouse:'.length) ? portalRoot(pageUrl) : '';
+  } catch { return ''; }
+}
+
+// The page shows, or is about to create, the ATS application frame for this posting
+// (Greenhouse's embed iframe, or the #grnhse_app container that creates it). A frame
+// that names a different job is not this application.
+async function embedsAtsForm(page, linkUrl = null) {
+  const key = linkUrl ? postingKey(linkUrl) : '';
+  const frames = page.frames().filter(frame => { try { return ATS_HOSTS.has(new URL(frame.url()).hostname.toLowerCase()); } catch { return false; } });
+  if (frames.length) return !key || frames.some(frame => !postingKey(frame.url()) || postingKey(frame.url()) === key);
+  return embedsApplication(page);
+}
+
 // True when a non-ATS page embeds a known ATS application frame (or Greenhouse's
 // embed container, which creates that frame from script).
 async function embedsApplication(page) {
@@ -412,10 +487,18 @@ async function embedsApplication(page) {
 }
 
 // Inspect actual visible challenges, not merely the presence of an invisible CAPTCHA script.
-export async function browserObservation(page, fields = [], jobRoot = null) {
-  const root = jobRoot || (() => { try { return portalRoot(page.url()); } catch { return null; } })();
-  if (!root) return { state: 'unsupported', message: 'The application left the supported hiring portal.' };
-  if (jobRoot && !portalFrame(page.url(), jobRoot)) return { state: 'unsupported', message: 'The application left the supported hiring portal.' };
+// linkUrl is the job's own link: a Greenhouse board link whose page is now the employer's
+// careers page for the same job (same gh_jid) that embeds the Greenhouse form is still the
+// application. Any other page outside the portal stops here.
+export async function browserObservation(page, fields = [], jobRoot = null, linkUrl = null) {
+  let root = jobRoot || (() => { try { return portalRoot(page.url()); } catch { return null; } })();
+  const left = { state: 'unsupported', message: 'The application left the supported hiring portal.' };
+  if (!root) return left;
+  if (jobRoot && !portalFrame(page.url(), jobRoot)) {
+    const employer = linkUrl ? redirectedPosting(page.url(), linkUrl, jobRoot) : '';
+    if (!employer || !await embedsAtsForm(page, linkUrl)) return left;
+    root = employer;
+  }
   let finalReview = false;
   // Every major verification vendor, not only Google and Cloudflare. A vendor
   // frame is a human-attention state even when its UI renders in a shadow root.
@@ -570,13 +653,13 @@ export class ApplicationBrowser {
     if (session.handedOff) { await guardBrowser(session.context, session.root); session.handedOff = false; }
     await this.saveSession(session);
     session.fields = await fieldsOn(session.page);
-    session.observation = await browserObservation(session.page, session.fields, session.root);
+    session.observation = await browserObservation(session.page, session.fields, session.root, session.job.url);
     return session.fields;
   }
   async status(id) {
     const session = this.sessions.get(id);
     if (!session || session.page.isClosed()) return { state: 'closed', message: 'Open the application to continue.' };
-    const observation = await browserObservation(session.page, await fieldsOn(session.page), session.root);
+    const observation = await browserObservation(session.page, await fieldsOn(session.page), session.root, session.job.url);
     if (observation.state === 'login' && session.savedSession) {
       Object.assign(observation, {
         expiredSession: true,
@@ -723,7 +806,7 @@ export class ApplicationBrowser {
   }
   async open(job, headless = false) {
     job = applicationTarget(job);
-    const root = portalRoot(job.url);
+    let root = portalRoot(job.url);
     const existing = this.sessions.get(job.id);
     if (existing && !existing.page.isClosed()) return this.inspect(job);
     await this.close(job.id);
@@ -753,6 +836,14 @@ export class ApplicationBrowser {
       const page = await context.newPage();
       await page.goto(job.url, { waitUntil: 'domcontentloaded', timeout: 30000 });
       await page.locator('h1').first().waitFor({ timeout: 5000 }).catch(() => {});
+      // A Greenhouse board link the employer redirects to its own careers page for the
+      // same posting (job-boards.greenhouse.io → stripe.com/careers/listing/…?gh_jid=…):
+      // the application is that page's embedded form, so the session continues there.
+      const employerRoot = redirectedPosting(page.url(), job.url, root);
+      if (employerRoot) { root = employerRoot; await allowPortalRoot(context, root); }
+      // Anywhere else off the portal is a real navigation away: stop now, not after the
+      // wait for fields that cannot appear.
+      else if (!portalFrame(page.url(), root)) throw new Error(`The application left the supported hiring portal: the link opened ${new URL(page.url()).hostname}. Open the original posting to continue manually.`);
       let fields = await fieldsOn(page);
       // An employer page that embeds a known ATS form (Greenhouse on stripe.com) loads
       // that frame after first paint. Its own footer fields must not stand in for the
@@ -788,6 +879,9 @@ export class ApplicationBrowser {
       }
       if (!fields.length && observation.state === 'unsupported') throw new Error(observation.message);
       if (!portalFrame(page.url(), root)) throw new Error('The application left the supported portal. Continue manually.');
+      if (employerRoot && !await embedsAtsForm(page, job.url)) {
+        throw new Error(`This posting moved to ${new URL(page.url()).hostname}, which does not show a Greenhouse application form for it. Open the original posting to continue manually.`);
+      }
       this.sessions.set(job.id, { browser, context, page, fields, job, root, observation, handedOff: false, savedSession: Boolean(saved) });
       return fields;
     } catch (error) {
@@ -827,6 +921,12 @@ export class ApplicationBrowser {
       });
     const sameQuestions = list => identityShape(list) === identityShape(current);
     const filled = [], skipped = [], failed = [], uploads = [], kept = [];
+    // Why a planned answer did not go in, by field key; the candidate is told in plain words.
+    const reasons = new Map(), misses = [];
+    const miss = (field, why) => {
+      if (typeof answers[field.key] !== 'string' || !answers[field.key].trim() || misses.some(item => item.key === field.key)) return;
+      misses.push({ key: field.key, label: field.label, why });
+    };
     const expected = {}, acceptedUploads = new Set();
     // An accepted upload may relabel or replace its file control (Greenhouse shows the
     // file name instead). With every other question unchanged and no new question, that
@@ -852,7 +952,7 @@ export class ApplicationBrowser {
       const latest = await fieldsOn(session.page);
       const found = locate(latest, original);
       if (found === undefined) { formChanged = true; break; }
-      if (found === null) { skipped.push(original.label); continue; }
+      if (found === null) { skipped.push(original.label); miss(original, 'gone'); continue; }
       const field = { ...found, key: original.key };
       const frame = session.page.frames()[field.frameIndex];
       let value = answers[field.key];
@@ -867,24 +967,25 @@ export class ApplicationBrowser {
           filled.push(field.label);
           continue;
         }
-        if (populatedField(field)) { kept.push(field.key); skipped.push(field.label); continue; }
+        if (populatedField(field)) { kept.push(field.key); skipped.push(field.label); miss(field, 'kept'); continue; }
         // Checkbox questions are listed for the candidate, never ticked.
-        if (field.type === 'checkbox') { skipped.push(field.label); continue; }
+        if (field.type === 'checkbox') { skipped.push(field.label); miss(field, 'checkbox'); continue; }
         if (field.native) {
           const choices = await fillNativeChoices(frame, [field], answers);
           filled.push(...choices.filled); skipped.push(...choices.skipped); failed.push(...choices.failed);
           if (choices.filled.length) expected[field.key] = value;
+          else miss(field, choices.failed.length ? 'not-kept' : 'choice');
           continue;
         }
         const locator = frame.locator(field.selector).first();
         if (field.type === 'file') {
-          if (!file) { skipped.push(field.label); continue; }
+          if (!file) { skipped.push(field.label); miss(field, 'no-file'); continue; }
           const fieldPath = await locator.evaluate(el => el.closest('[data-field-path]')?.getAttribute('data-field-path') || '').catch(() => '');
           const policy = transfers.get(session.context), transfer = await policy.begin(file, frame, { fieldPath });
           let upload;
           try { await locator.setInputFiles(file); }
           finally { upload = await policy.finish(transfer); uploads.push({ label: field.label, ...upload }); }
-          if (['failed', 'pending', 'unconfirmed'].includes(upload.state)) { failed.push(field.label); continue; }
+          if (['failed', 'pending', 'unconfirmed'].includes(upload.state)) { failed.push(field.label); miss(field, 'not-kept'); continue; }
           if (upload.state === 'server-accepted') {
             session.uploads.set(uploadKey, 'server-accepted');
             acceptedUploads.add(field.key);
@@ -896,26 +997,43 @@ export class ApplicationBrowser {
           skipped.push(field.label);
           continue;
         } else if (field.type === 'select-one') {
-          if (!validFieldAnswer(field, value)) throw new Error(`Choose an available option for ${field.label}.`);
+          const choice = canonicalChoice(field, value);
+          if (!choice) { reasons.set(field.key, 'no-match'); throw new Error(`Choose an available option for ${field.label}.`); }
+          value = choice;
           await locator.selectOption(value);
         } else if (field.type === 'combobox') {
           await locator.click();
           const { tag, owner } = await locator.evaluate(el => ({
             tag: el.tagName, owner: el.getAttribute('aria-controls') || el.getAttribute('aria-owns'),
           }));
-          if (tag === 'INPUT') await locator.fill(value);
           const menu = owner ? frame.locator(`[id=${JSON.stringify(owner)}]`) : frame;
           const options = menu.getByRole('option').filter({ visible: true });
-          await options.first().waitFor({ timeout: 2000 }).catch(() => {});
-          const labels = await options.allTextContents();
-          let option = pickComboboxOption(labels, value);
-          if (option < 0) option = pickPlaceOption(labels, value);
+          const school = SCHOOL_LABEL.test(field.label.toLowerCase());
+          // A list that filters as you type may know the answer under another spelling:
+          // "United States" is "US", "University of Wisconsin-Milwaukee" is listed as
+          // "University of Wisconsin - Milwaukee". Try each spelling, then the open list.
+          const queries = tag !== 'INPUT' ? [value] : [school ? schoolName(value) || value : value,
+            ...(school ? searchQueries(value) : countryAliases(value)), ''];
+          const typed = queries.filter((query, at) => queries.findIndex(other => other.toLowerCase() === query.toLowerCase()) === at).slice(0, 4);
           const negation = /\b(?:not|no|never|non)\b/i;
-          if (option >= 0 && canonicalValue(labels[option]) !== canonicalValue(value) &&
-              negation.test(labels[option]) !== negation.test(value)) option = -1;
+          let labels = [], option = -1;
+          for (const [attempt, query] of typed.entries()) {
+            if (tag === 'INPUT') { await locator.fill(query); await frame.waitForTimeout(attempt ? 250 : 0); }
+            await options.first().waitFor({ timeout: attempt ? 900 : 2000 }).catch(() => {});
+            labels = await options.allTextContents();
+            option = pickComboboxOption(labels, value);
+            if (option < 0) option = pickPlaceOption(labels, value);
+            if (option < 0) option = pickCountryOption(labels, value);
+            if (option < 0) option = pickNamedOption(labels, value, { initials: school });
+            if (option < 0) option = pickDegreeOption(labels, value);
+            if (option >= 0 && canonicalValue(labels[option]) !== canonicalValue(value) &&
+                negation.test(labels[option]) !== negation.test(value)) option = -1;
+            if (option >= 0) break;
+          }
           if (option < 0) {
             if (tag === 'INPUT') await locator.fill('');
             skipped.push(field.label);
+            miss(field, 'no-match');
             await locator.press('Escape');
             continue;
           }
@@ -931,8 +1049,8 @@ export class ApplicationBrowser {
         if (canonicalValue(await locator.evaluate(controlValue)) === canonicalValue(value)) {
           expected[field.key] = value;
           filled.push(field.label);
-        } else failed.push(field.label);
-      } catch { failed.push(field.label); }
+        } else { failed.push(field.label); miss(field, 'not-kept'); }
+      } catch { failed.push(field.label); miss(field, reasons.get(field.key) || 'not-kept'); }
     }
     await new Promise(resolve => setTimeout(resolve, 200));
     const after = await fieldsOn(session.page);
@@ -960,7 +1078,7 @@ export class ApplicationBrowser {
     }
     await this.saveSession(session);
     await this.audit?.append({ action: 'fill', reason: 'approved packet answers applied to the portal', jobId: job.id, artifact: pdfPath ? pdfPath.split('/').pop() : null, outcome: `${filled.length} filled, ${uploads.length} uploads, ${failed.length} failed` }).catch(() => {});
-    return { filled, skipped, failed, uploads, formChanged, kept, expected, readback, attachments, validation: validation.map(text => text.trim().slice(0, 500)).filter(Boolean).slice(0, 20), note: formChanged ? 'The portal changed its questions. Completed answers are preserved; inspect the new fields before continuing.' : 'No buttons were clicked. Attachment status distinguishes local file selection from a server-accepted transfer. Check sensitive fields and required questions in the browser.' };
+    return { filled, skipped, failed, uploads, formChanged, kept, misses, expected, readback, attachments, validation: validation.map(text => text.trim().slice(0, 500)).filter(Boolean).slice(0, 20), note: formChanged ? 'The portal changed its questions. Completed answers are preserved; inspect the new fields before continuing.' : 'No buttons were clicked. Attachment status distinguishes local file selection from a server-accepted transfer. Check sensitive fields and required questions in the browser.' };
   }
   async handoff(id) {
     const session = this.sessions.get(id);

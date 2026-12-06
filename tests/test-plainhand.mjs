@@ -419,6 +419,42 @@ test('autofill processes grounded steps, journals checkpoints and stops for fina
   } finally { await h.close(); }
 });
 
+test('autofill says why the form could not be opened instead of failing silently (audit 2026-12-06, D)', async () => {
+  const h = await harness({ browser: {
+    open: async () => { throw new Error('The application left the supported hiring portal: the link opened unrelated.example. Open the original posting to continue manually.'); },
+    status: async () => ({ state: 'ready' }), closeAll: async () => {},
+  } });
+  try {
+    await h.configure();
+    const id = (await h.request('jobs', { company: 'Test', title: 'Engineer', url: 'https://jobs.lever.co/test/1' })).data.id;
+    await h.run('evaluate', id); await h.request('jobs/update', { id, selected: true }); await h.run('prepare', id); await h.request('packet/approve', { id });
+    const started = Date.now();
+    const response = await h.request('browser/autofill', { id });
+    assert.ok(Date.now() - started < 30000, 'fails fast');
+    assert.equal(response.status, 200, JSON.stringify(response.data));
+    assert.equal(response.data.observation.state, 'unsupported');
+    assert.match(response.data.observation.message, /left the supported hiring portal: the link opened unrelated\.example/);
+    assert.deepEqual(response.data.fields, []);
+  } finally { await h.close(); }
+});
+
+test('autofill stops starting new steps once its time budget is spent and says so (audit 2026-12-06, D)', async () => {
+  const h = await harness({ browser: {
+    open: async () => [{ key: '0:0', label: 'Full name', type: 'text', required: true }], inspect: async () => [], status: async () => ({ state: 'ready' }),
+    fill: async () => { throw new Error('A spent budget starts no fill.'); }, closeAll: async () => {},
+  } });
+  try {
+    await h.configure();
+    const id = (await h.request('jobs', { company: 'Test', title: 'Engineer', url: 'https://jobs.lever.co/test/1' })).data.id;
+    await h.run('evaluate', id); await h.request('jobs/update', { id, selected: true }); await h.run('prepare', id); await h.request('packet/approve', { id });
+    process.env.PLAINHAND_AUTOFILL_BUDGET_MS = '-1';
+    const response = await h.request('browser/autofill', { id });
+    assert.equal(response.status, 200, JSON.stringify(response.data));
+    assert.equal(response.data.observation.state, 'paused');
+    assert.match(response.data.observation.message, /Autofill stopped after \d+ seconds .*run Autofill again/);
+  } finally { delete process.env.PLAINHAND_AUTOFILL_BUDGET_MS; await h.close(); }
+});
+
 test('native select answers require both source evidence and an actual option value', async () => {
   const fields = [{ key: '0:0', label: 'Highest degree', type: 'select-one', options: [{ value: '', label: 'Choose' }, { value: 'bachelor', label: "Bachelor's degree" }] }];
   const h = await harness({ browser: { open: async () => fields, closeAll: async () => {} } });

@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { digest, now, requireText, cleanText, syncTracker, recordStatusChange, storyKey, PRIVATE_PROFILE_FIELDS, redactPrivateText } from './store.mjs';
 import { jobUrl, isBoardUrl, boardProvider, UNSUPPORTED_BOARD } from './jobs.mjs';
+import { postingKey } from './posting-lookup.mjs';
 import { assertPacketFresh, packetIdentity } from './workflow.mjs';
 import { Corrections } from './corrections.mjs';
 import { AnswerBank, quoteInSources } from './answer-bank.mjs';
@@ -523,7 +524,15 @@ export function createRegistry({ workspace, workflow, usage = workflow?.usage, f
     run: async (ctx, input) => {
       const job = { id: randomUUID(), company: requireText(input.company, 'company', 200), title: requireText(input.title, 'role', 300), url: jobUrl(input.url), description: cleanText(input.description, 45000), location: cleanText(input.location, 300), createdAt: now(), stage: 'inbox', selected: false };
       await workspace.mutate(state => {
-        if (state.jobs.some(j => j.url === job.url || (j.company.toLowerCase() === job.company.toLowerCase() && j.title.toLowerCase() === job.title.toLowerCase()))) throw new ActionError('failed', 'This company and role are already in your workspace.');
+        // The same posting under another link (the Greenhouse board link and the employer's
+        // careers page share one gh_jid) is one job, and the message says which. Two
+        // postings with different ids are two jobs even when company and title match
+        // (one role open in two offices); only a link with no posting id falls back to that.
+        const key = postingKey(job.url);
+        const same = state.jobs.find(j => j.url === job.url || (key && postingKey(j.url) === key));
+        if (same) throw new ActionError('failed', `This posting is already in your workspace as ${same.company} — ${same.title}${same.url === job.url ? '' : ' (saved from a different link to the same job)'}. Open that one instead.`);
+        const sameName = j => j.company.toLowerCase() === job.company.toLowerCase() && j.title.toLowerCase() === job.title.toLowerCase();
+        if (state.jobs.some(j => sameName(j) && !(key && postingKey(j.url)))) throw new ActionError('failed', 'This company and role are already in your workspace.');
         state.jobs.unshift(job);
       });
       const saved = digest(job);

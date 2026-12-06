@@ -3,7 +3,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { chromium } from 'playwright';
 import { readFile } from 'node:fs/promises';
-import { ApplicationBrowser, defaultFieldAnswers } from '../plainhand/jobs.mjs';
+import { ApplicationBrowser, defaultFieldAnswers, browserObservation, fieldsOn, titleMatches, canonicalChoice, plannedAnswer, redirectedPosting } from '../plainhand/jobs.mjs';
+import { pickCountryOption, pickNamedOption, schoolName } from '../plainhand/option-names.mjs';
 import { presubmitCheck } from '../plainhand/presubmit.mjs';
 
 const fixture = name => readFile(new URL(`./fixtures/${name}`, import.meta.url), 'utf8');
@@ -25,6 +26,11 @@ async function openFixture(url, pages) {
         await page.route('**/*', route => {
           const request = route.request();
           const body = request.method() === 'GET' && Object.entries(pages).find(([prefix]) => request.url().startsWith(prefix))?.[1];
+          // Playwright does not intercept the hop after a fulfilled 302 (it would resolve the
+          // real network), so a redirect here is a zero-second meta refresh with no heading:
+          // the same landing, and open() waits for the target's heading. The live 302 chain
+          // (job-boards.greenhouse.io → stripe.com) was checked by hand in the audit follow-up.
+          if (body?.redirect) return route.fulfill({ contentType: 'text/html; charset=utf-8', body: `<!doctype html><meta http-equiv="refresh" content="0;url=${body.redirect}">` });
           return body ? route.fulfill({ contentType: 'text/html; charset=utf-8', body }) : route.abort();
         });
         return page;
@@ -343,4 +349,197 @@ test('a two-letter code that is also a country is a US state only with a North A
   assert.equal(spelledOutPlace('Toronto, ON'), '');
   // A picker's own option text decides, so the place match still finds Chicago.
   assert.equal(spelledOutPlace('Chicago, IL', { optionText: true }), 'Chicago, Illinois');
+});
+
+// ---------------------------------------------------------------------------------------
+// Audit 2026-12-06 (D, E, F): a Greenhouse board link that the employer redirects to its own
+// careers page, and the lists that spell a country or school differently.
+const EMPLOYER = 'https://careers.synthetic-payments.com';
+const BOARD_LINK = 'https://job-boards.greenhouse.io/synthetic/jobs/4455';
+// The listing page names the posting (gh_jid) and links to the application page; only that
+// page embeds the Greenhouse form, as stripe.com does.
+const LISTING = `<!doctype html><title>Customer Success Manager | Synthetic Payments</title><h1>Customer Success Manager</h1><p>Chicago or Atlanta.</p>
+<a href="/careers/apply/customer-success-manager/4455">Apply now</a>
+<footer><label>Enter work email<input type="email" name="newsletter"></label></footer>`;
+const withOptions = (html, id, options) => html.replace(new RegExp(`(id="${id}"[^>]*data-options=")[^"]*"`), `$1${options}"`);
+async function employerPages({ token = '4455', country = 'Australia|Canada|UK|US', school = 'University of Wisconsin - Milwaukee|University of Wisconsin - Madison|Example State University|Other' } = {}) {
+  let form = await fixture('greenhouse-embed-form-2026-12.html');
+  form = withOptions(withOptions(form, 'question_7001', country), 'school--0', school);
+  const host = (await fixture('greenhouse-embed-host-2026-12.html')).replace('token=1', `token=${token}`);
+  return {
+    [BOARD_LINK]: { redirect: `${EMPLOYER}/jobs/search?gh_jid=4455` },
+    [`${EMPLOYER}/jobs/search`]: { redirect: `${EMPLOYER}/careers/listing/customer-success-manager/4455?gh_jid=4455` },
+    [`${EMPLOYER}/careers/listing/`]: LISTING,
+    [`${EMPLOYER}/careers/apply/`]: host,
+    'https://job-boards.greenhouse.io/embed/job_app': form,
+  };
+}
+
+test('a Greenhouse board link that redirects to the employer page embedding the same posting is inspected and filled (audit 2026-12-06, D)', async () => {
+  const { runtime, job, fields } = await openFixture(BOARD_LINK, await employerPages());
+  try {
+    assert.ok(fields.length > 10, `the embedded form is read: ${fields.length}`);
+    assert.ok(fields.every(field => field.frameIndex > 0), 'only the embedded application is read, not the employer page footer');
+    const session = runtime.sessions.get(job.id);
+    assert.equal(session.root, 'synthetic-payments.com', 'the session continues on the employer site');
+    assert.equal((await runtime.status(job.id)).state, 'ready');
+    assert.equal((await runtime.inspect(job)).length, fields.length, 'inspecting again keeps working after the redirect');
+    const by = label => fields.find(field => field.label === label);
+    const answers = defaultFieldAnswers(fields, danaWithResume);
+    // The plan as a model or the packet words it: the school with its year, the country by name.
+    answers[by('School').key] = 'University of Wisconsin-Milwaukee, 2017';
+    const fill = await runtime.fill(job, answers, null);
+    assert.deepEqual(fill.failed, []);
+    for (const label of ['First Name', 'Email', 'School', 'Please select the country where you currently reside.'])
+      assert.ok(fill.filled.includes(label), `${label} filled: ${JSON.stringify(fill)}`);
+    assert.equal(fill.readback[by('School').key], 'University of Wisconsin - Milwaukee');
+    assert.equal(fill.readback[by('Please select the country where you currently reside.').key], 'US', 'The list says "US" for the United States.');
+    assert.deepEqual(fill.misses.map(item => item.label), ['Resume/CV'], 'only the file, which this test does not pass, is left');
+    const frame = session.page.frames().find(f => f.url().startsWith('https://job-boards.greenhouse.io/'));
+    assert.equal(await frame.evaluate(() => window.submits || 0), 0, 'nothing was submitted');
+  } finally { await runtime.closeAll(); }
+});
+
+test('a board link that redirects to an unrelated site, or to another posting, stops at once with a clear message (audit 2026-12-06, D)', async () => {
+  for (const [target, message] of [
+    ['https://unrelated.example/careers/listing/1', /left the supported hiring portal/],
+    [`${EMPLOYER}/careers/listing/other/9999?gh_jid=9999`, /left the supported hiring portal/],
+    [`${EMPLOYER}/careers/listing/no-id`, /left the supported hiring portal/],
+    // The right job id on a page that shows no Greenhouse form for it is still not an application.
+    ['https://unrelated.example/careers/listing/1?gh_jid=4455', /does not show a Greenhouse application form/],
+  ]) {
+    const started = Date.now();
+    const pages = { ...await employerPages(), [BOARD_LINK]: { redirect: target }, 'https://unrelated.example/': LISTING };
+    await assert.rejects(openFixture(BOARD_LINK, pages), message, target);
+    assert.ok(Date.now() - started < 20000, `fails promptly (${Date.now() - started} ms): ${target}`);
+  }
+  // An embed for another company's job on the right-looking page is not this application either.
+  const other = { ...await employerPages({ token: '9999' }) };
+  await assert.rejects(openFixture(BOARD_LINK, other), /does not show a Greenhouse application form|left the supported/);
+});
+
+test('a redirect for the same posting whose page embeds no Greenhouse form is not the application', async () => {
+  const pages = { ...await employerPages(), [`${EMPLOYER}/careers/apply/`]: '<!doctype html><h1>Customer Success Manager</h1><p>Send us an email.</p>' };
+  await assert.rejects(openFixture(BOARD_LINK, pages), /does not show a Greenhouse application form|left the supported|No supported form fields/);
+});
+
+test('browserObservation accepts the employer page only for the same posting with the Greenhouse embed (audit 2026-12-06, D)', async () => {
+  const pages = await employerPages();
+  const browser = await chromium.launch({ headless: true });
+  try {
+    const observe = async (url, link) => {
+      const page = await browser.newPage();
+      await page.route('**/*', route => {
+        const hit = Object.entries(pages).find(([prefix]) => route.request().url().startsWith(prefix))?.[1];
+        return typeof hit === 'string' ? route.fulfill({ contentType: 'text/html', body: hit }) : route.abort();
+      });
+      await page.goto(url);
+      await page.waitForFunction(() => document.querySelector('iframe') || document.body.innerText.length > 0, null, { timeout: 5000 }).catch(() => {});
+      await page.waitForTimeout(1800);
+      const fields = await fieldsOn(page);
+      const observation = await browserObservation(page, fields, 'job-boards.greenhouse.io', link);
+      await page.close();
+      return observation;
+    };
+    const apply = `${EMPLOYER}/careers/apply/customer-success-manager/4455?gh_jid=4455`;
+    assert.equal((await observe(apply, BOARD_LINK)).state, 'ready');
+    assert.equal((await observe(apply, 'https://job-boards.greenhouse.io/synthetic/jobs/777')).state, 'unsupported', 'another posting');
+    assert.equal((await observe(apply, null)).state, 'unsupported', 'no link to compare with: strict as before');
+    assert.equal((await observe(`${EMPLOYER}/careers/listing/customer-success-manager/4455?gh_jid=4455`, BOARD_LINK)).state, 'unsupported', 'the listing page has no embed');
+    assert.equal(redirectedPosting('http://careers.synthetic-payments.com/x?gh_jid=4455', BOARD_LINK, 'job-boards.greenhouse.io'), '', 'plain HTTP');
+    assert.equal(redirectedPosting('https://localhost/x?gh_jid=4455', BOARD_LINK, 'job-boards.greenhouse.io'), '', 'a private host');
+    assert.equal(redirectedPosting('https://job-boards.greenhouse.io/synthetic/jobs/4455', BOARD_LINK, 'job-boards.greenhouse.io'), '', 'still on the portal');
+  } finally { await browser.close(); }
+});
+
+// A react-select-like list that filters by what is typed, as Greenhouse's does.
+const listForm = (label, options) => form(`
+  <label for="pick">${label}</label>
+  <input id="pick" role="combobox" aria-controls="menu" data-options="${options.join('|')}" autocomplete="off">
+  <script>
+    const input = document.getElementById('pick');
+    const render = () => {
+      document.getElementById('menu')?.remove();
+      const menu = document.createElement('div'); menu.id = 'menu'; menu.setAttribute('role', 'listbox');
+      const typed = input.value.trim().toLowerCase();
+      for (const text of input.dataset.options.split('|')) {
+        if (typed && !text.toLowerCase().includes(typed)) continue;
+        const option = document.createElement('div'); option.setAttribute('role', 'option'); option.textContent = text;
+        option.addEventListener('click', () => { input.value = text; menu.remove(); });
+        menu.append(option);
+      }
+      input.after(menu);
+    };
+    input.addEventListener('click', render); input.addEventListener('input', render);
+    input.addEventListener('keydown', event => { if (event.key === 'Escape') document.getElementById('menu')?.remove(); });
+  </script>`);
+async function pickFrom(label, options, answer) {
+  const { runtime, job, fields } = await setup(listForm(label, options));
+  try {
+    const field = fields.find(f => f.label === label);
+    const fill = await runtime.fill(job, { [field.key]: answer }, null);
+    return { fill, shown: fill.readback[field.key], label };
+  } finally { await runtime.closeAll(); }
+}
+
+test('a country is found under any spelling the list uses: "United States" for "US", "UK", "The Netherlands" (audit 2026-12-06, E)', async () => {
+  const list = ['Australia', 'Canada', 'The Netherlands', 'UAE', 'UK', 'US'];
+  for (const [answer, expected] of [['United States', 'US'], ['USA', 'US'], ['United States of America', 'US'], ['U.S.', 'US'], ['United Kingdom', 'UK'], ['Netherlands', 'The Netherlands'], ['United Arab Emirates', 'UAE'], ['Canada', 'Canada']]) {
+    const { shown, fill } = await pickFrom('Country of residence', list, answer);
+    assert.equal(shown, expected, `${answer}: ${JSON.stringify(fill.misses)}`);
+  }
+  const unknown = await pickFrom('Country of residence', list, 'Atlantis');
+  assert.equal(unknown.shown, '');
+  assert.deepEqual(unknown.fill.misses.map(item => item.why), ['no-match']);
+  // A list that carries both spellings still takes the exact one.
+  assert.equal((await pickFrom('Country of residence', ['US', 'United States'], 'United States')).shown, 'United States');
+});
+
+test('a school is found with its year and degree removed and the campus spelled either way (audit 2026-12-06, E)', async () => {
+  const list = ['Example State University', 'University of Wisconsin - Madison', 'University of Wisconsin - Milwaukee', 'Other'];
+  for (const answer of ['University of Wisconsin-Milwaukee, 2017', 'University of Wisconsin – Milwaukee (2013-2017)', 'University of Wisconsin Milwaukee', 'University of Wisconsin, Milwaukee', 'UWM', 'Univ. of Wisconsin-Milwaukee — B.A. Communication, 2017']) {
+    const { shown, fill } = await pickFrom('School', list, answer);
+    assert.equal(shown, 'University of Wisconsin - Milwaukee', `${answer}: ${JSON.stringify(fill.misses)}`);
+  }
+  assert.equal((await pickFrom('School', list, 'B.A., Example State University (2015)')).shown, 'Example State University');
+  // Two campuses and no campus named: the candidate's to pick, and the list says why.
+  const vague = await pickFrom('School', list, 'University of Wisconsin, 2017');
+  assert.equal(vague.shown, '');
+  assert.deepEqual(vague.fill.misses.map(item => [item.label, item.why]), [['School', 'no-match']]);
+});
+
+test('option naming helpers: countries, schools and choices a select lists under another name (audit 2026-12-06, E)', () => {
+  assert.equal(pickCountryOption(['Australia', 'US', 'UK'], 'United States of America'), 1);
+  assert.equal(pickCountryOption(['No', 'Yes'], 'Yes'), -1, 'a yes/no list is not countries');
+  assert.equal(pickCountryOption(['US', 'United States'], 'USA'), -1, 'two options for one country is not a single answer');
+  assert.equal(schoolName('University of Wisconsin-Milwaukee, 2017'), 'University of Wisconsin-Milwaukee');
+  assert.equal(schoolName('Example State University — B.A. Communication, 2015'), 'Example State University');
+  assert.equal(schoolName('Example College'), 'Example College');
+  assert.equal(pickNamedOption(['University of Wisconsin - Milwaukee', 'University of Wisconsin - Madison'], 'University of Wisconsin'), -1);
+  const select = { type: 'select-one', label: 'Country', options: [{ value: 'AU', label: 'Australia' }, { value: 'US', label: 'US' }, { value: 'GB', label: 'UK' }] };
+  assert.equal(canonicalChoice(select, 'United States'), 'US');
+  assert.equal(canonicalChoice(select, 'United Kingdom'), 'GB');
+  assert.equal(canonicalChoice(select, 'Narnia'), '');
+  assert.equal(canonicalChoice({ type: 'text', label: 'Country' }, 'United States'), 'United States', 'a free-text field takes the answer as written');
+  assert.equal(plannedAnswer({ type: 'text', label: 'School' }, 'University of Wisconsin-Milwaukee, 2017'), 'University of Wisconsin-Milwaukee');
+});
+
+test('a select that lists a country as "US" takes "United States" (audit 2026-12-06, E)', async () => {
+  const { runtime, job, fields } = await setup(form('<label for="c">Country</label><select id="c" name="country"><option value="">Select…</option><option value="AU">Australia</option><option value="US">US</option></select>'));
+  try {
+    const field = fields.find(f => f.label === 'Country');
+    const fill = await runtime.fill(job, { [field.key]: 'United States' }, null);
+    assert.deepEqual(fill.failed, []);
+    assert.equal(fill.readback[field.key], 'US');
+  } finally { await runtime.closeAll(); }
+});
+
+test('verifyJob accepts a title the candidate edited, and still refuses another role (audit 2026-12-06, D)', () => {
+  const page = 'Customer Success Manager';
+  for (const title of ['Customer Success Manager', 'Customer Success Manager (Chicago, company link)', 'Customer Success Manager, Mid-Market', 'Customer Success Manager - Enterprise', 'Senior Customer Success Manager', 'Mid-Market Customer Success Manager', 'Customer Success'])
+    assert.equal(titleMatches(title, page), true, title);
+  for (const title of ['Account Executive', 'Customer Support Manager', 'Software Engineer (Customer Success Manager track)x'])
+    assert.equal(titleMatches(title, page), false, title);
+  assert.equal(titleMatches('Customer Success Manager', 'Account Executive, Enterprise'), false);
+  assert.equal(titleMatches('', page), false);
 });
