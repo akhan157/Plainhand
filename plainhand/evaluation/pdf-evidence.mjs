@@ -470,7 +470,7 @@ export async function pdfEvidence(bytes, { packet = null, profile = {}, job = nu
     evidence.popplerCrossCheck = { available: false, reason: extractor ? 'injected extractor' : 'disabled' };
     evidence.checks.push({ id: 'poppler-cross-check', label: 'Poppler cross-check', status: 'skipped', detail: extractor ? 'Injected extractor: Poppler does not parse synthetic bytes.' : 'Poppler cross-check disabled.' });
   } else {
-    const popplerText = await extractPdfText(Buffer.from(bytes));
+    const popplerText = await extractPdfText(Buffer.from(bytes), { fallback: false });
     if (popplerText.unavailable) {
       evidence.popplerCrossCheck = { available: false, reason: popplerText.unavailable };
       evidence.atsParseTier = 'pdfjs-only';

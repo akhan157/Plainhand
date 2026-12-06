@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- **PDFs read without Poppler.** Resume import, the ATS text check and format
+  derivation use `pdftotext` when it is installed and fall back to the built-in
+  pdfjs reader when it is not, so Mac and Windows users no longer need to install
+  anything. The "install Poppler" hint appears only if the built-in reader cannot run.
+
 ## 1.2.0 (2026-12-04)
 
 Release notes: [docs/releases/v1.2.0.md](docs/releases/v1.2.0.md).

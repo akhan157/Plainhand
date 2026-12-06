@@ -22,7 +22,8 @@ test('a complete machine is ready, and optional extras only warn', async () => {
   try {
     const results = await runChecks({ root, nodeVersion: '22.4.0', has: command => command === 'claude', chromium: { executablePath: () => browser } });
     assert.ok(results.every(r => r.level !== 'fail'), JSON.stringify(results));
-    assert.equal(level(results, 'PDF resume import'), 'warn', 'pdftotext is optional');
+    assert.equal(level(results, 'PDF resume import'), 'ok', 'pdftotext is optional: the built-in reader covers PDFs without it');
+    assert.match(results.find(r => r.label.startsWith('PDF resume import')).label, /built-in reader/);
     assert.match(results.find(r => r.label.startsWith('AI connector already available')).label, /Claude/);
   } finally { await rm(root, { recursive: true, force: true }); }
 });

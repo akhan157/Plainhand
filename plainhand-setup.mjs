@@ -36,8 +36,8 @@ export async function runChecks({ root = ROOT, nodeVersion = process.versions.no
     } catch { browser = false; }
   }
   results.push(browser ? { level: 'ok', label: 'Chromium for PDFs and form assistance' } : { level: 'fail', label: 'Chromium not installed', fix: 'npx playwright install chromium' });
-  results.push(has('pdftotext') ? { level: 'ok', label: 'PDF resume import (pdftotext)' }
-    : { level: 'warn', label: 'PDF resume import unavailable; pasting resume text still works', fix: process.platform === 'darwin' ? 'brew install poppler' : process.platform === 'win32' ? 'Install Poppler for Windows and add it to PATH' : 'sudo apt install poppler-utils' });
+  // Poppler is optional: without it Plainhand reads PDFs with its built-in pdfjs reader.
+  results.push({ level: 'ok', label: has('pdftotext') ? 'PDF resume import (pdftotext)' : 'PDF resume import (built-in reader)' });
   const agents = [['claude', 'Claude'], ['codex', 'ChatGPT (Codex)'], ['agy', 'Google Antigravity']].filter(([command]) => has(command)).map(([, name]) => name);
   results.push(agents.length ? { level: 'ok', label: `AI connector already available: ${agents.join(', ')}` }
     : { level: 'ok', label: 'AI account: connect inside Plainhand', fix: 'Open Plainhand → Connections after starting it. Plainhand downloads the Claude or ChatGPT connector and opens the sign-in for you.' });
