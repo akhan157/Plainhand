@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { applicationsCsv, calendarIcs, calendarEvents, CSV_COLUMNS, legacyTrackerRows, legacyMatches } from '../plainhand/exports.mjs';
+import { applicationsCsv, lastUpdated, calendarIcs, calendarEvents, CSV_COLUMNS, legacyTrackerRows, legacyMatches } from '../plainhand/exports.mjs';
 
 // RFC 4180 records, where a record ends at CRLF, LF or a bare CR *outside* quotes.
 // A cell that leaked a raw line break therefore splits into more records, which is
@@ -191,4 +191,13 @@ test('an empty workspace still produces valid files', () => {
   const ics = calendarIcs({ jobs: [] }, { now: new Date('2026-11-13T12:00:00Z') });
   assert.equal(ics.match(/BEGIN:VEVENT/g), null);
   assert.match(ics, /BEGIN:VCALENDAR[\s\S]*END:VCALENDAR\r\n$/);
+});
+
+test('the Updated column falls back from the last status change to events and creation time', () => {
+  const updatedOf = overrides => records(applicationsCsv({ jobs: [job({ updatedAt: undefined, ...overrides })], tracker: '' }))[1][CSV_COLUMNS.indexOf('Updated')];
+  assert.equal(updatedOf({ createdAt: '2026-10-01T08:00:00.000Z' }), '2026-10-01T08:00:00.000Z', 'created time is the last resort');
+  assert.equal(updatedOf({ createdAt: '2026-10-01T08:00:00.000Z', statusHistory: [{ from: 'Evaluated', to: 'Applied', at: '2026-10-05T08:00:00.000Z' }] }), '2026-10-05T08:00:00.000Z');
+  assert.equal(updatedOf({ createdAt: '2026-10-01T08:00:00.000Z', statusHistory: [{ at: '2026-10-05T08:00:00.000Z' }], record: { interviews: [{ addedAt: '2026-10-09T08:00:00.000Z' }] } }), '2026-10-09T08:00:00.000Z', 'a later event beats an older status change');
+  assert.equal(updatedOf({ createdAt: 'not a date', statusHistory: [{ at: 'also not a date' }] }), '', 'a job with no real timestamp stays blank rather than invented');
+  assert.equal(lastUpdated({ createdAt: '2026-10-01T08:00:00.000Z', submittedAt: '2026-10-03T08:00:00.000Z' }), '2026-10-03T08:00:00.000Z');
 });
