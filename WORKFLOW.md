@@ -170,7 +170,7 @@ integrations. Final submission always remains manual.
   rendered; it is replaced on every regeneration. Consumers: `presubmitCheck`
   (`documentChecks`) at APPLY, and the Packet tab and pre-submit list in the job
   panel. It is advisory and never blocks preparing, approval or submission;
-  `providerJob` strips it. Poppler `pdftotext` is optional (`unavailable`).
+  `providerJob` strips it. Poppler `pdftotext` is optional (the built-in pdfjs reader is used without it).
 
 - Interview prep (`plainhand/features/interview-prep.mjs`), stored as
   `job.interviewPrep[roundId]`. Producer: the `interview-prep` task

@@ -69,12 +69,29 @@ function ChatgptCard({ p }) {
   </section>`;
 }
 
+// Claude sometimes ends its browser sign-in on a page with a code to paste back.
+function SignInCode({ login }) {
+  const [code, setCode] = useState('');
+  const send = async e => {
+    e.preventDefault();
+    try { await api('provider/login/code', { id: login.id, code }); setCode(''); toast('Code sent to Claude. Finishing sign-in…'); refresh(); }
+    catch (error) { toast(error.message, true); }
+  };
+  return html`<form class="signin-code" onSubmit=${send}>
+    <label for=${'signin-code-' + login.id}>Did Claude show you a code instead? Paste it here.</label>
+    <div class="code-box"><input id=${'signin-code-' + login.id} autocomplete="off" spellcheck="false" value=${code} onInput=${e => setCode(e.currentTarget.value)} /><button class="button small" type="submit" disabled=${!code.trim()}>Send code</button></div>
+  </form>`;
+}
+
 function ProviderCard({ p }) {
   if (p.id === 'chatgpt') return html`<${ChatgptCard} p=${p} />`;
   const state = store.state;
   const selected = state.provider === p.id;
   const login = state.loginSessions?.find(l => l.provider === p.id && l.status === 'running');
-  const signedIn = p.auth === 'signed-in' || !!p.lastVerifiedAt;
+  const lastLogin = state.loginSessions?.filter(l => l.provider === p.id).at(-1);
+  const signedIn = p.auth === 'signed-in' || !!p.lastVerifiedAt || lastLogin?.status === 'complete';
+  // Until sign-in is done, Sign in is the next step; Check stays available but secondary.
+  const signInFirst = p.installed && !signedIn && p.auth !== 'unverified';
   const [setupBusy, setSetupBusy] = useState(false);
   const installCommand = !p.installable && /^npm |^brew |^curl /.test(p.install) ? p.install : null;
   const setup = async () => {
@@ -104,28 +121,78 @@ function ProviderCard({ p }) {
         : signedIn ? html`<p class="muted-text">Signed in.</p>` : html`
         <p class="muted-text">Opens ${p.name}’s own sign-in in your browser. Plainhand never sees your password.</p>
         ${login ? html`<${Notice} tone="info">${login.message}${login.url ? html` <a href=${safeLink(login.url)} target="_blank" rel="noreferrer">Continue sign-in</a>` : null}</${Notice}>` : null}
-        <${ActionButton} class="small" icon=${login ? undefined : 'external'} disabled=${!!login} onClick=${async () => { const r = await api('provider/login', { id: p.id }); if (r.manual) openDialog({ type: 'antigravity' }); else { toast('Finish signing in in the browser, then check it works.'); refresh(); } }}>${login ? html`<${Spinner} />Signing in…` : p.id === 'antigravity' ? 'How to sign in' : 'Sign in'}</${ActionButton}>`)}
+        ${!login && lastLogin?.status === 'failed' ? html`<${Notice} tone="warn">${lastLogin.message} ${p.id === 'claude' ? 'Using a free Claude account? Claude needs Pro or Max to work with Plainhand.' : ''}</${Notice}>` : null}
+        ${login && p.id === 'claude' ? html`<${SignInCode} login=${login} />` : null}
+        ${login ? html`<${ActionButton} class="small ghost" onClick=${async () => { await api('provider/login/cancel', { id: login.id }); toast('Sign-in canceled. You can start it again.'); refresh(); }}>Cancel sign-in</${ActionButton}>` : null}
+        <${ActionButton} class=${signInFirst && !login ? 'small primary' : 'small'} icon=${login ? undefined : 'external'} disabled=${!!login} onClick=${async () => { const r = await api('provider/login', { id: p.id }); if (r.manual) openDialog({ type: 'antigravity' }); else { toast('Finish signing in in the browser, then check it works.'); refresh(); } }}>${login ? html`<${Spinner} />Signing in…` : p.id === 'antigravity' ? 'How to sign in' : 'Sign in'}</${ActionButton}>`)}
       ${step(3, selected && !!p.lastVerifiedAt, 'Check it works', !p.installed ? html`<p class="muted-text">After setup and sign-in.</p>` : html`
         <p class="muted-text">Sends one tiny test request (none of your data) and sets ${p.name} as the AI Plainhand uses.</p>
-        <${ActionButton} class=${selected ? 'small' : 'small primary'} icon="plug" onClick=${test}>${selected && p.lastVerifiedAt ? 'Check again' : 'Check and use'}</${ActionButton}>`)}
+        <${ActionButton} class=${selected || signInFirst ? 'small' : 'small primary'} icon="plug" onClick=${test}>${selected && p.lastVerifiedAt ? 'Check again' : 'Check and use'}</${ActionButton}>`)}
     </ol>
+  </section>`;
+}
+
+// Which AI the candidate has decides which card they see. Testers without any AI
+// account were lost among four provider cards; one question first, then one card.
+const AI_CHOICES = [
+  { id: 'chatgpt', title: 'ChatGPT Plus or Pro', text: 'Sign in with your ChatGPT account. Nothing to install.' },
+  { id: 'claude', title: 'Claude Pro or Max', text: 'Plainhand installs Claude’s helper for you, then you sign in.' },
+  { id: 'antigravity', title: 'A Google account (Antigravity)', text: 'Needs Google’s Antigravity app installed once from a terminal.' },
+  { id: 'none', title: 'None of these yet', text: 'See which one to get and what each needs.' },
+];
+const CHOICE_KEY = 'plainhand.aiChoice';
+const choiceFor = id => id === 'codex' ? 'chatgpt' : id;
+function savedChoice() { try { return localStorage.getItem(CHOICE_KEY); } catch { return null; } }
+function rememberChoice(id) { try { localStorage.setItem(CHOICE_KEY, id); } catch {} }
+
+function NoAiYet() {
+  return html`<section class="provider no-ai" aria-labelledby="no-ai-title">
+    <h2 id="no-ai-title">Getting an AI for Plainhand</h2>
+    <p>Plainhand has no AI of its own. It runs on an AI subscription in your name, so the usage and the bill stay in your account and Plainhand never holds a card or a password. You need one of these:</p>
+    <ul class="no-ai-list">
+      <li><strong>ChatGPT Plus</strong><span>The easiest to set up: one sign-in in your browser, nothing to install. If you are choosing only for Plainhand, start here.</span><a href="https://chatgpt.com/pricing" target="_blank" rel="noreferrer">ChatGPT plans</a></li>
+      <li><strong>Claude Pro</strong><span>Very good at careful writing. Plainhand downloads Claude’s helper for you with one button, then you sign in in your browser.</span><a href="https://claude.com/pricing" target="_blank" rel="noreferrer">Claude plans</a></li>
+      <li><strong>Antigravity, with a Google account</strong><span>Google’s agent app. It must be installed once from a terminal before Plainhand can use it, so it has the most steps.</span><a href="https://www.antigravity.google/docs/install?tab=cli" target="_blank" rel="noreferrer">Antigravity setup</a></li>
+    </ul>
+    <p class="muted-text">A free ChatGPT or Claude account is not enough. After you subscribe, come back here, choose it above and follow the steps. Prices and limits are set by each company; check their page before you pay.</p>
   </section>`;
 }
 
 export function ConnectionsPage() {
   const providers = store.providers;
+  const state = store.state;
+  const ready = providers?.find(p => !p.builtIn && p.installed && p.auth === 'signed-in');
+  const [choice, setChoice] = useState(() => (state.provider && choiceFor(state.provider)) || savedChoice() || null);
+  const current = choice || (ready ? choiceFor(ready.id) : null);
+  const pick = id => { setChoice(id); rememberChoice(id); };
+  const card = id => { const p = providers?.find(item => item.id === id); return p ? html`<${ProviderCard} key=${p.id} p=${p} />` : null; };
+  // ChatGPT has two routes. Show the one already working; the other goes under "other ways".
+  const codex = providers?.find(p => p.id === 'codex'), builtIn = providers?.find(p => p.id === 'chatgpt');
+  const codexFirst = state.provider === 'codex' || (state.provider !== 'chatgpt' && codex?.installed && codex.auth === 'signed-in' && builtIn?.auth !== 'signed-in' && builtIn?.signIn?.status !== 'signed-in');
+  const shown = current === 'chatgpt' && codexFirst ? 'codex' : current, other = shown === 'codex' ? 'chatgpt' : 'codex';
   return html`
-    <${PageHeading} title="Connections" subtitle="Connect the AI account you already use. Plainhand brings your career context; the AI does the writing and thinking."
+    <${PageHeading} title="Connections" subtitle="Plainhand uses an AI account you hold to read postings, write and check your applications. You need one."
       actions=${html`<${ActionButton} icon="refresh" onClick=${loadProviders}>Recheck</${ActionButton}>`} />
-    <${Notice} tone="info">You only need one. Pick the AI account you already have; Plainhand sets up the connector and opens its browser sign-in for you. Usage counts against your plan, and Plainhand never sees your password.</${Notice}>
-    ${providers ? html`<div class="provider-grid">${providers.map(p => html`<${ProviderCard} key=${p.id} p=${p} />`)}</div>` : html`<${Card}><div class="loading-row"><${Spinner} />Checking your installed agents…</div></${Card}>`}
+    ${!providers ? html`<${Card}><div class="loading-row"><${Spinner} />Checking this computer for AI apps…</div></${Card}>` : html`
+      ${ready && !state.provider ? html`<${Notice} tone="success">${ready.name} is already signed in on this computer. Press Check and use below to start with it.</${Notice}>` : null}
+      <fieldset class="ai-choice">
+        <legend>Which AI do you have?</legend>
+        ${AI_CHOICES.map(c => html`<label class=${'ai-option' + (current === c.id ? ' selected' : '')}>
+          <input type="radio" name="ai-choice" value=${c.id} checked=${current === c.id} onChange=${() => pick(c.id)} />
+          <span class="provider-logo small" aria-hidden="true">${c.id === 'none' ? '?' : providerSymbol(c.id)}</span>
+          <span><strong>${c.title}</strong><small>${c.text}</small></span></label>`)}
+      </fieldset>
+      <div class="provider-grid single">
+        ${current === 'none' ? html`<${NoAiYet} />` : current ? card(shown) : html`<p class="muted-text">Choose one above to see its steps. Not sure? Choose None of these yet.</p>`}
+      </div>
+      ${current === 'chatgpt' && codex ? html`<details class="other-ways"><summary>${other === 'codex' ? 'Already use the Codex app for ChatGPT?' : 'Sign in with ChatGPT directly instead'}</summary><p class="muted-text">${other === 'codex' ? 'You can connect through Codex instead of signing in above.' : 'You can sign in with ChatGPT in your browser instead of using Codex.'} Both use the same ChatGPT plan; pick one.</p><div class="provider-grid single">${card(other)}</div></details>` : null}`}
     <div class="two-col">
       <${Card} title="One portable understanding of you" icon="layers" id="portable-title">
         <p class="muted-text">Switching agents keeps your profile, evidence, applications and history. Context is assembled from your saved sources for each task. Plainhand never silently falls back to another provider.</p>
         <ul class="tag-list"><li>Local memory</li><li>Explicit provider choice</li><li>Recoverable tasks</li><li>Candidate review</li></ul>
       </${Card}>
       <${Card} title="Sample workspace" icon="spark" id="sample-title">
-        <p class="muted-text">Explore Plainhand with a fictional candidate and fictional roles. Nothing is sent, saved or submitted while the sample is open.</p>
+        <p class="muted-text">Explore Plainhand with a fictional candidate and fictional roles. Nothing is sent, saved or submitted while the sample is open. No AI account needed.</p>
         ${store.demo ? html`<${Pill} tone="warn">The sample is open now</${Pill}>` : html`<${Button} iconEnd="arrow" onClick=${startDemo}>Take a look around</${Button}>`}
       </${Card}>
     </div>`;

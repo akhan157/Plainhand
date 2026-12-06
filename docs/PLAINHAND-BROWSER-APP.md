@@ -17,9 +17,10 @@ npm start
 `npm run setup -- --check` only reports, without installing anything. The
 manual equivalent is `npm ci` then `npx playwright install chromium`.
 
-Open `http://127.0.0.1:3210`. PDF resume import additionally needs Poppler's
-`pdftotext` executable (`sudo apt install poppler-utils` on Debian/Ubuntu or
-`brew install poppler` on macOS). Pasting resume text works without it.
+Open `http://127.0.0.1:3210`. PDF resume import works without extra tools using
+the built-in reader. Poppler's `pdftotext` (`sudo apt install poppler-utils` on
+Debian/Ubuntu or `brew install poppler` on macOS) is optional and used first when
+installed. Pasting resume text always works.
 
 On Linux, Playwright may also need its documented browser system dependencies.
 Form assistance requires a graphical desktop because the candidate takes over

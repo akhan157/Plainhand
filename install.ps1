@@ -1,6 +1,6 @@
 # One-command Windows install:
 #   irm https://raw.githubusercontent.com/akhan157/Plainhand/main/install.ps1 | iex
-# Downloads the app, installs dependencies and Chromium, creates a plainhand
+# Downloads the app (and Node.js 22 when the computer has none), installs dependencies and Chromium, creates a plainhand
 # launcher, and starts it. The workspace is kept separately.
 $ErrorActionPreference = "Stop"
 $Repo = "akhan157/Plainhand"
@@ -17,12 +17,38 @@ function Fail($message) {
   exit 1
 }
 
-$node = Get-Command node -ErrorAction SilentlyContinue
-if (-not $node) { Fail "Plainhand needs Node.js 22 or newer. Install it from https://nodejs.org and run this again." }
-$nodeMajor = [int](& node -p "process.versions.node.split('.')[0]")
-if ($nodeMajor -lt 22) { Fail "Plainhand needs Node.js 22 or newer (this is $(& node -v)). Install it from https://nodejs.org and run this again." }
-if (-not (Get-Command npm.cmd -ErrorAction SilentlyContinue) -and -not (Get-Command npm -ErrorAction SilentlyContinue)) {
-  Fail "npm was not found. Reinstall Node.js from https://nodejs.org."
+# Node.js: use the computer's own Node 22+ when it has one. Otherwise download the
+# official build into ~\.plainhand\node (no admin rights, nothing else changes).
+# The checksums are pinned here, not fetched beside the file.
+$NodeVersion = "22.23.5"
+$NodeDir = Join-Path $HomeDir "node"
+function Test-Node {
+  if (-not (Get-Command node -ErrorAction SilentlyContinue)) { return $false }
+  if (-not (Get-Command npm.cmd -ErrorAction SilentlyContinue) -and -not (Get-Command npm -ErrorAction SilentlyContinue)) { return $false }
+  try { return ([int](& node -p "process.versions.node.split('.')[0]") -ge 22) } catch { return $false }
+}
+if (Test-Path (Join-Path $NodeDir "node.exe")) { $env:Path = "$NodeDir;$env:Path" }
+if (-not (Test-Node)) {
+  $arch = if ($env:PROCESSOR_ARCHITECTURE -eq "ARM64") { "arm64" } else { "x64" }
+  $nodeSha = @{ x64 = "4a191082e9706866830379d577d2cc8a50c776fcd9436a8d061b063ed0d9a0e3"; arm64 = "c1856817f611738c77534efbff8a5a17990593eab24046bc8d2c23a77a160d13" }[$arch]
+  $nodeName = "node-v$NodeVersion-win-$arch"
+  Write-Host "Downloading Node.js $NodeVersion for Plainhand (one time, about 35 MB)..."
+  $nodeTemp = Join-Path ([System.IO.Path]::GetTempPath()) ("plainhand-node-" + [guid]::NewGuid().ToString("N"))
+  New-Item -ItemType Directory -Path $nodeTemp -Force | Out-Null
+  try {
+    $nodeZip = Join-Path $nodeTemp "$nodeName.zip"
+    try { Invoke-WebRequest -Uri "https://nodejs.org/dist/v$NodeVersion/$nodeName.zip" -OutFile $nodeZip -UseBasicParsing }
+    catch { Fail "Could not download Node.js. Check your connection and run this again." }
+    if ((Get-FileHash -Path $nodeZip -Algorithm SHA256).Hash.ToLower() -ne $nodeSha) { Fail "The Node.js download did not match its checksum. Nothing was installed." }
+    Expand-Archive -Path $nodeZip -DestinationPath $nodeTemp -Force
+    New-Item -ItemType Directory -Path $HomeDir -Force | Out-Null
+    if (Test-Path $NodeDir) { Remove-Item -Path $NodeDir -Recurse -Force }
+    Move-Item -Path (Join-Path $nodeTemp $nodeName) -Destination $NodeDir
+  } finally {
+    Remove-Item -Path $nodeTemp -Recurse -Force -ErrorAction SilentlyContinue
+  }
+  $env:Path = "$NodeDir;$env:Path"
+  if (-not (Test-Node)) { Fail "Node.js was downloaded but does not start on this computer. Install it from https://nodejs.org and run this again." }
 }
 
 $temp = Join-Path ([System.IO.Path]::GetTempPath()) ("plainhand-" + [guid]::NewGuid().ToString("N"))
@@ -81,6 +107,7 @@ try {
   $launcher = Join-Path $BinDir "plainhand.cmd"
   @"
 @echo off
+if exist "$NodeDir\node.exe" set "PATH=$NodeDir;%PATH%"
 node "$App\bin\plainhand.mjs" --data-root "$Workspace" %*
 "@ | Set-Content -Path $launcher -Encoding ASCII
 

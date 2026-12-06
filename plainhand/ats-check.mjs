@@ -1,16 +1,16 @@
 // ATS check on the generated resume PDF. An applicant tracking system reads the text
 // layer embedded in the PDF, not the rendered page. After the resume is rendered, this
-// extracts that text (Poppler pdftotext, local) and checks it the way a parser sees it.
+// extracts that text (Poppler pdftotext when installed, the built-in pdfjs reader
+// otherwise; both local) and checks it the way a parser sees it.
 // Deterministic: no model calls. The posting text comes from providerDescription, never
 // the raw description, and keywords the candidate cannot support are only ever reported
 // as gaps, never suggested.
-import { mkdtemp, writeFile, rm } from 'node:fs/promises';
-import path from 'node:path';
-import { tmpdir } from 'node:os';
 import { runProcess } from './agents.mjs';
+import { extractText, PdfReadError } from './pdf-text.mjs';
 import { providerDescription } from './posting-integrity.mjs';
 
-export const INSTALL_HINT = 'Install Poppler (pdftotext) to check how an applicant tracking system reads your resume: sudo apt install poppler-utils, brew install poppler, or scoop install poppler.';
+// Last resort only: shown when neither pdftotext nor the built-in pdfjs reader can run.
+export const INSTALL_HINT = 'Plainhand could not start its PDF reader, so it could not check how an applicant tracking system reads your resume. Run npm install, or install Poppler (pdftotext) as an alternative: brew install poppler, sudo apt install poppler-utils, or scoop install poppler.';
 
 const squash = value => String(value ?? '').normalize('NFKC').replace(/\s+/g, ' ').trim();
 const words = value => squash(value).toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
@@ -126,18 +126,20 @@ export function checkResumeText(text, { profile = {}, lines = [], posting = '', 
 }
 
 // ---- Extraction ----
-// Default reading order (no -layout), which is closest to what a parser sees.
-export async function extractPdfText(pdf, { runner = runProcess } = {}) {
-  const dir = await mkdtemp(path.join(tmpdir(), 'plainhand-ats-'));
+// Default reading order (no -layout), which is closest to what a parser sees. pdftotext is
+// the first choice; when it is not installed (ENOENT) the built-in pdfjs reader is used.
+// `fallback: false` is for callers that specifically want Poppler's reading (the PDF
+// evidence cross-check), so a missing pdftotext is reported rather than answered by pdfjs.
+export async function extractPdfText(pdf, { runner = runProcess, pdfjs, fallback = true } = {}) {
+  const viaPdfjs = fallback ? pdfjs : async () => { throw new PdfReadError('NO_FALLBACK', 'Poppler (pdftotext) is not installed.'); };
   try {
-    const file = path.join(dir, 'resume.pdf');
-    await writeFile(file, pdf, { mode: 0o600 });
-    try { return { text: (await runner('pdftotext', ['-enc', 'UTF-8', file, '-'], { timeout: 15000 })).stdout }; }
-    catch (error) {
-      if (error.code === 'ENOENT') return { unavailable: INSTALL_HINT };
-      return { unavailable: 'Plainhand could not read the text layer of this PDF, so it was not checked.' };
-    }
-  } finally { await rm(dir, { recursive: true, force: true }); }
+    const { text } = await extractText(pdf, { runner, ...(viaPdfjs ? { pdfjs: viaPdfjs } : {}) });
+    return { text };
+  } catch (error) {
+    if (error?.code === 'NO_FALLBACK') return { unavailable: error.message };
+    if (error?.code === 'PDFJS_UNAVAILABLE') return { unavailable: INSTALL_HINT };
+    return { unavailable: 'Plainhand could not read the text layer of this PDF, so it was not checked.' };
+  }
 }
 
 // Never throws: a missing tool or unreadable PDF is recorded as state "unavailable".

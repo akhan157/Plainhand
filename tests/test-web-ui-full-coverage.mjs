@@ -1413,6 +1413,11 @@ test('profile imports and reviews a resume, configures format and writing voice,
     await page.getByText('Fixture team note', { exact: true }).waitFor({ state: 'detached' });
 
     await page.getByRole('navigation', { name: 'Main navigation' }).locator('a[href="#connections"]').click();
+    // One question first; only the chosen AI's steps are shown.
+    await page.getByRole('radio', { name: /None of these yet/ }).check();
+    await page.getByRole('heading', { name: 'Getting an AI for Plainhand' }).waitFor();
+    await page.getByRole('radio', { name: /Claude Pro or Max/ }).check();
+    assert.equal(await page.getByRole('region', { name: 'Sign in with ChatGPT' }).count(), 0, 'Only the chosen AI is shown.');
     const copy = page.getByRole('button', { name: 'Copy the Claude install command' });
     const clipboard = async available => page.evaluate(enabled => {
       Object.defineProperty(navigator, 'clipboard', { configurable: true, value: enabled ? { writeText: async text => { window.fixtureClipboard = text; } } : undefined });
@@ -1428,6 +1433,9 @@ test('profile imports and reviews a resume, configures format and writing voice,
       window.fixtureSignInTab = { opener: window, location: {} };
       window.open = () => window.fixtureSignInTab;
     });
+    await page.getByRole('radio', { name: /ChatGPT Plus or Pro/ }).check();
+    // Codex is already signed in in this fixture, so it is shown first; direct sign-in is the other way.
+    await page.getByText('Sign in with ChatGPT directly instead').click();
     const chatgpt = page.getByRole('region', { name: 'Sign in with ChatGPT' });
     await chatgpt.getByRole('button', { name: 'Continue with ChatGPT' }).click();
     await chatgpt.getByRole('link', { name: 'Open the sign-in page' }).waitFor();
