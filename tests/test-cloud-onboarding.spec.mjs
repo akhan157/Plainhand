@@ -48,6 +48,24 @@ test('first run: PDF preview, explicit save, targets, AI plan, actionable route;
   await page.waitForTimeout(5200); expect(events).toBe(0);
   expect((await app.workspaces.get('alice').load()).profile.roles).toContain('Mechanical engineer');
 });
+test('importing a resume fills an empty name from its header and keeps a typed one', async ({ page }) => {
+  const resume = Buffer.from('Riley Example\nSpringfield, IL | (555) 010-0123 | riley.example@example.com\n\nEXPERIENCE\nAnalyst, Test Co  2022 - 2024\n');
+  await page.goto(app.base);
+  await page.getByRole('button', { name: 'Continue setup' }).click();
+  const name = page.getByLabel('Full name', { exact: true });
+  await expect(name).toHaveValue('');
+  await page.getByLabel('Upload a PDF').setInputFiles({ name: 'resume.txt', mimeType: 'text/plain', buffer: resume });
+  await expect(page.getByLabel('Resume text')).toHaveValue(/EXPERIENCE/);
+  await expect(name).toHaveValue('Riley Example');
+  // A name the candidate changed is never overwritten by a later import.
+  await name.fill('Riley E. Example');
+  const second = page.waitForResponse(r => r.url().endsWith('/api/resume/import'));
+  await page.getByLabel('Upload a PDF').setInputFiles({ name: 'resume.txt', mimeType: 'text/plain', buffer: resume });
+  await second;
+  await expect(page.getByLabel('Upload a PDF')).toBeEnabled();
+  await expect(name).toHaveValue('Riley E. Example');
+  expect((await app.workspaces.get('alice').load()).profile.name).toBe('');
+});
 test('cloud hides local features and offers copyable requests; export/delete/help stay accessible', async ({ page }) => {
   await page.goto(app.base);
   await expect(nav(page, 'Get started')).toBeVisible();
