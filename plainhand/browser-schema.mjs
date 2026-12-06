@@ -8,12 +8,18 @@ const queries = new Map([
   ['ApiOrganizationFromHostedJobsPageName', '90e5a406dbfe8b7f4529188fbbadd4a9f3e85a2c81b5445eab28115f886257a2'],
   ['ApiAutocompleteGeoLocation', 'bd60a76c77bdb2a361ed0d6108c284db0ac195d06ea238d6a5a0fc419bf0cfec'],
 ]);
+const GEO_TYPES = new Set(['City', 'Country', 'Region']);
 export function ashbySchemaMetadata(operationName, queryHash, variables, frameUrl) {
   try {
     const frame = new URL(frameUrl), parts = frame.pathname.split('/').filter(Boolean);
     if (frame.origin !== 'https://jobs.ashbyhq.com' || parts.length < 2 || !/^[a-z0-9_-]+$/i.test(parts[0]) || !/^[a-f0-9-]{36}$/i.test(parts[1])) return false;
     if (!variables || typeof variables !== 'object' || Array.isArray(variables) || queryHash !== queries.get(operationName) || !queries.has(operationName)) return false;
-    if (operationName === 'ApiAutocompleteGeoLocation') return Object.keys(variables).sort().join(',') === 'locationTypes,text' && typeof variables.text === 'string' && variables.text.length <= 200 && Array.isArray(variables.locationTypes) && variables.locationTypes.join(',') === 'City,Country';
+    // A place-name lookup. Ashby has asked for [City, Country] and, since 2026-12, for
+    // [Country, Region, City]; any non-repeating subset of those three place kinds is
+    // the same read, and nothing else is.
+    if (operationName === 'ApiAutocompleteGeoLocation') return Object.keys(variables).sort().join(',') === 'locationTypes,text' && typeof variables.text === 'string' && variables.text.length <= 200 &&
+      Array.isArray(variables.locationTypes) && variables.locationTypes.length > 0 && variables.locationTypes.length <= GEO_TYPES.size &&
+      new Set(variables.locationTypes).size === variables.locationTypes.length && variables.locationTypes.every(type => GEO_TYPES.has(type));
     if (variables.organizationHostedJobsPageName !== decodeURIComponent(parts[0])) return false;
     if (operationName === 'ApiJobPosting') return Object.keys(variables).sort().join(',') === 'jobPostingId,organizationHostedJobsPageName' && variables.jobPostingId === parts[1];
     if (operationName === 'ApiOrganizationFromHostedJobsPageName') return Object.keys(variables).join(',') === 'organizationHostedJobsPageName' || Object.keys(variables).sort().join(',') === 'organizationHostedJobsPageName,searchContext' && variables.searchContext === 'JobPosting';

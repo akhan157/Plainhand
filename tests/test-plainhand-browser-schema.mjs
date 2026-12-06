@@ -39,6 +39,11 @@ test('pinned location autocomplete stays read-only, bounded and limited to the o
   assert.equal(ashbySchemaMetadata('ApiAutocompleteGeoLocation', hash, { ...variables, text: 'x'.repeat(201) }, frameUrl), false);
   assert.equal(ashbySchemaMetadata('ApiAutocompleteGeoLocation', hash, { ...variables, candidateId: 'unexpected' }, frameUrl), false);
   assert.equal(ashbySchemaMetadata('ApiAutocompleteGeoLocation', hash, { ...variables, locationTypes: ['Candidate'] }, frameUrl), false);
+  // Live Ashby (Harvey, 2026-12-05) asks for three place kinds; refusing it left Location blank.
+  assert.equal(ashbySchemaMetadata('ApiAutocompleteGeoLocation', hash, { ...variables, locationTypes: ['Country', 'Region', 'City'] }, frameUrl), true);
+  assert.equal(ashbySchemaMetadata('ApiAutocompleteGeoLocation', hash, { ...variables, locationTypes: ['City', 'City'] }, frameUrl), false);
+  assert.equal(ashbySchemaMetadata('ApiAutocompleteGeoLocation', hash, { ...variables, locationTypes: [] }, frameUrl), false);
+  assert.equal(ashbySchemaMetadata('ApiAutocompleteGeoLocation', hash, { ...variables, locationTypes: ['City', 'Candidate'] }, frameUrl), false);
   assert.equal(ashbySchemaMetadata('ApiAutocompleteGeoLocation', 'changed', variables, frameUrl), false);
   assert.equal(ashbySchemaMetadata('ApiOrganizationFromHostedJobsPageName', '90e5a406dbfe8b7f4529188fbbadd4a9f3e85a2c81b5445eab28115f886257a2', { organizationHostedJobsPageName: 'notion' }, frameUrl), true);
 });

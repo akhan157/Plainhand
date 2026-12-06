@@ -1,0 +1,32 @@
+<!doctype html>
+<!-- Minimized from an employer careers page (2026-12-05) that embeds its Greenhouse
+     application in an iframe: the site header, the job title, the embed container and
+     the site footer with a newsletter signup and a locale picker. No personal data. -->
+<html lang="en"><head><meta charset="utf-8"><title>Apply | Synthetic Payments</title></head><body>
+<header><a href="/">Synthetic Payments</a></header>
+<main>
+  <h1>Customer Success Manager</h1>
+  <p>Chicago or Atlanta, hybrid.</p>
+  <div id="grnhse_app"></div>
+</main>
+<footer>
+  <form class="newsletter">
+    <label for="newsletter-email">Enter work email</label>
+    <input id="newsletter-email" name="email" type="email" placeholder="Enter work email">
+    <label for="newsletter-site">Enter your company website</label>
+    <input id="newsletter-site" type="url" placeholder="Enter your company website">
+    <button type="submit">Get industry insights and updates</button>
+  </form>
+  <div class="locale"><input role="combobox" aria-label="United States. Choose your country" value="United States(English)"></div>
+</footer>
+<script>
+  // Greenhouse's embed script creates the application frame after first paint.
+  setTimeout(() => {
+    const frame = document.createElement('iframe');
+    frame.id = 'grnhse_iframe';
+    frame.src = 'https://job-boards.greenhouse.io/embed/job_app?for=synthetic&token=1';
+    frame.style.cssText = 'width:100%;height:1600px;border:0';
+    document.getElementById('grnhse_app').append(frame);
+  }, 1200);
+</script>
+</body></html>

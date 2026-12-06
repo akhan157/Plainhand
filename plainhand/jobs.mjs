@@ -150,9 +150,7 @@ export async function guardBrowser(context, root = null) {
       if (ashbySchemaRead(req)) return route.fallback();
       const transfer = await transfers.get(context).allow(req);
       if (transfer) return route.fallback(transfer);
-      const active = transfers.get(context).active;
-      const ashbyFormSync = url.origin === 'https://jobs.ashbyhq.com' && url.pathname === '/api/non-user-graphql' && ['ApiSetFormValue', 'ApiSetFormValueToFile'].includes(url.searchParams.get('op'));
-      if (active && !ashbyFormSync) active.events.push({ kind: 'blocked', state: 'failed' });
+      transfers.get(context).refused(req);
       return route.abort();
     }
     const portalHost = root && (url.hostname === root || url.hostname.endsWith('.' + root));
@@ -207,6 +205,31 @@ export function validFieldAnswer(field, answer) {
   return !listedChoice || Boolean(field.options?.some(option => (typeof option === 'string' ? option : option.value) === answer));
 }
 
+// "Chicago, IL" as a location picker lists it: "Chicago, Illinois, …" (Ashby).
+const US_STATES = { AL: 'Alabama', AK: 'Alaska', AZ: 'Arizona', AR: 'Arkansas', CA: 'California', CO: 'Colorado', CT: 'Connecticut', DE: 'Delaware', DC: 'District of Columbia', FL: 'Florida', GA: 'Georgia', HI: 'Hawaii', ID: 'Idaho', IL: 'Illinois', IN: 'Indiana', IA: 'Iowa', KS: 'Kansas', KY: 'Kentucky', LA: 'Louisiana', ME: 'Maine', MD: 'Maryland', MA: 'Massachusetts', MI: 'Michigan', MN: 'Minnesota', MS: 'Mississippi', MO: 'Missouri', MT: 'Montana', NE: 'Nebraska', NV: 'Nevada', NH: 'New Hampshire', NJ: 'New Jersey', NM: 'New Mexico', NY: 'New York', NC: 'North Carolina', ND: 'North Dakota', OH: 'Ohio', OK: 'Oklahoma', OR: 'Oregon', PA: 'Pennsylvania', RI: 'Rhode Island', SC: 'South Carolina', SD: 'South Dakota', TN: 'Tennessee', TX: 'Texas', UT: 'Utah', VT: 'Vermont', VA: 'Virginia', WA: 'Washington', WV: 'West Virginia', WI: 'Wisconsin', WY: 'Wyoming' };
+// Codes that are both a US state and a country (DE Germany, IN India, IL Israel, CA
+// Canada, ...): "Berlin, DE" is not Delaware. They count as a state only with a North
+// American phone number, or where a picker's own option text decides (Chicago,
+// Illinois).
+const STATE_OR_COUNTRY = new Set('AL AR AZ CA CO DE GA ID IL IN LA MA MD ME MN MO MS MT NC NE PA SC SD TN VA'.split(' '));
+const NANP_PHONE = /^\s*(?:\+?1[\s.-]?)?\(?\d{3}\)?[\s.-]?\d{3}[\s.-]?\d{4}\s*$/;
+export function spelledOutPlace(value, { phone, optionText = false } = {}) {
+  const match = String(value || '').trim().match(/^(.+?),\s*([A-Za-z]{2})$/);
+  const code = match?.[2].toUpperCase();
+  const state = match && US_STATES[code];
+  if (!state) return '';
+  if (STATE_OR_COUNTRY.has(code) && !optionText && !NANP_PHONE.test(String(phone || ''))) return '';
+  return `${match[1]}, ${state}`;
+}
+// The suggestion that is this place: "Chicago, Illinois[, …]", never "North Chicago, …".
+// Pickers can list the same place twice (Greenhouse); identical texts are one choice.
+export function pickPlaceOption(labels, value) {
+  const want = canonicalValue(spelledOutPlace(value, { optionText: true }));
+  if (!want) return -1;
+  const hits = labels.flatMap((label, index) => { const text = canonicalValue(label); return text === want || text.startsWith(want + ',') ? [index] : []; });
+  return hits.length && new Set(hits.map(index => canonicalValue(labels[index]))).size === 1 ? hits[0] : -1;
+}
+
 // Serialized into the page for both inspection and post-fill readback.
 function controlValue(node) {
   if (node.type === 'file') return node.files?.length ? node.files[0].name : '';
@@ -220,7 +243,9 @@ function controlValue(node) {
   }
   if (node.getAttribute('role') === 'combobox') {
     const selectedId = node.getAttribute('aria-activedescendant');
-    const active = selectedId && document.getElementById(selectedId);
+    // Greenhouse renders aria-activedescendant="" until an option is focused: an empty
+    // id is no element, never the string itself.
+    const active = selectedId ? document.getElementById(selectedId) : null;
     const group = node.closest('[class*="select__container"], [class*="field-entry"], [class*="form-group"], [class*="question"], label') || node.parentElement;
     const display = group?.querySelector('[class*="singleValue"], [class*="single-value"], [data-selected-value]');
     const text = !node.querySelector('[role="listbox"], [role="option"]') ? node.textContent?.trim() : '';
@@ -238,14 +263,38 @@ export async function fieldsOn(page) {
   for (const [frameIndex, frame] of page.frames().entries()) {
     const frameUrl = frame.url() === 'about:blank' ? page.url() : frame.url();
     if (!portalFrame(frameUrl, root)) continue;
+    let frameHost = '';
+    try { frameHost = new URL(frameUrl).hostname.toLowerCase(); } catch {}
     for (let attempt = 0; attempt < 2; attempt++) {
-      const form = await extractForm(frame);
+      // A frame can detach mid-read (reCAPTCHA re-creates its frames): skip it.
+      const form = await extractForm(frame).catch(() => null);
+      if (!form) break;
       const frameFields = [];
       let stale = false;
       for (const field of form.fields) {
-        if (['password', 'checkbox'].includes(field.type)) continue;
+        if (field.type === 'password') continue;
         const selector = `[data-co-field="${field.id}"]`;
         const locator = frame.locator(selector);
+        // A required checkbox question (Ashby's yes/no work authorization, Greenhouse's
+        // countries list) is listed so the candidate sees it; Plainhand never ticks a
+        // box. Optional boxes (marketing opt-ins) stay out of the list, as before.
+        if (field.type === 'checkbox') {
+          if (!field.required) continue;
+          const boxes = await locator.evaluateAll((nodes, allFields) => {
+            const all = [...document.querySelectorAll(allFields)];
+            return nodes.filter(node => !node.disabled && (node.checkVisibility() || node.parentElement?.checkVisibility())).map(node => ({
+              value: node.value, label: node.getAttribute('data-co-option'), index: all.indexOf(node), checked: node.checked, name: node.name,
+              // Ashby's yes/no renders Yes/No buttons over a hidden box; the pressed one is the answer.
+              pressed: node.parentElement?.querySelector(':scope > button[aria-pressed="true"]')?.textContent?.trim() || '',
+            }));
+          }, FIELD_SELECTOR).catch(() => null);
+          if (boxes === null) { stale = true; if (attempt === 0) break; continue; }
+          if (boxes.length) frameFields.push({ ...field, type: 'checkbox', name: boxes[0].name, selector, frameIndex, key: `${frameIndex}:${boxes[0].index}`,
+            label: field.label || field.nativeName || 'Unlabelled field', sectionContext: null,
+            options: field.options.length ? boxes.map(({ value, label }) => ({ value, label })) : [],
+            value: boxes.length === 1 && boxes[0].pressed ? boxes[0].pressed : boxes.filter(box => box.checked).map(box => box.label || box.value).join(', ') });
+          continue;
+        }
         if (field.type === 'radio') {
           const radios = await locator.evaluateAll(nodes => {
             const all = [...document.querySelectorAll('input[type=radio]')];
@@ -268,6 +317,9 @@ export async function fieldsOn(page) {
           index: [...document.querySelectorAll(allFields)].indexOf(node),
           type: node.type || '', name: node.name || '', attached: node.type === 'file' && Boolean(node.files?.length),
           disabled: !!node.disabled || node.getAttribute('aria-disabled') === 'true',
+          // Site chrome around an application: a footer newsletter signup, a locale
+          // picker, a site search. Never part of the application form.
+          chrome: Boolean(node.closest('footer, nav, [role="contentinfo"], [role="navigation"], [role="search"]')),
           hiddenContainer: (() => { for (let parent = node.parentElement; parent; parent = parent.parentElement) { const style = getComputedStyle(parent); if (parent.hidden || style.display === 'none' || style.visibility === 'hidden') return true; } return false; })(),
           options: node.tagName === 'SELECT' ? [...node.options].filter(o => !o.disabled && !o.closest('optgroup[disabled]')).map(o => ({ value: o.value, label: o.text })) : [],
           sectionContext: (() => {
@@ -284,19 +336,36 @@ export async function fieldsOn(page) {
           })(),
         }), FIELD_SELECTOR, { timeout: 1500 }).catch(() => null);
         if (!metadata) { stale = true; if (attempt === 0) break; continue; }
-        if (metadata.type === 'password' || metadata.disabled || metadata.hiddenContainer) continue;
+        if (metadata.type === 'password' || metadata.disabled || metadata.hiddenContainer || metadata.chrome) continue;
         const type = field.combobox ? 'combobox' : field.type === 'select' ? 'select-one' : field.type;
-        const value = type === 'file' ? '' : await locator.evaluate(controlValue, undefined, { timeout: 1500 }).catch(() => null);
-        if (value === null) { stale = true; if (attempt === 0) break; continue; }
+        let value = type === 'file' ? '' : await locator.evaluate(controlValue, undefined, { timeout: 1500 }).catch(() => null);
+        if (value === null && attempt === 0) { stale = true; break; }
+        // A control that is on the page but whose value cannot be read is still a question
+        // the candidate must answer: keep it as empty, never drop it from the form.
+        if (value === null) value = '';
         frameFields.push({ ...field, ...metadata, type, value, options: field.combobox ? field.options : metadata.options,
           label: field.label || field.nativeName || field.nativeId || 'Unlabelled field', selector, frameIndex, key: `${frameIndex}:${metadata.index}` });
       }
       if (stale && attempt === 0) { await page.waitForTimeout(250); continue; }
-      fields.push(...frameFields);
+      fields.push(...frameFields.map(field => ({ ...field, atsFrame: frameIndex > 0 && ATS_HOSTS.has(frameHost) })));
       break;
     }
   }
-  return applicationFields(fields);
+  // An employer page that embeds a known ATS form (Greenhouse inside stripe.com): the
+  // application is the embedded form. The host page's own controls are not.
+  const embedded = fields.some(field => field.atsFrame);
+  return applicationFields(fields.filter(field => !embedded || field.atsFrame).map(({ atsFrame, ...field }) => field));
+}
+
+// True when a non-ATS page embeds a known ATS application frame (or Greenhouse's
+// embed container, which creates that frame from script).
+async function embedsApplication(page) {
+  try {
+    if (ATS_HOSTS.has(new URL(page.url()).hostname.toLowerCase())) return false;
+    return await page.evaluate(hosts => Boolean(document.querySelector('#grnhse_app')) || [...document.querySelectorAll('iframe[src]')].some(frame => {
+      try { return hosts.includes(new URL(frame.src).hostname.toLowerCase()); } catch { return false; }
+    }), [...ATS_HOSTS]);
+  } catch { return false; }
 }
 
 // Inspect actual visible challenges, not merely the presence of an invisible CAPTCHA script.
@@ -642,6 +711,13 @@ export class ApplicationBrowser {
       await page.goto(job.url, { waitUntil: 'domcontentloaded', timeout: 30000 });
       await page.locator('h1').first().waitFor({ timeout: 5000 }).catch(() => {});
       let fields = await fieldsOn(page);
+      // An employer page that embeds a known ATS form (Greenhouse on stripe.com) loads
+      // that frame after first paint. Its own footer fields must not stand in for the
+      // application, so wait for the embedded form before reading anything.
+      for (let attempt = 0; attempt < 16 && !fields.some(field => field.frameIndex > 0) && await embedsApplication(page); attempt++) {
+        await new Promise(resolve => setTimeout(resolve, 750));
+        fields = await fieldsOn(page);
+      }
       if (!fields.length) {
         const applyLinks = await page.locator('a[href]').evaluateAll(nodes => nodes.filter(n => /apply/i.test(n.innerText) && /\/apply(?:[/?#]|$)/.test(n.href)).map(n => n.href));
         const next = applyLinks.find(url => portalFrame(url, root));
@@ -682,18 +758,45 @@ export class ApplicationBrowser {
     if (!session || session.handedOff) throw new Error('Open and inspect the application again before filling.');
     const observation = await this.status(job.id);
     if (observation.state !== 'ready') throw new Error(observation.message);
-    const current = await fieldsOn(session.page);
-    if (formShape(current) !== formShape(session.fields)) throw new Error('The form changed. Inspect it again before filling.');
+    // Keys are positions among every control on the page, so a portal widget that adds
+    // or drops a hidden helper input (Greenhouse's react-select phone country does on
+    // open) renumbers every later field. The same questions in the same order are the
+    // same form: each field keeps the key its answer was planned under, and only a real
+    // change (a question added, removed or changed) stops the fill.
+    const identity = f => JSON.stringify([f.frameIndex, f.type, f.nativeId || '', f.name || '', f.label, f.required, (f.options || []).map(o => typeof o === 'string' ? o : [o.value, o.label]), f.sectionContext]);
+    const identityShape = list => JSON.stringify(list.map(identity));
+    const fresh = await fieldsOn(session.page);
+    if (formShape(fresh) !== formShape(session.fields) && identityShape(fresh) !== identityShape(session.fields)) throw new Error('The form changed. Inspect it again before filling.');
+    const current = fresh.map((field, index) => ({ ...field, key: session.fields[index].key }));
+    const sameQuestions = list => identityShape(list) === identityShape(current);
     const filled = [], skipped = [], failed = [], uploads = [], kept = [];
     const expected = {}, acceptedUploads = new Set();
+    // An accepted upload may relabel or replace its file control (Greenhouse shows the
+    // file name instead). With every other question unchanged and no new question, that
+    // is not a changed form; fields are then located among the unchanged questions.
+    const nonFile = list => list.filter(f => f.type !== 'file');
+    const uploadsOnly = list => acceptedUploads.size > 0 && list.length <= current.length && identityShape(nonFile(list)) === identityShape(nonFile(current));
+    // undefined: the form really changed. null: this file control is gone.
+    const locate = (list, field) => {
+      if (sameQuestions(list)) return list[current.indexOf(field)];
+      if (!uploadsOnly(list)) return undefined;
+      if (field.type !== 'file') return nonFile(list)[nonFile(current).indexOf(field)];
+      return list.find(f => f.type === 'file' && identity(f) === identity(field)) || null;
+    };
     session.uploads ??= new Map();
     let formChanged = false;
-    for (const original of current) {
+    // Text and choices first, files last: an accepted upload can re-render its file
+    // control (Greenhouse shows the file name), which reads as a changed form and ends
+    // this pass; answers after it in page order would wait for another pass.
+    const ordered = [...current.filter(f => f.type !== 'file'), ...current.filter(f => f.type === 'file')];
+    for (const original of ordered) {
       // Conditional fields can be inserted between answers. Match the shape before
       // locating anything by position again.
       const latest = await fieldsOn(session.page);
-      if (formShape(latest) !== formShape(current)) { formChanged = true; break; }
-      const field = latest.find(f => f.key === original.key);
+      const found = locate(latest, original);
+      if (found === undefined) { formChanged = true; break; }
+      if (found === null) { skipped.push(original.label); continue; }
+      const field = { ...found, key: original.key };
       const frame = session.page.frames()[field.frameIndex];
       let value = answers[field.key];
       if (typeof value === 'string' && field.type !== 'file') value = value.slice(0, field.maxLength > 0 ? Math.min(field.maxLength, 20000) : 20000);
@@ -708,6 +811,8 @@ export class ApplicationBrowser {
           continue;
         }
         if (populatedField(field)) { kept.push(field.key); skipped.push(field.label); continue; }
+        // Checkbox questions are listed for the candidate, never ticked.
+        if (field.type === 'checkbox') { skipped.push(field.label); continue; }
         if (field.native) {
           const choices = await fillNativeChoices(frame, [field], answers);
           filled.push(...choices.filled); skipped.push(...choices.skipped); failed.push(...choices.failed);
@@ -717,7 +822,8 @@ export class ApplicationBrowser {
         const locator = frame.locator(field.selector).first();
         if (field.type === 'file') {
           if (!file) { skipped.push(field.label); continue; }
-          const policy = transfers.get(session.context), transfer = await policy.begin(file, frame);
+          const fieldPath = await locator.evaluate(el => el.closest('[data-field-path]')?.getAttribute('data-field-path') || '').catch(() => '');
+          const policy = transfers.get(session.context), transfer = await policy.begin(file, frame, { fieldPath });
           let upload;
           try { await locator.setInputFiles(file); }
           finally { upload = await policy.finish(transfer); uploads.push({ label: field.label, ...upload }); }
@@ -746,6 +852,7 @@ export class ApplicationBrowser {
           await options.first().waitFor({ timeout: 2000 }).catch(() => {});
           const labels = await options.allTextContents();
           let option = pickComboboxOption(labels, value);
+          if (option < 0) option = pickPlaceOption(labels, value);
           const negation = /\b(?:not|no|never|non)\b/i;
           if (option >= 0 && canonicalValue(labels[option]) !== canonicalValue(value) &&
               negation.test(labels[option]) !== negation.test(value)) option = -1;
@@ -757,6 +864,11 @@ export class ApplicationBrowser {
           }
           await options.nth(option).click();
           value = labels[option];
+          // Some portals show a short form of the chosen option (Greenhouse's phone country
+          // shows "+1" for "United States +1"); that is the choice, in the page's words.
+          await frame.waitForTimeout(150);
+          const shown = String(await locator.evaluate(controlValue).catch(() => '') || '').trim();
+          if (shown && canonicalValue(shown) !== canonicalValue(value) && canonicalValue(value).includes(canonicalValue(shown))) value = shown;
         } else await locator.fill(value);
 
         if (canonicalValue(await locator.evaluate(controlValue)) === canonicalValue(value)) {
@@ -767,10 +879,12 @@ export class ApplicationBrowser {
     }
     await new Promise(resolve => setTimeout(resolve, 200));
     const after = await fieldsOn(session.page);
-    if (formShape(after) !== formShape(current)) formChanged = true;
+    const sameAfter = sameQuestions(after);
+    if (!sameAfter && !uploadsOnly(after)) formChanged = true;
     const readback = {}, attachments = {};
     for (const field of current) {
-      const actual = after.find(f => f.key === field.key && formShape([f]) === formShape([field]));
+      if (field.type === 'file' && acceptedUploads.has(field.key) && !sameAfter) { attachments[field.key] = true; continue; }
+      const actual = locate(after, field);
       if (!actual) continue;
       if (field.type !== 'file') {
         readback[field.key] = actual.value;
@@ -827,9 +941,11 @@ export function defaultFieldAnswers(fields, profile) {
     const label = field.label.toLowerCase();
     const contactContext = [field.label, field.name, field.nativeName, field.sectionContext?.label].join(' ')
       .replace(/([a-z])([A-Z])/g, '$1 $2').replace(/[_-]/g, ' ');
-    if (populatedField(field) || thirdParty.test(contactContext)) continue;
+    if (populatedField(field) || thirdParty.test(contactContext) || field.type === 'checkbox') continue;
     if (field.sectionContext && /education|employment|experience|project/i.test(field.sectionContext.label)) continue;
     const name = !personal.test(label) && field.type !== 'file';
+    // "Legal First and Last Name" (Ashby) asks for the whole name in one box.
+    if (name && /\b(?:first|given)\s*(?:and|&|\+|\/)\s*(?:last|family|sur)\s*name/.test(label)) { answers[field.key] = profile.name; continue; }
     if (name && /(first|given) ?name/.test(label)) { answers[field.key] = profile.name.split(' ')[0]; continue; }
     if (name && /(last|family) ?name|surname/.test(label)) { answers[field.key] = profile.name.split(' ').slice(1).join(' '); continue; }
     if (name && /^\W*(full |legal |your )?(full )?name\W*$|^\W*(full|legal) name/.test(label)) { answers[field.key] = profile.name; continue; }
@@ -845,6 +961,11 @@ export function defaultFieldAnswers(fields, profile) {
     else if (/github/.test(label)) answers[field.key] = links.github;
     else if (/portfolio|website|personal (site|url)/.test(label)) answers[field.key] = links.website;
     else if (/^\W*(current )?(location|city)\b/.test(label) && field.type !== 'select-one') answers[field.key] = profile.location;
+    // "If located in the US, in what city and state do you reside?" (Stripe) asks the same.
+    else if (/\bcity,? (?:and|&) state\b/.test(label) && !/country/.test(label) && ['text', 'textarea'].includes(field.type) && spelledOutPlace(profile.location, { phone: profile.phone })) answers[field.key] = profile.location;
+    // A bare "Country" (Greenhouse's phone and address country) for a profile located
+    // in a US "City, ST". Residence or work-eligibility country questions never match.
+    else if (/^\W*country\W*$/.test(label) && field.type !== 'select-one' && spelledOutPlace(profile.location, { phone: profile.phone })) answers[field.key] = 'United States';
   }
   for (const key of Object.keys(answers)) if (!answers[key]) delete answers[key];
   return answers;

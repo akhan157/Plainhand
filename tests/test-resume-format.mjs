@@ -259,3 +259,20 @@ test('consecutive plain-text roles and distinct factual sources cannot supply ea
     assert.deepEqual(entry.heading, { org: 'Acme', title: '', dates: '2021 to 2023', location: '' });
   }
 });
+
+test('heading verification keeps a title and dates written on the line under the employer', () => {
+  // A common layout: "Employer, City" then "Title | Mon YYYY - Mon YYYY". The audit's
+  // imported resume lost every title and date to this.
+  const source = 'EXPERIENCE\nNorthwind Payroll, Chicago, IL\nAccount Manager, Mid-Market | Mar 2022 - Jun 2025\n  • Managed 40 accounts.\nContoso Fleet, Milwaukee, WI\nImplementation Consultant | Jan 2021 - Feb 2022\n  • Ran 12 rollouts.';
+  const resume = [
+    { section: 'Experience', heading: { org: 'Northwind Payroll', title: 'Account Manager, Mid-Market', location: 'Chicago, IL', dates: 'Mar 2022 - Jun 2025' }, text: 'Managed 40 accounts.' },
+    { section: 'Experience', heading: { org: 'Contoso Fleet', title: 'Implementation Consultant', location: 'Milwaukee, WI', dates: 'Jan 2021 - Feb 2022' }, text: 'Ran 12 rollouts.' },
+  ];
+  assert.equal(verifyHeadings(resume, source), 0);
+  assert.equal(resume[0].heading.title, 'Account Manager, Mid-Market');
+  assert.equal(resume[1].heading.dates, 'Jan 2021 - Feb 2022');
+  // One role's title is still never recombined with the other role's employer and dates.
+  const mixed = [{ section: 'Experience', heading: { org: 'Northwind Payroll', title: 'Implementation Consultant', location: 'Chicago, IL', dates: 'Mar 2022 - Jun 2025' }, text: 'Managed 40 accounts.' }];
+  assert.equal(verifyHeadings(mixed, source), 1);
+  assert.equal(mixed[0].heading.title, '');
+});

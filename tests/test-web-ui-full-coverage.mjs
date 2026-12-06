@@ -932,7 +932,11 @@ test('emails, skill gaps and campaigns: paste and act on emails, build a learnin
     const unmatched = inbox.locator('.fu-card').filter({ hasText: 'An update on your application' });
     await unmatched.getByLabel('This email is about').selectOption({ label: 'Beta Labs — Test Engineer' });
     await unmatched.getByRole('button', { name: 'Use this application' }).click();
-    // Assigned with nothing to propose, it is settled and leaves the list.
+    // Assigned with nothing to propose, it stays visible with a note saying why, so an
+    // email the rules missed never vanishes unread; the candidate dismisses it.
+    await unmatched.getByText(/found no change to make from this email/).waitFor();
+    await unmatched.getByRole('button', { name: 'Dismiss email' }).click();
+    await toastSays(page, 'Email dismissed. Nothing was changed.');
     await unmatched.waitFor({ state: 'detached' });
     await inbox.getByRole('button', { name: 'Paste an email' }).click();
     form = inbox.getByRole('form', { name: 'Paste an email' });

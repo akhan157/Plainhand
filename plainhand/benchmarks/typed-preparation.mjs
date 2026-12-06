@@ -15,7 +15,9 @@ export async function typedPreparation({ workflow, provider, context, job, field
   for (let attempt = 0; attempt < 2; attempt++) {
     const packet = await workflow.agent(provider, PACKET_INSTRUCTION + '\nIf a required observed field cannot be answered from the sources, include missingRequired:[{fieldKey:string,question:string}]. Link each item to its actual observed field. Do not include optional improvement questions. A missing fact is a needs-input state, not a failed factual review.', { context, job, observedFields: fields, ...(attempt ? { previousPacket, reviewFeedback } : {}) }, { usageContext: { jobId: job.id, purpose: 'prepare', attempt: attempt + 1 } });
     validate(packet, context);
-    const missing = (packet.missingRequired || []).filter(item => fields.some(field => field.key === item.fieldKey && field.required) && typeof item.question === 'string');
+    // A checkbox question (legal terms, an Ashby yes/no) is always the candidate's to tick:
+    // it is listed for them at review, never a reason to stop before filling.
+    const missing = (packet.missingRequired || []).filter(item => fields.some(field => field.key === item.fieldKey && field.required && field.type !== 'checkbox') && typeof item.question === 'string');
     if (missing.length) return { state: 'needs-input', packet, questions: missing, reviews };
     const review = await workflow.agent(provider, REVIEW_INSTRUCTION + '\nJudge factual claims in supplied answers and documents. Missing user facts explicitly listed as pending are a needs-input state, not an invented claim. Native choice values and field keys are metadata interpreted through observedFields.', { context, job, packet, observedFields: fields }, { usageContext: { jobId: job.id, purpose: 'review', attempt: attempt + 1 } });
     if (typeof review.passed !== 'boolean' || !Array.isArray(review.issues)) throw Error('Invalid factual review.');

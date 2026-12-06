@@ -119,6 +119,11 @@ const ASHBY_GRAPHQL_HANDLE_QUERY = `mutation ApiCreateFileUploadHandle($organiza
   }
 }`;
 
+// Exact bind document from live Ashby (Harvey, 2026-12-05): after the S3 transfer the
+// form attaches the uploaded handle to its field. Refusing it left the live page
+// showing "There was a problem with the network connection".
+const ASHBY_GRAPHQL_BIND_QUERY = "mutation ApiSetFormValueToFile($organizationHostedJobsPageName: String!, $formRenderIdentifier: String!, $path: String!, $fileHandle: String, $formDefinitionIdentifier: String) {\n  setFormValueToFile(\n    organizationHostedJobsPageName: $organizationHostedJobsPageName\n    formRenderIdentifier: $formRenderIdentifier\n    path: $path\n    fileHandle: $fileHandle\n    formDefinitionIdentifier: $formDefinitionIdentifier\n  ) {\n    ...FormRenderParts\n    __typename\n  }\n}\n\nfragment JSONBoxParts on JSONBox {\n  value\n  __typename\n}\n\nfragment FileParts on File {\n  id\n  filename\n  __typename\n}\n\nfragment FormFieldEntryParts on FormFieldEntry {\n  id\n  field\n  fieldValue {\n    ... on JSONBox {\n      ...JSONBoxParts\n      __typename\n    }\n    ... on File {\n      ...FileParts\n      __typename\n    }\n    ... on FileList {\n      files {\n        ...FileParts\n        __typename\n      }\n      __typename\n    }\n    __typename\n  }\n  isRequired\n  descriptionHtml\n  isHidden\n  __typename\n}\n\nfragment FormRenderParts on FormRender {\n  id\n  formControls {\n    identifier\n    title\n    __typename\n  }\n  errorMessages\n  formErrors {\n    message\n    fieldEntryId\n    __typename\n  }\n  sections {\n    title\n    descriptionHtml\n    fieldEntries {\n      ...FormFieldEntryParts\n      __typename\n    }\n    isHidden\n    __typename\n  }\n  sourceFormDefinitionId\n  __typename\n}";
+
 async function graphqlFixture({ mode = 'success' } = {}) {
   const root = await mkdtemp(path.join(tmpdir(), 'plainhand-gql-transfer-'));
   const pdf = path.join(root, 'approved.pdf');
@@ -133,13 +138,19 @@ async function graphqlFixture({ mode = 'success' } = {}) {
       const context = await original(options);
       await context.route('**/*', async route => {
         const request = route.request();
-        if (request.isNavigationRequest()) return route.fulfill({ contentType: 'text/html', body: `<h1>Synthetic Ashby GraphQL application</h1><label>Resume<input type="file" name="resume"></label><button type="submit">Submit application</button><script>
+        if (request.isNavigationRequest()) return route.fulfill({ contentType: 'text/html', body: `<h1>Synthetic Ashby GraphQL application</h1><div data-field-path="_systemfield_resume"><label>Resume<input type="file" name="resume"></label></div><button type="submit">Submit application</button><script>
           window.finished=false;window.error='';document.querySelector('input').onchange=async e=>{try{
             const file=e.target.files[0];
             const h=await fetch('https://jobs.ashbyhq.com/api/non-user-graphql?op=ApiCreateFileUploadHandle',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({operationName:'ApiCreateFileUploadHandle',variables:{organizationHostedJobsPageName:${JSON.stringify(org)},fileUploadContext:'NonUserFormEngine',filename:${mode === 'wrong-name' ? "'other.pdf'" : 'file.name'},contentType:'application/pdf',contentLength:file.size},query:${JSON.stringify(query)}})}).then(r=>r.json());
             const handle=h.data.fileUploadHandle;
             const data=new FormData();data.append('Content-Type','application/pdf');for(const [k,v]of Object.entries(handle.fields))data.append(k,v);data.append('file',${mode === 'wrong-bytes' ? "new File(['not the approved file'],file.name,{type:'application/pdf'})" : 'file'});
+            ${mode === 'beacon' ? "fetch('https://beacon.example/collect',{method:'POST',body:'{}'}).catch(()=>{});" : ''}
             const r=await fetch(handle.url,{method:'POST',body:data});if(!r.ok)throw Error('Upload rejected');
+            if(${JSON.stringify(mode !== 'no-bind')}){
+              const vars={organizationHostedJobsPageName:${JSON.stringify(org)},formRenderIdentifier:'synthetic-render',path:${JSON.stringify(mode === 'bind-wrong-path' ? '_systemfield_other' : '_systemfield_resume')},fileHandle:${mode === 'bind-wrong-handle' ? "'another-handle'" : 'handle.handle'},formDefinitionIdentifier:'{}'};
+              const b=await fetch('https://jobs.ashbyhq.com/api/non-user-graphql?op=ApiSetFormValueToFile',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({operationName:'ApiSetFormValueToFile',variables:vars,query:${JSON.stringify(ASHBY_GRAPHQL_BIND_QUERY)}})});
+              if(!b.ok)throw Error('Bind rejected');
+            }
             ${mode === 'try-submit' ? "await fetch('https://jobs.ashbyhq.com/api/non-user-graphql?op=ApiApplicationFormSubmit',{method:'POST',body:'{}'});" : ''}
           }catch(e){window.error=e.message}finally{window.finished=true}};
           </script>` });
@@ -148,6 +159,7 @@ async function graphqlFixture({ mode = 'success' } = {}) {
         if (request.method() === 'OPTIONS') return route.fulfill({ status: 204, headers });
         if (request.url() === 'https://jobs.ashbyhq.com/api/non-user-graphql?op=ApiCreateFileUploadHandle') return route.fulfill({ headers, contentType: 'application/json', body: JSON.stringify({ data: { fileUploadHandle: { handle: 'synthetic-handle', url: mode === 'unsafe-destination' ? 'https://untrusted.example/upload' : 'https://synthetic.s3.amazonaws.com/resume', fields: { key: 'synthetic/resume', policy: 'synthetic-signature' }, __typename: 'FileUploadHandle' } } }) });
         if (request.url() === 'https://synthetic.s3.amazonaws.com/resume') return route.fulfill({ status: 204, headers });
+        if (request.url() === 'https://jobs.ashbyhq.com/api/non-user-graphql?op=ApiSetFormValueToFile') return route.fulfill({ headers, contentType: 'application/json', body: JSON.stringify(mode === 'bind-error' ? { errors: [{ message: 'synthetic' }] } : { data: { setFormValueToFile: { id: 'synthetic-render', __typename: 'FormRender' } } }) });
         return route.fulfill({ status: 500, headers });
       });
       const create = context.newPage.bind(context);
@@ -161,7 +173,7 @@ async function graphqlFixture({ mode = 'success' } = {}) {
   return { browser, job, pdf, observed, get page() { return page; }, close: async () => { await browser.closeAll(); await rm(root, { recursive: true, force: true }); } };
 }
 
-for (const mode of ['success', 'wrong-org', 'wrong-query', 'wrong-name', 'wrong-bytes', 'unsafe-destination', 'try-submit']) {
+for (const mode of ['success', 'no-bind', 'beacon', 'bind-wrong-handle', 'bind-wrong-path', 'bind-error', 'wrong-org', 'wrong-query', 'wrong-name', 'wrong-bytes', 'unsafe-destination', 'try-submit']) {
   test(`approved Ashby GraphQL attachment transfer: ${mode}`, async () => {
     const h = await graphqlFixture({ mode });
     try {
@@ -169,11 +181,16 @@ for (const mode of ['success', 'wrong-org', 'wrong-query', 'wrong-name', 'wrong-
       const result = await h.browser.fill(h.job, { [fields[0].key]: '__resume__' }, h.pdf);
       await h.page.waitForFunction(() => window.finished);
       assert.equal(h.observed.some(r => r.url.includes('ApiApplicationFormSubmit')), false, 'Final submission never reaches the network fixture.');
-      if (mode === 'success') {
+      const binds = h.observed.filter(r => r.url.endsWith('op=ApiSetFormValueToFile'));
+      if (['success', 'no-bind', 'beacon'].includes(mode)) {
         assert.equal(result.uploads[0].state, 'server-accepted', JSON.stringify({ result, observed: h.observed, error: await h.page.evaluate(() => window.error) }));
         assert.deepEqual(result.failed, []);
         assert.equal(h.observed.find(r => isS3Url(r.url)).containsApprovedBytes, true);
+        assert.equal(binds.length, mode === 'no-bind' ? 0 : 1, 'Exactly the bind of the transferred handle reaches the network.');
+        assert.equal(await h.page.evaluate(() => window.error), '');
+        assert.equal(h.observed.some(r => r.url.startsWith('https://beacon.example/')), false, 'Unrelated writes stay blocked.');
       } else {
+        if (mode.startsWith('bind-wrong')) assert.equal(binds.length, 0, 'A bind for another handle or field never leaves the browser.');
         assert.equal(result.uploads[0].state, 'failed');
         assert.deepEqual(result.failed, ['Resume']);
         if (['wrong-org', 'wrong-query', 'wrong-name'].includes(mode)) assert.equal(h.observed.filter(r => r.method === 'POST').length, 0);
@@ -196,7 +213,7 @@ test('approved Greenhouse presigned S3 attachment transfer accepts approved PDF 
         const context = await original(options);
         await context.route('**/*', async route => {
           const request = route.request();
-          if (request.isNavigationRequest()) return route.fulfill({ contentType: 'text/html', body: `<h1>Synthetic Greenhouse application</h1><label>Attach<input id="resume" type="file"></label><button type="submit">Submit application</button><script>
+          if (request.isNavigationRequest()) return route.fulfill({ contentType: 'text/html', body: `<h1>Synthetic Greenhouse application</h1><label>Attach<input id="resume" type="file"></label><label>Full name<input id="name"></label><button type="submit">Submit application</button><script>
             window.finished=false;window.presigned=null;
             const ready = fetch('https://boards.greenhouse.io/uncacheable_attributes/presigned_fields?fields[]=resume').then(r=>r.json()).then(j=>{window.presigned=j;});
             document.querySelector('#resume').onchange=async e=>{try{
@@ -206,6 +223,8 @@ test('approved Greenhouse presigned S3 attachment transfer accepts approved PDF 
               data.append('key', ${mode === 'wrong-key' ? "'other/path/resume.pdf'" : "'stash/applications/resumes/123-abc'"});
               data.append('authenticity_token','1234'); data.append('Content-Type','application/octet-stream'); data.append('file',file);
               const r=await fetch(p.url,{method:'POST',body:data}); if(!r.ok) throw Error('rejected');
+              // Like live Greenhouse: the accepted file replaces its control with the file name.
+              e.target.closest('label').replaceWith(Object.assign(document.createElement('p'),{textContent:file.name}));
             }catch(e){}finally{window.finished=true}};
           </script>` });
           observed.push({ url: request.url(), method: request.method(), containsApprovedBytes: !!request.postDataBuffer()?.includes(Buffer.from('%PDF-1.4\nSynthetic approved resume, not a candidate.\n')) });
@@ -226,10 +245,16 @@ test('approved Greenhouse presigned S3 attachment transfer accepts approved PDF 
       await browser.open(job, true);
       await page.waitForFunction(() => !!window.presigned);
       const fields = await browser.inspect(job);
-      const result = await browser.fill(job, { [fields[0].key]: '__resume__' }, pdf);
+      const name = fields.find(field => field.label === 'Full name');
+      const result = await browser.fill(job, { [fields[0].key]: '__resume__', [name.key]: 'Dana Whitfield' }, pdf);
       await page.waitForFunction(() => window.finished);
       if (mode === 'success') {
         assert.equal(result.uploads[0].state, 'server-accepted', JSON.stringify(result));
+        // The file control re-rendering after an accepted upload is not a changed form.
+        assert.equal(result.formChanged, false, JSON.stringify(result));
+        assert.deepEqual(result.filled, ['Full name', fields[0].label]);
+        assert.equal(result.readback[name.key], 'Dana Whitfield');
+        assert.equal(result.attachments[fields[0].key], true);
         assert.deepEqual(result.failed, []);
         assert.equal(observed.find(r => isS3Url(r.url)).containsApprovedBytes, true);
       } else {

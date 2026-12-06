@@ -69,6 +69,17 @@ test('rules: dates, status guards and signals', () => {
   assert.ok(!proposals.some(p => p.kind === 'status' && /accept|declin/i.test(p.value)));
 });
 
+test('rules: a recruiter screen invitation is an interview round with its date', () => {
+  // The audit's email: no "interview" word, so the old rules proposed nothing.
+  const { proposals } = classifyByRules({ subject: 'Next steps', body: "Thanks for applying. We'd like to set up a 30-minute recruiter screen. Would Thursday, December 10 at 2:00pm CT work?" }, { ref: new Date(2026, 11, 5) });
+  assert.deepEqual(proposals.map(p => p.kind), ['status', 'interview']);
+  assert.equal(proposals[0].value, 'Interview');
+  assert.deepEqual(proposals[1].value, { stage: 'Phone screen', date: '2026-12-10' });
+  assert.deepEqual(classifyByRules({ subject: 'Hi', body: 'Thanks for your patience while the team reviews applications this week.' }).proposals, []);
+  // A rejection that mentions screening is not an interview.
+  assert.deepEqual(classifyByRules({ subject: 'Update', body: 'I wanted to confirm that after screening your application we will not move forward.' }).proposals.filter(p => p.value === 'Interview'), []);
+});
+
 test('a deterministic match: company in the sender domain, job link and subject, with no provider call needed to choose', async () => {
   const h = await harness();
   try {

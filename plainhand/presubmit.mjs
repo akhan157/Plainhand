@@ -21,7 +21,7 @@ function flagReason(field, question) {
   if (isSensitiveLabel(field.label)) return { reason: 'sensitive', text: 'Answer this yourself; Plainhand never does.' };
   if (question) return { reason: 'no-information', text: question.question };
   if (field.type === 'file') return { reason: 'document', text: 'Attach this document yourself.' };
-  if (['select-one', 'combobox', 'radio'].includes(field.type)) return { reason: 'choice', text: 'Choose the option that applies to you.' };
+  if (['select-one', 'combobox', 'radio', 'checkbox'].includes(field.type)) return { reason: 'choice', text: 'Choose the option that applies to you.' };
   return { reason: 'no-information', text: 'Plainhand has nothing in your profile for this.' };
 }
 

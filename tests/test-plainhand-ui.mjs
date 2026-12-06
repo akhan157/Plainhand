@@ -213,6 +213,12 @@ try {
   await page.getByRole('button', { name: 'Fill these reviewed answers', exact: true }).click();
   await page.getByRole('heading', { name: 'Last browser checkpoint', exact: true }).waitFor();
   await page.getByText('Resume: file selected; verify attachment in the browser', { exact: true }).waitFor();
+  // One count on the page (audit 2026-12: "9 filled · 0 for you" beside "3 fields filled · 6 left for you").
+  const checkText = await panel(page).locator('section[aria-labelledby="ap-check"] .cal-head > span:last-child').innerText();
+  const checkpointText = await panel(page).locator('section[aria-labelledby="ap-checkpoint"] p.muted-text').first().innerText();
+  const checkCounts = checkText.match(/^(\d+) filled · (\d+) for you/), checkpointCounts = checkpointText.match(/^(\d+) filled · (\d+) left for you/);
+  assert.ok(checkCounts && checkpointCounts, JSON.stringify([checkText, checkpointText]));
+  assert.deepEqual(checkpointCounts.slice(1, 3), checkCounts.slice(1, 3), 'the checkpoint and the pre-submit check agree');
   await page.getByRole('button', { name: 'Autofill to final review', exact: true }).click();
   await page.getByText('1 form step processed in this run.', { exact: true }).waitFor();
   await page.waitForFunction(() => !document.querySelector('[aria-busy="true"]'));
