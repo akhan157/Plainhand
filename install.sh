@@ -2,7 +2,8 @@
 # Harness-style installer:
 #   curl -fsSL https://raw.githubusercontent.com/akhan157/Plainhand/main/install.sh | sh
 #
-# Downloads the app, installs its dependencies and Chromium, creates a
+# Downloads the app (and Node.js 22 when the computer has no Node 22 or newer),
+# installs its dependencies and Chromium, creates a
 # `plainhand` launcher, and starts it. Your workspace is kept separately.
 set -eu
 
@@ -29,14 +30,44 @@ for arg in "$@"; do
 done
 
 need() { command -v "$1" >/dev/null 2>&1 || { echo "Plainhand needs $1. Install it and run this again." >&2; exit 1; }; }
-need node
-need npm
 need curl
 need tar
-NODE_MAJOR=$(node -p "Number(process.versions.node.split('.')[0])")
-if [ "$NODE_MAJOR" -lt 22 ]; then
-  echo "Plainhand needs Node.js 22 or newer (this is $(node -v)). Install it from https://nodejs.org and run this again." >&2
-  exit 1
+
+# Node.js: use the computer's own Node 22+ when it has one. Otherwise download the
+# official build into ~/.plainhand/node (no admin rights, nothing else on the
+# computer changes). The checksums are pinned here, not fetched beside the file.
+NODE_VERSION=22.23.5
+NODE_DIR="$HOME_DIR/node"
+node_ok() {
+  command -v node >/dev/null 2>&1 && command -v npm >/dev/null 2>&1 || return 1
+  [ "$(node -p "Number(process.versions.node.split('.')[0])" 2>/dev/null || echo 0)" -ge 22 ]
+}
+if [ -x "$NODE_DIR/bin/node" ]; then PATH="$NODE_DIR/bin:$PATH"; export PATH; fi
+if ! node_ok; then
+  case "$(uname -s)-$(uname -m)" in
+    Darwin-arm64) NODE_PLATFORM=darwin-arm64; NODE_SHA=e7131995759b61a0170b646010d2ad35a5d37b4cb0d471f3e8317eac6f742f3d ;;
+    Darwin-x86_64) NODE_PLATFORM=darwin-x64; NODE_SHA=c53383238206b9ae4db23c5d8a63645e2e753bec8ab51a49cc81939aa64e9422 ;;
+    Linux-x86_64) NODE_PLATFORM=linux-x64; NODE_SHA=c54118104acc524633b5abe106bbf44a53126ec8b4e5fa105cb92b5d7de8a1a1 ;;
+    Linux-aarch64|Linux-arm64) NODE_PLATFORM=linux-arm64; NODE_SHA=8bd3dc69eee8f3f226315a80d7d1d4faccf217a4c8fae500168ac2e38f3bdba3 ;;
+    *) echo "Plainhand needs Node.js 22 or newer. Install it from https://nodejs.org and run this again." >&2; exit 1 ;;
+  esac
+  if [ -f /etc/alpine-release ]; then echo "Plainhand needs Node.js 22 or newer. Install it with your package manager and run this again." >&2; exit 1; fi
+  echo "Downloading Node.js $NODE_VERSION for Plainhand (one time, about 50 MB)…"
+  NODE_TMP=$(mktemp -d)
+  NODE_FILE="node-v$NODE_VERSION-$NODE_PLATFORM.tar.gz"
+  if ! curl -fsSL "https://nodejs.org/dist/v$NODE_VERSION/$NODE_FILE" -o "$NODE_TMP/$NODE_FILE"; then
+    rm -rf "$NODE_TMP"; echo "Could not download Node.js. Check your connection and run this again." >&2; exit 1
+  fi
+  if command -v sha256sum >/dev/null 2>&1; then GOT=$(sha256sum "$NODE_TMP/$NODE_FILE" | cut -d' ' -f1)
+  else GOT=$(shasum -a 256 "$NODE_TMP/$NODE_FILE" | cut -d' ' -f1); fi
+  if [ "$GOT" != "$NODE_SHA" ]; then rm -rf "$NODE_TMP"; echo "The Node.js download did not match its checksum. Nothing was installed." >&2; exit 1; fi
+  tar -xzf "$NODE_TMP/$NODE_FILE" -C "$NODE_TMP"
+  mkdir -p "$HOME_DIR"
+  rm -rf "$NODE_DIR"
+  mv "$NODE_TMP/node-v$NODE_VERSION-$NODE_PLATFORM" "$NODE_DIR"
+  rm -rf "$NODE_TMP"
+  PATH="$NODE_DIR/bin:$PATH"; export PATH
+  node_ok || { echo "Node.js was downloaded but does not start on this computer. Install it from https://nodejs.org and run this again." >&2; exit 1; }
 fi
 
 TMP=$(mktemp -d)
@@ -81,6 +112,8 @@ mkdir -p "$WORKSPACE" "$BIN_DIR"
 
 cat > "$BIN_DIR/plainhand" <<LAUNCHER
 #!/bin/sh
+# Plainhand's own Node.js, when the installer downloaded one, comes first.
+if [ -x "$NODE_DIR/bin/node" ]; then PATH="$NODE_DIR/bin:\$PATH"; export PATH; fi
 exec node "$APP/bin/plainhand.mjs" --data-root "$WORKSPACE" "\$@"
 LAUNCHER
 chmod +x "$BIN_DIR/plainhand"

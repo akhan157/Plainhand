@@ -34,13 +34,15 @@ couldn't answer. **You review and submit every application yourself.**
 
 **Use the hosted web app & mobile PWA (no install needed):** open **[https://plainhand-cloud.vercel.app](https://plainhand-cloud.vercel.app)** on your computer or phone (install to your Home Screen on iPhone or Android), and pair it with the Chrome/Edge browser extension (`extension/`) for form filling. If you already have a local workspace, you can transfer it with **Workspace → Export** and **Workspace → Import**.
 
-**Or run locally on your computer:** with [Node.js 22 or newer](https://nodejs.org), one command downloads the latest release, sets it up and starts Plainhand, then opens it in your browser. Run `plainhand update` later to upgrade with automatic workspace migrations and rollback (`plainhand rollback`); your workspace is kept. See [docs/UPDATING.md](docs/UPDATING.md).
+**Or run locally on your computer:** one command downloads the latest release, sets it up and starts Plainhand, then opens it in your browser. Nothing else needs installing first: if your computer has no Node.js 22, the installer downloads a private copy for Plainhand. Run `plainhand update` later to upgrade with automatic workspace migrations and rollback (`plainhand rollback`); your workspace is kept. See [docs/UPDATING.md](docs/UPDATING.md).
+
+On a Mac, open **Terminal** (press Cmd+Space, type Terminal, press Return), paste this line and press Return. On Linux, use your terminal app.
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/akhan157/Plainhand/main/install.sh | sh
 ```
 
-On Windows PowerShell:
+On Windows, open **PowerShell** (press the Windows key, type PowerShell, press Enter), paste this line and press Enter:
 
 ```powershell
 irm https://raw.githubusercontent.com/akhan157/Plainhand/main/install.ps1 | iex
@@ -121,10 +123,13 @@ Salesforce; nothing was typed or submitted. Details are in
 
 - A Mac, Windows or Linux computer with a desktop (the application browser
   opens on screen).
-- [Node.js 22 or newer](https://nodejs.org).
-- An AI account: Claude, ChatGPT or Google Antigravity. You do not need to
-  install or configure an AI tool yourself; **Connections** in Plainhand sets
-  up the connector and opens the sign-in in your browser. Your plan's usage
+- Nothing else to install first. The installer uses your Node.js 22+ if you
+  have it and otherwise downloads its own copy.
+- A paid AI plan: ChatGPT Plus or Pro, Claude Pro or Max, or a Google account
+  with Antigravity installed. Free ChatGPT and Claude accounts are not enough.
+  You don't install or configure an AI tool yourself: **Connections** in
+  Plainhand asks which one you have, sets it up and opens its sign-in in your
+  browser. If you have none yet, it explains which to get. Your plan's usage
   limits apply.
 
 ## Manual install (development checkout)

@@ -148,7 +148,15 @@ try {
       // offsetParent but are skipped by Tab.
       // tabIndex < 0 is deliberate: inactive ARIA tabs are arrow-key reachable, and a
       // roving tabindex is the pattern, not a missing control.
-      return [...root.querySelectorAll(selector)].filter(element => element.tabIndex >= 0 && (element.checkVisibility
+      // A named radio group is one Tab stop: the checked radio, or the first when none
+      // is checked. Arrow keys move within the group.
+      const radioStop = element => {
+        if (element.type !== 'radio' || !element.name) return true;
+        const group = [...(element.form || document).querySelectorAll('input[type=radio]')].filter(item => item.name === element.name && !item.disabled);
+        const checked = group.find(item => item.checked);
+        return checked ? checked === element : group[0] === element;
+      };
+      return [...root.querySelectorAll(selector)].filter(element => element.tabIndex >= 0 && radioStop(element) && (element.checkVisibility
         ? element.checkVisibility({ checkVisibilityCSS: true, contentVisibilityAuto: true })
         : element.offsetParent !== null)).map(element => ({
           key: all.indexOf(element) + ':' + element.tagName,

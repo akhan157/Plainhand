@@ -82,6 +82,7 @@ export async function createPlainhand({ root = APP_ROOT, workflowOptions = {}, b
   const mcpToken = randomBytes(32).toString('hex');
   const logins = new Map();
   const loginControllers = new Map();
+  const loginInputs = new Map();
   for (const feature of features) for (const [kind, task] of Object.entries(feature.tasks || {})) workflow.registerTask(kind, task);
   const registry = createRegistry({ workspace, workflow, features });
   const ui = async (name, input) => (await registry.run(name, input, { actor: 'ui' })).result;
@@ -326,12 +327,30 @@ export async function createPlainhand({ root = APP_ROOT, workflowOptions = {}, b
         logins.set(login.id, login);
         const controller = new AbortController(); loginControllers.set(login.id, controller);
         const cmd = providerCommand(p);
-        runProcess(cmd.command, [...cmd.prefix, ...(p.id === 'codex' ? ['login'] : ['auth', 'login'])], { timeout: 180000, signal: controller.signal, shell: cmd.shell, onOutput: chunk => {
+        // Claude can show a code in the browser instead of returning to this computer;
+        // the page then sends that code to the waiting sign-in through stdin.
+        runProcess(cmd.command, [...cmd.prefix, ...(p.id === 'codex' ? ['login'] : ['auth', 'login'])], { timeout: 600000, signal: controller.signal, shell: cmd.shell, keepStdin: p.id === 'claude', onSpawn: child => loginInputs.set(login.id, child.stdin), onOutput: chunk => {
+          if (p.id === 'claude' && /paste code/i.test(chunk)) login.acceptsCode = true;
           for (const match of chunk.matchAll(/https:\/\/[^\s<>"'\x1b]+/g)) {
             try { const target = new URL(match[0]); if (['auth.openai.com', 'chatgpt.com', 'claude.ai', 'console.anthropic.com', 'platform.claude.com'].includes(target.hostname)) login.url = target.href; } catch {}
           }
-        } }).then(() => { login.status = 'complete'; login.message = 'Sign-in completed. Test the connection to confirm access.'; }).catch(() => { login.status = 'failed'; login.message = 'Sign-in did not finish. Try again, or follow the official setup guide.'; }).finally(() => loginControllers.delete(login.id));
+        } }).then(() => { login.status = 'complete'; login.message = 'Sign-in completed. Test the connection to confirm access.'; }).catch(() => { if (login.status === 'canceled') return; login.status = 'failed'; login.message = 'Sign-in did not finish. Try again, or follow the official setup guide.'; }).finally(() => { loginControllers.delete(login.id); loginInputs.get(login.id)?.end(); loginInputs.delete(login.id); });
         return json(res, 202, login);
+      }
+      if (url.pathname === '/api/provider/login/cancel') {
+        const login = logins.get(requireText(input.id, 'sign-in', 100));
+        if (login?.status === 'running') { loginControllers.get(login.id)?.abort(); login.status = 'canceled'; login.message = 'Sign-in canceled.'; }
+        return json(res, 200, { ok: true });
+      }
+      if (url.pathname === '/api/provider/login/code') {
+        const login = logins.get(requireText(input.id, 'sign-in', 100));
+        const stdin = login && loginInputs.get(login.id);
+        if (!login || login.status !== 'running' || !stdin) throw new Error('That sign-in is no longer waiting. Start the sign-in again.');
+        const code = cleanText(input.code || '').trim();
+        if (!/^[\w.#~+/=-]{8,4096}$/.test(code)) throw new Error('Paste the whole code that Claude showed you.');
+        stdin.write(code + '\n');
+        login.message = 'Code sent. Waiting for Claude to finish signing in…';
+        return json(res, 200, { ok: true });
       }
       if (url.pathname === '/api/provider/test') {
         const p = providerById(input.id);
