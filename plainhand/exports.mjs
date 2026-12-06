@@ -32,13 +32,31 @@ const cell = value => {
   return /[",\r\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
 };
 
+// The most recent moment anything happened to one application. `updatedAt` is
+// only set by some paths, so the Updated column read blank for most rows. Take
+// the latest of every timestamp the job carries: last status change, submission,
+// packet, review, approval, form progress, a contact or interview added to the
+// record, then fall back to when the job was created. Values that are not real
+// dates are ignored; the original text is returned so the cell is never invented.
+export function lastUpdated(job) {
+  const record = job?.record || {};
+  const candidates = [
+    (Array.isArray(job?.statusHistory) ? job.statusHistory : []).at(-1)?.at,
+    job?.submittedAt, job?.updatedAt, job?.approvedAt, job?.reviewedAt, job?.packetAt,
+    job?.browserCheckpoint?.at, job?.createdAt,
+    ...(Array.isArray(record.contacts) ? record.contacts : []).map(item => item?.addedAt),
+    ...(Array.isArray(record.interviews) ? record.interviews : []).map(item => item?.addedAt),
+  ].filter(value => typeof value === 'string' && Number.isFinite(Date.parse(value)));
+  return candidates.reduce((best, value) => (best === '' || Date.parse(value) > Date.parse(best) ? value : best), '');
+}
+
 // A UTF-8 byte-order mark so Excel reads the file as UTF-8 rather than guessing.
 export function applicationsCsv(state) {
   const lines = [CSV_COLUMNS.join(',')];
   for (const job of state.jobs || []) {
     if (!job.evaluation) continue;
     const next = job.record?.nextAction;
-    lines.push([job.company, job.title, job.status, job.evaluation.score, next?.text, next?.due, job.submittedAt || job.updatedAt, job.url, job.reportPath].map(cell).join(','));
+    lines.push([job.company, job.title, job.status, job.evaluation.score, next?.text, next?.due, lastUpdated(job), job.url, job.reportPath].map(cell).join(','));
   }
   for (const row of legacyTrackerRows(state)) {
     lines.push([row[3], row[4], row[6], row[5], '', '', row[2], '', row[8]].map(cell).join(','));

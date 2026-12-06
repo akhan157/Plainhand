@@ -10,6 +10,7 @@ import { FollowUps } from './followups.mjs';
 import { InterviewPrep } from './interview-prep.mjs';
 import { RequestBox } from './profile.mjs';
 import { AppFill, nativeBrowser } from './native-fill.mjs';
+import { contextSave } from './job-context.mjs';
 
 const artifactHref = file => `/api/artifact?path=${encodeURIComponent(file)}&token=${encodeURIComponent(token)}`;
 const artifactLabel = file => file.endsWith('.md') ? 'Answers' : file.includes('cover-letter') ? 'Cover letter PDF' : 'Resume PDF';
@@ -75,10 +76,9 @@ function FitTab({ job }) {
   }
   async function saveContext(event) {
     event.preventDefault();
-    const changes = { id: job.id, description: draft.description, overrideReason: draft.overrideReason };
-    if (draft.roleAnswers !== (job.roleAnswers || '')) changes.roleAnswers = draft.roleAnswers;
+    const { changes, notice } = contextSave(job, draft);
     await api('jobs/update', changes);
-    clear(); toast('Context saved. Re-evaluate with the updated evidence.'); refresh();
+    clear(); toast(notice); refresh();
   }
   return html`
     ${verification ? html`<${Notice} tone=${verification.state === 'active' ? 'success' : 'warn'} title=${`Posting ${verification.state} · checked ${ago(verification.checkedAt)}`}>${verification.reason}</${Notice}>`

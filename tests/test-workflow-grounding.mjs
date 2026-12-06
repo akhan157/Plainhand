@@ -114,7 +114,8 @@ test('a cover-letter-only revision never changes the resume, headline or answers
     const after = (await h.app.workspace.load()).jobs.find(j => j.id === jobId).packet;
     assert.deepEqual(after.resume.map(entry => entry.text), before.resume.map(entry => entry.text));
     assert.equal(after.headline, before.headline);
-    assert.equal(after.coverLetter, 'I would like to bring my design and testing work to this role.');
+    assert.equal(after.coverLetter, 'Dear Hiring Team,\n\nI would like to bring my design and testing work to this role.\n\nSincerely,\nTest Graduate', 'the revised body is framed with a greeting and the candidate’s sign-off');
+    assert.equal(before.coverLetter.startsWith('Dear Hiring Team,'), true, 'the first draft was framed too');
     const revision = h.inputs.filter(call => call.instruction === PACKET_INSTRUCTION).at(-1);
     assert.equal(revision.data.revisionScope, 'cover-letter');
   } finally { await h.close(); }
@@ -228,4 +229,11 @@ test('assistant summaries never reach the interviewer as candidate evidence', as
     const saved = (await h.app.workspace.load()).conversation.at(-1);
     assert.equal(saved.kind, 'summary', 'a new summary is tagged so it is never read back as evidence');
   } finally { await h.close(); }
+});
+
+test('the interview instruction asks for a one-sentence acknowledgement per turn and keeps its output contract', () => {
+  assert.match(INTERVIEW_INSTRUCTION, /at most one sentence that acknowledges/);
+  assert.match(INTERVIEW_INSTRUCTION, /never a recap of everything said so far/);
+  assert.match(INTERVIEW_INSTRUCTION, /full summary[^.]*only when you have no further question[^.]*or when the candidate asks/);
+  assert.ok(INTERVIEW_INSTRUCTION.includes('{summary:string, strengths:string[], voice:string, questions:string[], sampleAnswer:string, gaps:string[]}'), 'the structured output contract is unchanged');
 });

@@ -5,6 +5,7 @@ import { ActionButton, Button, Card, PageHeading, Field, Notice, Pill, Meter, Di
 import { CopyRequest } from './onboarding.mjs';
 import { MessageList, Composer } from './conversation.mjs';
 import { agentAvailable, agentClient } from './agent.mjs';
+import { fillEmptyContact } from './resume-contact.mjs';
 
 export function brainChecks(state) {
   return [
@@ -61,8 +62,12 @@ function Foundation() {
       const content = await readFile(file);
       toast('Reading your resume…');
       const result = await api('resume/import', { name: file.name, content });
-      setDraft({ revision: draft?.revision ?? store.state.revision, values: { ...values, resume: result.text } });
-      toast('Resume imported. Check the text, then save your profile.');
+      // Contact fields still empty are filled from the resume's own header; what the
+      // candidate already typed is kept. Nothing is saved until they choose Save.
+      const filled = fillEmptyContact(values, result.text);
+      const added = ['name', 'email', 'phone', 'location', 'links'].filter(key => filled[key] !== values[key]);
+      setDraft({ revision: draft?.revision ?? store.state.revision, values: { ...filled, resume: result.text } });
+      toast(added.length ? 'Resume imported and contact details filled in. Check them, then save your profile.' : 'Resume imported. Check the text, then save your profile.');
     } catch (error) { toast(error.message, true); }
   }
   return html`<${Card} title="Your foundation" icon="file" id="foundation-title" subtitle="A starting point. Your agent asks about the rest." actions=${state.profile.resume ? html`<${Pill} tone="success" icon="lock">${state.cloud ? 'Saved online' : 'Saved on this computer'}</${Pill}>` : null}>

@@ -1099,7 +1099,10 @@ tbody tr:last-child th[scope="row"] { border-bottom: 0; }
 .sp-label { display: inline-block; min-width: 5.5em; color: var(--text-3); font-size: var(--fs-sm); }
 
 /* ---------- Applications: stage board and people ---------- */
-.board { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(200px, 1fr); gap: var(--sp-3); overflow-x: auto; padding: 0 2px var(--sp-2); margin: 0 calc(-1 * var(--sp-2)); }
+/* Nine stage columns do not fit side by side in a normal window, so the columns wrap
+   onto further rows and the page never scrolls sideways. Only a narrow screen gets a
+   scrolling strip (see the max-width: 719px rule below). */
+.board { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: var(--sp-3); padding: 0 2px var(--sp-2); }
 .board-column { display: flex; flex-direction: column; gap: var(--sp-2); min-height: 120px; padding: var(--sp-2); border: 1px dashed transparent; border-radius: var(--r-md); background: var(--surface-2); }
 .board-column.over { border-color: var(--accent); background: var(--accent-soft); }
 .board-column-head { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-2); padding: 0 var(--sp-1); }
@@ -1134,7 +1137,7 @@ tbody tr:last-child th[scope="row"] { border-bottom: 0; }
 .person-main p { margin: 2px 0 0; color: var(--text-2); font-size: var(--fs-sm); }
 .person-main small { color: var(--text-3); overflow-wrap: anywhere; }
 @media (max-width: 719px) {
-  .board { grid-auto-columns: 78vw; margin: 0; }
+  .board { grid-template-columns: none; grid-auto-flow: column; grid-auto-columns: 78vw; overflow-x: auto; }
   .people li { grid-template-columns: auto minmax(0, 1fr); }
   .people li .button { grid-column: 1 / -1; justify-self: start; }
 }

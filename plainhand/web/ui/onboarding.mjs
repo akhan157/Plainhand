@@ -1,6 +1,7 @@
 import { html, useState, useEffect, useLayoutEffect, useRef, useDraft, store, api, refresh, navigate, closeDialog, toast } from './core.mjs';
 import { Button, ActionButton, Card, PageHeading, Notice, Dialog } from './components.mjs';
 import { setupCoverage, CHECK_REQUEST, EXAMPLE_REQUESTS, connectionResult } from './connect-data.mjs';
+import { fillEmptyContact } from './resume-contact.mjs';
 
 export function CopyRequest({ text, label = 'Copy request' }) {
   return html`<div class="code-box"><pre class="chat-request">${text}</pre><${ActionButton} class="small" onClick=${async () => { await navigator.clipboard.writeText(text); toast('Copied. Paste this in your connected chat.'); }}>${label}</${ActionButton}></div>`;
@@ -52,7 +53,7 @@ export function GetStartedPage() {
     try {
       if (file.size > 2 * 1024 * 1024) throw new Error('Choose a resume under 2 MB.');
       const content = await new Promise((resolve, reject) => { const r = new FileReader(); r.onload = () => resolve(String(r.result).split(',')[1]); r.onerror = () => reject(new Error('Could not read this file. Paste the text instead.')); r.readAsDataURL(file); });
-      const result = await api('resume/import', { name: file.name, content }); set('resume', result.text); toast('Preview ready. Review the text, then choose Save resume.');
+      const result = await api('resume/import', { name: file.name, content }); setDraft(current => ({ ...current, values: { ...fillEmptyContact(current.values, result.text), resume: result.text } })); toast('Preview ready. Review the text, then choose Save resume.');
     } catch (error) { toast(error.message, true); } finally { setBusy(false); }
   };
   return html`<${PageHeading} title="Get started" subtitle="Your facts, your targets, your choice of AI." />

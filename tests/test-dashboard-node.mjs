@@ -189,7 +189,9 @@ if (args[0] === 'deploy') {
   appendFileSync(process.env.FAKE_VERCEL_PIDS, child.pid + '\\n');
   const tries = Number(process.env.FAKE_VERCEL_START_TRIES) || 200;
   for (let i = 0; i < tries; i++) {
-    if (existsSync(portFile)) { child.unref(); console.log('Production: http://127.0.0.1:' + readFileSync(portFile, 'utf8')); process.exit(0); }
+    // The server creates the file before writing the port, so wait for a number, not just the file.
+    const port = existsSync(portFile) ? readFileSync(portFile, 'utf8').trim() : '';
+    if (/^\\d+$/.test(port)) { child.unref(); console.log('Production: http://127.0.0.1:' + port); process.exit(0); }
     await new Promise(r => setTimeout(r, 25));
   }
   // Startup timed out: kill the server's process group and reap it before failing.
@@ -381,7 +383,10 @@ function rawGet(port, pathname, { host = `127.0.0.1:${port}`, method = 'GET' } =
 test('web dashboard serves the shell, PWA files and the live payload', async () => {
   const workspace = await makeWorkspace();
   const server = await startDashboardServer(workspace);
-  assert.match(server.logs(), new RegExp(`Root: ${workspace.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`));
+  const rootLine = new RegExp(`Root: ${workspace.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`);
+  // "Root:" is a second console.log and can arrive in a later chunk than the port line.
+  for (let i = 0; i < 80 && !rootLine.test(server.logs()); i++) await new Promise(resolve => setTimeout(resolve, 25));
+  assert.match(server.logs(), rootLine);
 
   for (const pathname of ['/', '/index.html', '/terminal', '/terminal/', '/terminal.html']) {
     const response = await rawGet(server.port, pathname);

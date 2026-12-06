@@ -25,6 +25,8 @@ const CHASSIS = 'Designed and tested a lightweight chassis for a Formula SAE tea
 const LIMS = 'Built a LIMS for the lab, tracking 1,200 samples.';
 const DEGREE = 'B.S. Mechanical Engineering, Example University, 2027.';
 const LONG_COVER = 'Dear {company}, I would like to bring my hands-on design and testing experience to the {role} role. I built and tested a lightweight chassis with a Formula SAE team, and I would bring the same care to hardware at your company.';
+// Plainhand adds the sign-off itself; these letters already open with "Dear".
+const SIGN_OFF = '\n\nSincerely,\nTest Graduate';
 const SHORT_COVER = 'Dear {company}: my {role} work would start from tested, hands-on engineering.';
 const JOB_TEXT = 'Design and test hardware with CAD and prototypes. '.repeat(6);
 const PROFILE = { ...candidate, resume: [CHASSIS, LIMS, DEGREE].join(' ') };
@@ -160,14 +162,14 @@ test('conversation: "shorter" becomes a confirmed tasks.revise and the packet is
     assert.deepEqual(sequence, ['packet', 'humanize', 'review', 'render'], 'the revision goes through draft, humanize, independent review, then rendering');
     const packetCall = afterCalls.find(c => c.name === 'packet');
     assert.equal(packetCall.data.revisionRequest, request);
-    assert.equal(packetCall.data.previousPacket.coverLetter, LONG_COVER, 'the provider receives the packet being revised');
+    assert.equal(packetCall.data.previousPacket.coverLetter, LONG_COVER + SIGN_OFF, 'the provider receives the packet being revised');
     assert.equal(packetCall.data.master, undefined);
     assert.ok(afterCalls.find(c => c.name === 'humanize').data.items.some(i => i.id === 'cover' && i.text === SHORT_COVER), 'the humanizer sees the revised letter');
     const reviewCall = afterCalls.find(c => c.name === 'review');
     assert.equal(reviewCall.data.packet.coverLetter, SHORT_COVER, 'the reviewer sees the humanized revision');
 
     const job = (await h.load()).jobs.find(j => j.id === jobId);
-    assert.equal(job.packet.coverLetter, SHORT_COVER);
+    assert.equal(job.packet.coverLetter, SHORT_COVER + SIGN_OFF);
     assert.equal(job.review.passed, true);
     assert.equal(job.reviewAttempts.length, 1);
     assert.equal(job.calibration.claims.find(c => c.part === 'cover' && c.text === firstSentence(SHORT_COVER)).reason, 'revision review', 'calibration ran on the revised packet');
@@ -506,7 +508,7 @@ test('a letter-only revision keeps the approved resume and answers even if the d
     assert.deepEqual(current.packet.resume, before.packet.resume);
     assert.deepEqual(current.packet.answers, before.packet.answers);
     assert.equal(current.packet.headline, before.packet.headline);
-    assert.equal(current.packet.coverLetter, SHORT_COVER);
+    assert.equal(current.packet.coverLetter, SHORT_COVER + SIGN_OFF);
   } finally { await h.close(); }
 });
 

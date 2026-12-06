@@ -12,7 +12,7 @@ import { digest, hasEvidence } from '../plainhand/store.mjs';
 import { candidate, fixtureAgent, fixtureProviders } from '../plainhand/test-fixtures.mjs';
 import { PACKET_INSTRUCTION, REVIEW_INSTRUCTION, STANDARD_INSTRUCTION } from '../plainhand/agents.mjs';
 import { HUMANIZE_INSTRUCTION } from '../plainhand/humanize.mjs';
-import { MIN_OVERLAP_WORDS, letterOverlaps, letterRetryFeedback, overlapSuggestion } from '../plainhand/letter-checks.mjs';
+import { MIN_OVERLAP_WORDS, letterOverlaps, letterRetryFeedback, overlapSuggestion, frameLetter, hiringManagerName } from '../plainhand/letter-checks.mjs';
 import { dedupeResume, guardSuggestions, headingOnlyRow, keepResumeRow, keepMasterRow, headingOnlyRoleRow } from '../plainhand/workflow.mjs';
 import { DEFAULT_FORMAT, renderResumeHtml } from '../plainhand/resume-format.mjs';
 
@@ -184,7 +184,7 @@ test('the one evidence retry carries the repeated letter sentences, and the fina
     assert.ok(feedback.some(line => line.includes(ATLAS)), 'the overlapping sentence is named');
 
     assert.ok(job.packet.suggestions.some(line => /^Cover letter quality \(not a factual issue\)/.test(line)), 'the final packet records the overlap in suggestions');
-    assert.equal(job.packet.coverLetter, ATLAS, 'a quality finding never blocks or rewrites the letter by itself');
+    assert.equal(job.packet.coverLetter, `Dear Hiring Team,\n\n${ATLAS}\n\nSincerely,\n${candidate.name}`, 'a quality finding never blocks or rewrites the letter body; only the greeting and sign-off are added');
   } finally { await h.close(); }
 });
 
@@ -310,4 +310,40 @@ test('suggestion guard names only the absent items of a mixed inclusion claim', 
   const { guardSuggestions } = await import('../plainhand/workflow.mjs');
   const resume = [{ section: 'Skills', heading: null, text: 'AWS, Terraform' }];
   assert.deepEqual(guardSuggestions(['The resume includes AWS and Kubernetes.'], resume, ''), ['Left out: Kubernetes.']);
+});
+
+test('frameLetter adds a greeting and a sign-off with the candidate name, and never doubles one', () => {
+  const name = 'Riley Example';
+  assert.equal(frameLetter('I build test rigs.', { name }), 'Dear Hiring Team,\n\nI build test rigs.\n\nSincerely,\nRiley Example');
+  assert.equal(frameLetter('I build test rigs.', { name, manager: 'Jordan Lee' }), 'Dear Jordan Lee,\n\nI build test rigs.\n\nSincerely,\nRiley Example');
+  const written = 'Dear Ana Cho,\n\nI build test rigs.\n\nBest regards,\nRiley Example';
+  assert.equal(frameLetter(written, { name, manager: 'Jordan Lee' }), written, 'the model’s own greeting and sign-off are kept');
+  assert.equal(frameLetter(frameLetter('Body.', { name }), { name }), frameLetter('Body.', { name }), 'framing twice changes nothing');
+  assert.equal(frameLetter('Body.\n\nThank you,', { name }), 'Dear Hiring Team,\n\nBody.\n\nThank you,\nRiley Example', 'a closing without a name gets the name');
+  assert.equal(frameLetter('Body.\n\nRiley Example', { name }), 'Dear Hiring Team,\n\nBody.\n\nSincerely,\nRiley Example', 'a bare name gets a closing line');
+  assert.equal(frameLetter('Body.', { name: '' }), 'Dear Hiring Team,\n\nBody.', 'no name is invented');
+  assert.equal(frameLetter('  ', { name }), '  ', 'an empty letter stays empty');
+  assert.equal(frameLetter('Body.\n\nSincerely, Riley Example', { name }), 'Dear Hiring Team,\n\nBody.\n\nSincerely, Riley Example', 'a one-line sign-off with the name is kept');
+  assert.equal(frameLetter('Hello, I built test rigs for a lab. They ran daily.', { name }), 'Dear Hiring Team,\n\nHello, I built test rigs for a lab. They ran daily.\n\nSincerely,\nRiley Example', 'a first sentence that starts with Hello is not a greeting');
+});
+
+test('a hiring manager is named only by the candidate’s own contact or an explicit posting line', () => {
+  assert.equal(hiringManagerName({ description: 'Join us. Hiring manager: Jordan Lee. Apply today.' }), 'Jordan Lee');
+  assert.equal(hiringManagerName({ description: 'The hiring manager is Dr. Sam Okafor, who leads the lab.' }), 'Dr. Sam Okafor');
+  assert.equal(hiringManagerName({ description: 'Hiring manager: Talent Acquisition Team' }), '', 'a team is not a person');
+  assert.equal(hiringManagerName({ description: 'You will report to the hiring manager and the team.' }), '', 'no name in the posting means no name');
+  assert.equal(hiringManagerName({ description: 'Hiring manager: Jordan Lee', record: { contacts: [{ type: 'hiring manager', name: 'Sam Cho' }, { type: 'recruiter', name: 'Pat Doe' }] } }), 'Sam Cho', 'the candidate’s record wins');
+  assert.equal(hiringManagerName({ record: { contacts: [{ type: 'recruiter', name: 'Pat Doe' }] } }), '');
+});
+
+test('a prepared packet carries the greeting and sign-off in the saved letter and the rendered document', async () => {
+  const h = await harness(() => ({
+    headline: 'Mechanical Engineering Graduate', resume: [atlasRow()],
+    coverLetter: 'I built reporting tools for a finance team.', answers: [], questions: [], suggestions: [],
+  }));
+  try {
+    const { job } = await h.prepareJob();
+    assert.equal((await h.lastTask()).status, 'complete', (await h.lastTask()).message);
+    assert.equal(job.packet.coverLetter, `Dear Hiring Team,\n\nI built reporting tools for a finance team.\n\nSincerely,\n${candidate.name}`);
+  } finally { await h.close(); }
 });
