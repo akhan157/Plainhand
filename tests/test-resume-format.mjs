@@ -277,6 +277,9 @@ test('heading verification keeps a title and dates written on the line under the
   assert.equal(mixed[0].heading.title, '');
 });
 
+// The visible text of rendered markup (test-only; the HTML is Plainhand's own output).
+const textOf = markup => markup.split(/<[^>]*>/).join('');
+
 test('a heading with an empty employer never starts with a comma, in either layout', () => {
   const entry = heading => ({ section: 'Experience', heading, text: 'Cared for a family member full time.' });
   for (const datesRight of [false, true]) {
@@ -285,13 +288,13 @@ test('a heading with an empty employer never starts with a comma, in either layo
       entry({ org: '', title: 'Career break', location: '', dates: '2021 to 2023' }),
       entry({ org: '', title: 'Career break', location: 'Boston, MA', dates: '' }),
     ] });
-    const heads = [...html.matchAll(/<div class="head">([\s\S]*?)<\/div>/g)].map(match => match[1].replace(/<[^>]+>/g, ''));
+    const heads = [...html.matchAll(/<div class="head">([\s\S]*?)<\/div>/g)].map(match => textOf(match[1]));
     assert.ok(heads.length >= 2);
     for (const text of heads) assert.doesNotMatch(text.trim(), /^[,;]|,\s*,|\(\s*\)/, `datesRight=${datesRight}: "${text}"`);
     if (!datesRight) assert.deepEqual(heads.map(text => text.trim()), ['Career break (2021 to 2023)', 'Career break, Boston, MA']);
   }
   const full = renderResumeHtml(cleanFormat({ entry: { datesRight: false } }), { name: 'Riley Example' }, { resume: [entry({ org: 'Example Co', title: 'Analyst', location: 'Boston', dates: '2020 to 2021' })] });
-  assert.match(full.replace(/<[^>]+>/g, ''), /Example Co, Analyst, Boston \(2020 to 2021\)/, 'a full heading is unchanged');
+  assert.match(textOf(full), /Example Co, Analyst, Boston \(2020 to 2021\)/, 'a full heading is unchanged');
 });
 
 test('a letter’s closing line and the name under it render as one block', () => {
