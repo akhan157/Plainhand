@@ -6,8 +6,9 @@ import { CopyRequest } from './onboarding.mjs';
 import { MessageList, Composer } from './conversation.mjs';
 import { agentAvailable, agentClient } from './agent.mjs';
 import { fillEmptyContact } from './resume-contact.mjs';
-import { profileProgress, progressChecks, STORIES_NEEDED } from './profile-progress.mjs';
+import { profileProgress, progressChecks, STORIES_NEEDED, skipFormatChoice, skipFormatNow } from './profile-progress.mjs';
 import { failedMasterTask } from './master-status.mjs';
+import { displayResume } from './resume-layout.mjs';
 
 // The side card lists the same steps, with the same done flags, as the Profile page
 // (profileProgress), so "3/5" here and "3 of 5" there cannot disagree.
@@ -235,7 +236,7 @@ function Standard() {
       ${s.coverage?.missing?.length ? html`<${Notice} tone="warn" title=${`Covers ${s.coverage.covered} of ${s.coverage.lines} lines from your resume`}>These lines from your resume aren't in it yet. Ask for them below, or rewrite it.<ul>${s.coverage.missing.map((line, i) => html`<li key=${i}>${line}</li>`)}</ul></${Notice}>` : null}
       ${s.completeness?.missing?.length ? html`<${Notice} tone="warn" title=${`${s.completeness.missing.length} ${s.completeness.missing.length === 1 ? 'item is' : 'items are'} missing from your sources`}>Your master resume is meant to hold everything you have done. ${s.completeness.counts?.present ?? 0} of ${s.completeness.counts?.total ?? s.completeness.missing.length} roles, credentials, degrees and numbered results were found in it. Ask for these below, or rewrite it.<ul>${s.completeness.missing.slice(0, 10).map((item, i) => html`<li key=${i}><strong>${MASTER_ITEM_KIND[item.kind] || 'Item'}:</strong> ${String(item.label || item.text || '').slice(0, 300)}</li>`)}</ul></${Notice}>` : null}
       <article class="document" aria-label="Master resume"><h4 class="doc-name">${s.draft.headline}</h4>
-        ${s.draft.resume.map((entry, i) => { const prev = s.draft.resume[i - 1], h = entry.heading, newHeading = h && (!prev || JSON.stringify(prev.heading || null) !== JSON.stringify(h) || prev.section !== entry.section);
+        ${displayResume(s.draft.resume).map((entry, i, shown) => { const prev = shown[i - 1], h = entry.heading, newHeading = h && (!prev || JSON.stringify(prev.heading || null) !== JSON.stringify(h) || prev.section !== entry.section);
           // The heading is part of what is approved and of what each application receives, so show it.
           return html`${i === 0 || prev.section !== entry.section ? html`<h5>${entry.section}</h5>` : null}${newHeading ? html`<p class="doc-role"><span class="doc-role-text"><strong>${h.org || h.title}</strong>${h.org && h.title ? html`, <em>${h.title}</em>` : null}${h.location ? html` · ${h.location}` : null}</span>${h.dates ? html`<span class="doc-dates">${h.dates}</span>` : null}</p>` : null}${entry.text ? html`<p key=${i} class=${h ? 'doc-bullet' : ''}>${entry.text}</p>` : null}`; })}</article>
       <details class="trace"><summary><${Icon} name="file" />Base cover letter</summary><article class="document letter" aria-label="Base cover letter"><p>${s.draft.coverLetter}</p></article></details>
@@ -331,17 +332,14 @@ function Line() {
 }
 
 // Guided setup: one step open at a time, in the order that makes the next step work.
-let skipFormat = false;
-try { skipFormat = localStorage.getItem('plainhand:skip-format') === '1'; } catch {}
-const skipFormatChoice = () => skipFormat;
 function profileSteps(state, advance) {
-  const progress = Object.fromEntries(profileProgress(state, { skipFormat }).map(step => [step.key, step]));
+  const progress = Object.fromEntries(profileProgress(state, { skipFormat: skipFormatChoice() }).map(step => [step.key, step]));
   const statements = progress.story.stories;
   const basics = progress.basics.done;
   return [
     { key: 'basics', title: 'Your basics and resume', why: 'Name, contact details, the roles you want, and your resume. Everything else builds on this.', done: progress.basics.done, body: () => html`<${Foundation} />` },
     { key: 'format', title: 'Your resume format', optional: true, why: 'Upload your own resume PDF so every resume and cover letter looks like yours. Optional.', done: progress.format.done, locked: !basics && 'Do step 1 first.',
-      body: () => html`<${Format} onSaved=${advance} />${state.resumeFormat ? null : html`<div class="center-row"><${Button} class="ghost" onClick=${async () => { skipFormat = true; try { localStorage.setItem('plainhand:skip-format', '1'); } catch {} await refresh(); advance?.(); }}>Use the default format for now</${Button}></div>`}` },
+      body: () => html`<${Format} onSaved=${advance} />${state.resumeFormat ? null : html`<div class="center-row"><${Button} class="ghost" onClick=${async () => { skipFormatNow(); await refresh(); advance?.(); }}>Use the default format for now</${Button}></div>`}` },
     { key: 'story', title: 'Tell your story', why: 'Talk about projects and jobs you’re proud of, and paste a few things you’ve written. Plainhand keeps your words exactly.', done: progress.story.done, progress: statements ? `${statements} so far · ${STORIES_NEEDED} or more works well` : '', locked: !basics ? 'Do step 1 first.' : !state.provider && 'Connect your AI account first (Connections).',
       body: () => html`<${Interview} /><${Samples} />` },
     { key: 'understanding', title: 'Check how Plainhand sees you', why: 'Plainhand sums up your strengths and voice. Approve it only if it’s right.', done: progress.understanding.done, locked: statements < 1 && 'Tell your story first (step 3).', body: () => html`<${Understanding} />` },

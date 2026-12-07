@@ -8,6 +8,7 @@ import { runProcess } from './agents.mjs';
 import { pdfjsLayout } from './pdf-text.mjs';
 import { parseDates, newestFirstOrder, isReversedRange } from './evaluation/roles.mjs';
 import { CLOSING } from './letter-checks.mjs';
+import { displayResume } from './web/ui/resume-layout.mjs';
 
 export const DEFAULT_FORMAT = {
   source: 'default',
@@ -207,9 +208,12 @@ export const headingKey = heading => {
 };
 
 // Consecutive entries of a section under the same heading form one block.
+// An Experience line with no employer is never printed under another employer's
+// heading: it is grouped last in its section, under "Selected highlights" (see
+// web/ui/resume-layout.mjs, shared with the previews).
 export function groupEntries(resume) {
   const sections = [];
-  for (const entry of resume) {
+  for (const entry of displayResume(resume)) {
     let section = sections.find(s => s.name === entry.section);
     if (!section) sections.push(section = { name: entry.section, blocks: [] });
     const key = headingKey(entry.heading), last = section.blocks.at(-1);

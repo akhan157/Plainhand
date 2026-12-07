@@ -115,20 +115,69 @@ export function answeredQuestions(history = []) {
   return seen;
 }
 
-const STOP_WORDS = new Set('the a an and or of to in on at for with your you did do does was were is are have had has what which when where how who why about any other that this it as be from by into than then there their they them can could would should tell me us more also still else'.split(' '));
+const STOP_WORDS = new Set('the a an and or of to in on at for with your you did do does was were is are have had has what which when where how who why about any other that this it as be from by into than then there their they them can could would should tell me us more also still else between during through whole time now today yet been being want like such only just'.split(' '));
 const contentWords = text => new Set(String(text || '').toLowerCase().replace(/[\u2018\u2019]/g, "'").match(/[a-z0-9][a-z0-9'+#-]*/g)?.filter(word => word.length > 1 && !STOP_WORDS.has(word)) || []);
+
+// A question's topic, not its wording: the months and years it names, and the stems of
+// the words it is about ("searching" and "search", "coursework" and "courses" are one
+// topic word), so the same question put differently is still the same question.
+const MONTHS = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
+const MONTH_YEAR = /\b(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?,?\s+((?:19|20)\d{2})\b/gi;
+const YEAR_TOKEN = /\b(?:19|20)\d{2}\b/g;
+const ALIASES = { coursework: 'course', courses: 'course', class: 'course', classes: 'course', training: 'course', freelancing: 'freelance', contracting: 'contract', volunteering: 'volunteer', volunteered: 'volunteer', searching: 'search', searched: 'search', jobs: 'job' };
+const stemOf = word => {
+  const aliased = ALIASES[word] || word;
+  return aliased.length > 5 ? aliased.replace(/(?:ing|ed|es|s)$/, '') : aliased.replace(/s$/, '');
+};
+export function questionTopic(text) {
+  const value = String(text || '');
+  const dates = new Set([...value.matchAll(MONTH_YEAR)].map(match => `${match[2]}-${String(MONTHS.indexOf(match[1].toLowerCase().slice(0, 3)) + 1).padStart(2, '0')}`));
+  const years = new Set([...value.replace(MONTH_YEAR, ' ').matchAll(YEAR_TOKEN)].map(match => match[0]));
+  const MONTH_WORD = /^(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)$/;
+  const concepts = new Set([...contentWords(value)].filter(word => !/^\d+$/.test(word) && !MONTH_WORD.test(word)).map(stemOf).filter(word => word.length > 2));
+  return { dates, years, concepts };
+}
+const sharedCount = (a, b) => { let n = 0; for (const item of a) if (b.has(item)) n++; return n; };
+
+// The question block of a reply: its last paragraph that asks something, with the lead-in
+// that sets the period ("Your search started in November 2025 ... During that time, ...?").
+// finalQuestion alone keeps only the last sentence, so "Or has it been job searching only?"
+// looked like a different question from the full one it ended.
+export function questionBlock(text = '') {
+  const paragraphs = String(text || '').split(/\n\s*\n/).map(part => part.trim()).filter(Boolean);
+  return paragraphs.findLast(part => part.includes('?')) || '';
+}
+
+// The questions the candidate has answered, each as its whole block, oldest first.
+export function answeredTopics(history = []) {
+  const seen = [];
+  history.forEach((message, index) => {
+    if (message?.role !== 'assistant' || !history.slice(index + 1).some(next => next?.role === 'user')) return;
+    const block = questionBlock(message.text) || finalQuestion(message.text);
+    if (block && !seen.includes(block)) seen.push(block);
+  });
+  return seen;
+}
+
 // True when `question` asks again what an answered question already asked: most of its
-// meaningful words (months, years, names) appear in one earlier question.
+// meaningful words (months, years, names) appear in one earlier question, or it is about
+// the same period and the same things (what the person did between two dates) however it
+// is worded.
 export function repeatsAnswered(question, answered = []) {
   const words = contentWords(question);
   if (words.size < 2) return false;
+  const now = questionTopic(question);
   return answered.some(earlier => {
     const before = contentWords(earlier);
     let shared = 0;
     for (const word of words) if (before.has(word)) shared++;
     // Most of the new question is the old one, or the old one is wholly contained in it
     // (the same question with something added).
-    return (shared / words.size >= 0.7 && shared / (before.size || 1) >= 0.5) || (shared >= 3 && shared / (before.size || 1) >= 0.8);
+    if ((shared / words.size >= 0.7 && shared / (before.size || 1) >= 0.5) || (shared >= 3 && shared / (before.size || 1) >= 0.8)) return true;
+    const then = questionTopic(earlier);
+    const common = sharedCount(now.concepts, then.concepts), smaller = Math.min(now.concepts.size, then.concepts.size) || 1;
+    const samePeriod = sharedCount(now.dates, then.dates) > 0 || (!now.dates.size && !then.dates.size && sharedCount(now.years, then.years) > 0);
+    return (samePeriod && common >= 3 && common / smaller >= 0.4) || (common >= 4 && common / smaller >= 0.6);
   });
 }
 

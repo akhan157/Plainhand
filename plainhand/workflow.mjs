@@ -15,6 +15,7 @@ import { gradePacket, blockingFindings, factualSources, currentCalibration, summ
 import { lineInput, candidateLine, markApplied } from './claim-line.mjs';
 import { STANDARD_JOB, standardInput, compareToStandard, autoPrepareDecision, masterCoverage, roleOrderOf, fitScore } from './standard.mjs';
 import { masterCompleteness, completeMasterResume } from './master-completeness.mjs';
+import { answeredTopics, repeatsAnswered } from './profile-coverage.mjs';
 import { HUMANIZE_INSTRUCTION, humanizeItems, applyHumanized, aiTells } from './humanize.mjs';
 import { voiceTargetOf } from './voice-target.mjs';
 import { AgentCache } from './agent-cache.mjs';
@@ -23,8 +24,9 @@ import { letterOverlaps, letterRetryFeedback, overlapSuggestion, frameLetter, hi
 import { DEFAULT_FORMAT, renderResumeHtml, renderLetterHtml, verifyHeadings, headingLinkedToEvidence, headingKey, normalizeResume, repairMisplacedAccomplishments, orderRolesNewestFirst } from './resume-format.mjs';
 import { pluralScopeIssues, scopeRetryFeedback, scopeSuggestions } from './scope-checks.mjs';
 import { relevantMissingCredentials, credentialRetryFeedback, credentialSuggestion, credentialName, masterCredentialRows, packetHasCredential } from './credential-relevance.mjs';
-import { splitReviewIssues, wordingNote, problemOf, failureMessage, cleanNotes } from './packet-notes.mjs';
+import { splitReviewIssues, wordingNote, problemOf, failureMessage, cleanNotes, reconcileNotes } from './packet-notes.mjs';
 import { placeCareerBreaks } from './career-break.mjs';
+import { bindUnheadedLines, verifiedPlacements } from './line-binding.mjs';
 
 export const slug = value => value.normalize('NFKD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'candidate';
 export const escapeHtml = value => String(value ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -40,6 +42,20 @@ const list = (value, label, limit = 40) => {
 const MASTER_RESUME_LIMIT = Number.POSITIVE_INFINITY;
 const strings = (value, label) => list(value, label).map(v => requireText(v, label, 15000));
 const CAREER_BREAK_NOTE = /^Left out the career break because it has no dates\./;
+// One pass that makes a resume's structure what a reader sees: a line the conversation ties
+// to one employer goes under that employer, a career break is a dated entry in date order
+// (or is left out when it has no dates), and roles run newest first when the candidate asks
+// for it. `dropped` are the undated career-break lines left out, so the notes can say so.
+function settleResume(resume, { conversation = [], sections = [], order = false } = {}) {
+  const breaks = placeCareerBreaks(bindUnheadedLines(resume, conversation));
+  let rows = normalizeResume(breaks.resume, { sections });
+  if (order) rows = orderRolesNewestFirst(rows);
+  return { resume: rows, dropped: breaks.dropped };
+}
+const careerBreakNote = (suggestions, dropped, again = 'prepare again') => [
+  ...(Array.isArray(suggestions) ? suggestions : []).filter(note => !CAREER_BREAK_NOTE.test(note)),
+  ...(dropped.length ? [`Left out the career break because it has no dates. Add the months or years to your story and ${again} to list it.`] : []),
+];
 const PACKET_EVIDENCE_ERROR = 'The packet contains a claim without an exact source reference. No packet was approved. Check your evidence and retry.';
 const MASTER_EVIDENCE_ERROR = 'The master resume contains a claim without an exact source reference. Check your evidence and retry.';
 // The evidence gate's retry feedback: each failing entry by kind and index, its text,
@@ -577,10 +593,21 @@ export class Workflow {
       await this.progress(id, task.kind === 'discover' ? 'Reading your saved job sources' : 'Assembling your candidate context');
       if (task.kind === 'interview') {
         // The profile conversation stores candidate statements and generated summaries.
-        const result = await run(INTERVIEW_INSTRUCTION, { conversation: interviewEvidence(state.conversation) });
+        // What was already asked and answered, by topic: the model sees only the candidate's
+        // own messages, so without this it cannot know it asked "since November?" last turn.
+        const askedBefore = answeredTopics(state.conversation).slice(-8).map(question => condensed(question, 400));
+        const asking = repair => run(INTERVIEW_INSTRUCTION, { conversation: interviewEvidence(state.conversation), ...(askedBefore.length ? { askedBefore } : {}), ...(repair ? { repair } : {}) });
+        let result = await asking(null);
+        const repeats = reply => Array.isArray(reply?.questions) && reply.questions.slice(0, 1).some(question => repeatsAnswered(String(question), askedBefore));
+        // A question about a period or topic the candidate already answered is never asked
+        // again, whatever its wording: one repair names it, and a second miss drops it.
+        if (repeats(result)) {
+          await this.progress(id, 'Choosing a question you have not answered yet');
+          result = await asking(`Your question "${condensed(result.questions[0], 300)}" asks again about something the candidate already answered (askedBefore). Ask about a different topic, or ask nothing and write the full summary.`);
+        }
         requireText(result.summary, 'profile summary'); requireText(result.voice, 'voice'); requireText(result.sampleAnswer, 'sample answer');
         for (const key of ['strengths', 'questions', 'gaps']) result[key] = strings(result[key], key);
-        result.questions = result.questions.slice(0, 1);
+        result.questions = repeats(result) ? [] : result.questions.slice(0, 1);
         await this.workspace.mutate(async latest => {
           if ((await this.workspace.context(latest)).hash !== context.hash || digest(latest.conversation) !== digest(state.conversation)) throw new Error('Your profile or interview changed. Run the understanding step again.');
           latest.understanding = { result, contextHash: context.baseHash, approved: false, createdAt: now() };
@@ -680,7 +707,7 @@ export class Workflow {
           ...masterCoverage(ownResume, entries).missing,
           ...masterCompleteness(context.sources, entries).missing.map(item => item.label || item.text),
         ])];
-        let missing = [], fallback = null, evidencePrompt = [], repairs = [];
+        let missing = [], fallback = null, evidencePrompt = [], repairs = [], bindings = [];
         for (let attempt = 0; attempt < 2; attempt++) {
           const base = attempt ? draft : previous;
           try {
@@ -703,6 +730,13 @@ export class Workflow {
             verifyHeadings(draft.resume, factualSources(context.sources));
             draft.resume = normalizeResume(draft.resume.filter(item => !blankText(item) || Boolean(item?.heading)), { sections: formatSections });
             if (!draft.resume.length) throw new Error(MASTER_EVIDENCE_ERROR);
+            // A line whose employer the conversation makes clear goes under that employer; a
+            // career break is a dated entry in date order, or is left out with a note.
+            const settled = settleResume(draft.resume, { conversation: state.conversation, sections: formatSections, order: !request });
+            if (!settled.resume.length) throw new Error(MASTER_EVIDENCE_ERROR);
+            draft.resume = settled.resume;
+            draft.suggestions = careerBreakNote(draft.suggestions, settled.dropped, 'rewrite your master resume');
+            bindings = verifiedPlacements(draft.resume, state.conversation);
             // On the last drafting pass, a stated credential or source role the draft
             // still omits is added from its exact quote before the review, so the
             // reviewer checks the complete master and the suggestions describe it.
@@ -725,7 +759,7 @@ export class Workflow {
             for (const index of blankRows) if (draft.resume[index]) draft.resume[index].text = '';
             draft.suggestions = guardSuggestions(draft.suggestions, draft.resume, draft.coverLetter);
             await this.progress(id, 'Checking factual claims against the original sources');
-            review = await run(REVIEW_INSTRUCTION, { job: STANDARD_JOB, packet: { ...draft, answers: [] }, ...lineData });
+            review = await run(REVIEW_INSTRUCTION, { job: STANDARD_JOB, packet: { ...draft, answers: [] }, ...lineData, ...(bindings.length ? { interviewBindings: bindings } : {}) });
             if (typeof review.passed !== 'boolean') throw new Error('The reviewer returned an invalid result. Retry.');
             review.issues = strings(review.issues, 'review issues');
             review = enforceCalibration(draft, review, context.sources, candidateLine(state));
@@ -772,6 +806,8 @@ export class Workflow {
             draft.suggestions = dropRepairedOmissions(draft.suggestions, completed.added);
           }
         }
+        // The master's notes are read against the master as it ships, like a packet's.
+        draft.suggestions = reconcileNotes(guardSuggestions(cleanNotes(draft.suggestions), draft.resume, draft.coverLetter), { resume: draft.resume, coverLetter: draft.coverLetter, profile: state.profile, corpus: context.sources.map(source => source.text).join('\n') });
         const clean = { headline: draft.headline, resume: draft.resume.map(({ section, heading, text, evidence }) => ({ section, heading: heading || null, text, evidence })), coverLetter: draft.coverLetter, suggestions: draft.suggestions };
         const calibration = { ...gradePacket({ ...clean, answers: [] }, context.sources, review.calibration, candidateLine(state)), gradedAt: now() };
         if (blockingFindings(calibration).length) throw new Error('Resolve unsupported factual claims in the master resume before approval.');
@@ -792,7 +828,7 @@ export class Workflow {
         const standard = standardInput(state, context.hash);
         const folded = foldedHumanize(state);
         let packet, humanizer, memory = null;
-        let review, scopeGaps = [], credentialGaps = [], carriedRows = [];
+        let review, scopeGaps = [], credentialGaps = [], carriedRows = [], bindings = [];
         const reviewAttempts = [];
         let evidencePrompt = [];
         const draftStarted = now(), line = lineInput(state, job.id), lineData = { ...(line ? { candidateLine: line } : {}), ...(state.resumeFormat?.sections?.length ? { format: { sections: state.resumeFormat.sections } } : {}) };
@@ -851,9 +887,12 @@ export class Workflow {
           }
           // A career break is a dated experience entry wherever the drafter first put it.
           // One with no dates cannot be dated, so it stays off the resume and a note says so.
-          const breaks = placeCareerBreaks(packet.resume);
-          packet.resume = breaks.placed.length ? normalizeResume(breaks.resume, { sections: formatSections }) : breaks.resume;
-          packet.suggestions = [...packet.suggestions.filter(note => !CAREER_BREAK_NOTE.test(note)), ...breaks.dropped.map(() => 'Left out the career break because it has no dates. Add the months or years to your story and prepare again to list it.')].slice(0, 40);
+          // A line whose employer the conversation makes clear goes under that employer.
+          const settled = settleResume(packet.resume, { conversation: state.conversation, sections: formatSections });
+          if (!settled.resume.length) throw new Error(PACKET_EVIDENCE_ERROR);
+          packet.resume = settled.resume;
+          bindings = verifiedPlacements(packet.resume, state.conversation, standard?.resume);
+          packet.suggestions = careerBreakNote(packet.suggestions, settled.dropped).slice(0, 40);
           // The candidate's newest-first setting is a rule, not a hope: the roles are
           // put in date order here. "match" order and revisions stay as drafted.
           if (!revising && roleOrderOf(state) === 'recent') packet.resume = orderRolesNewestFirst(packet.resume);
@@ -955,6 +994,17 @@ export class Workflow {
           }
           // A letter-only revision: the humanizer pass never rewrites the protected parts.
           if (kept) Object.assign(packet, structuredClone(kept));
+          else {
+            // A carried row or a rewrite may have put a career break back without dates. It is
+            // settled again before the review, so the review and the notes describe the
+            // document that ships.
+            const late = placeCareerBreaks(packet.resume);
+            if (late.dropped.length || late.placed.length) {
+              packet.resume = normalizeResume(late.resume, { sections: formatSections });
+              if (!revising && roleOrderOf(state) === 'recent') packet.resume = orderRolesNewestFirst(packet.resume);
+              packet.suggestions = careerBreakNote(packet.suggestions, late.dropped);
+            }
+          }
           // The final attempt never blocks on these quality findings; it records them
           // for the candidate. Recomputed on the rewritten text, so a humanizer pass
           // cannot hide a count or credential finding behind changed wording.
@@ -967,7 +1017,7 @@ export class Workflow {
           if (finalGrounding.length) packet.suggestions = [...groundingSuggestions(finalGrounding), ...packet.suggestions].slice(0, 40);
           if (finalCredentials.length) packet.suggestions = [...finalCredentials.map(credentialSuggestion), ...dropCredentialInclusionClaims(packet.suggestions, finalCredentials)].slice(0, 40);
           await this.progress(id, 'Checking factual claims against the original sources');
-          review = await run(REVIEW_INSTRUCTION, { job: providerJob(job), packet, ...lineData });
+          review = await run(REVIEW_INSTRUCTION, { job: providerJob(job), packet, ...lineData, ...(bindings.length ? { interviewBindings: bindings } : {}) });
           if (typeof review.passed !== 'boolean') throw new Error('The reviewer returned an invalid result. Retry.');
           review.issues = strings(review.issues, 'review issues');
           // A number no factual source states is a deterministic unsupported finding: it
@@ -1006,7 +1056,10 @@ export class Workflow {
         // drafter's notes. A note that claims something was added is checked against the
         // final resume and letter, and process chatter or another role's text is dropped.
         const reviewNotes = [...(Array.isArray(review.notes) ? review.notes.filter(note => typeof note === 'string') : []), ...(review.softened || []).map(wordingNote)];
-        packet.suggestions = guardSuggestions(cleanNotes([...reviewNotes, ...packet.suggestions], { company: job.company, otherCompanies: state.jobs.filter(other => other.id !== job.id).map(other => other.company) }), packet.resume, packet.coverLetter).slice(0, 40);
+        packet.suggestions = reconcileNotes(guardSuggestions(cleanNotes([...reviewNotes, ...packet.suggestions], { company: job.company, otherCompanies: state.jobs.filter(other => other.id !== job.id).map(other => other.company) }), packet.resume, packet.coverLetter), {
+          resume: packet.resume, coverLetter: packet.coverLetter, answers: packet.answers, profile: state.profile,
+          corpus: [...context.sources.map(source => source.text), job.description || ''].join('\n'),
+        }).slice(0, 40);
         const problems = (review.issues || []).map(problemOf);
         review = { ...review, problems };
         job.review = review;

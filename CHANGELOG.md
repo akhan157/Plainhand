@@ -32,6 +32,40 @@
   the reason in plain words, so "14 ready · 9 for you" becoming "12 filled · 11
   for you" is explained.
 
+### Lines with no employer, packet notes and the interview (new-user audit 3)
+
+- **No line prints under the wrong employer.** An Experience line the sources do
+  not tie to a job used to print right after the last employer's bullets, in
+  the master preview and in the resume PDF, so a reader credited it to that job.
+  Such lines now print last, in their own "Selected highlights" group. The data
+  is unchanged.
+- **Lines the conversation places are placed.** When your answer names the
+  employer, the question you answered was about it, or every date you gave falls
+  inside one role, the line goes under that role with its citation. The factual
+  review is told which lines were placed this way.
+- **Career break.** It is a dated Experience entry in date order. With no dates
+  it is left out of the document, and the notes say so. A "career break for
+  family care and certification" line is no longer carried back in as a
+  certification.
+- **Master check, no false alarm.** A result you told in the interview is found
+  in the master when the master states its numbers under the same employer, even
+  when the wording differs. A number the master lacks is still flagged.
+- **Packet notes match the packet.** Notes are read against the final packet. A
+  "left out" or position claim the packet contradicts is dropped, as are reviewer
+  self-corrections ("that advice is mistaken"), one of two notes about the same
+  sentence, notes about a sentence no longer in the packet, and "your sources
+  don't give your email or phone" when your profile has them. The prompts say the
+  same.
+- **The interview does not repeat a topic.** Repeats are matched by topic
+  (period and subject), not by words, and the whole question is read, not only
+  its last sentence. A repeated question gets one repair, then is dropped.
+- **Below 4/5, the reason has an obvious home.** "Choose this role" puts the
+  cursor in "Why pursue this role despite the fit score?" and the header has a
+  button to it.
+- **One setup count.** Home lists the same five profile steps as Profile and the
+  side card ("Your profile: 5 of 5"); connecting an AI and adding a role are
+  counted apart.
+
 ### Form filling and setup friction (new-user audit 2)
 
 - **Greenhouse fills more.** School comes from the resume's education entry

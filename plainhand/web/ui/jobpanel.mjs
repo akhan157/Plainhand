@@ -11,9 +11,20 @@ import { InterviewPrep } from './interview-prep.mjs';
 import { RequestBox } from './profile.mjs';
 import { AppFill, nativeBrowser } from './native-fill.mjs';
 import { contextSave } from './job-context.mjs';
+import { displayResume } from './resume-layout.mjs';
 
 const artifactHref = file => `/api/artifact?path=${encodeURIComponent(file)}&token=${encodeURIComponent(token)}`;
 const artifactLabel = file => file.endsWith('.md') ? 'Answers' : file.includes('cover-letter') ? 'Cover letter PDF' : 'Resume PDF';
+
+// The reason for pursuing a below-4/5 role is its own field. Scroll to it and put the
+// cursor there; the id is the one Field gives it (form id, then field name).
+export function focusReason(job) {
+  const field = document.getElementById(`ctx-${job.id}-overrideReason`);
+  if (!field) return false;
+  field.scrollIntoView?.({ block: 'center', behavior: 'smooth' });
+  field.focus?.({ preventScroll: true });
+  return true;
+}
 
 export function JobPanel({ job, tab, headingRef }) {
   const task = store.state.tasks.find(t => t.jobId === job.id && ACTIVE.includes(t.status));
@@ -69,7 +80,12 @@ function FitTab({ job }) {
   const set = key => value => setDraft({ ...draft, [key]: value });
   const verification = job.verification;
   async function select() {
-    if (evaluation?.score < 4 && !job.overrideReason && !job.selected) throw new Error('Add your reason for pursuing this role in the context form below, then select it.');
+    if (evaluation?.score < 4 && !job.overrideReason && !job.selected) {
+      // The reason has its own field, apart from "Your answers or corrections": take the
+      // person to it instead of leaving them to find it.
+      focusReason(job);
+      throw new Error('Add your reason in the box called “Why pursue this role despite the fit score?”, save it, then select the role. It is below, and the cursor is there now.');
+    }
     await api('jobs/update', { id: job.id, selected: !job.selected });
     toast(job.selected ? 'Role removed from your selected applications.' : 'Role selected. You can now prepare its application.');
     refresh();
@@ -95,7 +111,8 @@ function FitTab({ job }) {
         <div class="fit-score"><${Score} value=${evaluation.score} size="lg" /><${Pill} tone=${evaluation.recommendation === 'Apply' ? 'success' : evaluation.recommendation === 'Skip' ? 'neutral' : 'warn'}>${evaluation.recommendation}</${Pill}></div>
         <div><h3 id="fit-title">How this role fits</h3><p>${evaluation.summary}</p></div>
       </section>
-      ${evaluation.score < 4 ? html`<${Notice} tone="warn" title="Below 4/5">We recommend prioritising stronger matches. If you choose to pursue it, record your reason in the context form below.</${Notice}>` : null}
+      ${evaluation.score < 4 && !job.overrideReason ? html`<${Notice} tone="warn" title="Below 4/5">We recommend prioritising stronger matches. If you choose to pursue it, record your reason in the box called “Why pursue this role despite the fit score?” (it is separate from “Your answers or corrections”). <${Button} class="small" iconEnd="arrow" onClick=${() => focusReason(job)}>Go to that box</${Button}></${Notice}>`
+        : evaluation.score < 4 ? html`<${Notice} tone="warn" title="Below 4/5">We recommend prioritising stronger matches. Your reason for pursuing it is saved below.</${Notice}>` : null}
       <${Section} title="Why it fits" id="fit-evidence">${evaluation.matches.map((m, i) => html`<${Evidence} key=${i} text=${m.text} evidence=${m.evidence} />`)}</${Section}>
       <${Section} title="Gaps & uncertainties" id="fit-gaps">${evaluation.gaps.length ? html`<ul class="plain-list">${evaluation.gaps.map((g, i) => html`<li key=${i}>${g}</li>`)}</ul>` : html`<p class="muted-text">No specific gaps recorded. The score is a recommendation, not a hiring prediction.</p>`}</${Section}>
       ${evaluation.questions.length ? html`<${Section} title="Questions for you" id="fit-questions"><ul class="plain-list">${evaluation.questions.map((q, i) => html`<li key=${i}>${q}</li>`)}</ul></${Section}>` : null}
@@ -216,7 +233,7 @@ function PacketTab({ job }) {
     <${Section} title="Resume preview" id="pk-resume">
       <article class="document" aria-label="Resume">
         <h4 class="doc-name">${store.state.profile.name}</h4><p class="doc-contact">${[store.state.profile.email, store.state.profile.location].filter(Boolean).join(' · ')}</p>
-        ${packet.resume.map((entry, i) => { const prev = packet.resume[i - 1], h = entry.heading, newHeading = h && (!prev || JSON.stringify(prev.heading || null) !== JSON.stringify(h) || prev.section !== entry.section);
+        ${displayResume(packet.resume).map((entry, i, shown) => { const prev = shown[i - 1], h = entry.heading, newHeading = h && (!prev || JSON.stringify(prev.heading || null) !== JSON.stringify(h) || prev.section !== entry.section);
           return html`${i === 0 || prev.section !== entry.section ? html`<h5>${entry.section}</h5>` : null}${newHeading ? html`<p class="doc-heading"><strong>${h.org || h.title}</strong>${h.org && h.title ? html`, <em>${h.title}</em>` : null}${h.dates ? html`<span>${h.dates}</span>` : null}</p>` : null}${entry.text ? html`<p key=${i} class=${h ? 'doc-bullet' : ''}>${entry.text}</p>` : null}`; })}
       </article>
       <details class="trace"><summary><${Icon} name="quote" />Trace resume entries to your evidence</summary>${packet.resume.map((e, i) => html`<${Evidence} key=${i} text=${e.text} evidence=${e.evidence} />`)}</details>
