@@ -44,6 +44,28 @@ const yearOf = text => {
 export function parseDates(value, { allowReversed = false } = {}) {
   const raw = String(value ?? '').replace(/\s+/g, ' ').trim().replace(/^\(+/, '').replace(/\)+$/, '');
   if (!raw) return null;
+  // Returning internships or split terms often list semicolon-separated ranges
+  // ("May 2024 - Aug. 2024; May 2025 - Aug. 2025"): parse every segment and span them.
+  if (raw.includes(';')) {
+    const segments = raw.split(/\s*;\s*/).filter(Boolean);
+    if (segments.length >= 2) {
+      const parsed = segments.map(segment => parseDates(segment, { allowReversed }));
+      if (parsed.every(Boolean)) {
+        const ongoing = parsed.some(item => item.ongoing);
+        const byStart = [...parsed].sort((a, b) => a.start - b.start || (a.startMonth || 0) - (b.startMonth || 0));
+        const byEnd = [...parsed].filter(item => !item.ongoing).sort((a, b) => (b.end ?? b.start) - (a.end ?? a.start) || (b.endMonth || 0) - (a.endMonth || 0));
+        const span = {
+          start: byStart[0].start,
+          end: ongoing ? null : (byEnd[0]?.end ?? parsed.at(-1).end),
+          startMonth: byStart[0].startMonth,
+          endMonth: ongoing ? null : (byEnd[0]?.endMonth ?? parsed.at(-1).endMonth),
+          ongoing,
+          source: raw,
+        };
+        return allowReversed || !isReversedRange(span) ? span : null;
+      }
+    }
+  }
   // Every dash form the sources use is the same separator ("2014–2018" is a range),
   // and the range may be written with a word instead of a dash.
   const normalized = raw.toLowerCase()

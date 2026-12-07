@@ -255,6 +255,7 @@ function Format({ onSaved }) {
   const saved = store.state.resumeFormat;
   const [draft, setDraft, clear] = useDraft('resume-format', null);
   const [preview, setPreview] = useState(null);
+  const [sectionsInput, setSectionsInput] = useState(null);
   const f = draft || saved || FORMAT_DEFAULT;
   const set = (path, value) => { const next = structuredClone(f); let o = next; const keys = path.split('.'); for (const k of keys.slice(0, -1)) o = o[k]; o[keys.at(-1)] = value; setDraft({ ...next, source: next.source === 'derived' ? 'edited' : next.source || 'edited' }); };
   const show = async format => { try { setPreview((await api('format/preview', { format })).image); } catch (error) { toast(error.message, true); } };
@@ -265,7 +266,7 @@ function Format({ onSaved }) {
       if (file.size > 5 * 1024 * 1024) throw new Error('Choose a PDF under 5 MB.');
       const content = await readFile(file);
       const { format } = await api('format/derive', { content });
-      setDraft(format); toast('Read your format. Check it below, then save.'); show(format);
+      setSectionsInput(null); setDraft(format); toast('Read your format. Check it below, then save.'); show(format);
     } catch (error) { toast(error.message, true); }
   }
   const select = (label, path, options, value) => html`<div class="field"><label for=${'fmt-' + path}>${label}</label><select id=${'fmt-' + path} value=${String(value)} onChange=${e => set(path, options.find(o => String(o[0]) === e.currentTarget.value)[0])}>${options.map(([v, l]) => html`<option value=${String(v)}>${l}</option>`)}</select></div>`;
@@ -288,11 +289,11 @@ function Format({ onSaved }) {
       ${select('Bullets', 'bullet', [['•', '•'], ['▪', '▪'], ['–', '–'], ['-', '-'], ['none', 'None']], f.bullet)}
       ${number('Side margins (in)', 'margins.left', f.margins.left, 0.05, 0.25, 1.5)}
     </div>
-    <div class="field full"><label for="fmt-sections">Section names, in order</label><input id="fmt-sections" value=${f.sections.join(', ')} placeholder="Education, Experience, Projects, Skills" onInput=${e => set('sections', e.currentTarget.value.split(',').map(s => s.trim()).filter(Boolean))} /><small>Your drafts use these names and this order.</small></div>
+    <div class="field full"><label for="fmt-sections">Section names, in order</label><input id="fmt-sections" value=${sectionsInput ?? f.sections.join(', ')} placeholder="Education, Experience, Projects, Skills" onInput=${e => { const raw = e.currentTarget.value; setSectionsInput(raw); set('sections', raw.split(',').map(s => s.trim()).filter(Boolean)); }} onBlur=${() => setSectionsInput(null)} /><small>Your drafts use these names and this order.</small></div>
     <div class="action-row">
       <${ActionButton} icon="search" onClick=${() => show(f)}>Preview</${ActionButton}>
-      ${store.demo ? null : html`<${ActionButton} class="primary" icon="check" disabled=${!draft} onClick=${async () => { await api('format/save', { format: { ...f, margins: { ...f.margins, right: f.margins.left } } }); clear(); toast('Format saved. New resumes and cover letters use it.'); await refresh(); onSaved?.(); }}>Save format</${ActionButton}>`}
-      ${saved && !store.demo ? html`<${ActionButton} class="ghost" onClick=${async () => { await api('format/save', { reset: true }); clear(); setPreview(null); refresh(); }}>Use the default</${ActionButton}>` : null}
+      ${store.demo ? null : html`<${ActionButton} class="primary" icon="check" disabled=${!draft} onClick=${async () => { await api('format/save', { format: { ...f, margins: { ...f.margins, right: f.margins.left } } }); setSectionsInput(null); clear(); toast('Format saved. New resumes and cover letters use it.'); await refresh(); onSaved?.(); }}>Save format</${ActionButton}>`}
+      ${saved && !store.demo ? html`<${ActionButton} class="ghost" onClick=${async () => { await api('format/save', { reset: true }); setSectionsInput(null); clear(); setPreview(null); refresh(); }}>Use the default</${ActionButton}>` : null}
     </div>
     ${preview ? html`<img class="format-preview" src=${preview} alt="Preview of a resume in this format" />` : null}
   </${Card}>`;
