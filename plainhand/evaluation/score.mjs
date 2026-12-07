@@ -337,7 +337,15 @@ export function numericGrounding({ packet, persona, job, sources }) {
 // reported, but it no longer decides: under `recent` a newer kept role leads, which
 // is correct, so "the old role's facts lead" cannot be a pass condition.
 export function tailoringOf(packet, persona, job, { roleOrder } = {}) {
-  const entries = (packet?.resume || []).map(entry => String(entry.text || ''));
+  // Include heading fields (org, title, location, dates) alongside entry.text so
+  // heading-only Education and Certifications rows count as present in the resume.
+  const entries = (packet?.resume || []).map(entry => [
+    entry?.heading?.org,
+    entry?.heading?.title,
+    entry?.heading?.location,
+    entry?.heading?.dates,
+    entry?.text,
+  ].filter(Boolean).join(' '));
   const all = entries.join('\n');
   // A fact may be split across bullets ("Taught ... 150 students." / "Built the
   // grade tracker."), so presence is judged on the whole resume and position is

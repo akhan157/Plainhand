@@ -229,6 +229,9 @@ export class ResumeTransfers {
       if (site(url.hostname) !== site(new URL(active.frame.url()).hostname) && !uploadDestination(url.href) && url.href !== active.offered) return;
       // Ashby's per-keystroke form autosave is not part of an attachment.
       if (ASHBY_GRAPHQL(url) && url.searchParams.get('op') === 'ApiSetFormValue') return;
+      // Lever reads a chosen resume with POST /parseResume only to prefill the form; the
+      // file stays in the input and goes with the candidate's own submit.
+      if (['jobs.lever.co', 'jobs.eu.lever.co'].includes(url.hostname) && url.pathname === '/parseResume') return;
     } catch { return; }
     active.events.push({ kind: 'blocked', state: 'failed' });
   }
