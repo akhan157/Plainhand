@@ -13,7 +13,8 @@ permissions:
 jobs:
   test:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    # The core suite with coverage plus the controlled benchmarks take 24-30 minutes.
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v6
         with:
