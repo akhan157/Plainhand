@@ -208,6 +208,10 @@ try {
   await page.getByRole('button', { name: 'Open & inspect application', exact: true }).click();
   await page.getByRole('button', { name: 'Autofill to final review', exact: true }).click();
   await page.getByText('1 form step processed in this run.', { exact: true }).waitFor();
+  // Autofill already filled this step, so the reviewed answers start collapsed under the
+  // checkpoint (live Stripe run, 2026-12-07); they stay one click away for another pass.
+  await page.getByRole('heading', { name: 'Review the form answers', exact: true }).waitFor({ state: 'hidden' });
+  await page.getByText('The answers you reviewed before filling', { exact: false }).click();
   await page.getByRole('heading', { name: 'Review the form answers', exact: true }).waitFor();
   assert.equal(await page.getByRole('textbox', { name: 'Full name', exact: true }).inputValue(), candidate.name);
   assert.match(await page.getByRole('textbox', { name: 'Describe an engineering project.', exact: true }).inputValue(), /lightweight chassis/);
