@@ -252,6 +252,19 @@ export function guardSuggestions(suggestions, resume = [], coverLetter = '') {
 // deliberately narrow: an issue that mentions a document fact still goes to the redraft.
 const SUGGESTION_ISSUE = /\b(?:suggestions?|notes?)\b/i;
 const DOCUMENT_ISSUE = /\b(?:resume|cv|cover letter|letter|answers?|bullets?|claims?|employers?|job titles?|dates?|degrees?|certifications?|licen[cs]es?|numbers?|salary|compensation)\b/i;
+// A complaint whose subject is a note ("A suggestion is wrong: it says the certification
+// heading uses September 2025…", "Remove or correct that suggestion") names the document
+// subject the note talks about, so DOCUMENT_ISSUE alone would treat it as a document
+// fact. It is about the note when its first sentence makes the note the subject or asks
+// for the note to go, and it cites no resume, letter or answer entry.
+const NOTE_SUBJECT = /^\s*(?:(?:the|a|an|one|this|that|its|first|second|last|final)\s+)?(?:[\w'-]+\s+){0,3}?(?:suggestions?|notes?)\b[^.]{0,160}?\b(?:is|are|was|were)\s+(?:wrong|incorrect|inaccurate|mistaken|false|misleading|outdated|stale|contradict\w*|not (?:accurate|correct|true|supported))\b/i;
+const NOTE_FIX = /\b(?:remove|drop|delete|correct|fix|revise)\s+(?:or\s+(?:remove|drop|delete|correct|fix|revise)\s+)?(?:that|this|the|those|these)\s+(?:suggestions?|notes?)\b/i;
+const DOCUMENT_REF = /\b(?:resume|answer):\s*\d+|\bcover(?:\s*letter)?:\s*\d+/i;
+const aboutNote = text => {
+  if (DOCUMENT_REF.test(text)) return false;
+  const first = text.split(/(?<=[.!?])\s+/)[0] || '';
+  return NOTE_SUBJECT.test(first) || (SUGGESTION_ISSUE.test(first) && NOTE_FIX.test(text));
+};
 export function dropSuggestionIssues(packet, review) {
   if (review.blockingCalibration) return null;
   const issues = Array.isArray(review?.issues) ? review.issues : [];
@@ -259,7 +272,7 @@ export function dropSuggestionIssues(packet, review) {
   if (!issues.length || !suggestions.length) return null;
   const onlySuggestions = issues.every(issue => {
     const text = String(issue || '');
-    return SUGGESTION_ISSUE.test(text) && !DOCUMENT_ISSUE.test(text.replace(SUGGESTION_ISSUE, ' '));
+    return SUGGESTION_ISSUE.test(text) && (!DOCUMENT_ISSUE.test(text.replace(SUGGESTION_ISSUE, ' ')) || aboutNote(text));
   });
   if (!onlySuggestions) return null;
   packet.suggestions = [];
@@ -838,7 +851,11 @@ export class Workflow {
         const scope = revising ? revisionScope(request) : 'all';
         const kept = scope === 'cover-letter' ? protectedParts(job.packet) : null;
         let repair = null, groundingGaps = [];
-        for (let attempt = 0; attempt < 2; attempt++) {
+        // One retry is for deterministic findings before review, one for the review's own
+        // findings. When the pre-review retry spent attempt 0, a review that still finds an
+        // unsupported claim gets one redraft of its own instead of failing the packet.
+        let attempts = 2, draftRetried = false;
+        for (let attempt = 0; attempt < attempts; attempt++) {
           carriedRows = [];
           // roleOrder is the candidate's own order for experience; on a revision their request wins over it.
           packet = await run(PACKET_INSTRUCTION, { job: providerJob(job), roleAnswers: job.roleAnswers || '', ...lineData, ...foldInput(folded), ...(voiceTarget ? { voiceTarget } : {}), roleOrder: roleOrderOf(state), ...(standard && !revising ? { master: standard } : {}),
@@ -862,7 +879,8 @@ export class Workflow {
           ].filter(({ item }) => !hasEvidence(item, context));
           if (!packet.resume.length) throw new Error(PACKET_EVIDENCE_ERROR);
           if (uncited.length) {
-            if (attempt === 1) throw new Error(PACKET_EVIDENCE_ERROR);
+            if (attempt >= 1) throw new Error(PACKET_EVIDENCE_ERROR);
+            draftRetried = true;
             // One retry carries every deterministic finding, so the letter check adds
             // no model call: the evidence failures and any repeated resume sentences
             // go in the same reviewFeedback.
@@ -921,6 +939,7 @@ export class Workflow {
               ...letterRetryFeedback(letterOverlaps(packet.coverLetter, packet.resume)),
             ];
             await this.progress(id, placement.ambiguous ? 'Putting each accomplishment under its role' : credentialGaps.length ? 'Adding the credential this posting needs' : experienceGaps.length ? 'Keeping the experience this posting asks for' : 'Keeping counts exactly as the sources state');
+            draftRetried = true;
             continue;
           }
           // No retry is left: a credential the posting needs that the draft still omits
@@ -1045,7 +1064,9 @@ export class Workflow {
             break;
           }
           if (review.passed && !review.issues.length) break;
-          if (attempt === 0) {
+          const reviewRetry = attempt === 0 || (attempt === 1 && draftRetried && attempts === 2);
+          if (reviewRetry && attempt === 1) attempts = 3;
+          if (reviewRetry) {
             // The reviewer's own retry already re-runs the drafter; name any repeated
             // resume sentences there too instead of spending another call on them.
             // Letter overlap alone never starts a retry: it rides on this one, and

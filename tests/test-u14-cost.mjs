@@ -12,7 +12,7 @@ import { candidate, fixtureAgent, fixtureProviders } from '../plainhand/test-fix
 import { EVALUATE_INSTRUCTION, REVIEW_INSTRUCTION, STANDARD_INSTRUCTION, PACKET_INSTRUCTION, codexExecArgs, CLI_INSTRUCTIONS } from '../plainhand/agents.mjs';
 import { HUMANIZE_INSTRUCTION } from '../plainhand/humanize.mjs';
 import { AgentCache, AGENT_CACHE_VERSION } from '../plainhand/agent-cache.mjs';
-import { foldedHumanize } from '../plainhand/workflow.mjs';
+import { foldedHumanize, dropSuggestionIssues } from '../plainhand/workflow.mjs';
 
 const LONG_DESCRIPTION = 'This is an engineering role designing and testing hardware. '.repeat(10);
 
@@ -222,6 +222,97 @@ test('a review issue that clearly targets a suggestion drops the note instead of
     assert.equal(job.review.resolved.kind, 'dropped-suggestions');
     assert.match(job.review.resolved.reviewerIssues[0], /SOC 2/);
     assert.deepEqual(job.callLog.filter(entry => entry.attempt > 1), [], 'the log shows one attempt');
+  } finally { await h.close(); }
+});
+
+// Live master run (2026-12-07, Claude Opus): the reviewer's only finding was about a note,
+// but it named the certification the note was about, so it was read as a document fact
+// and the master failed after two full draft and review rounds.
+const LIVE_NOTE_ISSUE = 'A suggestion is wrong: it says the certification heading uses September 2025 from your interview, but the packet shows only "Salesforce Certified Associate (2025)". Remove or correct that suggestion.';
+
+test('an issue whose subject is a note is about the note, even when it names a document subject', () => {
+  const resolves = issue => !!dropSuggestionIssues({ suggestions: ['a note'] }, { issues: [issue] });
+  assert.equal(resolves(LIVE_NOTE_ISSUE), true);
+  assert.equal(resolves('The note about the certification date is incorrect; the resume shows the year only.'), true);
+  assert.equal(resolves('The suggestion about the SOC 2 audit is not supported by the sources.'), true);
+  // A finding about a document fact still redrafts, whatever else it mentions.
+  assert.equal(resolves('The resume states a certification the sources do not mention.'), false);
+  assert.equal(resolves('resume:4 ("Earned PMP"): the certification is not in any source. Remove or correct that suggestion too.'), false);
+  assert.equal(resolves('The resume line about GRR says 96% where the sources say 94%; the note about it is wrong.'), false);
+  assert.equal(resolves('The note says dates were left out but the resume lists them.'), false, 'unclear subject stays conservative');
+  assert.equal(dropSuggestionIssues({ suggestions: [] }, { issues: [LIVE_NOTE_ISSUE] }), null, 'nothing to drop');
+});
+
+test('a master review that only faults a note drops the notes and completes without a redraft', async () => {
+  let drafts = 0, reviews = 0;
+  const h = await harness((id, instruction, data, options) => {
+    if (instruction === STANDARD_INSTRUCTION) {
+      drafts++;
+      return { ...fixtureAgent(id, instruction, data, options), suggestions: ['The certification heading uses September 2025 from your interview.'] };
+    }
+    if (instruction === REVIEW_INSTRUCTION) { reviews++; return { passed: false, issues: [LIVE_NOTE_ISSUE] }; }
+    return fixtureAgent(id, instruction, data, options);
+  });
+  try {
+    const task = await h.runTask('standard');
+    assert.equal(task.status, 'complete', task.message);
+    assert.equal(reviews, 1, 'one review');
+    const state = await h.app.workspace.load();
+    assert.deepEqual(state.standard.draft.suggestions, [], 'the faulted note is gone');
+    assert.equal(state.standard.review.resolved.kind, 'dropped-suggestions');
+    assert.match(state.standard.review.resolved.reviewerIssues[0], /A suggestion is wrong/);
+  } finally { await h.close(); }
+});
+
+// Live Stripe and Harvey packets (2026-12-07): a deterministic retry before review spent
+// the one retry, so a real review finding (an invented letter detail) failed the packet
+// with no redraft. The review now gets its own redraft once.
+test('after a pre-review retry, a review finding still gets one redraft', async () => {
+  let packets = 0, reviews = 0;
+  const h = await harness((id, instruction, data, options) => {
+    if (instruction === PACKET_INSTRUCTION) {
+      packets++;
+      const draft = fixtureAgent(id, instruction, data, options);
+      // The first draft has a line with no source reference: the cheap pre-review retry.
+      return packets === 1 ? { ...draft, resume: draft.resume.map((item, index) => index === 0 ? { ...item, evidence: [] } : item) } : draft;
+    }
+    if (instruction === REVIEW_INSTRUCTION) {
+      reviews++;
+      return reviews === 1
+        ? { passed: false, issues: ["cover: The sentence 'The people who felt it most were in finance.' adds a detail no source states."] }
+        : fixtureAgent(id, instruction, data, options);
+    }
+    return fixtureAgent(id, instruction, data, options);
+  });
+  try {
+    const jobId = await h.addJob();
+    assert.equal((await h.runTask('evaluate', { jobId })).status, 'complete');
+    await h.ui('jobs.select', { jobId, selected: true });
+    const task = await h.runTask('prepare', { jobId });
+    assert.equal(task.status, 'complete', task.message);
+    assert.equal(packets, 3, 'first draft, the pre-review retry, and the review redraft');
+    assert.equal(reviews, 2, 'the redraft is reviewed again');
+    const job = (await h.app.workspace.load()).jobs.find(item => item.id === jobId);
+    assert.equal(job.review.passed, true);
+    const second = h.calls.filter(call => call.instruction === PACKET_INSTRUCTION)[2];
+    assert.ok(second.data.reviewFeedback.some(line => /felt it most/.test(line)), 'the redraft is told the review finding');
+  } finally { await h.close(); }
+});
+
+test('without a pre-review retry, a review that fails twice still stops after two drafts', async () => {
+  let packets = 0;
+  const h = await harness((id, instruction, data, options) => {
+    if (instruction === PACKET_INSTRUCTION) { packets++; return fixtureAgent(id, instruction, data, options); }
+    if (instruction === REVIEW_INSTRUCTION) return { passed: false, issues: ['The resume states a certification the sources do not mention.'] };
+    return fixtureAgent(id, instruction, data, options);
+  });
+  try {
+    const jobId = await h.addJob();
+    assert.equal((await h.runTask('evaluate', { jobId })).status, 'complete');
+    await h.ui('jobs.select', { jobId, selected: true });
+    const task = await h.runTask('prepare', { jobId });
+    assert.equal(task.status, 'failed');
+    assert.equal(packets, 2, 'the budget is unchanged when no pre-review retry ran');
   } finally { await h.close(); }
 });
 

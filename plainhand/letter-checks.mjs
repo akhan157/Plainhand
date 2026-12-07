@@ -60,8 +60,8 @@ export function letterRetryFeedback(overlaps, limit = 3) {
 // The final-attempt record: quality, not a factual finding, so the packet is kept.
 export function overlapSuggestion(overlaps) {
   const first = overlaps[0];
-  const count = overlaps.length === 1 ? 'one sentence' : `${overlaps.length} sentences`;
-  return `Cover letter: ${count} restate the resume word for word. "${condensed(first.sentence, 160)}" repeats a resume line; rewrite it as the story behind the line on the next draft.`;
+  const count = overlaps.length === 1 ? 'one sentence restates' : `${overlaps.length} sentences restate`;
+  return `Cover letter: ${count} the resume word for word. "${condensed(first.sentence, 160)}" repeats a resume line; rewrite it as the story behind the line on the next draft.`;
 }
 
 // ── Greeting and sign-off ───────────────────────────────────────────────────

@@ -1312,7 +1312,8 @@ test('application review edits stable fields, shows the presubmit check and fall
         const job = state.jobs.find(j => j.id === ws.ids.acme);
         job.browserCheckpoint = { at: new Date().toISOString(), packetHash: job.approvedHash, navigation: [], result: { filled: ['Full name'], skipped: ['Location'], failed: [], uploads: [], kept: [], misses }, check: { ready: false, summary: { filled: 12, flagged: 11, mismatched: 0, requiredFlagged: 8 }, items: [{ key: 'where', label: 'Location', status: 'flagged', required: true, reason: 'choice', text: 'Choose the option that applies to you.' }] } };
       });
-      const results = { open: plan, fill: { filled: ['name', 'where'], offered: 1, misses }, attention: { message: 'The fixture window is ready.' } };
+      const results = { open: plan, fill: { filled: ['name', 'where'], offered: 1, misses }, attention: { message: 'The fixture window is ready.' },
+        autofill: { ...plan, steps: [{ at: new Date().toISOString(), filled: ['Full name'], skipped: ['Location'] }], observation: { state: 'needs-answers', message: 'Plainhand filled what it could on this page.' } } };
       await route.fulfill(action in results ? { json: results[action] } : { status: 409, json: { error: 'The fixture browser is unavailable.' } });
     });
     await page.goto(ws.base);
@@ -1346,13 +1347,21 @@ test('application review edits stable fields, shows the presubmit check and fall
     await panel.getByText('The answers you reviewed before filling').click();
     await panel.getByRole('heading', { name: 'Review the form answers' }).waitFor();
     assert.deepEqual(calls.at(-1), { action: 'fill', id: ws.ids.acme, answers: { name: 'X'.repeat(119) + ' Y', document: '__resume__', where: 'boston', project: 'Tested the fixture chassis.' } });
+    // "Autofill to final review" fills in the same request (live Stripe run, 2026-12-07):
+    // its plan arrives already filled, so the review list starts collapsed too.
+    await panel.getByText('The answers you reviewed before filling').click();
+    await panel.getByRole('heading', { name: 'Review the form answers' }).waitFor({ state: 'hidden' });
+    await panel.getByRole('button', { name: 'Autofill to final review' }).click();
+    await panel.getByText('Plainhand filled what it could on this page.').waitFor();
+    await panel.getByText('The answers you reviewed before filling').waitFor();
+    await panel.getByRole('heading', { name: 'Review the form answers' }).waitFor({ state: 'hidden' });
     await panel.getByRole('button', { name: 'Resume inspection' }).click();
     await toastSays(page, 'The fixture browser is unavailable.');
     await panel.getByRole('heading', { name: 'Apply by hand' }).waitFor();
     await panel.getByRole('button', { name: 'I submitted this application' }).click();
     await page.getByRole('button', { name: 'Not yet' }).click();
     assert.equal((await ws.job(ws.ids.acme)).submittedAt || null, null);
-    assert.deepEqual(calls.map(call => call.action), ['open', 'attention', 'fill', 'resume']);
+    assert.deepEqual(calls.map(call => call.action), ['open', 'attention', 'fill', 'autofill', 'resume']);
     assert.deepEqual(external, []);
     assert.equal(errors.length, 1);
     assert.match(errors[0], /status of 409/);

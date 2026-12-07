@@ -375,8 +375,9 @@ function ApplyTab({ job }) {
   const blocked = name => !!running && running !== name;
   // Once a fill has run, the "ready to fill" plan is history: the checkpoint below says
   // what happened. The reviewed answers stay one click away for another pass.
-  const filledOnce = Boolean(plan?.filled);
-  const reviewForm = plan?.fields?.length ? html`<form class="answers-form" onSubmit=${async e => { e.preventDefault(); try { const r = await api('browser/fill', { id: job.id, answers: plan.answers }); setPlan({ ...plan, filled: true });
+  // "Autofill to final review" fills in the same request, so its steps say a fill ran.
+  const filledOnce = Boolean(plan?.filled) || (plan?.steps || []).some(step => step.filled?.length);
+  const reviewForm = plan?.fields?.length ? html`<form class="answers-form" onSubmit=${async e => { e.preventDefault(); try { const r = await api('browser/fill', { id: job.id, answers: plan.answers }); setPlan({ ...plan, filled: true, filledAt: Date.now() });
           const missed = (r.misses || []).filter(item => item.why !== 'kept').length;
           toast(`${r.filled.length} fields filled.${missed ? ` ${missed} planned ${missed === 1 ? 'answer' : 'answers'} did not go in; the list is below.` : ''}${r.offered ? ` ${r.offered} of your answers can be saved for next time; approve them in Workspace.` : ''} Review the rest in the application browser.`); refresh(); } catch (error) { toast(error.message, true); } }}>
       <h3>Review the form answers</h3>
@@ -418,7 +419,7 @@ function ApplyTab({ job }) {
     ${plan?.navigation?.length ? html`<p class="muted-text">Your agent took ${plan.navigation.length} navigation ${plan.navigation.length === 1 ? 'step' : 'steps'}.</p>` : null}
     ${n ? html`<p class="progress-note"><${Icon} name="check" /><span>${n} form ${n === 1 ? 'step' : 'steps'} processed in this run.</span></p>` : null}
     ${reviewForm && !submitted ? (filledOnce
-      ? html`<details class="cal-within"><summary>The answers you reviewed before filling (open to change them and fill again)</summary>${reviewForm}</details>`
+      ? html`<details class="cal-within" key=${'reviewed-' + (plan.filledAt || '') + '-' + (plan.steps?.length || 0) + '-' + (plan.steps?.at(-1)?.at || '')}><summary>The answers you reviewed before filling (open to change them and fill again)</summary>${reviewForm}</details>`
       : reviewForm) : null}
     ${checkpoint?.check ? html`<${PresubmitCheck} check=${checkpoint.check} />` : plan?.check ? html`<${PresubmitCheck} check=${plan.check} preview=${true} />` : null}
     ${checkpoint ? html`<${Section} title="Last browser checkpoint" id="ap-checkpoint">

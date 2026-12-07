@@ -2,6 +2,26 @@
 
 ## Unreleased
 
+### Fixes from the live Opus run (master resume, Apply tab)
+
+- When the factual review's only finding is that one of Plainhand's own notes is
+  wrong ("A suggestion is wrong: it says the certification heading uses September
+  2025…"), the notes are dropped and the master resume or packet finishes. Before,
+  naming the certification the note was about made it read as a resume fact, and
+  the master failed after two full rounds. A finding about a resume, letter or
+  answer line still redrafts.
+- **Autofill tidies the Apply tab too.** After "Autofill to final review", the
+  "ready to fill" review list collapses like it does after "Fill these reviewed
+  answers", so the checkpoint is what you read.
+- The cover-letter overlap note reads "one sentence restates", not "restate".
+- **A packet's review gets its own redraft.** When a quick fix before review
+  (a missing source reference, a dropped credential or experience line) used the
+  one retry, a review that still found an unsupported sentence stopped the packet.
+  It now gets one redraft, so 2 of 4 live Opus prepares that stopped would have
+  finished.
+- **Setting your work beside the posting's words is a note, not a stop.** "Presents
+  her book as the posting's high-volume book" is a wording concern about sourced
+  facts, like the other posting pairings. An invented fact still stops the packet.
 ### Lever fills and resume parsing from the first real-portal run (from #42)
 
 - **Lever keeps the resume.** Lever reads a chosen resume to prefill its form;
