@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+### A wrong note no longer stops the master resume (live Opus run)
+
+- When the factual review's only finding is that one of Plainhand's own notes is
+  wrong ("A suggestion is wrong: it says the certification heading uses September
+  2025…"), the notes are dropped and the master resume or packet finishes. Before,
+  naming the certification the note was about made it read as a resume fact, and
+  the master failed after two full rounds. A finding about a resume, letter or
+  answer line still redrafts.
+
 ### Greenhouse links that redirect to the employer's site (re-audit 3)
 
 - **One link can be prefilled and form-filled.** A Greenhouse board link such as

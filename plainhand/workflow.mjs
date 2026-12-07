@@ -251,6 +251,19 @@ export function guardSuggestions(suggestions, resume = [], coverLetter = '') {
 // deliberately narrow: an issue that mentions a document fact still goes to the redraft.
 const SUGGESTION_ISSUE = /\b(?:suggestions?|notes?)\b/i;
 const DOCUMENT_ISSUE = /\b(?:resume|cv|cover letter|letter|answers?|bullets?|claims?|employers?|job titles?|dates?|degrees?|certifications?|licen[cs]es?|numbers?|salary|compensation)\b/i;
+// A complaint whose subject is a note ("A suggestion is wrong: it says the certification
+// heading uses September 2025…", "Remove or correct that suggestion") names the document
+// subject the note talks about, so DOCUMENT_ISSUE alone would treat it as a document
+// fact. It is about the note when its first sentence makes the note the subject or asks
+// for the note to go, and it cites no resume, letter or answer entry.
+const NOTE_SUBJECT = /^\s*(?:(?:the|a|an|one|this|that|its|first|second|last|final)\s+)?(?:[\w'-]+\s+){0,3}?(?:suggestions?|notes?)\b[^.]{0,160}?\b(?:is|are|was|were)\s+(?:wrong|incorrect|inaccurate|mistaken|false|misleading|outdated|stale|contradict\w*|not (?:accurate|correct|true|supported))\b/i;
+const NOTE_FIX = /\b(?:remove|drop|delete|correct|fix|revise)\s+(?:or\s+(?:remove|drop|delete|correct|fix|revise)\s+)?(?:that|this|the|those|these)\s+(?:suggestions?|notes?)\b/i;
+const DOCUMENT_REF = /\b(?:resume|answer):\s*\d+|\bcover(?:\s*letter)?:\s*\d+/i;
+const aboutNote = text => {
+  if (DOCUMENT_REF.test(text)) return false;
+  const first = text.split(/(?<=[.!?])\s+/)[0] || '';
+  return NOTE_SUBJECT.test(first) || (SUGGESTION_ISSUE.test(first) && NOTE_FIX.test(text));
+};
 export function dropSuggestionIssues(packet, review) {
   if (review.blockingCalibration) return null;
   const issues = Array.isArray(review?.issues) ? review.issues : [];
@@ -258,7 +271,7 @@ export function dropSuggestionIssues(packet, review) {
   if (!issues.length || !suggestions.length) return null;
   const onlySuggestions = issues.every(issue => {
     const text = String(issue || '');
-    return SUGGESTION_ISSUE.test(text) && !DOCUMENT_ISSUE.test(text.replace(SUGGESTION_ISSUE, ' '));
+    return SUGGESTION_ISSUE.test(text) && (!DOCUMENT_ISSUE.test(text.replace(SUGGESTION_ISSUE, ' ')) || aboutNote(text));
   });
   if (!onlySuggestions) return null;
   packet.suggestions = [];
