@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-### A wrong note no longer stops the master resume (live Opus run)
+### Fixes from the live Opus run (master resume, Apply tab)
 
 - When the factual review's only finding is that one of Plainhand's own notes is
   wrong ("A suggestion is wrong: it says the certification heading uses September
@@ -10,6 +10,10 @@
   naming the certification the note was about made it read as a resume fact, and
   the master failed after two full rounds. A finding about a resume, letter or
   answer line still redrafts.
+- **Autofill tidies the Apply tab too.** After "Autofill to final review", the
+  "ready to fill" review list collapses like it does after "Fill these reviewed
+  answers", so the checkpoint is what you read.
+- The cover-letter overlap note reads "one sentence restates", not "restate".
 
 ### Greenhouse links that redirect to the employer's site (re-audit 3)
 

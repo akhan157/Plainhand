@@ -375,7 +375,8 @@ function ApplyTab({ job }) {
   const blocked = name => !!running && running !== name;
   // Once a fill has run, the "ready to fill" plan is history: the checkpoint below says
   // what happened. The reviewed answers stay one click away for another pass.
-  const filledOnce = Boolean(plan?.filled);
+  // "Autofill to final review" fills in the same request, so its steps say a fill ran.
+  const filledOnce = Boolean(plan?.filled) || (plan?.steps || []).some(step => step.filled?.length);
   const reviewForm = plan?.fields?.length ? html`<form class="answers-form" onSubmit=${async e => { e.preventDefault(); try { const r = await api('browser/fill', { id: job.id, answers: plan.answers }); setPlan({ ...plan, filled: true });
           const missed = (r.misses || []).filter(item => item.why !== 'kept').length;
           toast(`${r.filled.length} fields filled.${missed ? ` ${missed} planned ${missed === 1 ? 'answer' : 'answers'} did not go in; the list is below.` : ''}${r.offered ? ` ${r.offered} of your answers can be saved for next time; approve them in Workspace.` : ''} Review the rest in the application browser.`); refresh(); } catch (error) { toast(error.message, true); } }}>
