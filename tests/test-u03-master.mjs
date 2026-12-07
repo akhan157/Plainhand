@@ -598,3 +598,24 @@ test('a credential the master writes two ways is carried once', async () => {
     assert.equal(packet.resume.filter(entry => /PMP/.test(entry.text)).length, 1, 'one PMP line');
   } finally { await h.close(); }
 });
+
+test('masterCompleteness does not split hyphenated date ranges into fake roles and recognises Project Experience and Technical Skills', () => {
+  const cv = [
+    'PROFESSIONAL EXPERIENCE',
+    'Municipal Water Authority                                                 Queens, NY',
+    'Mechanical Engineering Intern              May 2024 - Aug. 2024; May 2025 - Aug. 2025',
+    '   Designed sewer infrastructure plans in AutoCAD.',
+    'PROJECT EXPERIENCE',
+    'University Rocketry Team                                              Binghamton, NY',
+    'Light Speed Range Finder Development                               Jan. - May 2025',
+    '   Researched GPS extraction within ITAR restrictions.',
+    'Hydrostatic Pressure Tester -- Junior Design Project               Jan. - May 2025',
+    '   Conducted FEA stress analysis (308K+ nodes) with factor of safety 3.14.',
+    'TECHNICAL SKILLS',
+    'CAD & Simulation: SOLIDWORKS, AutoCAD, GD&T',
+  ].join('\n');
+  const report = masterCompleteness([{ id: 'cv', text: cv }], []);
+  assert.deepEqual(report.roles, [], 'hyphenated date ranges and Project Experience lines are never misread as broken experience roles');
+  const completed = completeMasterResume([{ id: 'cv', text: cv }], []);
+  assert.deepEqual(completed.added, [], 'last-resort repair adds no garbled date-fragment headings');
+});

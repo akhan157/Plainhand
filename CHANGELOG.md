@@ -2,6 +2,25 @@
 
 ## Unreleased
 
+### Lever fills and resume parsing from the first real-portal run (from #42)
+
+- **Lever keeps the resume.** Lever reads a chosen resume to prefill its form;
+  Plainhand blocks that read (nothing is sent) and no longer reports the resume
+  as failed. A file control that renames itself after a file is chosen is the
+  same question, so the fill goes on.
+- **Lever's Current location is picked from its list.** Lever clears a typed
+  location unless it is chosen from its suggestions; Plainhand now types the
+  place and picks the suggestion that names it.
+- **The job description is the description.** On Greenhouse pages that carry the
+  application form under the posting, the saved description no longer includes
+  the form's questions and EEO widgets.
+- **Resume reading.** Project, Research, Volunteer and Leadership Experience stay
+  their own sections; returning-internship dates separated by a semicolon read
+  as one role; a role line whose dates sit at the right is not split off; a
+  single-spaced PDF header keeps its first section heading.
+- **Evaluation credit.** An Education or Certification row that is only a heading
+  counts as present on the tailored resume.
+
 ### Greenhouse links that redirect to the employer's site (re-audit 3)
 
 - **One link can be prefilled and form-filled.** A Greenhouse board link such as

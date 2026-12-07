@@ -80,13 +80,29 @@ function sectionOf(line) {
   if (/^(?:experience|employment(?: history)?|work history|work experience|professional experience|relevant experience)$/.test(value)) return 'experience';
   if (/^(?:education|training|education (?:&|and) training)$/.test(value)) return 'education';
   if (/^(?:certifications?|licen[cs]e?s?|licenses? (?:&|and) certifications?|certifications? (?:&|and) licen[cs]es?|certificates?)$/.test(value)) return 'credentials';
-  if (/^(?:projects?|publications?|papers?|awards?|honou?rs?|volunteer\w*)$/.test(value)) return 'other';
-  if (/^(?:summary|profile|skills?|interests?|languages?|references?)$/.test(value)) return 'skip';
+  if (/^(?:projects?|project experience|research(?: experience)?|publications?|papers?|awards?|honou?rs?|volunteer(?: work| experience)?|leadership(?: experience)?|activities)$/.test(value)) return 'other';
+  if (/^(?:summary|profile|(?:technical )?skills?|interests?|languages?|references?)$/.test(value)) return 'skip';
   return null;
 }
 
 const stripLine = line => clean(line).replace(/^[#>\s*•·\-–—▪◦]+/, '').trim();
-const splitHeading = line => line.split(SEPARATOR).map(part => part.trim()).filter(Boolean);
+const DATE_TOKEN_LEFT = /(?:(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\.?|(?:19|20)\d{2})$/i;
+const DATE_TOKEN_RIGHT = /^(?:(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\.?|(?:19|20)\d{2}|present|current|now|ongoing|today)\b/i;
+function splitHeading(line) {
+  const raw = String(line ?? '');
+  const out = [];
+  let start = 0;
+  for (const match of raw.matchAll(new RegExp(SEPARATOR.source, 'g'))) {
+    const left = raw.slice(start, match.index).trim();
+    const right = raw.slice(match.index + match[0].length).trim();
+    if (DATE_TOKEN_LEFT.test(left) && DATE_TOKEN_RIGHT.test(right)) continue;
+    if (left) out.push(left);
+    start = match.index + match[0].length;
+  }
+  const tail = raw.slice(start).trim();
+  if (tail) out.push(tail);
+  return out;
+}
 
 // A packed heading keeps the period of its sentence; the date field is the date only.
 const dateField = value => String(value ?? '').replace(/[.,;]+$/, '');
