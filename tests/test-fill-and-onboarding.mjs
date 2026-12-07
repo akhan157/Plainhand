@@ -10,7 +10,7 @@ import { presubmitCheck, indistinctChoices } from '../plainhand/presubmit.mjs';
 import { describesExperience, storyReplies, profileProgress, progressChecks } from '../plainhand/web/ui/profile-progress.mjs';
 import { answeredQuestions, repeatsAnswered, profileCoverage } from '../plainhand/profile-coverage.mjs';
 import { profileStrength } from '../plainhand/profile-strength.mjs';
-import { lookupPosting, splitPageTitle, companyFromSlug } from '../plainhand/posting-lookup.mjs';
+import { lookupPosting, splitPageTitle, companyFromSlug, postingKey } from '../plainhand/posting-lookup.mjs';
 import { clipWords, panelAfterNavigation } from '../plainhand/web/ui/view-rules.mjs';
 
 const fixture = name => readFile(new URL(`./fixtures/${name}`, import.meta.url), 'utf8');
@@ -186,10 +186,24 @@ test('Add a job: Greenhouse, Lever and Ashby links give company, role and locati
   const fetch = respond({
     'https://boards-api.greenhouse.io/v1/boards/examplecorp/jobs/4455': { title: 'Customer Success Manager', company_name: 'Example Corp', location: { name: 'Chicago, IL' } },
     'https://api.lever.co/v0/postings/example-labs/0a1b2c3d-1111-2222-3333-444455556666': { text: 'Support Engineer', categories: { location: 'Remote' } },
+    'https://api.lever.co/v0/postings/examplelabs/0a1b2c3d-1111-2222-3333-444455556666': { text: 'Support Engineer', categories: { location: 'Remote' } },
+    'https://api.ashbyhq.com/posting-api/job-board/exampleinc': { jobs: [{ id: '0a1b2c3d-1111-2222-3333-444455556666', title: 'Mid-Market Account Manager', location: 'Remote' }] },
+    'https://boards-api.greenhouse.io/v1/boards/stripe/jobs/1': { title: 'Wrong', id: 2 },
     'https://jobs.ashbyhq.com/example-inc/0a1b2c3d-1111-2222-3333-444455556666': '<html><head><title>Mid-Market Account Manager @ Example Inc</title></head></html>',
   });
   assert.deepEqual(await lookupPosting('https://job-boards.greenhouse.io/examplecorp/jobs/4455?utm_source=x', { fetch }), { company: 'Example Corp', title: 'Customer Success Manager', location: 'Chicago, IL' });
-  assert.deepEqual(await lookupPosting('https://stripe.example/careers?gh_jid=1', { fetch }), null);
+  assert.deepEqual(await lookupPosting('https://stripe.example/careers?gh_jid=1', { fetch }), null, 'a board that answers 404 is not a posting');
+  // An employer's own link that names the posting resolves through the ATS public API.
+  assert.deepEqual(await lookupPosting('https://careers.examplecorp.com/careers/listing/customer-success-manager/4455?gh_jid=4455', { fetch }), { company: 'Example Corp', title: 'Customer Success Manager', location: 'Chicago, IL' });
+  assert.deepEqual(await lookupPosting('https://examplecorp.com/jobs/search?gh_jid=4455&utm_source=x', { fetch }), { company: 'Example Corp', title: 'Customer Success Manager', location: 'Chicago, IL' });
+  assert.deepEqual(await lookupPosting('https://jobs.examplelabs.co.uk/role?lever-source=x&id=0a1b2c3d-1111-2222-3333-444455556666', { fetch }), null, 'a Lever id that is not in the path is not read');
+  assert.deepEqual(await lookupPosting('https://examplelabs.com/jobs/0a1b2c3d-1111-2222-3333-444455556666?lever-source=site', { fetch }), { company: 'Examplelabs', title: 'Support Engineer', location: 'Remote' });
+  assert.deepEqual(await lookupPosting('https://exampleinc.com/careers?ashby_jid=0a1b2c3d-1111-2222-3333-444455556666', { fetch }), { company: 'Exampleinc', title: 'Mid-Market Account Manager', location: 'Remote' });
+  assert.equal(await lookupPosting('https://examplecorp.com/careers', { fetch }), null, 'no posting id: nothing to look up');
+  assert.equal(await lookupPosting('https://examplecorp.com/jobs?gh_jid=notanumber', { fetch }), null);
+  assert.equal(postingKey('https://job-boards.greenhouse.io/examplecorp/jobs/4455'), postingKey('https://careers.examplecorp.com/x/4455?gh_jid=4455'));
+  assert.equal(postingKey('https://job-boards.greenhouse.io/embed/job_app?for=examplecorp&token=4455'), 'greenhouse:4455');
+  assert.equal(postingKey('https://examplecorp.com/careers'), '');
   assert.deepEqual(await lookupPosting('https://jobs.lever.co/example-labs/0a1b2c3d-1111-2222-3333-444455556666/apply', { fetch }), { company: 'Example Labs', title: 'Support Engineer', location: 'Remote' });
   assert.deepEqual(await lookupPosting('https://jobs.ashbyhq.com/example-inc/0a1b2c3d-1111-2222-3333-444455556666/application', { fetch }), { company: 'Example Inc', title: 'Mid-Market Account Manager', location: '' });
   // Only known ATS hosts are fetched; an unknown host or a plain-HTTP link never is.

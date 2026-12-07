@@ -2,6 +2,36 @@
 
 ## Unreleased
 
+### Greenhouse links that redirect to the employer's site (re-audit 3)
+
+- **One link can be prefilled and form-filled.** A Greenhouse board link such as
+  `job-boards.greenhouse.io/stripe/jobs/…` that the employer redirects to its own
+  careers page is no longer refused with "The application left the supported
+  hiring portal." When the page carries the same `gh_jid` and embeds that
+  posting's Greenhouse form, the session continues on the employer's site. A
+  redirect to an unrelated site, another posting, or a page without the form
+  still stops, now at once and naming the site.
+- **Autofill says why it stopped.** A form that cannot be opened shows its reason
+  on the Apply tab instead of a toast that fades, and Autofill stops starting new
+  steps after 150 seconds (`PLAINHAND_AUTOFILL_BUDGET_MS`) with a message.
+- **Employer links are prefilled too.** Company and role come from the ATS public
+  API for an employer link with `gh_jid`, a Lever posting id or an `ashby_jid`.
+- **The same posting under two links is one job.** Adding the employer link of a
+  posting you saved from the board link (or the reverse) says which saved job it
+  is. Two postings with different ids and the same title stay two jobs.
+- **Edited titles verify.** A title like "Customer Success Manager (Chicago,
+  company link)" or "Senior Customer Success Manager" is accepted; another role
+  is still refused.
+- **School and country now land.** A school answer loses its graduation year and
+  degree and is found whether the list spells the campus "Wisconsin-Milwaukee" or
+  "Wisconsin - Milwaukee", or the answer is "UWM". "United States" matches a list
+  that says "US" (also USA, UK, UAE, The Netherlands and others), in lists you
+  type into and in plain selects.
+- **The Apply tab explains the fill.** After filling, the "ready to fill" review
+  collapses and the checkpoint lists each planned answer that did not go in, with
+  the reason in plain words, so "14 ready · 9 for you" becoming "12 filled · 11
+  for you" is explained.
+
 ### Lines with no employer, packet notes and the interview (new-user audit 3)
 
 - **No line prints under the wrong employer.** An Experience line the sources do
