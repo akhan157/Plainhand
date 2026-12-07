@@ -11,7 +11,7 @@ const MATCH_TEXT = { matched: 'Matched', assigned: 'Assigned by you', unmatched:
 function describe(proposal, job) {
   const v = proposal.value;
   if (proposal.kind === 'status') return `Change the status to ${v}`;
-  if (proposal.kind === 'interview') return `Add the ${v.stage} on ${v.date}${v.timeLabel ? ` at ${v.timeLabel}` : v.time ? ` at ${v.time}` : ''} to the interview record`;
+  if (proposal.kind === 'interview') return `Add the ${v.stage} on ${v.date}${v.timeLabel ? ` at ${v.timeLabel}` : v.time ? ` at ${v.time}` : ''}${v.time && v.durationMinutes ? ` for ${v.durationMinutes} minutes` : ''} to the interview record`;
   const old = job?.record?.nextAction;
   return `Set the next action to “${v.text}”${v.due ? `, due ${v.due}` : ''}${old ? ` (replaces “${old.text}”)` : ''}`;
 }

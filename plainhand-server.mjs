@@ -16,7 +16,7 @@ import { profileStrength } from './plainhand/profile-strength.mjs';
 import { memoryReport } from './plainhand/memory-checks.mjs';
 import { currentCalibration } from './plainhand/claim-calibration.mjs';
 import { candidateLine } from './plainhand/claim-line.mjs';
-import { presubmitCheck, indistinctChoices } from './plainhand/presubmit.mjs';
+import { employmentStatus, presubmitCheck, indistinctChoices } from './plainhand/presubmit.mjs';
 import { extractText as extractPdfBytes } from './plainhand/pdf-text.mjs';
 import { deriveFormat, cleanFormat, DEFAULT_FORMAT, renderResumeHtml } from './plainhand/resume-format.mjs';
 import { isSensitiveLabel } from './plainhand/field-policy.mjs';
@@ -154,12 +154,12 @@ export async function createPlainhand({ root = APP_ROOT, workflowOptions = {}, b
         plan.questions = result.questions.filter(q => unanswered.some(f => f.key === q.key) && typeof q.question === 'string').map(q => ({ key: q.key, question: q.question.slice(0, 2000) }));
       } catch { plan.warning = 'Your agent could not finish the remaining answers. Common fields are ready; add your own answers below or retry inspection.'; }
     }
-    plan.check = presubmitCheck({ fields: plan.fields, answers: plan.answers, questions: plan.questions || [], profile: state.profile, atsCheck: job.atsCheck });
+    plan.check = presubmitCheck({ fields: plan.fields, answers: plan.answers, questions: plan.questions || [], profile: state.profile, atsCheck: job.atsCheck, employment: employmentStatus(job.packet?.resume?.length ? job.packet.resume : state.standard?.draft?.resume) });
     appBrowserPlans.set(job.id, plan); return plan;
   }
   async function fillPage(state, job, plan, answers) {
     const fill = await browser.fill(job, answers, await workspace.safe(job.pdf), await coverLetterPath(job));
-    const check = presubmitCheck({ fields: plan.fields, answers, questions: plan.questions || [], fill, profile: state.profile, atsCheck: job.atsCheck });
+    const check = presubmitCheck({ fields: plan.fields, answers, questions: plan.questions || [], fill, profile: state.profile, atsCheck: job.atsCheck, employment: employmentStatus(job.packet?.resume?.length ? job.packet.resume : state.standard?.draft?.resume) });
     // Readback is only needed for the check. Candidate-entered values stay out of checkpoints.
     const { expected, readback, attachments, ...result } = fill;
     return { result, check };

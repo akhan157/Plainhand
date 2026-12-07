@@ -36,6 +36,13 @@ export function clockTime(value, label) {
   if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(result)) throw new Error(`Record the ${label} as a real time (HH:MM, 24-hour).`);
   return result;
 }
+// How long a timed interview lasts, in whole minutes (5 to 480).
+function interviewMinutes(value) {
+  if (value === undefined || value === null || value === '') return null;
+  const minutes = Number(value);
+  if (!Number.isInteger(minutes) || minutes < 5 || minutes > 480) throw new Error('Record the interview length as whole minutes between 5 and 480.');
+  return minutes;
+}
 // The zone an interview time was given in, when it is not the candidate's own.
 function zoneName(value) {
   const zone = String(value ?? '').trim();
@@ -83,6 +90,7 @@ export function addInterview(job, input, { id = randomUUID(), at = new Date().to
     id, stage: text(input?.stage, 'interview stage', 200, { required: true }), date: calendarDate(input?.date, 'interview date', { required: true }),
     time: clockTime(input?.time, 'interview time'),
     ...(clockTime(input?.time, 'interview time') && input?.timeZone ? { timeZone: zoneName(input.timeZone) } : {}),
+    ...(clockTime(input?.time, 'interview time') && interviewMinutes(input?.durationMinutes) ? { durationMinutes: interviewMinutes(input.durationMinutes) } : {}),
     status: choice(input?.status, INTERVIEW_STATUSES, 'scheduled', 'interview status'), interviewer: text(input?.interviewer, 'interviewer', 200),
     preparation: text(input?.preparation, 'preparation notes', 2000, { multiline: true }), notes: text(input?.notes, 'interview notes', 4000, { multiline: true }), addedAt: at,
   };

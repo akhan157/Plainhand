@@ -75,7 +75,7 @@ test('rules: a recruiter screen invitation is an interview round with its date',
   assert.deepEqual(proposals.map(p => p.kind), ['status', 'interview']);
   assert.equal(proposals[0].value, 'Interview');
   // The email's own time and zone are kept: 2:00pm CT is 14:00 in America/Chicago.
-  assert.deepEqual(proposals[1].value, { stage: 'Phone screen', date: '2026-12-10', time: '14:00', timeZone: 'America/Chicago', timeLabel: '2:00 PM CT' });
+  assert.deepEqual(proposals[1].value, { stage: 'Phone screen', date: '2026-12-10', time: '14:00', timeZone: 'America/Chicago', timeLabel: '2:00 PM CT', durationMinutes: 30 });
   assert.deepEqual(timeIn('Would 9:30 am work, or 14:15?'), { time: '09:30', timeLabel: '9:30 AM' });
   assert.deepEqual(timeIn('at 11am PT on Friday'), { time: '11:00', timeZone: 'America/Los_Angeles', timeLabel: '11:00 AM PT' });
   assert.equal(timeIn('at 3pm CET on Friday'), null, 'a zone Plainhand cannot convert is never read as the candidate’s own');

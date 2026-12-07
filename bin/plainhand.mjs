@@ -54,6 +54,17 @@ const port = Number(portValue);
 const checkout = existsSync(path.join(APP_ROOT, '.git'));
 const dataRoot = path.resolve(explicitRoot || (checkout ? APP_ROOT : path.join(os.homedir(), '.plainhand')));
 
+// "plainhand --version" (or -v) prints the installed version. With update or rollback,
+// --version names the release to move to instead, so it only prints without a command.
+const versionAsked = flags.has('-v') || argv.some(item => item === '--version' || item.startsWith('--version='));
+if (versionAsked && !command && !flags.has('--help') && !flags.has('-h')) {
+  let version = null;
+  try { version = readFileSync(path.join(APP_ROOT, 'VERSION'), 'utf8').trim().split(/\s+/)[0] || null; } catch { /* fall back to package.json */ }
+  if (!version) try { version = JSON.parse(readFileSync(path.join(APP_ROOT, 'package.json'), 'utf8')).version || null; } catch { /* unknown */ }
+  console.log(version || 'unknown');
+  process.exit(version ? 0 : 1);
+}
+
 if (flags.has('--help') || flags.has('-h')) {
   console.log(`Plainhand — your job applications, in your own words
 
@@ -65,6 +76,7 @@ Usage:
   plainhand --port 3211
   plainhand --data-root /path/to/workspace
   plainhand --check
+  plainhand --version
   plainhand update          Install the newest release; your workspace is kept
   plainhand rollback        Return to the version before the last update
   plainhand status          Show versions and any pending workspace migration
@@ -74,6 +86,7 @@ Options:
   --data-root <dir>   Workspace folder (default: this checkout, or ~/.plainhand)
   --no-open           Do not open the browser
   --check             Check Node, Chromium and the workspace, then exit
+  --version, -v       Print the installed version and exit
   --version <tag>     For update and rollback: the release tag or ref to use
   --help              Show this help
 
