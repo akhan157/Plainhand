@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+## 1.2.1 (2026-12-07)
+
+### Small fixes from the 1.2.1 audit
+
+- The master resume card no longer lists why you left a job ("I was laid off in
+  June 2025 when Brightline cut about 30% of CS") as a missing result.
+- A career break that is still going ("after June 2025", "since March 2024",
+  "Dec 2025 onward") is dated "<start> to Present" instead of left out.
+- The calendar file uses an interview's stated length (from the email, the
+  agent, or the new "Length in minutes" field) and keeps one hour otherwise.
+- `plainhand --version` and `-v` print the installed version and exit 0.
+- Between jobs, a "Current company" field says so in the final check instead of
+  "Plainhand has nothing in your profile for this."
+
 ### Fixes from the live Opus run (master resume, Apply tab)
 
 - When the factual review's only finding is that one of Plainhand's own notes is

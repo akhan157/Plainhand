@@ -1,9 +1,9 @@
-cff-version: 1.2.0
+cff-version: 1.2.1
 message: "If you use Plainhand, please cite it using these metadata."
 title: "Plainhand: a local job-application assistant"
 type: software
 version: 1.2.0
-date-released: 2026-12-04
+date-released: 2026-12-07
 authors:
   - name: "akhan157"
 repository-code: "https://github.com/akhan157/plainhand"
