@@ -14,6 +14,14 @@
   "ready to fill" review list collapses like it does after "Fill these reviewed
   answers", so the checkpoint is what you read.
 - The cover-letter overlap note reads "one sentence restates", not "restate".
+- **A packet's review gets its own redraft.** When a quick fix before review
+  (a missing source reference, a dropped credential or experience line) used the
+  one retry, a review that still found an unsupported sentence stopped the packet.
+  It now gets one redraft, so 2 of 4 live Opus prepares that stopped would have
+  finished.
+- **Setting your work beside the posting's words is a note, not a stop.** "Presents
+  her book as the posting's high-volume book" is a wording concern about sourced
+  facts, like the other posting pairings. An invented fact still stops the packet.
 ### Tailored resumes keep the experience a posting asks for
 
 - When a tailored resume drops a master role or line whose subject the posting

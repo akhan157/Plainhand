@@ -36,6 +36,9 @@ export function describeIssue(issue) {
 // Wording concerns. Each pattern names a specific kind of wording issue, never a missing fact.
 const PLURAL_READING = /\b(?:implies?|suggests?|reads? as|presents?)\b[^.]{0,100}\b(?:more than one|several|multiple|many|plural)\b|\b(?:plural|singular)\b/i;
 const SHARED_TITLES = /\bheading\b[^.]*\b(?:both|two|combined|shared|several|multiple|one block|one set|same employer)\b|\b(?:both|two) (?:titles|roles)\b[^.]*\b(?:one block|one set|same|share|above|after)\b|\bone block\b[^.]*\b(?:both|titles)\b/i;
+// "presents her book as the posting's high-volume book", "equates it to the posting's book":
+// the candidate's sourced work set beside the posting's words.
+const POSTING_EQUATING = /\b(?:presents?|frames?|treats?|casts?|positions?)\b[^.]{0,120}\bas (?:the|a|an) (?:posting|role|job)(?:'s|’s)\b|\bequat\w*\b[^.]{0,80}\b(?:to|with) (?:the|a) (?:posting|role|job)(?:'s|’s)\b/i;
 const POSTING_PAIRING = /\b(?:presents?|frames?|pairs?|follows|reads as)\b[^.]{0,120}\b(?:as meeting|as matching|as covering|as fulfilling|that (?:duty|requirement|responsibility))\b|\bscope stretch\b|\bdifferent (?:audience|scope|setting)\b/i;
 // A word that makes an issue about a missing or invented fact, whatever else it says.
 const INVENTED = /\b(?:invent\w*|fabricat\w*|made up|not in any (?:factual )?source|no source (?:states|says|gives|supports)|nothing in the sources|unsupported (?:claim|number|credential|employer|date|degree))\b/i;
@@ -43,7 +46,7 @@ const INVENTED = /\b(?:invent\w*|fabricat\w*|made up|not in any (?:factual )?sou
 export function isSoftIssue(issue) {
   const text = clean(issue);
   if (!text || INVENTED.test(text)) return false;
-  return PLURAL_READING.test(text) || SHARED_TITLES.test(text) || POSTING_PAIRING.test(text);
+  return PLURAL_READING.test(text) || SHARED_TITLES.test(text) || POSTING_PAIRING.test(text) || POSTING_EQUATING.test(text);
 }
 
 // Issues the app itself produced from a deterministic check (a number no source states)

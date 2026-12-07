@@ -264,6 +264,58 @@ test('a master review that only faults a note drops the notes and completes with
   } finally { await h.close(); }
 });
 
+// Live Stripe and Harvey packets (2026-12-07): a deterministic retry before review spent
+// the one retry, so a real review finding (an invented letter detail) failed the packet
+// with no redraft. The review now gets its own redraft once.
+test('after a pre-review retry, a review finding still gets one redraft', async () => {
+  let packets = 0, reviews = 0;
+  const h = await harness((id, instruction, data, options) => {
+    if (instruction === PACKET_INSTRUCTION) {
+      packets++;
+      const draft = fixtureAgent(id, instruction, data, options);
+      // The first draft has a line with no source reference: the cheap pre-review retry.
+      return packets === 1 ? { ...draft, resume: draft.resume.map((item, index) => index === 0 ? { ...item, evidence: [] } : item) } : draft;
+    }
+    if (instruction === REVIEW_INSTRUCTION) {
+      reviews++;
+      return reviews === 1
+        ? { passed: false, issues: ["cover: The sentence 'The people who felt it most were in finance.' adds a detail no source states."] }
+        : fixtureAgent(id, instruction, data, options);
+    }
+    return fixtureAgent(id, instruction, data, options);
+  });
+  try {
+    const jobId = await h.addJob();
+    assert.equal((await h.runTask('evaluate', { jobId })).status, 'complete');
+    await h.ui('jobs.select', { jobId, selected: true });
+    const task = await h.runTask('prepare', { jobId });
+    assert.equal(task.status, 'complete', task.message);
+    assert.equal(packets, 3, 'first draft, the pre-review retry, and the review redraft');
+    assert.equal(reviews, 2, 'the redraft is reviewed again');
+    const job = (await h.app.workspace.load()).jobs.find(item => item.id === jobId);
+    assert.equal(job.review.passed, true);
+    const second = h.calls.filter(call => call.instruction === PACKET_INSTRUCTION)[2];
+    assert.ok(second.data.reviewFeedback.some(line => /felt it most/.test(line)), 'the redraft is told the review finding');
+  } finally { await h.close(); }
+});
+
+test('without a pre-review retry, a review that fails twice still stops after two drafts', async () => {
+  let packets = 0;
+  const h = await harness((id, instruction, data, options) => {
+    if (instruction === PACKET_INSTRUCTION) { packets++; return fixtureAgent(id, instruction, data, options); }
+    if (instruction === REVIEW_INSTRUCTION) return { passed: false, issues: ['The resume states a certification the sources do not mention.'] };
+    return fixtureAgent(id, instruction, data, options);
+  });
+  try {
+    const jobId = await h.addJob();
+    assert.equal((await h.runTask('evaluate', { jobId })).status, 'complete');
+    await h.ui('jobs.select', { jobId, selected: true });
+    const task = await h.runTask('prepare', { jobId });
+    assert.equal(task.status, 'failed');
+    assert.equal(packets, 2, 'the budget is unchanged when no pre-review retry ran');
+  } finally { await h.close(); }
+});
+
 test('a factual review issue still redrafts, and the log shows the second attempt', async () => {
   let packets = 0, reviews = 0;
   const h = await harness((id, instruction, data, options) => {

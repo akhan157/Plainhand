@@ -70,6 +70,11 @@ test('only an invented fact is hard; wording concerns become notes', () => {
   assert.equal(isSoftIssue(pairing), true);
   assert.equal(isSoftIssue(invented), false);
   assert.equal(isSoftIssue(credential), false);
+  // Live Harvey packet (2026-12-07): sourced facts set beside the posting's words.
+  const equating = 'cover: "You describe a high-volume book of business. Mine at Brightline was 62 accounts in the mid-market, around $4.1M in ARR." presents Dana\'s book as the posting\'s high-volume book. The sources show 62 mid-market accounts, not a high-volume SMB scaled book.';
+  assert.equal(isSoftIssue(equating), true);
+  assert.equal(isSoftIssue('cover: presents an invented 40-account book as the posting\'s book.'), false, 'an invented fact stays hard');
+  assert.equal(isSoftIssue("cover: The sentence 'The people who felt it most were in finance.' adds a detail no source states."), false);
   const split = splitReviewIssues({ issues: [plural, invented, pairing, credential] });
   assert.deepEqual(split.hard, [invented, credential]);
   assert.deepEqual(split.soft, [plural, pairing]);
