@@ -219,6 +219,10 @@ try {
   const checkCounts = checkText.match(/^(\d+) filled · (\d+) for you/), checkpointCounts = checkpointText.match(/^(\d+) filled · (\d+) left for you/);
   assert.ok(checkCounts && checkpointCounts, JSON.stringify([checkText, checkpointText]));
   assert.deepEqual(checkpointCounts.slice(1, 3), checkCounts.slice(1, 3), 'the checkpoint and the pre-submit check agree');
+  // After the fill the "ready to fill" plan is not left on screen (audit 2026-12-06, F). Asserted
+  // after the checkpoint reads above, which race the fill's own refresh by design.
+  await page.getByRole('heading', { name: 'Review the form answers', exact: true }).waitFor({ state: 'hidden' });
+  assert.equal(await page.getByRole('heading', { name: 'What Plainhand will fill', exact: true }).count(), 0, 'the pre-fill preview is replaced by the checkpoint');
   await page.getByRole('button', { name: 'Autofill to final review', exact: true }).click();
   await page.getByText('1 form step processed in this run.', { exact: true }).waitFor();
   await page.waitForFunction(() => !document.querySelector('[aria-busy="true"]'));

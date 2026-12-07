@@ -134,6 +134,23 @@ test('undo restores the previous state once, and refuses when the record changed
   } finally { await h.close(); }
 });
 
+test('the same posting under two links is one job; different postings with the same title are two (audit 2026-12-06, D)', async () => {
+  const h = await harness();
+  try {
+    const board = await h.registry.run('jobs.add', { company: 'Synthetic', title: 'Customer Success Manager', url: 'https://job-boards.greenhouse.io/synthetic/jobs/4455' });
+    await assert.rejects(
+      h.registry.run('jobs.add', { company: 'Synthetic Payments', title: 'Customer Success Manager - company link', url: 'https://careers.synthetic-payments.com/careers/listing/customer-success-manager/4455?gh_jid=4455' }),
+      error => error instanceof ActionError && /already in your workspace as Synthetic — Customer Success Manager \(saved from a different link to the same job\)/.test(error.message));
+    // The same title with another posting id is another opening (a second office).
+    const other = await h.registry.run('jobs.add', { company: 'Synthetic', title: 'Customer Success Manager', url: 'https://job-boards.greenhouse.io/synthetic/jobs/9999' });
+    assert.notEqual(other.result.id, board.result.id);
+    // Without a posting id on either link, company and title still decide.
+    await h.registry.run('jobs.add', { company: 'Plain Co', title: 'Engineer', url: 'https://plain.example/careers/1' });
+    await assert.rejects(h.registry.run('jobs.add', { company: 'plain co', title: 'ENGINEER', url: 'https://plain.example/careers/2' }), /already in your workspace/);
+    assert.equal((await h.app.workspace.load()).jobs.length, 3);
+  } finally { await h.close(); }
+});
+
 test('the digest summarises what needs attention without private notes or job text', async () => {
   const h = await harness();
   try {

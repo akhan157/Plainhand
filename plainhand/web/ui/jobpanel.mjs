@@ -293,6 +293,22 @@ export function checkpointCounts(checkpoint) {
   return `${checkpoint.result.filled.length} fields filled · ${checkpoint.result.skipped.length - kept.size} left for you`;
 }
 
+// Why a planned answer did not land, in the words the candidate needs to act on it.
+const MISS_REASONS = {
+  'no-match': 'The form’s list has no option that matches this answer. Choose it yourself in the application browser.',
+  'not-kept': 'The form did not keep what Plainhand entered. Check it in the application browser.',
+  choice: 'Plainhand could not tell which option to pick. Choose it yourself in the application browser.',
+  checkbox: 'Checkboxes are always yours to tick.',
+  'no-file': 'No document was chosen for this upload. Attach it yourself.',
+  gone: 'This question disappeared from the form while it was being filled.',
+};
+// Answers that were planned and did not go in. A field the page already had filled is
+// left alone on purpose, so it is not a miss.
+export function fillMisses(checkpoint) {
+  return (checkpoint?.result?.misses || []).filter(item => item.why !== 'kept' && item.label);
+}
+export function missText(why) { return MISS_REASONS[why] || MISS_REASONS['not-kept']; }
+
 const CHECK_REASONS = { sensitive: 'Personal or legal', 'no-information': 'Not in your profile', document: 'Document', choice: 'Your choice' };
 function PresubmitCheck({ check, preview }) {
   if (!check?.items?.length) return null;
@@ -337,26 +353,15 @@ function ApplyTab({ job }) {
   const setAnswer = (key, value) => setPlan({ ...plan, answers: { ...plan.answers, [key]: value } });
   const n = plan?.steps?.length || 0;
   // When Plainhand can't open or fill the form, the manual kit takes over.
-  const act = (name, fn) => async () => { setRunning(name); try { await fn(); } catch (error) { setManual(true); throw error; } finally { setRunning(null); } };
+  // A failure also stays on screen as the form's status, not only as a toast that fades.
+  const act = (name, fn) => async () => { setRunning(name); try { await fn(); } catch (error) { setManual(true); setPlan({ id: job.id, fields: [], answers: {}, observation: { state: 'unsupported', message: error.message || 'The application could not be opened.' } }); throw error; } finally { setRunning(null); } };
   const blocked = name => !!running && running !== name;
-  return html`
-    <${QueueNav} job=${job} kind="apply" />
-    ${isBoard(job.url) ? html`<${ApplyLink} job=${job} />` : null}
-    ${submitted ? html`<${Notice} tone="success" title="Submitted">You confirmed this application was submitted${job.submittedAt ? html` on <${Day} iso=${job.submittedAt.slice(0, 10)} />` : ''}. Browser assistance is off for it, so a duplicate can't be started.</${Notice}>` : html`<${Notice} tone="info">Plainhand fills standard fields and uploads your exact approved resume and cover letter, continuing through supported form steps. Unresolved questions and the final submit click always come back to you.</${Notice}>
-    <div class="action-row">
-      <${ActionButton} class="primary" icon="external" disabled=${blocked('open')} onClick=${act('open', async () => { toast('Opening a separate application browser on this computer…'); setPlan(await api('browser/open', { id: job.id })); refresh(); })}>${plan ? 'Inspect form again' : 'Open & inspect application'}</${ActionButton}>
-      <${ActionButton} class="primary" disabled=${blocked('autofill')} onClick=${act('autofill', async () => { toast('Filling supported form steps from your approved packet…'); setPlan(await api('browser/autofill', { id: job.id })); refresh(); })}>Autofill to final review</${ActionButton}>
-      <${ActionButton} disabled=${blocked('resume')} onClick=${act('resume', async () => { setPlan(await api('browser/resume', { id: job.id })); refresh(); })}>Resume inspection</${ActionButton}>
-    </div>`}
-    ${observation ? html`<div class="observation">
-      <${Notice} tone=${['challenge', 'login', 'paused', 'needs-answers'].includes(observation.state) ? 'warn' : 'neutral'}>${observation.message || 'Application inspected.'}</${Notice}>
-      ${observation.solver ? html`<${Notice}>${observation.solver.message}</${Notice}>` : null}
-      <div class="action-row">${observation.liveUrl ? html`<${LinkButton} href=${safeLink(observation.liveUrl)} external>View application browser</${LinkButton}>` : null}
-      ${!submitted && ['challenge', 'login', 'paused'].includes(observation.state) ? html`<${ActionButton} onClick=${async () => { const r = await api('browser/attention', { id: job.id }); toast(r.message); }}>Handle sign-in or verification</${ActionButton}>` : null}</div>
-    </div>` : null}
-    ${plan?.navigation?.length ? html`<p class="muted-text">Your agent took ${plan.navigation.length} navigation ${plan.navigation.length === 1 ? 'step' : 'steps'}.</p>` : null}
-    ${n ? html`<p class="progress-note"><${Icon} name="check" /><span>${n} form ${n === 1 ? 'step' : 'steps'} processed in this run.</span></p>` : null}
-    ${plan?.fields?.length && !submitted ? html`<form class="answers-form" onSubmit=${async e => { e.preventDefault(); try { const r = await api('browser/fill', { id: job.id, answers: plan.answers }); toast(`${r.filled.length} fields filled.${r.offered ? ` ${r.offered} of your answers can be saved for next time; approve them in Workspace.` : ''} Review the rest in the application browser.`); refresh(); } catch (error) { toast(error.message, true); } }}>
+  // Once a fill has run, the "ready to fill" plan is history: the checkpoint below says
+  // what happened. The reviewed answers stay one click away for another pass.
+  const filledOnce = Boolean(plan?.filled);
+  const reviewForm = plan?.fields?.length ? html`<form class="answers-form" onSubmit=${async e => { e.preventDefault(); try { const r = await api('browser/fill', { id: job.id, answers: plan.answers }); setPlan({ ...plan, filled: true });
+          const missed = (r.misses || []).filter(item => item.why !== 'kept').length;
+          toast(`${r.filled.length} fields filled.${missed ? ` ${missed} planned ${missed === 1 ? 'answer' : 'answers'} did not go in; the list is below.` : ''}${r.offered ? ` ${r.offered} of your answers can be saved for next time; approve them in Workspace.` : ''} Review the rest in the application browser.`); refresh(); } catch (error) { toast(error.message, true); } }}>
       <h3>Review the form answers</h3>
       <p class="muted-text">Only the fields below are filled. Leave anything you’re unsure about blank. Checkboxes, demographic choices and legal attestations stay with you in the application browser.</p>
       ${plan.warning ? html`<${Notice} tone="warn">${plan.warning}</${Notice}>` : null}
@@ -377,10 +382,31 @@ function ApplyTab({ job }) {
           : html`<textarea id=${id} value=${value} placeholder="Leave blank to answer in the browser" onInput=${e => setAnswer(f.key, e.currentTarget.value)}></textarea>`}</div>`;
       })}</div>
       <button type="submit" class="button primary wide"><${Icon} name="check" />Fill these reviewed answers</button>
-    </form>` : null}
+    </form>` : null;
+  return html`
+    <${QueueNav} job=${job} kind="apply" />
+    ${isBoard(job.url) ? html`<${ApplyLink} job=${job} />` : null}
+    ${submitted ? html`<${Notice} tone="success" title="Submitted">You confirmed this application was submitted${job.submittedAt ? html` on <${Day} iso=${job.submittedAt.slice(0, 10)} />` : ''}. Browser assistance is off for it, so a duplicate can't be started.</${Notice}>` : html`<${Notice} tone="info">Plainhand fills standard fields and uploads your exact approved resume and cover letter, continuing through supported form steps. Unresolved questions and the final submit click always come back to you.</${Notice}>
+    <div class="action-row">
+      <${ActionButton} class="primary" icon="external" disabled=${blocked('open')} onClick=${act('open', async () => { toast('Opening a separate application browser on this computer…'); setPlan(await api('browser/open', { id: job.id })); refresh(); })}>${plan ? 'Inspect form again' : 'Open & inspect application'}</${ActionButton}>
+      <${ActionButton} class="primary" disabled=${blocked('autofill')} onClick=${act('autofill', async () => { toast('Filling supported form steps from your approved packet…'); setPlan(await api('browser/autofill', { id: job.id })); refresh(); })}>Autofill to final review</${ActionButton}>
+      <${ActionButton} disabled=${blocked('resume')} onClick=${act('resume', async () => { setPlan(await api('browser/resume', { id: job.id })); refresh(); })}>Resume inspection</${ActionButton}>
+    </div>`}
+    ${observation ? html`<div class="observation">
+      <${Notice} tone=${['challenge', 'login', 'paused', 'needs-answers', 'unsupported'].includes(observation.state) ? 'warn' : 'neutral'}>${observation.message || 'Application inspected.'}</${Notice}>
+      ${observation.solver ? html`<${Notice}>${observation.solver.message}</${Notice}>` : null}
+      <div class="action-row">${observation.liveUrl ? html`<${LinkButton} href=${safeLink(observation.liveUrl)} external>View application browser</${LinkButton}>` : null}
+      ${!submitted && ['challenge', 'login', 'paused'].includes(observation.state) ? html`<${ActionButton} onClick=${async () => { const r = await api('browser/attention', { id: job.id }); toast(r.message); }}>Handle sign-in or verification</${ActionButton}>` : null}</div>
+    </div>` : null}
+    ${plan?.navigation?.length ? html`<p class="muted-text">Your agent took ${plan.navigation.length} navigation ${plan.navigation.length === 1 ? 'step' : 'steps'}.</p>` : null}
+    ${n ? html`<p class="progress-note"><${Icon} name="check" /><span>${n} form ${n === 1 ? 'step' : 'steps'} processed in this run.</span></p>` : null}
+    ${reviewForm && !submitted ? (filledOnce
+      ? html`<details class="cal-within"><summary>The answers you reviewed before filling (open to change them and fill again)</summary>${reviewForm}</details>`
+      : reviewForm) : null}
     ${checkpoint?.check ? html`<${PresubmitCheck} check=${checkpoint.check} />` : plan?.check ? html`<${PresubmitCheck} check=${plan.check} preview=${true} />` : null}
     ${checkpoint ? html`<${Section} title="Last browser checkpoint" id="ap-checkpoint">
       <p class="muted-text">${checkpointCounts(checkpoint)}${checkpoint.navigation?.length ? ` · ${checkpoint.navigation.length} navigation steps` : ''} · ${ago(checkpoint.at)}</p>
+      ${fillMisses(checkpoint).length ? html`<${Notice} tone="warn" title=${`${fillMisses(checkpoint).length} planned ${fillMisses(checkpoint).length === 1 ? 'answer' : 'answers'} did not go in`}><p>The earlier “ready to fill” count was a plan. These moved to “left for you” after the fill:</p><ul class="plain-list check-list-items">${fillMisses(checkpoint).map(item => html`<li key=${item.key}><strong title=${item.label}>${clipWords(item.label)}</strong><span class="muted-text">${missText(item.why)}</span></li>`)}</ul></${Notice}>` : null}
       ${checkpoint.result.note ? html`<${Notice}>${checkpoint.result.note}</${Notice}>` : null}
       ${checkpoint.result.uploads?.length ? html`<ul class="plain-list uploads">${checkpoint.result.uploads.map((u, i) => html`<li key=${i}>${u.label}: ${UPLOAD_STATES[u.state] || 'check attachment in browser'}</li>`)}</ul>` : null}
       ${checkpoint.result.failed?.length ? html`<${Notice} tone="danger">Could not verify: ${checkpoint.result.failed.join(', ')}</${Notice}>` : null}

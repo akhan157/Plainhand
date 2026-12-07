@@ -31,7 +31,7 @@ import { providerById, inspectProviders, installProvider, providerCommand, runPr
 import { createLocalChatgpt } from './plainhand/chatgpt-local.mjs';
 import { NAVIGATION_INSTRUCTION } from './plainhand/browser-driver.mjs';
 import { configuredBrowserLaunch } from './plainhand/browser-backends.mjs';
-import { ApplicationBrowser, applicationTarget, isBoardUrl, jobUrl, populatedField, validFieldAnswer } from './plainhand/jobs.mjs';
+import { ApplicationBrowser, applicationTarget, isBoardUrl, jobUrl, populatedField, validFieldAnswer, plannedAnswer } from './plainhand/jobs.mjs';
 import { lookupPosting } from './plainhand/posting-lookup.mjs';
 import { versionedServiceWorker } from './plainhand/web-revision.mjs';
 import { remoteStatus, beginVercelLogin, cancelVercelLogin, publishDashboard, updateRemoteSettings, forgetRemote, rotateRemotePassword, startAutoPublish } from './plainhand/remote.mjs';
@@ -63,6 +63,7 @@ const FORMAT_SAMPLE = {
   ],
 };
 
+const autofillBudgetMs = () => Number(process.env.PLAINHAND_AUTOFILL_BUDGET_MS) || 150_000;
 export async function createPlainhand({ root = APP_ROOT, workflowOptions = {}, browser, providers = inspectProviders, features = FEATURES, startFeatures = true, chatgptOptions = {}, releaseNotices = false } = {}) {
   const workspace = new Workspace(root);
   // A workspace written by an older Plainhand is migrated before anything reads it. The
@@ -125,8 +126,11 @@ export async function createPlainhand({ root = APP_ROOT, workflowOptions = {}, b
     const candidateOnly = f => f.type === 'checkbox' || (f.type === 'radio' && (sensitive(f) || indistinctChoices(f)));
     for (const field of empty) {
       const listedChoice = field.type === 'select-one' || field.type === 'radio' || (field.type === 'combobox' && field.options?.length);
-      if (listedChoice && !validFieldAnswer(field, answers[field.key])) delete answers[field.key];
-      if (field.type === 'checkbox') delete answers[field.key];
+      // The answer in the portal's own words: "United States" for a list that says "US", a
+      // school without its graduation year.
+      const planned = field.type === 'checkbox' ? '' : plannedAnswer(field, answers[field.key]);
+      if (planned) answers[field.key] = planned;
+      else if (listedChoice || field.type === 'checkbox') delete answers[field.key];
     }
     const plan = { id: job.id, fields: fields.map(f => candidateOnly(f) ? { ...f, candidateOnly: true } : f), observation: browser.status ? await browser.status(job.id) : { state: 'ready' }, answers, approval: job.approvedHash };
     // Options that cannot be told apart are the candidate's pick; the model is not asked,
@@ -144,7 +148,8 @@ export async function createPlainhand({ root = APP_ROOT, workflowOptions = {}, b
         if (!Array.isArray(result.suggestions) || !Array.isArray(result.questions)) throw new Error('Invalid form suggestions.');
         for (const suggestion of result.suggestions) {
           const field = unanswered.find(f => f.key === suggestion.key);
-          if (field && hasEvidence(suggestion, context) && validFieldAnswer(field, suggestion.answer)) plan.answers[suggestion.key] = suggestion.answer.slice(0, 15000);
+          const planned = field && hasEvidence(suggestion, context) && validFieldAnswer(field, suggestion.answer) ? plannedAnswer(field, suggestion.answer) : '';
+          if (planned) plan.answers[suggestion.key] = planned.slice(0, 15000);
         }
         plan.questions = result.questions.filter(q => unanswered.some(f => f.key === q.key) && typeof q.question === 'string').map(q => ({ key: q.key, question: q.question.slice(0, 2000) }));
       } catch { plan.warning = 'Your agent could not finish the remaining answers. Common fields are ready; add your own answers below or retry inspection.'; }
@@ -530,8 +535,15 @@ export async function createPlainhand({ root = APP_ROOT, workflowOptions = {}, b
             if (digest(await workspace.readBinary(job.pdf)) !== job.pdfHash) throw new Error('The resume file changed. Regenerate and review the packet.');
             const steps = [], navigation = job.browserCheckpoint?.packetHash === job.approvedHash ? [...job.browserCheckpoint.navigation || []].slice(-30) : [];
             let navigationCalls = 0;
-            const planner = data => ++navigationCalls <= 10 ? workflow.agent(state.provider, NAVIGATION_INSTRUCTION, data, { usageContext: { jobId: job.id, purpose: 'navigation' } }) : { action: 'stop', reason: 'Navigation model-call budget reached.' };
-            let fields = await browser.open(job);
+            // The request itself is cut off at four minutes with nothing shown, so no new
+            // step or model call starts after this deadline; progress so far is saved.
+            const budget = autofillBudgetMs(), deadline = Date.now() + budget;
+            const overtime = { id: job.id, fields: [], answers: {}, steps, navigation, observation: { state: 'paused', message: `Autofill stopped after ${Math.max(1, Math.round(budget / 1000))} seconds so this page would not hang. Completed steps are saved; run Autofill again to continue.` } };
+            const planner = data => ++navigationCalls <= 10 && Date.now() < deadline ? workflow.agent(state.provider, NAVIGATION_INSTRUCTION, data, { usageContext: { jobId: job.id, purpose: 'navigation' } }) : { action: 'stop', reason: 'Navigation model-call budget reached.' };
+            // A form that cannot be opened is said so on this screen, in the page's own
+            // terms, instead of an error the button swallows.
+            let fields;
+            try { fields = await browser.open(job); } catch (error) { return { id: job.id, fields: [], answers: {}, steps, navigation, observation: { state: 'unsupported', message: String(error?.message || 'The application could not be opened.').slice(0, 400) } }; }
             if (!fields.length && browser.navigate) {
               const result = await browser.navigate(job, planner); navigation.push(...result.trace);
               fields = await browser.inspect(job);
@@ -539,6 +551,7 @@ export async function createPlainhand({ root = APP_ROOT, workflowOptions = {}, b
             }
             try {
             for (let i = 0; i < 6; i++) {
+              if (Date.now() > deadline) return overtime;
               let plan = await formPlan(state, job, fields);
               if (plan.observation.state === 'challenge') {
                 const resolution = await browser.resolveChallenge(job);
@@ -578,8 +591,9 @@ export async function createPlainhand({ root = APP_ROOT, workflowOptions = {}, b
               fields = await browser.inspect(job);
             }
             return { ...await formPlan(state, job, fields), steps, observation: { state: 'paused', message: 'Six form steps processed. Review progress or run autofill again to continue.' } };
-            } catch {
-              return { id: job.id, fields: [], answers: {}, steps, observation: { state: 'paused', message: 'Automatic filling stopped. Completed steps are saved; resume inspection to check the current page.' } };
+            } catch (error) {
+              // Say what stopped it, not only that it stopped.
+              return { id: job.id, fields: [], answers: {}, steps, observation: { state: 'paused', message: `Automatic filling stopped${error?.message ? `: ${String(error.message).slice(0, 300)}` : ''}. Completed steps are saved; resume inspection to check the current page.` } };
             }
           }
           if (['/api/browser/open', '/api/browser/resume', '/api/browser/advance'].includes(url.pathname)) {

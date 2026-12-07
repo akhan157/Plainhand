@@ -1302,7 +1302,13 @@ test('application review edits stable fields, shows the presubmit check and fall
       const request = route.request();
       const action = new URL(request.url()).pathname.split('/').at(-1);
       calls.push({ action, ...request.postDataJSON() });
-      const results = { open: plan, fill: { filled: ['name', 'where'], offered: 1 }, attention: { message: 'The fixture window is ready.' } };
+      const misses = [{ key: 'where', label: 'Location', why: 'no-match' }];
+      // What the server journals for a fill: the checkpoint the page reads back on refresh.
+      if (action === 'fill') await ws.app.workspace.mutate(state => {
+        const job = state.jobs.find(j => j.id === ws.ids.acme);
+        job.browserCheckpoint = { at: new Date().toISOString(), packetHash: job.approvedHash, navigation: [], result: { filled: ['Full name'], skipped: ['Location'], failed: [], uploads: [], kept: [], misses }, check: { ready: false, summary: { filled: 12, flagged: 11, mismatched: 0, requiredFlagged: 8 }, items: [{ key: 'where', label: 'Location', status: 'flagged', required: true, reason: 'choice', text: 'Choose the option that applies to you.' }] } };
+      });
+      const results = { open: plan, fill: { filled: ['name', 'where'], offered: 1, misses }, attention: { message: 'The fixture window is ready.' } };
       await route.fulfill(action in results ? { json: results[action] } : { status: 409, json: { error: 'The fixture browser is unavailable.' } });
     });
     await page.goto(ws.base);
@@ -1327,6 +1333,14 @@ test('application review edits stable fields, shows the presubmit check and fall
     await panel.getByLabel('Experience 1/2 — Project summary').fill('Tested the fixture chassis.');
     await panel.getByRole('button', { name: 'Fill these reviewed answers' }).click();
     await toastSays(page, '2 fields filled.');
+    // The plan is history once the fill ran (audit 2026-12-06, F): the review form collapses
+    // and the checkpoint says, in words, which planned answer did not go in and why.
+    await panel.getByRole('heading', { name: 'Review the form answers' }).waitFor({ state: 'hidden' });
+    await panel.getByText('1 planned answer did not go in', { exact: true }).waitFor();
+    assert.match(await panel.locator('section[aria-labelledby="ap-checkpoint"]').innerText(), /Location[\s\S]*no option that matches this answer/);
+    assert.match(await panel.locator('section[aria-labelledby="ap-checkpoint"] p.muted-text').first().innerText(), /^12 filled · 11 left for you/);
+    await panel.getByText('The answers you reviewed before filling').click();
+    await panel.getByRole('heading', { name: 'Review the form answers' }).waitFor();
     assert.deepEqual(calls.at(-1), { action: 'fill', id: ws.ids.acme, answers: { name: 'X'.repeat(119) + ' Y', document: '__resume__', where: 'boston', project: 'Tested the fixture chassis.' } });
     await panel.getByRole('button', { name: 'Resume inspection' }).click();
     await toastSays(page, 'The fixture browser is unavailable.');

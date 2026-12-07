@@ -3,12 +3,58 @@
 // job" does not need them typed when the link is enough. Read-only: it fetches one
 // public page or JSON document from a known ATS host and never sends anything.
 //
-// Only Greenhouse, Lever and Ashby hosts are read. Any other link returns nothing and
-// the person types the company and role as before.
+// Only Greenhouse, Lever and Ashby hosts are read. A link on an employer's own domain is
+// resolved through the ATS public API when it names the posting (a Greenhouse gh_jid, a
+// Lever posting id, an Ashby ashby_jid); the employer's site itself is never fetched. Any
+// other link returns nothing and the person types the company and role as before.
 
 const TIMEOUT_MS = 10_000;
 const MAX_BYTES = 2_000_000;
 const SLUG = /^[A-Za-z0-9_.-]+$/;
+const GREENHOUSE_HOSTS = ['boards.greenhouse.io', 'job-boards.greenhouse.io', 'job-boards.eu.greenhouse.io'];
+const UUID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
+const ATS_BOARD_HOSTS = new Set([...GREENHOUSE_HOSTS, 'jobs.lever.co', 'jobs.eu.lever.co', 'jobs.ashbyhq.com']);
+// Second-level labels under a country code (example.co.uk), so the company label is
+// "example", not "co".
+const COUNTRY_SECOND_LEVEL = new Set(['co', 'com', 'org', 'net', 'gov', 'ac', 'edu']);
+
+// The label an employer's board slug most often is: "careers.stripe.com" → "stripe",
+// "jobs.example.co.uk" → "example". A guess is only ever tried against the ATS API, which
+// answers 404 for a board or posting that is not there.
+export function slugCandidates(hostname) {
+  const labels = String(hostname || '').toLowerCase().split('.').filter(Boolean);
+  if (labels.length < 2) return [];
+  const tld = labels.length > 2 && labels.at(-1).length === 2 && COUNTRY_SECOND_LEVEL.has(labels.at(-2)) ? 3 : 2;
+  const label = labels.at(-tld);
+  return label && SLUG.test(label) ? [label] : [];
+}
+
+// The posting a link names, whichever page it points at, or '' when it names none:
+// "greenhouse:6558993" for the board link, the employer's careers link with gh_jid, and the
+// application page that embeds it. Two links with the same key are one job.
+export function postingKey(link) {
+  let url;
+  try { url = new URL(link); } catch { return ''; }
+  const host = url.hostname.toLowerCase();
+  const parts = url.pathname.split('/').filter(Boolean);
+  const ghJid = url.searchParams.get('gh_jid');
+  if (GREENHOUSE_HOSTS.includes(host)) {
+    const embedded = parts[0] === 'embed';
+    const id = embedded ? url.searchParams.get('token') : parts[1] === 'jobs' ? parts[2] : ghJid;
+    return /^\d+$/.test(id || '') ? `greenhouse:${id}` : '';
+  }
+  if (host === 'jobs.lever.co' || host === 'jobs.eu.lever.co') return UUID.test(parts[1] || '') ? `lever:${parts[1].toLowerCase()}` : '';
+  if (host === 'jobs.ashbyhq.com') return UUID.test(parts[1] || '') ? `ashby:${parts[1].toLowerCase()}` : '';
+  if (/^\d+$/.test(ghJid || '')) return `greenhouse:${ghJid}`;
+  const ashby = url.searchParams.get('ashby_jid');
+  if (UUID.test(ashby || '')) return `ashby:${ashby.toLowerCase()}`;
+  // An employer's own page for a Lever posting carries the posting id in its path.
+  if (url.searchParams.has('lever-source') || url.searchParams.has('lever-origin') || url.searchParams.has('lever-via')) {
+    const id = parts.find(part => UUID.test(part));
+    if (id) return `lever:${id.match(UUID)[0].toLowerCase()}`;
+  }
+  return '';
+}
 
 // "acme-robotics" → "Acme Robotics". Used only when the posting data names no company.
 export function companyFromSlug(slug) {
@@ -94,6 +140,39 @@ export async function lookupPosting(link, { fetch: fetchImpl = globalThis.fetch 
     if (!slug || !SLUG.test(slug.replace(/%/g, '')) || !id || !/^[0-9a-f-]{8,}$/i.test(id)) return null;
     const facts = pageFacts(await read(fetchImpl, `https://jobs.ashbyhq.com/${slug}/${id}`, 'text/html'));
     return { company: facts.company || companyFromSlug(slug), title: facts.title, location: facts.location };
+  }
+  if (ATS_BOARD_HOSTS.has(host)) return null;
+  return employerPosting(url, parts, fetchImpl);
+}
+
+// An employer's own careers link that names an ATS posting. The slug is the company's
+// domain label, tried only against the ATS public API; the first board that really holds
+// that posting answers. Nothing on the employer's site is fetched.
+async function employerPosting(url, parts, fetchImpl) {
+  const key = postingKey(url.href);
+  if (!key) return null;
+  const [kind, id] = key.split(':');
+  const slugs = [url.searchParams.get('for'), ...slugCandidates(url.hostname)].filter(slug => slug && SLUG.test(slug));
+  for (const slug of [...new Set(slugs)]) {
+    try {
+      if (kind === 'greenhouse') {
+        const data = JSON.parse(await read(fetchImpl, `https://boards-api.greenhouse.io/v1/boards/${slug}/jobs/${id}`, 'application/json'));
+        if (data?.id !== undefined && String(data.id) !== id) continue;
+        if (!clean(data.title)) continue;
+        return { company: clean(data.company_name) || companyFromSlug(slug), title: clean(data.title), location: clean(data.location?.name) };
+      }
+      if (kind === 'lever') {
+        const data = JSON.parse(await read(fetchImpl, `https://api.lever.co/v0/postings/${slug}/${id}`, 'application/json'));
+        if (!clean(data.text)) continue;
+        return { company: companyFromSlug(slug), title: clean(data.text), location: clean(data.categories?.location) };
+      }
+      if (kind === 'ashby') {
+        const board = JSON.parse(await read(fetchImpl, `https://api.ashbyhq.com/posting-api/job-board/${slug}`, 'application/json'));
+        const posting = (board?.jobs || []).find(job => String(job.id).toLowerCase() === id);
+        if (!posting || !clean(posting.title)) continue;
+        return { company: companyFromSlug(slug), title: clean(posting.title), location: clean(posting.location) };
+      }
+    } catch {}
   }
   return null;
 }
