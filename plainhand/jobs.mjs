@@ -105,30 +105,74 @@ export async function browserAvailable() {
   finally { await browser?.close(); }
 }
 
-const DISCOVERY_HOSTS = new Set([...API_HOSTS, 'apply.workable.com', 'api.smartrecruiters.com']);
+const DISCOVERY_HOSTS = new Set([...API_HOSTS, 'api.eu.lever.co', 'apply.workable.com', 'api.smartrecruiters.com']);
 function discoveryTarget(target) {
   const parsed = new URL(target);
   return parsed.protocol === 'https:' && !parsed.username && !parsed.password && !parsed.port &&
-    (DISCOVERY_HOSTS.has(parsed.hostname) || /^[a-z0-9-]+\.recruitee\.com$/i.test(parsed.hostname));
+    (DISCOVERY_HOSTS.has(parsed.hostname) || /^[a-z0-9][a-z0-9-]*\.recruitee\.com$/i.test(parsed.hostname));
 }
 // Reuse the career-ops provider adapters behind a Plainhand-owned boundary. Adding a
 // source and checking it use the same detection, so a board that is accepted can be read.
 const BOARD_PROVIDERS = [greenhouse, lever, ashby, workable, smartrecruiters, recruitee];
-export const UNSUPPORTED_BOARD = 'Use a supported company board URL (Greenhouse, Lever, Ashby, Workable, SmartRecruiters, or Recruitee).';
-export function boardProvider(name, url) {
-  try { return BOARD_PROVIDERS.find(p => p.detect({ name, careers_url: url })) || null; } catch { return null; }
+export const UNSUPPORTED_BOARD = 'Use a supported company board link from Greenhouse, Lever, Ashby, Workable, SmartRecruiters or Recruitee, such as https://jobs.lever.co/company. On a company’s own careers page, open one of its jobs and copy the board link it leads to.';
+const BOARD_SLUG = /^[A-Za-z0-9][A-Za-z0-9_.-]*$/;
+const GREENHOUSE_HOSTS = new Map([['boards.greenhouse.io', 'boards.greenhouse.io'], ['job-boards.greenhouse.io', 'job-boards.greenhouse.io'], ['job-boards.eu.greenhouse.io', 'job-boards.eu.greenhouse.io'], ['boards.eu.greenhouse.io', 'job-boards.eu.greenhouse.io']]);
+const WORKABLE_RESERVED = new Set(['www', 'apply', 'jobs', 'api', 'help', 'resources', 'careers']);
+// Any link people copy from a supported board (the board, one of its postings, an
+// embed or the board's public API) becomes that board's root, so the same board is
+// saved once and http:// or a missing scheme still works. null for anything else.
+export function boardUrl(value) {
+  let text = String(value || '').trim();
+  if (text && !/^[a-z][a-z0-9+.-]*:/i.test(text)) text = 'https://' + text;
+  let url;
+  try { url = new URL(text); } catch { return null; }
+  if (!['https:', 'http:'].includes(url.protocol) || url.username || url.password || url.port) return null;
+  const host = url.hostname.replace(/\.$/, '');
+  const [a, b, c] = url.pathname.split('/').filter(Boolean);
+  const root = (base, slug) => slug && BOARD_SLUG.test(slug) ? `https://${base}/${slug}` : null;
+  if (GREENHOUSE_HOSTS.has(host)) return root(GREENHOUSE_HOSTS.get(host), a === 'embed' ? url.searchParams.get('for') : a);
+  if (host === 'boards-api.greenhouse.io') return a === 'v1' && b === 'boards' ? root('job-boards.greenhouse.io', c) : null;
+  if (host === 'jobs.lever.co' || host === 'jobs.eu.lever.co') return root(host, a);
+  if (host === 'api.lever.co' || host === 'api.eu.lever.co') return a === 'v0' && b === 'postings' ? root(host.replace(/^api\./, 'jobs.'), c) : null;
+  if (host === 'jobs.ashbyhq.com') return root(host, a);
+  if (host === 'api.ashbyhq.com') return a === 'posting-api' && b === 'job-board' ? root('jobs.ashbyhq.com', c) : null;
+  if (host === 'apply.workable.com') return a === 'j' ? null : root(host, a);
+  const workable = host.match(/^([a-z0-9][a-z0-9-]*)\.workable\.com$/);
+  if (workable && !WORKABLE_RESERVED.has(workable[1])) return root('apply.workable.com', workable[1]);
+  if (host === 'careers.smartrecruiters.com' || host === 'jobs.smartrecruiters.com') return root('jobs.smartrecruiters.com', a === 'oneclick-ui' && b === 'company' ? c : a);
+  if (host === 'api.smartrecruiters.com') return a === 'v1' && b === 'companies' ? root('jobs.smartrecruiters.com', c) : null;
+  if (/^[a-z0-9][a-z0-9-]*\.recruitee\.com$/.test(host) && !/^(www|app|api)\./.test(host)) return `https://${host}/`;
+  return null;
 }
-export async function discover(source, filter = '', location = '') {
-  const url = jobUrl(source.url);
-  const entry = { name: source.name, careers_url: url };
-  const provider = boardProvider(source.name, url);
-  if (!provider) throw new Error(UNSUPPORTED_BOARD);
-  const request = async (target, options = {}) => {
-    if (!discoveryTarget(target)) throw new Error('Unsupported discovery endpoint.');
-    const response = await fetch(target, { redirect: 'error', signal: AbortSignal.timeout(options.timeoutMs || 30000) });
-    if (!response.ok) throw new Error(`The job source returned HTTP ${response.status}. Retry later.`);
+export function boardProvider(name, url) {
+  const board = boardUrl(url);
+  if (!board) return null;
+  try { return BOARD_PROVIDERS.find(p => p.detect({ name, careers_url: board })) || null; } catch { return null; }
+}
+const MAX_DISCOVERY_REDIRECTS = 3;
+// Board APIs are read with GET only. A redirect is followed only to another board API
+// endpoint on a public address, checked again at every hop, so a board can move
+// without discovery ever reaching an arbitrary or private host.
+export async function discoveryRequest(target, { timeoutMs = 30000, fetcher = fetch } = {}) {
+  const signal = AbortSignal.timeout(timeoutMs);
+  let next = target;
+  for (let hop = 0; hop <= MAX_DISCOVERY_REDIRECTS; hop++) {
+    if (!discoveryTarget(next) || await privateHost(new URL(next).hostname)) throw new Error('Unsupported discovery endpoint.');
+    const response = await fetcher(next, { redirect: 'manual', signal, headers: { accept: 'application/json, text/markdown;q=0.9, */*;q=0.5' } });
+    const location = response.status >= 300 && response.status < 400 ? response.headers.get('location') : null;
+    if (location) { next = new URL(location, next).href; continue; }
+    if (response.status === 404 || response.status === 410) throw Object.assign(new Error('No public board was found at that link. Check the company name in the board link.'), { status: response.status });
+    if (!response.ok) throw Object.assign(new Error(`The job source returned HTTP ${response.status}. Retry later.`), { status: response.status });
     return response;
-  };
+  }
+  throw new Error('The job source redirected too many times.');
+}
+export async function discover(source, filter = '', location = '', { fetcher = fetch } = {}) {
+  const url = boardUrl(source.url);
+  const provider = url && boardProvider(source.name, url);
+  if (!provider) throw new Error(UNSUPPORTED_BOARD);
+  const entry = { name: source.name, careers_url: url };
+  const request = (target, options = {}) => discoveryRequest(target, { timeoutMs: options.timeoutMs, fetcher });
   const jobs = await provider.fetch(entry, {
     fetchJson: async (target, options = {}) => (await request(target, options)).json(),
     fetchText: async (target, options = {}) => (await request(target, options)).text(),

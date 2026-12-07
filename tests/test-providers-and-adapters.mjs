@@ -163,12 +163,20 @@ test('ashby provider: host-parsed detection, contract filtering and retry with b
   assert.equal(flaky.calls.length, 2);
   const down = fakeCtx([new Error('one'), new Error('two'), new Error('three')]);
   await assert.rejects(drain(ashbyProvider.fetch({ name: 'A', careers_url: 'https://jobs.ashbyhq.com/a' }, down)), /three/);
+  // A missing board is not retried; rate limiting still is.
+  const missing = fakeCtx([Object.assign(new Error('missing'), { status: 404 }), { jobs: [] }]);
+  await assert.rejects(drain(ashbyProvider.fetch({ name: 'A', careers_url: 'https://jobs.ashbyhq.com/a' }, missing)), /missing/);
+  assert.equal(missing.calls.length, 1);
+  const limited = fakeCtx([Object.assign(new Error('slow down'), { status: 429 }), { jobs: [] }]);
+  assert.deepEqual(await drain(ashbyProvider.fetch({ name: 'A', careers_url: 'https://jobs.ashbyhq.com/a' }, limited)), []);
+  assert.equal(limited.calls.length, 2);
   assert.equal(down.calls.length, 3);
 });
 
 test('greenhouse provider: explicit API allowlist, board/embed detection and redirect refusal', async () => {
   assert.deepEqual(greenhouseProvider.detect({ careers_url: 'https://job-boards.greenhouse.io/acme' }), { url: 'https://boards-api.greenhouse.io/v1/boards/acme/jobs' });
   assert.deepEqual(greenhouseProvider.detect({ careers_url: 'https://boards.greenhouse.io/embed/job_board?for=acme' }), { url: 'https://boards-api.greenhouse.io/v1/boards/acme/jobs' });
+  assert.deepEqual(greenhouseProvider.detect({ careers_url: 'https://boards.eu.greenhouse.io/acme' }), { url: 'https://boards-api.greenhouse.io/v1/boards/acme/jobs' });
   assert.deepEqual(greenhouseProvider.detect({ api: 'https://boards-api.greenhouse.io/v1/boards/x/jobs' }), { url: 'https://boards-api.greenhouse.io/v1/boards/x/jobs' });
   for (const entry of [{ api: 'http://boards-api.greenhouse.io/v1' }, { api: 'https://evil.example/v1' }, { api: '::' }, { careers_url: 'nope' }, { careers_url: 'https://evil.example/acme' }, { careers_url: 'https://boards.greenhouse.io/embed/job_board' }, { careers_url: 'https://boards.greenhouse.io/a.b' }]) {
     assert.equal(greenhouseProvider.detect(entry), null, JSON.stringify(entry));
@@ -321,7 +329,7 @@ test('smartrecruiters provider: paging by raw page size, URL rewriting, synthesi
   assert.match(ctx.calls[1].url, /offset=100&status=PUBLIC$/);
   assert.equal(ctx.calls[1].opts.redirect, 'error');
   assert.equal(jobs.length, 51);
-  assert.deepEqual(jobs[0], { title: 'Role 1', url: 'https://jobs.smartrecruiters.com/Acme1/postings/1', location: 'Paris, FR, Remote', company: 'Acme Corp' });
+  assert.deepEqual(jobs[0], { title: 'Role 1', url: 'https://jobs.smartrecruiters.com/Acme1/1', location: 'Paris, FR, Remote', company: 'Acme Corp' });
   assert.deepEqual(jobs.at(-1), { title: 'Last', url: 'https://jobs.smartrecruiters.com/Acme1/p%207-last', location: 'Lyon, France', company: 'Acme Corp' });
 
   const endless = fakeCtx(() => ({ content: Array.from({ length: 100 }, () => ({ name: 'x' })) }));
@@ -331,6 +339,7 @@ test('smartrecruiters provider: paging by raw page size, URL rewriting, synthesi
   assert.deepEqual(parseSmartRecruitersResponse({ content: [
     { name: 'Foreign ref', id: 1, ref: 'https://evil.example/v1/companies/x/postings/1' },
     { name: 'Bad ref', ref: 'not a url' },
+    { name: 'Odd ref path', id: 5, ref: 'https://api.smartrecruiters.com/v1/companies/x/other/5' },
     { name: 'Name slug', id: 2 },
     { name: 'Unsafe slug', id: 3 },
     { name: 'No id' },
@@ -338,6 +347,7 @@ test('smartrecruiters provider: paging by raw page size, URL rewriting, synthesi
     { id: 4 },
   ] }, 'Big Co!', 'bad slug'), [
     { title: 'Foreign ref', url: 'https://jobs.smartrecruiters.com/big-co/1-foreign-ref', location: '', company: 'Big Co!' },
+    { title: 'Odd ref path', url: 'https://jobs.smartrecruiters.com/big-co/5-odd-ref-path', location: '', company: 'Big Co!' },
     { title: 'Name slug', url: 'https://jobs.smartrecruiters.com/big-co/2-name-slug', location: '', company: 'Big Co!' },
     { title: 'Unsafe slug', url: 'https://jobs.smartrecruiters.com/big-co/3-unsafe-slug', location: '', company: 'Big Co!' },
   ]);
@@ -358,6 +368,7 @@ test('workable provider: feed derivation, host guard and markdown table parsing'
     '|---|---|---|---|---|---|---|',
     '| Backend Engineer | Eng | Remote | Full-time | | 2026-11-01 | [View](https://apply.workable.com/acme/jobs/view/ABC.md) |',
     '| No location | Eng |  | Full-time | | 2026-11-01 | [View](https://apply.workable.com/acme/jobs/view/DEF) |',
+    '| Posting page | Eng | Berlin | Full-time | | 2026-11-01 | [View](https://apply.workable.com/acme/j/GHI/) |',
     '| Title | x | x | x | x | x | [View](https://apply.workable.com/acme/jobs/view/header.md) |',
     '|  | x | x | x | x | x | [View](https://apply.workable.com/acme/jobs/view/untitled.md) |',
     '| Off domain | x | x | x | x | x | [View](https://evil.example/acme.md) |',
@@ -369,8 +380,9 @@ test('workable provider: feed derivation, host guard and markdown table parsing'
   ].join('\n');
   const ctx = fakeCtx([feed]);
   assert.deepEqual(await workableProvider.fetch({ name: 'Acme', careers_url: 'https://apply.workable.com/acme' }, ctx), [
-    { title: 'Backend Engineer', url: 'https://apply.workable.com/acme/jobs/view/ABC', location: 'Remote', company: 'Acme' },
-    { title: 'No location', url: 'https://apply.workable.com/acme/jobs/view/DEF', location: '', company: 'Acme' },
+    { title: 'Backend Engineer', url: 'https://apply.workable.com/acme/j/ABC/', location: 'Remote', company: 'Acme' },
+    { title: 'No location', url: 'https://apply.workable.com/acme/j/DEF/', location: '', company: 'Acme' },
+    { title: 'Posting page', url: 'https://apply.workable.com/acme/j/GHI/', location: 'Berlin', company: 'Acme' },
   ]);
   assert.equal(ctx.calls[0].opts.redirect, 'error');
   assert.deepEqual(parseWorkableMarkdown(null, 'X'), []);
