@@ -130,12 +130,12 @@ function timedStart(event) {
   return `DTSTART:${day(event.date)}T${String(event.time).replace(':', '')}00`;
 }
 
-// One hour is the default round length; the record stores a start, not an end.
+// The round's stated length, or one hour when none was given; the record stores a start, not an end.
 function timedEnd(event) {
   const start = event.start !== null && event.start !== undefined
     ? event.start
     : Date.parse(`${event.date}T${event.time}:00Z`);
-  const end = start + 3600000;
+  const end = start + (event.durationMinutes || 60) * 60000;
   // A floating start must have a floating end; a UTC start keeps its Z.
   return event.start !== null && event.start !== undefined
     ? `DTEND:${stamp(new Date(end))}`
@@ -161,6 +161,7 @@ export function calendarEvents(state) {
       const details = [title, round.interviewer && `With ${round.interviewer}`, round.preparation && `Prep: ${round.preparation}`].filter(Boolean).join('\n');
       events.push({ uid: `${job.id}-${round.id}@plainhand`, date: round.date, time: round.time || null,
         start: round.time ? zonedInstant(round.date, round.time, round.timeZone || state.profile?.timezone) : null,
+        durationMinutes: Number.isInteger(round.durationMinutes) && round.durationMinutes >= 5 && round.durationMinutes <= 480 ? round.durationMinutes : null,
         summary: `${round.stage} interview — ${job.company}`, description: details });
     }
   }

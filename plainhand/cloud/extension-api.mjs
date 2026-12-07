@@ -18,7 +18,7 @@
 import { digest } from '../store.mjs';
 import { assertPacketFresh, packetIdentity, suggestFormAnswers } from '../workflow.mjs';
 import { AnswerBank } from '../answer-bank.mjs';
-import { presubmitCheck } from '../presubmit.mjs';
+import { employmentStatus, presubmitCheck } from '../presubmit.mjs';
 import { isSensitiveLabel } from '../field-policy.mjs';
 import { jobUrl, isBoardUrl } from '../jobs.mjs';
 
@@ -204,7 +204,7 @@ async function plan(workspace, input) {
     if (field.type !== 'file') value = value.slice(0, field.maxLength ? Math.min(field.maxLength, 20000) : 20000);
     answers[field.key] = value;
   }
-  const check = presubmitCheck({ fields, answers, questions: [], profile: state.profile });
+  const check = presubmitCheck({ fields, answers, questions: [], profile: state.profile, employment: employmentStatus(state.standard?.draft?.resume) });
   const left = check.items.filter(item => item.status === 'flagged').map(({ key, label, required, reason, text }) => ({ key, label, required, reason, text }));
   return {
     jobId: job.id, company: job.company, title: job.title,

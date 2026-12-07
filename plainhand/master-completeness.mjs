@@ -368,6 +368,12 @@ function readBlock(block, section, sourceId, items, newline) {
 const GAP_LABEL = /^(?:(?:honest )?gaps?|one more result i can(?:'|’)?t put a number on|caveat|to be clear|note)\s*[:—–-]\s*/i;
 const GAP_SENTENCE = /^(?:(?:and|but|also|so|honestly|though)[, ]+)?(?:i(?:(?:'|’)ve| have)?\s+never\s+(?:managed|used|worked|done|had|led|owned|run|built|written|handled|supported|sold|trained|supervised|reported|coded|programmed|touched|held)|i\s+(?:can(?:'|’)?t|cannot|could\s?n(?:'|’)?t)\s+(?:say|put|tell|claim|quantify|measure|prove|show|point|attribute|give|promise|debug)|i\s+(?:don(?:'|’)?t|do\s+not)\s+(?:know|have|remember|claim)|i\s+(?:haven(?:'|’)?t|have\s+not|hadn(?:'|’)?t)\s+(?:worked|managed|used|done|had|led|owned|run|built|written|handled|supported|sold|trained|supervised|touched)|i\s+(?:have|had|got)\s+no\s|i(?:'|’)?ve\s+no\s|(?:please\s+)?(?:don(?:'|’)?t|do\s+not)\s+(?:claim|say|state|write|credit|call|describe|imply|present)|no\s+one\s+measured)/i;
 const isHonestGap = sentence => GAP_SENTENCE.test(String(sentence || '').replace(GAP_LABEL, '').trim());
+// Why the candidate left a job is context, not a result: "I was laid off in June 2025 when
+// Brightline cut about 30% of CS." carries a number, but nothing a master must repeat.
+// It has to be the candidate's own departure, so "Led a restructuring that cut costs 20%"
+// still counts.
+const DEPARTURE = /^(?:(?:and|but|so|then|honestly)[, ]+)?(?:(?:left|why i left|reason for leaving)\s*[:—–-]\s*)?(?:(?:i|we)\s+(?:was|were|got|had been|have been|'ve been|’ve been)\s+(?:laid off|let go|made redundant|terminated|furloughed)|(?:i\s+)?lost my (?:job|role|position)|my (?:role|position|job|team)\s+(?:was|got)\s+(?:eliminated|cut|made redundant)|laid off\b|let go\b)/i;
+const isDeparture = sentence => DEPARTURE.test(String(sentence || '').trim());
 
 const NOT_HELD = /\b(?:studying for|preparing for|planning to|plan to|hope to|hoping to|want to|wanted to|working toward|working towards|thinking about|considering|will (?:take|sit|get)|about to|going to|intend to|looking (?:at|into) (?:getting|taking))\b/i;
 const NAMED_BEFORE = /((?:[A-Z][\w&+.’'-]*)(?:\s+(?:[A-Z][\w&+.’'-]*|of|in|and|for|&))*)\s+(?:[Cc]ertified|[Cc]ertification|[Cc]ertificate|[Ll]icen[cs]ed?|[Ll]icen[cs]e)\b/;
@@ -404,7 +410,7 @@ function storyItems(text, sourceId, items) {
     for (const sentence of stripLine(raw).split(/(?<=[.!?])\s+/)) {
       const line = sentence.trim();
       if (!line || line.endsWith('?')) continue;
-      const gap = isHonestGap(line);
+      const gap = isHonestGap(line) || isDeparture(line);
       if (!gap) for (const clause of resultClauses(line)) items.results.push({ kind: 'result', text: clause, role: null, sourceId });
       if (CONTACT.test(line) || gap) continue;
       const parts = splitHeading(line);

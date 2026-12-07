@@ -4,6 +4,7 @@
 // attached resume is not the approved one). Nothing here clicks or submits.
 import { isSensitiveLabel } from './field-policy.mjs';
 import { documentChecks } from './ats-check.mjs';
+import { parseDates } from './evaluation/roles.mjs';
 
 const RESUME = '__resume__';
 export const canonicalValue = value => String(value ?? '').trim().toLowerCase().replace(/\s+/g, ' ');
@@ -25,9 +26,30 @@ export function indistinctChoices(field) {
   return new Set(values).size !== values.length;
 }
 
-function flagReason(field, question) {
+// Whether the candidate has a job now, read from the role dates in their resume rows:
+// 'employed' when a role is ongoing, 'between' when every dated role has ended (or an
+// ongoing career break is the latest entry), null when no role states dates.
+export function employmentStatus(rows) {
+  let dated = false;
+  for (const row of Array.isArray(rows) ? rows : []) {
+    const heading = row?.heading;
+    if (!heading || typeof heading !== 'object') continue;
+    const dates = parseDates(heading.dates);
+    if (!dates) continue;
+    const isBreak = /^career (?:break|gap)\b/i.test(String(heading.title ?? '')) && !String(heading.org ?? '').trim();
+    if (dates.ongoing && !isBreak) return 'employed';
+    dated = true;
+  }
+  return dated ? 'between' : null;
+}
+const CURRENT_EMPLOYER = /\bcurrent(?:ly)?\s+(?:company|employer|organi[sz]ation|workplace)\b|\bcurrent(?:ly)?\s+employed\s+(?:at|by)\b/i;
+
+function flagReason(field, question, employment) {
   if (isSensitiveLabel(field.label)) return { reason: 'sensitive', text: 'Answer this yourself; Plainhand never does.' };
   if (indistinctChoices(field)) return { reason: 'choice', text: 'Choose one of these yourself; Plainhand can’t tell the options apart.' };
+  // Between jobs, "Current company" has no answer to find: say so instead of "not in your profile".
+  if (employment === 'between' && CURRENT_EMPLOYER.test(String(field.label ?? '')) && !['file', 'radio', 'checkbox'].includes(field.type))
+    return { reason: 'between-jobs', text: field.required ? 'You’re between jobs, and this form requires an answer. Enter what fits, such as your most recent employer.' : 'You’re between jobs, so there’s no current company to give. Leave it empty.' };
   if (question) return { reason: 'no-information', text: question.question };
   if (field.type === 'file') return { reason: 'document', text: 'Attach this document yourself.' };
   if (['select-one', 'combobox', 'radio', 'checkbox'].includes(field.type)) return { reason: 'choice', text: 'Choose the option that applies to you.' };
@@ -37,8 +59,9 @@ function flagReason(field, question) {
 // fields: the page's inspected fields. answers: what Plainhand planned to enter (key → value).
 // questions: what it asked the candidate. fill: the last fill result (filled, skipped, failed
 // labels). readback: current values read from the page (key → value), when available.
-// resume: { attached, approved } file hashes, when known.
-export function presubmitCheck({ fields = [], answers = {}, questions = [], fill = null, readback = null, profile = {}, resume = null, atsCheck = null } = {}) {
+// resume: { attached, approved } file hashes, when known. employment: employmentStatus() of
+// the candidate's resume rows, so a "Current company" field reads right between jobs.
+export function presubmitCheck({ fields = [], answers = {}, questions = [], fill = null, readback = null, profile = {}, resume = null, atsCheck = null, employment = null } = {}) {
   const asked = new Map(questions.map(q => [q.key, q]));
   const failed = new Set(fill?.failed || []);
   const skipped = new Set(fill?.skipped || []);
@@ -56,7 +79,7 @@ export function presubmitCheck({ fields = [], answers = {}, questions = [], fill
     const occupied = isFile ? attached : Boolean(observed ? norm(actual[field.key]) : !fill && (norm(field.value) || field.filled));
     const byCandidate = { ...base, status: 'filled', reason: 'kept-yours', source: 'you, on the page' };
     const proposal = { ...base, status: 'planned', source: sourceOf(planned, profile) };
-    const flagged = { ...base, status: 'flagged', ...flagReason(field, asked.get(field.key)) };
+    const flagged = { ...base, status: 'flagged', ...flagReason(field, asked.get(field.key), employment) };
     if (kept.has(field.key) && occupied) return byCandidate;
     if (planned === RESUME && resume?.attached && resume.approved && resume.attached !== resume.approved)
       return { ...base, status: 'mismatch', reason: 'resume-changed', text: 'The attached resume is not the one you approved.' };

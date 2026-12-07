@@ -167,6 +167,20 @@ export function timeIn(text) {
   }
   return null;
 }
+// How long the email says the interview lasts: "a 45-minute call", "30 min", "one hour",
+// "1.5 hours", "an hour and a half". Whole minutes, or null when it says no length.
+const WORD_NUMBER = { a: 1, an: 1, one: 1, two: 2, three: 3, four: 4, half: 0.5 };
+const LENGTH = /\b(\d{1,3}(?:\.\d)?|an?|one|two|three|four|half)(?:\s+and\s+(?:a\s+)?half)?(?:[\s-]+|-?)(hours?|hrs?|minutes?|mins?)\b(?:\s+and\s+(?:a\s+)?half)?/gi;
+export function durationIn(text) {
+  for (const match of String(text || '').matchAll(LENGTH)) {
+    const word = match[1].toLowerCase();
+    let amount = Object.hasOwn(WORD_NUMBER, word) ? WORD_NUMBER[word] : Number(word);
+    if (/and\s+(?:a\s+)?half/i.test(match[0])) amount += 0.5;
+    const minutes = Math.round(/^h/i.test(match[2]) ? amount * 60 : amount);
+    if (Number.isFinite(minutes) && minutes >= 5 && minutes <= 480) return minutes;
+  }
+  return null;
+}
 const dueIn = (sentence, ref) => {
   const date = datesIn(sentence, ref)[0]?.date;
   if (date) return date;
@@ -219,7 +233,9 @@ export function classifyByRules({ subject, body }, { ref = new Date() } = {}) {
     const date = datesIn(interview, ref)[0] ? { date: datesIn(interview, ref)[0].date, quote: interview } : sentences.slice(at + 1, at + 3).map(s => ({ date: datesIn(s, ref)[0]?.date, quote: s })).find(x => x.date);
     // The time rides with the date: the sentence that gives the day, or the invitation itself.
     const clock = date ? timeIn(date.quote) || timeIn(interview) : null;
-    if (date) proposals.push({ kind: 'interview', value: { stage: stageOf(interview), date: date.date, ...(clock || {}) }, quote: clip(date.quote) });
+    // The length may sit anywhere in the email ("It will be a 45-minute video call.").
+    const minutes = clock ? durationIn(date.quote) || durationIn(interview) || durationIn(sentences.join(' ')) : null;
+    if (date) proposals.push({ kind: 'interview', value: { stage: stageOf(interview), date: date.date, ...(clock || {}), ...(minutes ? { durationMinutes: minutes } : {}) }, quote: clip(date.quote) });
     else flags.push({ kind: 'note', text: 'The email invites you to interview but gives no date Plainhand could read. Add the round yourself once you have agreed a time.', quote: clip(interview) });
   } else if (responded && !rejected && !offer) proposals.push({ kind: 'status', value: 'Responded', quote: clip(responded) });
   if (assess >= 0) {
@@ -321,7 +337,9 @@ export function parseProposals(value, item) {
       const time = typeof v?.time === 'string' && /^([01]\d|2[0-3]):[0-5]\d$/.test(v.time) ? v.time : null;
       const timeZone = time && Object.values(ZONES).includes(v?.timeZone) ? v.timeZone : null;
       // A time in a zone Plainhand was not told is left out rather than read in the wrong zone.
-      out.push({ kind: 'interview', value: { stage, date, ...(time && (timeZone || !v?.timeZone) ? { time, ...(timeZone ? { timeZone } : {}) } : {}) }, quote });
+      const kept = time && (timeZone || !v?.timeZone);
+      const minutes = kept && Number.isInteger(v?.durationMinutes) && v.durationMinutes >= 5 && v.durationMinutes <= 480 ? v.durationMinutes : null;
+      out.push({ kind: 'interview', value: { stage, date, ...(kept ? { time, ...(timeZone ? { timeZone } : {}), ...(minutes ? { durationMinutes: minutes } : {}) } : {}) }, quote });
     } else {
       const text = flat(v?.text).slice(0, 100);
       if (!text || /https?:\/\/|www\./i.test(text) || addressedToAI(text)) continue;
@@ -516,7 +534,7 @@ export function register({ define, workspace, workflow, helpers: { findJob, Acti
       let outcome;
       try {
         outcome = kind === 'status' ? await run('jobs.setStatus', { jobId, status: value }, { actor: 'ui' })
-          : kind === 'interview' ? await run('record.addInterview', { jobId, stage: value.stage, date: value.date, status: 'scheduled', ...(value.time ? { time: value.time } : {}), ...(value.time && value.timeZone ? { timeZone: value.timeZone } : {}) }, { actor: 'ui' })
+          : kind === 'interview' ? await run('record.addInterview', { jobId, stage: value.stage, date: value.date, status: 'scheduled', ...(value.time ? { time: value.time } : {}), ...(value.time && value.timeZone ? { timeZone: value.timeZone } : {}), ...(value.time && value.durationMinutes ? { durationMinutes: value.durationMinutes } : {}) }, { actor: 'ui' })
           : await run('record.setNextAction', { jobId, text: value.text, ...(value.due ? { due: value.due } : {}) }, { actor: 'ui' });
       } catch (error) {
         await workspace.mutate(state => { const p = findItem(state, input.itemId).proposals.find(x => x.id === input.proposalId); if (p) Object.assign(p, { status: 'pending', appliedAt: null }); });

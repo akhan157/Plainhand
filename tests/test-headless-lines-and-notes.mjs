@@ -116,7 +116,11 @@ test('A: a career break is a dated Experience entry in date order; without dates
   const resume = [row(null, 'Career break for family care, Jul 2025 to Nov 2025.'), row(CEDAR, 'Managed 40 accounts.')];
   const placed = placeCareerBreaks(resume);
   assert.deepEqual(placed.resume[0].heading, { org: '', title: 'Career break', location: '', dates: 'Jul 2025 to Nov 2025' });
-  const undated = placeCareerBreaks([row(null, 'Career break for family care and certification after June 2025; job searching since November.'), row(CEDAR, 'Managed 40 accounts.')]);
+  // A break still going is dated from where it began (v1.2.1 audit).
+  const ongoing = placeCareerBreaks([row(null, 'Career break for family care and certification after June 2025; job searching since November.'), row(CEDAR, 'Managed 40 accounts.')]);
+  assert.equal(ongoing.resume[0].heading.dates, 'July 2025 to Present');
+  assert.equal(ongoing.dropped.length, 0);
+  const undated = placeCareerBreaks([row(null, 'Career break for family care; job searching since November.'), row(CEDAR, 'Managed 40 accounts.')]);
   assert.equal(undated.resume.length, 1);
   assert.equal(undated.dropped.length, 1);
 });
@@ -139,7 +143,7 @@ const CEDAR_ROWS = [
 ];
 const STORY_ROW = { section: 'EXPERIENCE', heading: null, text: STORY, evidence: said(STORY) };
 const OWNER_ROW = { section: 'EXPERIENCE', heading: null, text: OWNER, evidence: said(OWNER) };
-const BREAK_ROW = { section: 'EXPERIENCE', heading: null, text: 'Career break for family care and certification after June 2025; job searching since November.', evidence: said('I took time off for family care after June 2025') };
+const BREAK_ROW = { section: 'EXPERIENCE', heading: null, text: 'Career break for family care and certification; job searching since November.', evidence: said('I took time off for family care after June 2025') };
 const CONVERSATION = [
   { role: 'user', text: 'I ran 40 accounts at Cedar Ridge Freight and raised renewals from 82% to 91%.', at: '2026-01-01T00:00:00.000Z' },
   { role: 'assistant', kind: 'summary', text: 'Thanks.\n\nBeyond that, what operational work did you own at Cedar Ridge Freight?', at: '2026-01-01T00:01:00.000Z' },
