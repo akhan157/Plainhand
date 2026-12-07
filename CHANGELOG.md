@@ -14,6 +14,11 @@
   "ready to fill" review list collapses like it does after "Fill these reviewed
   answers", so the checkpoint is what you read.
 - The cover-letter overlap note reads "one sentence restates", not "restate".
+### Tailored resumes keep the experience a posting asks for
+
+- When a tailored resume drops a master role or line whose subject the posting
+  asks for, Plainhand asks the writer to keep it, and if it is still missing the
+  Packet tab names it as a note. Your own revisions are never overridden.
 
 ### Greenhouse links that redirect to the employer's site (re-audit 3)
 
