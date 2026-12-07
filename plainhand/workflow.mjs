@@ -27,6 +27,7 @@ import { relevantMissingCredentials, credentialRetryFeedback, credentialSuggesti
 import { splitReviewIssues, wordingNote, problemOf, failureMessage, cleanNotes, reconcileNotes } from './packet-notes.mjs';
 import { placeCareerBreaks } from './career-break.mjs';
 import { bindUnheadedLines, verifiedPlacements } from './line-binding.mjs';
+import { relevantMissingExperience, experienceRetryFeedback, experienceSuggestion } from './experience-relevance.mjs';
 
 export const slug = value => value.normalize('NFKD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'candidate';
 export const escapeHtml = value => String(value ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -828,7 +829,7 @@ export class Workflow {
         const standard = standardInput(state, context.hash);
         const folded = foldedHumanize(state);
         let packet, humanizer, memory = null;
-        let review, scopeGaps = [], credentialGaps = [], carriedRows = [], bindings = [];
+        let review, scopeGaps = [], credentialGaps = [], experienceGaps = [], carriedRows = [], bindings = [];
         const reviewAttempts = [];
         let evidencePrompt = [];
         const draftStarted = now(), line = lineInput(state, job.id), lineData = { ...(line ? { candidateLine: line } : {}), ...(state.resumeFormat?.sections?.length ? { format: { sections: state.resumeFormat.sections } } : {}) };
@@ -906,15 +907,20 @@ export class Workflow {
           // On a revision the candidate's request decides what the resume keeps, so a
           // credential they asked to remove is never asked back, carried or noted.
           credentialGaps = revising ? [] : relevantMissingCredentials({ master: standard, sources: context.sources, packet, jobText });
-          if (attempt === 0 && (placement.ambiguous || scopeGaps.length || credentialGaps.length || groundingGaps.length)) {
+          // Approved master lines the posting asks for that the draft dropped, when no kept
+          // line says the same thing (experience-relevance.mjs). The candidate's own revision
+          // request decides what a revised resume keeps, so it is never second-guessed.
+          experienceGaps = revising ? [] : relevantMissingExperience({ master: standard, packet, jobText });
+          if (attempt === 0 && (placement.ambiguous || scopeGaps.length || credentialGaps.length || experienceGaps.length || groundingGaps.length)) {
             evidencePrompt = [
               ...(placement.ambiguous ? [accomplishmentRetryFeedback(placement)] : []),
               ...groundingRetryFeedback(groundingGaps),
               ...scopeRetryFeedback(scopeGaps),
               ...credentialRetryFeedback(credentialGaps),
+              ...experienceRetryFeedback(experienceGaps, jobText),
               ...letterRetryFeedback(letterOverlaps(packet.coverLetter, packet.resume)),
             ];
-            await this.progress(id, placement.ambiguous ? 'Putting each accomplishment under its role' : credentialGaps.length ? 'Adding the credential this posting needs' : 'Keeping counts exactly as the sources state');
+            await this.progress(id, placement.ambiguous ? 'Putting each accomplishment under its role' : credentialGaps.length ? 'Adding the credential this posting needs' : experienceGaps.length ? 'Keeping the experience this posting asks for' : 'Keeping counts exactly as the sources state');
             continue;
           }
           // No retry is left: a credential the posting needs that the draft still omits
@@ -1016,6 +1022,8 @@ export class Workflow {
           const finalGrounding = groundingIssues(packet, { sources: context.sources, jobText });
           if (finalGrounding.length) packet.suggestions = [...groundingSuggestions(finalGrounding), ...packet.suggestions].slice(0, 40);
           if (finalCredentials.length) packet.suggestions = [...finalCredentials.map(credentialSuggestion), ...dropCredentialInclusionClaims(packet.suggestions, finalCredentials)].slice(0, 40);
+          const finalExperience = revising || !standard ? [] : relevantMissingExperience({ master: standard, packet, jobText });
+          if (finalExperience.length) packet.suggestions = [...finalExperience.map(gap => experienceSuggestion(gap, jobText)), ...packet.suggestions].slice(0, 40);
           await this.progress(id, 'Checking factual claims against the original sources');
           review = await run(REVIEW_INSTRUCTION, { job: providerJob(job), packet, ...lineData, ...(bindings.length ? { interviewBindings: bindings } : {}) });
           if (typeof review.passed !== 'boolean') throw new Error('The reviewer returned an invalid result. Retry.');
