@@ -441,6 +441,7 @@ globalThis.fetch = async (url) => {
   // A board-hosted URL: verifyJob answers without opening a browser.
   return Response.json([{ text: 'Synthetic Robotics Engineer', hostedUrl: 'https://www.linkedin.com/jobs/view/123', categories: { location: 'Foster City, CA' } }]);
 };
+globalThis[Symbol.for('plainhand.test.discoveryFetch')] = globalThis.fetch;
 `);
 
 test('demo: seed-sample copies the fictional candidate to --data-root or the temp folder', () => {

@@ -378,3 +378,22 @@ test('notifications: an in-app event for every run, a desktop notice only when e
     controller.abort(); await pump;
   } finally { await h.close(); }
 });
+
+test('a campaign role the candidate cleared is not saved again when it is reposted', async () => {
+  const h = await setup();
+  try {
+    await h.source(ACME);
+    const role = posting('Acme', 1);
+    h.boards.set(ACME.url, [role]);
+    const { campaign } = await h.ui('campaigns.create', { name: 'Cleared', terms: ['Engineer'] });
+    await h.runNow(campaign.id);
+    assert.equal((await h.app.workspace.load()).jobs.filter(j => j.url === role.url).length, 1);
+    const cleared = await h.ui('jobs.clearDiscovered', { includeEvaluated: true });
+    assert.equal(cleared.removed, 1);
+    h.boards.set(ACME.url, []);
+    h.advance(HOUR); await h.runNow(campaign.id);
+    h.boards.set(ACME.url, [role]);
+    h.advance(HOUR); await h.runNow(campaign.id);
+    assert.equal((await h.app.workspace.load()).jobs.filter(j => j.url === role.url).length, 0);
+  } finally { await h.close(); }
+});

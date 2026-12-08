@@ -975,9 +975,9 @@ tbody tr:last-child th[scope="row"] { border-bottom: 0; }
 .campaign-reason .icon, .campaign-note .icon { width: 15px; height: 15px; margin-top: 2px; color: var(--text-3); }
 .campaign-reason span, .campaign-note span { min-width: 0; overflow-wrap: anywhere; }
 .campaign-empty { font-size: var(--fs-sm); margin: 0; }
-.campaign-confirm, .campaign-undo { display: flex; align-items: center; flex-wrap: wrap; gap: var(--sp-2) var(--sp-3); padding: var(--sp-3) var(--sp-4); border: 1px solid var(--warn-border); background: var(--warn-bg); color: var(--warn-text); border-radius: var(--r-md); }
-.campaign-undo { border-color: var(--border); background: var(--surface-2); color: var(--text); margin-bottom: var(--sp-5); }
-.campaign-confirm span, .campaign-undo span { flex: 1 1 220px; min-width: 0; }
+.campaign-confirm, .campaign-undo, .roles-undo { display: flex; align-items: center; flex-wrap: wrap; gap: var(--sp-2) var(--sp-3); padding: var(--sp-3) var(--sp-4); border: 1px solid var(--warn-border); background: var(--warn-bg); color: var(--warn-text); border-radius: var(--r-md); }
+.campaign-undo, .roles-undo { border-color: var(--border); background: var(--surface-2); color: var(--text); margin-bottom: var(--sp-5); }
+.campaign-confirm span, .campaign-undo span, .roles-undo span { flex: 1 1 220px; min-width: 0; }
 .campaign-sources { border: 0; padding: 0; margin: 0; }
 .campaign-sources legend { font-size: var(--fs-sm); font-weight: var(--fw-semibold); padding: 0; margin-bottom: 6px; }
 .campaign-source-options { display: flex; flex-wrap: wrap; gap: var(--sp-2); }
@@ -1200,3 +1200,11 @@ tbody tr:last-child th[scope="row"] { border-bottom: 0; }
 .other-ways summary { cursor: pointer; color: var(--text-2); margin-bottom: var(--sp-3); }
 .signin-code { display: grid; gap: var(--sp-2); margin: var(--sp-2) 0; font-size: var(--fs-sm); }
 .signin-code input { flex: 1; min-width: 0; }
+/* Jobs → Your roles: clearing roles nobody has started */
+.roles-undo { margin-bottom: var(--sp-4); }
+.clear-scope { border: 0; padding: 0; margin: 0 0 var(--sp-3); }
+.clear-scope .checkbox { margin: 0; }
+.clear-summary { margin: var(--sp-3) 0 var(--sp-2); }
+.job-remove { flex-shrink: 0; }
+.job-remove-spacer { width: 36px; flex-shrink: 0; }
+@media (max-width: 719px) { .job-remove-spacer { display: none; } }

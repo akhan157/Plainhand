@@ -2,6 +2,27 @@
 
 ## Unreleased
 
+### Workday boards and clearing searched roles
+
+- **Workday career sites can be followed.** Add a link like
+  `https://fireflyspace.wd115.myworkdayjobs.com/en-US/Firefly` (with or without
+  the `/en-US/` part, or a link to one of its jobs) and **Check sources** reads
+  up to 100 open roles. Role keywords are searched on Workday itself, so they
+  reach past the newest 100. Each role links to its posting. A role open in
+  several places reads "Briggs TX and 1 other location" instead of "2 Locations".
+- When a Workday board is busy, Plainhand waits and tries again a few times. It
+  keeps the roles it already read and never tries to get past a browser check.
+- **Clear searched roles** on Jobs → Your roles removes roles you haven't
+  started. By default it clears roles found by checking sources or campaigns.
+  You can also clear every untouched role, evaluated roles you didn't choose, or
+  only the roles from one source. The dialog shows how many roles go and how many
+  stay. Roles you chose, prepared a packet for, applied to, are tracking, or added
+  notes or answers to are never cleared. A backup file is saved, the next check
+  doesn't add the cleared roles back, and **Undo** works for 10 minutes. It works
+  the same in the hosted app, and the cleared list moves with a workspace export
+  or a move between this computer and the hosted app.
+- An untouched role has a trash button on its row to remove just that one.
+
 ## 1.2.2 (2026-12-07)
 
 ### Company board links

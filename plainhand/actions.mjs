@@ -19,6 +19,7 @@ import { cleanFormat } from './resume-format.mjs';
 import { providerDescription } from './posting-integrity.mjs';
 import { writeManualKit } from './manual-kit.mjs';
 import { storyReplies } from './web/ui/profile-progress.mjs';
+import { clearableRoles, roleProtection, sameRole, CLEAR_SCOPES } from './web/ui/role-cleanup.mjs';
 
 // One definition per Plainhand capability, shared by the screens, the in-app agent
 // and the MCP server. Tiers are enforced here, never by the caller.
@@ -547,6 +548,8 @@ export function createRegistry({ workspace, workflow, usage = workflow?.usage, f
         const sameName = j => j.company.toLowerCase() === job.company.toLowerCase() && j.title.toLowerCase() === job.title.toLowerCase();
         if (state.jobs.some(j => sameName(j) && !(key && postingKey(j.url)))) throw new ActionError('failed', 'This company and role are already in your workspace.');
         state.jobs.unshift(job);
+        // Saving a cleared role by hand brings it back for later source checks too.
+        if (Array.isArray(state.dismissedRoles)) state.dismissedRoles = state.dismissedRoles.filter(d => !sameRole(d, job));
       });
       const saved = digest(job);
       return { result: { id: job.id }, undo: () => workspace.mutate(state => {
@@ -556,6 +559,58 @@ export function createRegistry({ workspace, workflow, usage = workflow?.usage, f
         state.jobs = state.jobs.filter(j => j.id !== job.id);
       }) };
     } });
+  // Clearing roles: only roles nobody has started (web/ui/role-cleanup.mjs decides, the
+  // same rules the screen counts with). Removed roles go to a backup file and their links
+  // are remembered, so the next source check does not add them back; undo restores both.
+  const DISMISSED_LIMIT = 2000;
+  const PROTECTION_TEXT = { applied: 'you applied to it', chosen: 'you chose it', prepared: 'it has an application packet', tracked: 'it is in your tracker', 'in progress': 'it is in progress', 'has your notes': 'it has your notes or contacts', 'has your answers': 'it has your answers', 'being worked on': 'a task is working on it', evaluated: 'it has been evaluated' };
+  const clearRoles = async (pick, { why, eventText }) => {
+    let removed = [], kept = 0, at = now();
+    await workspace.mutate(state => {
+      const chosen = pick(state);
+      removed = chosen.roles.map(job => ({ job, index: state.jobs.indexOf(job) }));
+      kept = chosen.kept;
+      if (!removed.length) return;
+      const ids = new Set(removed.map(r => r.job.id));
+      state.jobs = state.jobs.filter(job => !ids.has(job.id));
+      const known = new Set(removed.map(r => r.job.url));
+      state.dismissedRoles = [...removed.map(({ job }) => ({ url: job.url, company: job.company, title: job.title, at })), ...(Array.isArray(state.dismissedRoles) ? state.dismissedRoles : []).filter(d => !known.has(d?.url))].slice(0, DISMISSED_LIMIT);
+      state.events.unshift({ at, text: eventText(removed.length, kept) });
+    });
+    if (!removed.length) return { result: { removed: 0, kept, backup: null } };
+    const backup = `data/plainhand/backups/${at.replace(/[:.]/g, '-')}-cleared-roles.json`;
+    await workspace.write(backup, JSON.stringify({ clearedAt: at, reason: why, roles: removed.map(r => r.job) }, null, 2) + '\n');
+    await audit.append({ action: 'clear-roles', reason: `${why}: ${removed.length} role${removed.length === 1 ? '' : 's'} removed, ${kept} kept. Backup ${backup}.`, jobId: removed.length === 1 ? removed[0].job.id : null, outcome: 'done' }).catch(() => {});
+    return { result: { removed: removed.length, kept, backup, ids: removed.map(r => r.job.id) }, undo: () => workspace.mutate(state => {
+      const urls = new Set();
+      for (const { job, index } of [...removed].sort((a, b) => a.index - b.index)) {
+        if (state.jobs.some(j => j.id === job.id || j.url === job.url)) continue;
+        state.jobs.splice(Math.min(Math.max(index, 0), state.jobs.length), 0, job);
+        urls.add(job.url);
+      }
+      state.dismissedRoles = (state.dismissedRoles || []).filter(d => !urls.has(d?.url));
+      state.events.unshift({ at: now(), text: `Restored ${urls.size} cleared role${urls.size === 1 ? '' : 's'}.` });
+    }) };
+  };
+  define({ name: 'jobs.clearDiscovered', tier: 'candidate', title: 'Clear searched roles', description: 'The candidate clears roles from Your roles that nobody has started. scope discovered (default) clears roles found by checking sources or a campaign; unstarted also clears untouched roles they saved by hand. includeEvaluated also clears evaluated roles they never chose. source narrows to one source name. jobIds limits the clear to the roles the candidate saw and confirmed. Roles that were chosen, prepared, applied to, tracked or carry their notes are always kept. A backup is saved and the next source check does not add them back.', input: { scope: `enum:${CLEAR_SCOPES.join('|')}?`, includeEvaluated: 'boolean?', source: 'string?', jobIds: 'string[]?' }, panel: () => ({ type: 'discover' }),
+    run: async (ctx, input) => {
+      const options = { scope: input.scope || 'discovered', includeEvaluated: input.includeEvaluated === true, source: cleanText(input.source, 300) };
+      const confirmed = input.jobIds ? new Set(input.jobIds) : null;
+      return clearRoles(state => {
+        const { roles, kept } = clearableRoles(state, options);
+        return { roles: confirmed ? roles.filter(job => confirmed.has(job.id)) : roles, kept: kept.length };
+      }, {
+        why: `Cleared ${options.scope === 'unstarted' ? 'unstarted' : 'searched'} roles${options.source ? ` from ${options.source}` : ''}`,
+        eventText: (n, kept) => `Cleared ${n} ${options.scope === 'unstarted' ? 'unstarted' : 'searched'} role${n === 1 ? '' : 's'} from Your roles${kept ? `; kept ${kept} you have started or evaluated` : ''}. Nothing was applied to or withdrawn.`,
+      });
+    } });
+  define({ name: 'jobs.remove', tier: 'candidate', title: 'Remove a role', description: 'The candidate removes one role nobody has started from Your roles. A role that was chosen, prepared, applied to, tracked or carries their notes cannot be removed here. A backup is saved and the next source check does not add it back.', input: { jobId: 'string' }, panel: input => ({ type: 'job', id: input.jobId }),
+    run: async (ctx, input) => clearRoles(state => {
+      const job = findJob(state, input.jobId);
+      const reason = roleProtection(job, state.tasks);
+      if (reason) throw new ActionError('failed', `This role is kept because ${PROTECTION_TEXT[reason] || reason}.`);
+      return { roles: [job], kept: 0 };
+    }, { why: 'Removed a role', eventText: () => 'Removed a role from Your roles. Nothing was applied to or withdrawn.' }) });
   define({ name: 'jobs.select', tier: 'write', title: 'Choose or unchoose a role', description: 'Select an evaluated role for application, or deselect it (which clears packet approval).', input: { jobId: 'string', selected: 'boolean' },
     summarize: input => input.selected ? 'Choose this role for application' : 'Remove this role from your selected applications',
     run: async (ctx, input) => {
@@ -624,7 +679,7 @@ export function createRegistry({ workspace, workflow, usage = workflow?.usage, f
       });
       return { result: { status: input.status } };
     } });
-  define({ name: 'sources.add', tier: 'write', title: 'Add a company board', description: 'Add a company job source for discovery: its own careers page (https://company.com/careers) or a Greenhouse, Lever, Ashby, Workable, SmartRecruiters or Recruitee board. Job boards such as LinkedIn and Indeed are refused.', input: { name: 'string', url: 'string' },
+  define({ name: 'sources.add', tier: 'write', title: 'Add a company board', description: 'Add a company job source for discovery: its own careers page (https://company.com/careers) or a Greenhouse, Lever, Ashby, Workable, SmartRecruiters, Recruitee or Workday board. Job boards such as LinkedIn and Indeed are refused.', input: { name: 'string', url: 'string' },
     summarize: input => `Add ${input.name} as a job source`,
     run: async (ctx, input) => {
       const name = requireText(input.name, 'company', 200);

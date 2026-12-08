@@ -5,6 +5,7 @@ import yaml from 'js-yaml';
 import { digest, hasEvidence, now, syncTracker, requireText } from './store.mjs';
 import { executeAgent, INTERVIEW_INSTRUCTION, EVALUATE_INSTRUCTION, PACKET_INSTRUCTION, REVIEW_INSTRUCTION, STANDARD_INSTRUCTION } from './agents.mjs';
 import { discover, verifyJob, defaultFieldAnswers, isSensitiveLabel } from './jobs.mjs';
+import { wasCleared } from './web/ui/role-cleanup.mjs';
 import { UsageLedger } from './usage.mjs';
 import { AnswerBank } from './answer-bank.mjs';
 import { providerJob } from './application-record.mjs';
@@ -641,7 +642,7 @@ export class Workflow {
         const found = [], failures = [];
         for (const source of sources) {
           check(); await this.progress(id, `Checking ${source.name}`);
-          try { found.push(...await this.scanner(source, task.input.filter || '', task.input.location || '')); }
+          try { for (const item of await this.scanner(source, task.input.filter || '', task.input.location || '')) found.push({ ...item, discovered: { source: source.name, at: now() } }); }
           catch (error) { failures.push(`${source.name}: ${error.message}`); }
         }
         check();
@@ -650,6 +651,8 @@ export class Workflow {
           added = 0;
           for (const item of found) {
             if (latest.jobs.some(j => j.url === item.url || (j.company.toLowerCase() === item.company.toLowerCase() && j.title.toLowerCase() === item.title.toLowerCase()))) continue;
+            // A role the candidate cleared stays cleared until they save it again.
+            if (wasCleared(latest, item)) continue;
             latest.jobs.push({ ...item, id: randomUUID(), stage: 'inbox', createdAt: now(), description: '', selected: false }); added++;
           }
           latest.events.unshift({ at: now(), text: `Discovery added ${added} new roles. ${failures.length ? failures.join(' ') : 'No applications were started.'}` });

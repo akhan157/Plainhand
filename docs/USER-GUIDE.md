@@ -81,6 +81,15 @@ yourself with the kit described in section 7.
 the evidence for each match and the gaps. **Campaigns** can check company
 boards on a schedule while Plainhand is open and surface new roles.
 
+Under **Job sources**, follow a company's Greenhouse, Lever, Ashby, Workable,
+SmartRecruiters, Recruitee or Workday board (for example
+`https://company.wd5.myworkdayjobs.com/en-US/Careers`) and press **Check
+sources** to add its open roles. When the list gets long, **Clear searched
+roles** on **Your roles** removes the ones you haven't started. Roles you chose,
+prepared, applied to or are tracking always stay. A backup is saved, the next
+check won't add the cleared roles back, and you can undo for 10 minutes. The
+trash button on a row removes one untouched role.
+
 ## 6. Prepare and review an application
 
 Choose a role and **Prepare application**. Plainhand picks and orders lines from

@@ -1,16 +1,17 @@
-// Jobs: discovery sources, the role list and the add-job / add-source dialogs.
-import { html, useEffect, useState, store, api, refresh, toast, openJob, openDialog, closeDialog, runningTask, queueTask, Icon, ago, hostOf, safeLink, useDraft, SUBMITTED } from './core.mjs';
+// Jobs: discovery sources, the role list and the add-job / add-source / clear-roles dialogs.
+import { html, useEffect, useState, store, update, api, refresh, toast, openJob, openDialog, closeDialog, runningTask, queueTask, Icon, ago, hostOf, safeLink, useDraft, plural, SUBMITTED } from './core.mjs';
+import { clearableRoles, discoverySources, roleProtection } from './role-cleanup.mjs';
 import { ActionButton, Button, IconButton, Card, PageHeading, Field, Dialog, Tabs, Empty, CompanyMark, Score, StagePill } from './components.mjs';
 import { TaskCard } from './conversation.mjs';
 
-export function JobRow({ job, index = 0, focused }) {
+export function JobRow({ job, index = 0, focused, onRemove, removable = !!onRemove }) {
   return html`<li class=${'job-row' + (focused ? ' focused' : '')} onClick=${event => { if (!event.target.closest('button,a')) openJob(job.id, job.packet && !job.submittedAt ? 'packet' : 'fit'); }}>
     <${CompanyMark} name=${job.company} index=${index} />
     <div class="job-main">
       <button type="button" class="job-title" onClick=${() => openJob(job.id, job.packet && !job.submittedAt ? 'packet' : 'fit')}>${job.title}</button>
       <div class="job-sub"><span>${job.company}</span>${job.location ? html`<span class="dot-sep" aria-hidden="true">·</span><span>${job.location}</span>` : null}</div>
     </div>
-    <div class="job-side"><${Score} value=${job.evaluation?.score} /><${StagePill} job=${job} /><span class="job-time">${ago(job.createdAt)}</span></div>
+    <div class="job-side"><${Score} value=${job.evaluation?.score} /><${StagePill} job=${job} /><span class="job-time">${ago(job.createdAt)}</span>${onRemove && removable ? html`<${IconButton} icon="trash" class="job-remove" label=${`Remove ${job.title} at ${job.company}`} onClick=${() => onRemove(job)} />` : onRemove ? html`<span class="job-remove-spacer" aria-hidden="true"></span>` : null}</div>
   </li>`;
 }
 
@@ -23,7 +24,8 @@ const FILTERS = {
 };
 export function matches(job, query) { return `${job.title} ${job.company} ${job.location || ''}`.toLowerCase().includes(query.trim().toLowerCase()); }
 
-export function JobList({ jobs, filter, setFilter, query, setQuery, limit, searchLabel = 'Search saved roles' }) {
+export function JobList({ jobs, filter, setFilter, query, setQuery, limit, searchLabel = 'Search saved roles', onRemove }) {
+  const tasks = store.state?.tasks || [];
   const counts = Object.fromEntries(Object.entries(FILTERS).map(([k, f]) => [k, jobs.filter(f).length]));
   const shown = jobs.filter(FILTERS[filter] || FILTERS.all).filter(j => matches(j, query || ''));
   const list = limit ? shown.slice(0, limit) : shown;
@@ -32,7 +34,7 @@ export function JobList({ jobs, filter, setFilter, query, setQuery, limit, searc
       <${Tabs} label="Role filter" idPrefix="role-filter" value=${filter} onChange=${setFilter} tabs=${[['all', 'All', counts.all], ['new', 'To evaluate', counts.new], ['selected', 'Selected', counts.selected], ['prepared', 'Prepared', counts.prepared], ['submitted', 'Submitted', counts.submitted]]} />
       ${setQuery ? html`<div class="search"><${Icon} name="search" /><label class="visually-hidden" for="job-search">${searchLabel}</label><input id="job-search" type="search" placeholder="Search roles, companies, locations" value=${query} onInput=${e => setQuery(e.currentTarget.value)} /></div>` : null}
     </div>
-    ${list.length ? html`<ul class="job-list">${list.map((job, i) => html`<${JobRow} key=${job.id} job=${job} index=${i} focused=${store.focus?.id === job.id} />`)}</ul>` : jobs.length
+    ${list.length ? html`<ul class="job-list">${list.map((job, i) => html`<${JobRow} key=${job.id} job=${job} index=${i} focused=${store.focus?.id === job.id} onRemove=${onRemove} removable=${!!onRemove && !roleProtection(job, tasks)} />`)}</ul>` : jobs.length
       ? html`<${Empty} compact title=${query ? 'No matching roles' : 'Nothing here yet'}>${query ? 'Try another company, role or location.' : 'Roles move into this list as you work on them.'}</${Empty}>`
       : html`<${Empty} icon="briefcase" title="Start with a role that interests you.">Paste a job link to evaluate it, or follow a company’s careers page to discover openings.</${Empty}>`}
     ${limit && shown.length > limit ? html`<div class="list-more"><a href="#jobs" class="button ghost small">View all ${shown.length} roles<${Icon} name="arrow" /></a></div>` : null}
@@ -51,7 +53,7 @@ export function JobsPage() {
   return html`
     <${PageHeading} title="Jobs" subtitle="Save a role you found, or check the company boards you follow. Nothing starts an application by itself."
       actions=${html`<${Button} class="primary" icon="plus" onClick=${() => openDialog({ type: 'add-job' })}>Add a job</${Button}>`} />
-    <${Card} title="Job sources" icon="search" id="sources-title" subtitle="Companies you follow, checked only when you ask. Add a company’s own careers page or its Greenhouse, Lever, Ashby, Workable, SmartRecruiters or Recruitee board."
+    <${Card} title="Job sources" icon="search" id="sources-title" subtitle="Companies you follow, checked only when you ask. Add a company’s own careers page or its Greenhouse, Lever, Ashby, Workable, SmartRecruiters, Recruitee or Workday board."
       actions=${html`<${Button} class="small" icon="plus" onClick=${() => openDialog({ type: 'add-source' })}>Add a company board</${Button}>`}>
       ${state.sources.length ? html`<ul class="source-list">${state.sources.map(s => html`<li key=${s.id} class="source-chip"><span class="source-name">${s.name}</span><a href=${safeLink(s.url)} target="_blank" rel="noreferrer">${hostOf(s.url)}<${Icon} name="external" /></a><${IconButton} icon="close" label=${`Remove ${s.name} source`} onClick=${async () => { try { await api('sources/remove', { id: s.id }); toast('Source removed.'); refresh(); } catch (e) { toast(e.message, true); } }} /></li>`)}</ul>`
         : html`<p class="muted-text">No sources yet. Add the companies you would like to work for.</p>`}
@@ -63,9 +65,68 @@ export function JobsPage() {
       <small class="hint">Text filters only. Your agent evaluates the deeper fit after you save or open a role.</small>
       ${lastCheck ? html`<div class="scan-result" aria-live="polite"><${TaskCard} task=${lastCheck} compact onCancel=${() => api('tasks/cancel', { id: lastCheck.id }).then(refresh)} onRetry=${() => queueTask('discover', null, { ...lastCheck.input, retryOf: lastCheck.id })} /></div>` : null}
     </${Card}>
-    <${Card} title="Your roles" icon="briefcase" id="roles-title">
-      <${JobList} jobs=${state.jobs} filter=${filter} setFilter=${setFilter} query=${query} setQuery=${setQuery} />
+    <${Card} title="Your roles" icon="briefcase" id="roles-title"
+      actions=${clearableRoles(state, { scope: 'unstarted', includeEvaluated: true }).roles.length ? html`<${Button} class="small" icon="trash" onClick=${() => openDialog({ type: 'clear-roles' })}>Clear searched roles</${Button}>` : null}>
+      <${RolesUndo} />
+      <${JobList} jobs=${state.jobs} filter=${filter} setFilter=${setFilter} query=${query} setQuery=${setQuery} onRemove=${removeRole} />
     </${Card}>`;
+}
+
+// One undo for the last clear or removal, shown above the list for as long as the
+// server keeps it (10 minutes).
+const UNDO_MS = 10 * 60 * 1000;
+function offerUndo(undoToken, text) { update({ rolesUndo: undoToken ? { token: undoToken, text, expires: Date.now() + UNDO_MS } : null }); }
+async function removeRole(job) {
+  try {
+    const { result, undoToken } = await api('action', { name: 'jobs.remove', input: { jobId: job.id } });
+    if (result?.removed) { offerUndo(undoToken, `Removed ${job.title} at ${job.company}.`); toast('Role removed.'); }
+    refresh();
+  } catch (error) { toast(error.message, true); }
+}
+function RolesUndo() {
+  const undo = store.rolesUndo;
+  if (!undo || undo.expires < Date.now()) return null;
+  return html`<div class="roles-undo" role="status"><${Icon} name="trash" /><span>${undo.text} A backup was saved.</span>
+    <${ActionButton} class="small" icon="undo" onClick=${async () => { try { await api('action/undo', { undoToken: undo.token }); toast('Roles restored.'); } catch (error) { toast(error.message, true); } update({ rolesUndo: null }); refresh(); }}>Undo</${ActionButton}>
+    <${Button} class="small ghost" onClick=${() => update({ rolesUndo: null })}>Dismiss</${Button}></div>`;
+}
+
+const KEPT_TEXT = { applied: 'applied to', chosen: 'chosen', prepared: 'with a packet', tracked: 'in your tracker', 'in progress': 'in progress', 'has your notes': 'with your notes or contacts', 'has your answers': 'with your answers', 'being worked on': 'being worked on', evaluated: 'evaluated' };
+// Confirmation for clearing roles. The count shown is what the server removes: it gets
+// the exact ids and applies the same rules again, so a role started meanwhile is kept.
+export function ClearRolesDialog() {
+  const state = store.state;
+  // Opens on roles found by checking sources; with none of those, on every unstarted role.
+  const [scope, setScope] = useState(() => clearableRoles(state).roles.length || !clearableRoles(state, { scope: 'unstarted' }).roles.length ? 'discovered' : 'unstarted');
+  const [source, setSource] = useState('');
+  const [includeEvaluated, setIncludeEvaluated] = useState(false);
+  const sources = discoverySources(state);
+  const options = { scope, source: scope === 'discovered' ? source : '', includeEvaluated };
+  const { roles, kept } = clearableRoles(state, options);
+  const count = (o = {}) => clearableRoles(state, { ...options, ...o }).roles.length;
+  const keptBy = {};
+  for (const { reason } of kept) keptBy[reason] = (keptBy[reason] || 0) + 1;
+  const keptText = Object.entries(keptBy).map(([reason, n]) => `${n} ${KEPT_TEXT[reason] || reason}`).join(', ');
+  const evaluatedHere = clearableRoles(state, { ...options, includeEvaluated: true }).roles.filter(j => j.evaluation).length;
+  async function clear() {
+    const { result, undoToken } = await api('action', { name: 'jobs.clearDiscovered', input: { scope, includeEvaluated, ...(options.source ? { source: options.source } : {}), jobIds: roles.map(j => j.id) } });
+    closeDialog();
+    offerUndo(undoToken, `Cleared ${plural(result.removed, 'role')}.`);
+    toast(result.removed ? `Cleared ${plural(result.removed, 'role')}.` : 'Nothing to clear.');
+    refresh();
+  }
+  return html`<${Dialog} title="Clear searched roles?" size="sm" description="Remove roles you haven't started, so Your roles only shows the ones you're working on." onClose=${closeDialog}>
+    <fieldset class="radio-list clear-scope">
+      <legend class="visually-hidden">Which roles to clear</legend>
+      <label class="checkbox"><input type="radio" name="clear-scope" value="discovered" checked=${scope === 'discovered'} onChange=${() => setScope('discovered')} /><span><strong>Roles found by checking sources (${count({ scope: 'discovered', source: '' })})</strong><br /><small>Roles Plainhand added from company boards or campaigns.</small></span></label>
+      <label class="checkbox"><input type="radio" name="clear-scope" value="unstarted" checked=${scope === 'unstarted'} onChange=${() => setScope('unstarted')} /><span><strong>Every role you haven't started (${count({ scope: 'unstarted', source: '' })})</strong><br /><small>Also clears untouched roles you saved yourself.</small></span></label>
+    </fieldset>
+    ${scope === 'discovered' && sources.length > 1 ? html`<${Field} form="clear" name="source" label="From" full value=${source} onInput=${setSource} options=${[['', 'All sources'], ...sources.map(s => [s.name, `${s.name} (${s.count})`])]} />` : null}
+    ${evaluatedHere || includeEvaluated ? html`<label class="checkbox"><input type="checkbox" name="clear-evaluated" checked=${includeEvaluated} onChange=${e => setIncludeEvaluated(e.currentTarget.checked)} /><span><strong>Also clear evaluated roles you didn't choose (${evaluatedHere})</strong><br /><small>Their tracker rows stay as they are.</small></span></label>` : null}
+    <p class="clear-summary" aria-live="polite"><strong>${roles.length ? `${plural(roles.length, 'role')} will be removed.` : 'No roles match.'}</strong>${keptText ? ` Kept: ${keptText}.` : ''}</p>
+    <small class="hint">Roles you chose, prepared a packet for, applied to or are tracking are never cleared. A backup is saved, checking sources again won't add these back, and you can undo for 10 minutes.</small>
+    <div class="dialog-actions"><${Button} class="ghost" data-autofocus onClick=${closeDialog}>Keep them</${Button}><${ActionButton} class="primary danger-fill" icon="trash" disabled=${!roles.length} onClick=${() => clear().catch(error => toast(error.message, true))}>${roles.length ? `Clear ${plural(roles.length, 'role')}` : 'Clear roles'}</${ActionButton}></div>
+  </${Dialog}>`;
 }
 
 // People paste links without the scheme ("jobs.lever.co/acme/123"). The field is plain
@@ -132,7 +193,7 @@ export function AddSourceDialog() {
     clear(); closeDialog(); refresh();
     toast('Company added. Check sources to discover roles.');
   }
-  return html`<${Dialog} title="Follow a company’s jobs" description="Paste the company’s own careers page, such as company.com/careers, or its Greenhouse, Lever, Ashby, Workable, SmartRecruiters or Recruitee board (a link to one of its jobs works too). Job boards such as LinkedIn and Indeed are not supported." onClose=${closeDialog}>
+  return html`<${Dialog} title="Follow a company’s jobs" description="Paste the company’s own careers page, such as company.com/careers, or its Greenhouse, Lever, Ashby, Workable, SmartRecruiters, Recruitee or Workday board (a link to one of its jobs works too). Job boards such as LinkedIn and Indeed are not supported." onClose=${closeDialog}>
     <form class="form-grid" onSubmit=${e => submit(e).catch(error => toast(error.message, true))}>
       <${Field} form="source" name="name" label="Company name" placeholder="A company you care about" required full value=${source.name} onInput=${v => setSource({ ...source, name: v })} />
       <${Field} form="source" name="url" label="Careers page or board URL" autocomplete="url" placeholder="https://company.com/careers" hint="Plainhand reads the page and any board it links to. It never applies or signs in." required full value=${source.url} onInput=${v => setSource({ ...source, url: v })} />

@@ -19,7 +19,7 @@ import { isSensitiveLabel } from './field-policy.mjs';
 import { postingKey } from './posting-lookup.mjs';
 import { pickCountryOption, pickNamedOption, pickDegreeOption, countryCode, countryAliases, schoolName, searchQueries } from './option-names.mjs';
 import { AuditLog } from './audit.mjs';
-import { careersPageJobs } from './careers-page.mjs';
+import { careersPageJobs, pinnedFetch } from './careers-page.mjs';
 export { isSensitiveLabel };
 const transfers = new WeakMap();
 const FIELD_SELECTOR = 'input,textarea,select,[role="combobox"],[contenteditable="true"]';
@@ -30,6 +30,7 @@ import ashby from '../providers/ashby.mjs';
 import workable from '../providers/workable.mjs';
 import smartrecruiters from '../providers/smartrecruiters.mjs';
 import recruitee from '../providers/recruitee.mjs';
+import workday, { isWorkdaySearchUrl, workdayBoard } from '../providers/workday.mjs';
 
 export const ATS_HOSTS = new Set(['boards.greenhouse.io', 'job-boards.greenhouse.io', 'job-boards.eu.greenhouse.io', 'jobs.lever.co', 'jobs.eu.lever.co', 'jobs.ashbyhq.com']);
 const API_HOSTS = new Set(['boards-api.greenhouse.io', 'api.lever.co', 'api.ashbyhq.com']);
@@ -112,12 +113,40 @@ const DISCOVERY_HOSTS = new Set([...API_HOSTS, 'api.eu.lever.co', 'apply.workabl
 function discoveryTarget(target) {
   const parsed = new URL(target);
   return parsed.protocol === 'https:' && !parsed.username && !parsed.password && !parsed.port &&
-    (DISCOVERY_HOSTS.has(parsed.hostname) || /^[a-z0-9][a-z0-9-]*\.recruitee\.com$/i.test(parsed.hostname));
+    (DISCOVERY_HOSTS.has(parsed.hostname) || TENANT_HOST.test(parsed.hostname));
+}
+// Hosts with a per-company subdomain: <company>.recruitee.com and Workday's
+// <tenant>.wd<N>.myworkdayjobs.com. Like every discovery host, they are checked to
+// resolve to public addresses before each request.
+const TENANT_HOST = /^[a-z0-9][a-z0-9-]*\.(?:recruitee\.com|wd\d{1,3}\.myworkdayjobs\.com)$/i;
+const DISCOVERY_MAX_BYTES = 20 * 1024 * 1024;
+// An honest client name. Node's default ("node") is refused by some boards' bot checks;
+// Plainhand names itself and never poses as a browser.
+const DISCOVERY_USER_AGENT = 'Mozilla/5.0 (compatible; Plainhand job discovery)';
+// Reads a response body up to a size cap, so a board cannot stream without end.
+async function cappedText(response, maxBytes = DISCOVERY_MAX_BYTES) {
+  const tooLarge = () => new Error('The job source sent more data than Plainhand reads from one board.');
+  if (Number(response.headers?.get?.('content-length')) > maxBytes) throw tooLarge();
+  if (typeof response.body?.getReader !== 'function') {
+    const text = typeof response.text === 'function' ? await response.text() : JSON.stringify(await response.json());
+    if (Buffer.byteLength(text) > maxBytes) throw tooLarge();
+    return text;
+  }
+  const reader = response.body.getReader(), chunks = [];
+  let size = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    size += value.byteLength;
+    if (size > maxBytes) { await reader.cancel().catch(() => {}); throw tooLarge(); }
+    chunks.push(value);
+  }
+  return Buffer.concat(chunks).toString('utf8');
 }
 // Reuse the career-ops provider adapters behind a Plainhand-owned boundary. Adding a
 // source and checking it use the same detection, so a board that is accepted can be read.
-const BOARD_PROVIDERS = [greenhouse, lever, ashby, workable, smartrecruiters, recruitee];
-export const UNSUPPORTED_BOARD = 'Use a company’s own careers page (such as https://company.com/careers) or its Greenhouse, Lever, Ashby, Workable, SmartRecruiters or Recruitee board. Job boards such as LinkedIn and Indeed are not supported.';
+const BOARD_PROVIDERS = [greenhouse, lever, ashby, workable, smartrecruiters, recruitee, workday];
+export const UNSUPPORTED_BOARD = 'Use a company’s own careers page (such as https://company.com/careers) or its Greenhouse, Lever, Ashby, Workable, SmartRecruiters, Recruitee or Workday board. Job boards such as LinkedIn and Indeed are not supported.';
 const BOARD_SLUG = /^[A-Za-z0-9][A-Za-z0-9_.-]*$/;
 const GREENHOUSE_HOSTS = new Map([['boards.greenhouse.io', 'boards.greenhouse.io'], ['job-boards.greenhouse.io', 'job-boards.greenhouse.io'], ['job-boards.eu.greenhouse.io', 'job-boards.eu.greenhouse.io'], ['boards.eu.greenhouse.io', 'job-boards.eu.greenhouse.io']]);
 const WORKABLE_RESERVED = new Set(['www', 'apply', 'jobs', 'api', 'help', 'resources', 'careers']);
@@ -145,6 +174,9 @@ export function boardUrl(value) {
   if (host === 'careers.smartrecruiters.com' || host === 'jobs.smartrecruiters.com') return root('jobs.smartrecruiters.com', a === 'oneclick-ui' && b === 'company' ? c : a);
   if (host === 'api.smartrecruiters.com') return a === 'v1' && b === 'companies' ? root('jobs.smartrecruiters.com', c) : null;
   if (/^[a-z0-9][a-z0-9-]*\.recruitee\.com$/.test(host) && !/^(www|app|api)\./.test(host)) return `https://${host}/`;
+  // Workday: <tenant>.wd<N>.myworkdayjobs.com/<locale?>/<site>, from the list or one posting.
+  const wd = workdayBoard(`https://${host}${url.pathname}`);
+  if (wd) return wd.root;
   return null;
 }
 export function boardProvider(name, url) {
@@ -153,17 +185,38 @@ export function boardProvider(name, url) {
   try { return BOARD_PROVIDERS.find(p => p.detect({ name, careers_url: board })) || null; } catch { return null; }
 }
 const MAX_DISCOVERY_REDIRECTS = 3;
-// Board APIs are read with GET only. A redirect is followed only to another board API
+// The transport board discovery uses by default: pinnedFetch, which connects only to the
+// addresses that passed the public check. CLI tests that run a script end to end hand it
+// their fake through this symbol, set by their --import preload.
+const TEST_DISCOVERY_FETCH = Symbol.for('plainhand.test.discoveryFetch');
+const discoveryFetch = (target, init) => (globalThis[TEST_DISCOVERY_FETCH] || pinnedFetch)(target, init);
+// Board APIs are read with GET. A redirect is followed only to another board API
 // endpoint on a public address, checked again at every hop, so a board can move
-// without discovery ever reaching an arbitrary or private host.
-export async function discoveryRequest(target, { timeoutMs = 30000, fetcher = fetch } = {}) {
-  const signal = AbortSignal.timeout(timeoutMs);
+// without discovery ever reaching an arbitrary or private host. The one POST is a
+// Workday board's own job search: a small JSON body to exactly that endpoint, with
+// no redirect followed. hostCheck is a test seam; production resolves DNS. The default
+// fetcher (discoveryFetch) connects only to the addresses that passed the public check,
+// so a name cannot resolve to a private address between the check and the connection.
+export async function discoveryRequest(target, { timeoutMs = 30000, fetcher = discoveryFetch, hostCheck = privateHost, method = 'GET', body } = {}) {
+  const signal = AbortSignal.timeout(Math.min(timeoutMs || 30000, 30000));
+  const post = String(method).toUpperCase() === 'POST';
+  if (!post && String(method).toUpperCase() !== 'GET') throw new Error('Unsupported discovery request.');
+  if (post) {
+    if (!isWorkdaySearchUrl(target) || typeof body !== 'string' || body.length > 2000) throw new Error('Unsupported discovery request.');
+    try { JSON.parse(body); } catch { throw new Error('Unsupported discovery request.'); }
+  }
   let next = target;
   for (let hop = 0; hop <= MAX_DISCOVERY_REDIRECTS; hop++) {
-    if (!discoveryTarget(next) || await privateHost(new URL(next).hostname)) throw new Error('Unsupported discovery endpoint.');
-    const response = await fetcher(next, { redirect: 'manual', signal, headers: { accept: 'application/json, text/markdown;q=0.9, */*;q=0.5' } });
+    if (!discoveryTarget(next) || await hostCheck(new URL(next).hostname)) throw new Error('Unsupported discovery endpoint.');
+    const init = post
+      ? { method: 'POST', body, redirect: 'manual', signal, headers: { 'user-agent': DISCOVERY_USER_AGENT, accept: 'application/json', 'content-type': 'application/json' } }
+      : { redirect: 'manual', signal, headers: { 'user-agent': DISCOVERY_USER_AGENT, accept: 'application/json, text/markdown;q=0.9, */*;q=0.5' } };
+    const response = await fetcher(next, init);
     const location = response.status >= 300 && response.status < 400 ? response.headers.get('location') : null;
-    if (location) { next = new URL(location, next).href; continue; }
+    if (location) {
+      if (post) throw new Error('Unsupported discovery endpoint.');
+      next = new URL(location, next).href; continue;
+    }
     if (response.status === 404 || response.status === 410) throw Object.assign(new Error('No public board was found at that link. Check the company name in the board link.'), { status: response.status });
     if (!response.ok) throw Object.assign(new Error(`The job source returned HTTP ${response.status}. Retry later.`), { status: response.status });
     return response;
@@ -173,19 +226,22 @@ export async function discoveryRequest(target, { timeoutMs = 30000, fetcher = fe
 // options.fetcher replaces fetch (tests); options.render: false skips the browser
 // fallback for careers pages (hosted mode).
 export async function discover(source, filter = '', location = '', options = {}) {
-  const { fetcher = fetch } = options;
+  const { fetcher = discoveryFetch, hostCheck = privateHost } = options;
   const url = boardUrl(source.url);
   const provider = url && boardProvider(source.name, url);
   // Any other employer page is a careers page (plainhand/careers-page.mjs); a board it
   // embeds or links is read through the same providers below.
   if (!provider) return careersPageJobs(source, filter, location, { ...options, discoverBoard: board => discover({ ...source, url: board }, filter, location, options) });
   const entry = { name: source.name, careers_url: url };
-  const request = (target, options = {}) => discoveryRequest(target, { timeoutMs: options.timeoutMs, fetcher });
-  const jobs = await provider.fetch(entry, {
-    fetchJson: async (target, options = {}) => (await request(target, options)).json(),
-    fetchText: async (target, options = {}) => (await request(target, options)).text(),
-  });
   const terms = filter.toLowerCase().split(/[,\n]/).map(s => s.trim()).filter(Boolean);
+  const read = async (target, options = {}) => cappedText(await discoveryRequest(target, { timeoutMs: options.timeoutMs, method: options.method, body: options.body, fetcher, hostCheck }));
+  const jobs = await provider.fetch(entry, {
+    transport: 'http',
+    fetchJson: async (target, options = {}) => JSON.parse(await read(target, options)),
+    fetchText: async (target, options = {}) => read(target, options),
+    // A provider that searches server side (Workday) looks up each keyword itself.
+    ...(provider.searchable ? { searchTerms: terms } : {}),
+  });
   return jobs.filter(j => j.url && (!terms.length || terms.some(t => j.title.toLowerCase().includes(t))) && (!location || j.location.toLowerCase().includes(location.toLowerCase()))).slice(0, 100);
 }
 

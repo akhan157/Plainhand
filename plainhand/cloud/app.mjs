@@ -388,6 +388,8 @@ export function createCloudApp(deps) {
     if (p === '/api/action') {
       if (String(input.name).startsWith('tasks.') && input.name !== 'tasks.cancel') return json(res, 409, { error: 'Ask your connected chat to run this task.', code: 'CHAT_REQUIRED' });
       const { result, undoToken } = await registry.run(cleanText(input.name, 100), input.input ?? {}, { actor: 'ui' });
+      // Undo lasts 10 minutes; keep this warm context (which holds the token) at least that long.
+      if (undoToken) ctx.expires = Math.max(ctx.expires, Date.now() + 10 * 60 * 1000);
       return json(res, 200, { ok: true, result, undoToken });
     }
     if (p === '/api/action/undo') return json(res, 200, await registry.undo(cleanText(input.undoToken, 100)));

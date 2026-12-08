@@ -65,7 +65,7 @@ test('links that are not a readable board are refused', () => {
     assert.equal(boardProvider('Acme', input), null, input);
   }
   assert.match(UNSUPPORTED_BOARD, /own careers page/);
-  assert.match(UNSUPPORTED_BOARD, /Greenhouse, Lever, Ashby, Workable, SmartRecruiters or Recruitee/);
+  assert.match(UNSUPPORTED_BOARD, /Greenhouse, Lever, Ashby, Workable, SmartRecruiters, Recruitee or Workday/);
 });
 
 // A fetcher that answers by URL and records every request.
