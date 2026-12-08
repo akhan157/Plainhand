@@ -31,7 +31,7 @@ import { StorageError } from '../storage.mjs';
 import { newCodeVerifier } from './supabase-auth.mjs';
 import { importResume } from './resume-import.mjs';
 import { exportWorkspace } from '../workspace-import.mjs';
-import { readConnectionCheck } from './connection-check.mjs';
+import { readConnectionCheck, readConnection } from './connection-check.mjs';
 import { handleWorkspaceTransfer } from './workspace-transfer.mjs';
 import { renderCloudPacket, verifyCloudJob } from './runtime.mjs';
 import { discover } from '../jobs.mjs';
@@ -301,6 +301,7 @@ export function createCloudApp(deps) {
       // older message that has no id of its own.
       conversation: (state.conversation || []).map(message => ({ ...message, key: storyKey(message) })),
       connectionCheck: await readConnectionCheck(workspace),
+      connection: await readConnection(workspace),
       onboarding: JSON.parse(await workspace.read('data/plainhand/onboarding.json') || 'null'),
       answerBank: await new AnswerBank(workspace).load(),
       corrections: await new Corrections(workspace).list(),
@@ -326,6 +327,8 @@ export function createCloudApp(deps) {
     if (LOCAL_ONLY.has(p) || p.startsWith('/api/remote/') || p.startsWith('/api/browser/')) return json(res, 404, { error: 'This works only in the Plainhand desktop app.' });
     if (req.method === 'GET') {
       if (p === '/api/connection-check') return json(res, 200, await readConnectionCheck(workspace));
+      // The Connect Claude page polls this: null until a chat app has contacted Plainhand.
+      if (p === '/api/connection') return json(res, 200, await readConnection(workspace));
       if (p === '/api/state') return json(res, 200, await stateFor(ctx));
       if (p === '/api/account') return json(res, 200, { email: account.email, createdAt: account.createdAt, usage: await workspace.storage.usage?.() });
       if (p === '/api/events') {
@@ -374,8 +377,10 @@ export function createCloudApp(deps) {
       return json(res, 200, { ok: true, id });
     }
     if (p === '/api/onboarding') {
-      if (!['chatgpt', 'claude'].includes(input.provider) || !setupCoverage[input.provider].plans.includes(input.plan)) throw new HttpError(400, 'Choose an AI and a valid plan.');
-      await workspace.write('data/plainhand/onboarding.json', JSON.stringify({ provider: input.provider, plan: input.plan }));
+      // Claude's page does not ask for a plan; ChatGPT's setup still does.
+      const plan = input.provider === 'claude' && (input.plan === undefined || input.plan === '') ? '' : input.plan;
+      if (!['chatgpt', 'claude'].includes(input.provider) || (plan !== '' && !setupCoverage[input.provider].plans.includes(plan))) throw new HttpError(400, 'Choose an AI and a valid plan.');
+      await workspace.write('data/plainhand/onboarding.json', JSON.stringify({ provider: input.provider, plan }));
       return json(res, 200, { ok: true });
     }
     if (p === '/api/profile') { await workspace.saveProfile(input.profile || {}, input.revision); return json(res, 200, { ok: true }); }

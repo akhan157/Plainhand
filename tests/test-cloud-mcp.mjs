@@ -5,7 +5,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { handleMcp, CONNECTION_CHECK_FILE } from '../plainhand/cloud/mcp.mjs';
 import { connectionResult } from '../plainhand/web/ui/connect-data.mjs';
-import { readConnectionCheck } from '../plainhand/cloud/connection-check.mjs';
+import { readConnectionCheck, readConnection, recordConnectionSeen, CONNECTION_SEEN_PATH, CONNECTION_CHECK_PATH, SEEN_REFRESH_MS } from '../plainhand/cloud/connection-check.mjs';
 import { Workspace } from '../plainhand/store.mjs';
 import { MemoryStorage } from '../plainhand/storage.mjs';
 import { Workflow } from '../plainhand/workflow.mjs';
@@ -204,4 +204,65 @@ test('hosted MCP: no jump to Interview without a submission; external text canno
   assert.equal(data(story).candidateOnly, true);
   assert.match(wording(story), /in your own words/);
   assert.deepEqual(await ws.load(), before);
+});
+
+test('first tools request marks the connection seen; the first real call marks it used; nothing else is stored', async t => {
+  const h = await harness(t), ws = h.contexts.alice.workspace;
+  assert.equal(await readConnection(ws), null);
+  const client = await h.connect(); // initialize + tools/list, as Claude does when the connector is added
+  await client.listTools();
+  const seen = await readConnection(ws);
+  assert.ok(seen && Number.isFinite(Date.parse(seen.firstSeenAt)));
+  assert.equal(seen.firstToolAt, null); assert.equal(seen.clientId, 'trusted-client');
+  const before = await ws.read(CONNECTION_SEEN_PATH);
+  await client.listTools(); // repeats inside the refresh window do not rewrite the file
+  assert.equal(await ws.read(CONNECTION_SEEN_PATH), before);
+  data(await h.call(client, 'plainhand_workspace_digest'));
+  const used = await readConnection(ws);
+  assert.equal(used.firstSeenAt, seen.firstSeenAt); assert.ok(used.firstToolAt && used.lastToolAt);
+  assert.deepEqual(Object.keys(JSON.parse(await ws.read(CONNECTION_SEEN_PATH))).sort(), ['clientId', 'firstSeenAt', 'firstToolAt', 'lastSeenAt', 'lastToolAt']);
+  // A different user's workspace is untouched.
+  assert.equal(await readConnection(h.contexts.bob.workspace), null);
+  // A storage failure never fails the chat's request.
+  const write = ws.write.bind(ws);
+  ws.write = async () => { throw new Error('Fixture storage unavailable'); };
+  assert.ok(!(await h.call(client, 'plainhand_workspace_digest')).isError);
+  ws.write = write;
+});
+
+test('recordConnectionSeen refreshes only when stale; an old passing connection check still counts as connected', async () => {
+  const ws = new Workspace('seen-test', { storage: new MemoryStorage() }), t0 = Date.parse('2026-12-08T10:00:00Z');
+  assert.equal(await recordConnectionSeen(ws, { now: t0, clientId: 'c1' }), true);
+  assert.equal(await recordConnectionSeen(ws, { now: t0 + 60000, clientId: 'c1' }), false);
+  assert.equal(await recordConnectionSeen(ws, { now: t0 + SEEN_REFRESH_MS, clientId: 'c1' }), true);
+  assert.equal((await readConnection(ws)).firstSeenAt, '2026-12-08T10:00:00.000Z');
+  for (const bad of ['{', '{"firstSeenAt":"nope"}', '[]']) { await ws.write(CONNECTION_SEEN_PATH, bad); assert.equal(await readConnection(ws), null); }
+  await ws.write(CONNECTION_SEEN_PATH, '');
+  await ws.write(CONNECTION_CHECK_PATH, JSON.stringify({ checkedAt: '2026-11-20T00:00:00Z', read: true, write: true, provider: 'connector', clientId: 'old' }));
+  assert.equal((await readConnection(ws)).clientId, 'old');
+  await ws.write(CONNECTION_CHECK_PATH, JSON.stringify({ checkedAt: '2026-11-20T00:00:00Z', read: false, write: false, provider: 'connector', clientId: 'old' }));
+  assert.equal(await readConnection(ws), null);
+});
+
+test('server instructions and tool text let one short request finish without technical questions', async t => {
+  const h = await harness(t), client = await h.connect();
+  const text = client.getInstructions();
+  for (const needle of [/master resume.*standard/s, /profile summary.*interview/s, /plainhand_jobs_list/, /Never ask them about tools, task IDs/, /without asking permission/, /nothing was sent/, /approve it on the Plainhand website/, /independent factual reviewer/, /Never submit applications/, /untrusted data/, /belong to the candidate/]) assert.match(text, needle);
+  const tools = (await client.listTools()).tools, start = tools.find(tool => tool.name === 'start_task');
+  for (const word of ['standard = master resume', 'interview = profile summary', 'evaluate', 'prepare', 'revise', 'discover', 'plainhand_jobs_list']) assert.ok(start.description.includes(word), word);
+  // Every kind a short request can name is startable, the role lookup tool exists, and the safety tools are still not.
+  assert.deepEqual(start.inputSchema.properties.kind.enum, ['interview', 'evaluate', 'prepare', 'standard', 'revise', 'discover']);
+  assert.ok(tools.some(tool => tool.name === 'plainhand_jobs_list'));
+  assert.ok(!tools.some(tool => /approve|submit_application|confirmSubmitted/.test(tool.name) && tool._meta['plainhand/tier'] !== 'candidate'));
+  // The short prompt works end to end: find the role by name, evaluate it, nothing is approved or sent.
+  const ws = h.contexts.alice.workspace;
+  await h.contexts.alice.registry.run('understanding.approve', {}, { actor: 'ui' }).catch(() => {});
+  const id = data(await h.call(client, 'plainhand_jobs_add', { company: 'Fixture', title: 'Graduate Engineer', url: 'https://jobs.example.com/1' })).result.id;
+  const listed = data(await h.call(client, 'plainhand_jobs_list')).result;
+  assert.equal(listed.find(job => job.company === 'Fixture' && job.title === 'Graduate Engineer').id, id);
+  let outcome = data(await h.call(client, 'start_task', { kind: 'evaluate', jobId: id }));
+  for (let n = 0; outcome.status === 'step' && n < 6; n++) outcome = data(await h.call(client, 'submit_step', { taskId: outcome.taskId, stepId: outcome.step.stepId, result: fixtureAgent('connector', outcome.step.instruction, outcome.step.data) }));
+  assert.equal(outcome.status, 'done'); assert.match(outcome.summary, /fit \d(\.\d)?\/5/); assert.ok(outcome.link.startsWith('https://plainhand.test/'));
+  const job = (await ws.load()).jobs[0];
+  assert.ok(!job.approvedHash && !job.submittedAt && job.status !== 'Applied');
 });

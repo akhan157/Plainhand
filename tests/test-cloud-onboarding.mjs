@@ -1,8 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { importResume, RESUME_LIMITS } from '../plainhand/cloud/resume-import.mjs';
-import { CONNECTION_CHECK_PATH } from '../plainhand/cloud/connection-check.mjs';
-import { connectionResult, setupCoverage } from '../plainhand/web/ui/connect-data.mjs';
+import { CONNECTION_CHECK_PATH, CONNECTION_SEEN_PATH, recordConnectionSeen } from '../plainhand/cloud/connection-check.mjs';
+import { connectionResult, setupCoverage, claudeNewChatUrl, connectionSummary, EXAMPLE_PROMPTS, CLAUDE_PROBLEMS, ADMIN_MESSAGE } from '../plainhand/web/ui/connect-data.mjs';
 import { startHostedFixture, textPdf } from './helpers/hosted-onboarding.mjs';
 const file = (bytes, name = 'resume.pdf') => ({ name, content: bytes.toString('base64') });
 test('PDF.js extracts actual PDF text as a preview on Node, with no profile write', async () => {
@@ -65,4 +65,51 @@ test('session and CSRF isolate connection markers; client cannot set success; im
     assert.equal((await app.request('/api/action', { data: { name: 'tasks.interview', input: {} } })).status, 409);
     assert.equal((await app.workspaces.get('alice').load()).tasks.length, 0);
   } finally { await app.close(); }
+});
+test('connection route: private to the session, null until a chat app is seen, part of the page state', async () => {
+  const app = await startHostedFixture();
+  try {
+    assert.equal(await (await app.request('/api/connection')).json(), null);
+    assert.equal((await (await app.request('/api/state')).json()).connection, null);
+    await recordConnectionSeen(app.workspaces.get('alice'), { tool: true, clientId: 'claude-fixture' });
+    const seen = await (await app.request('/api/connection')).json();
+    assert.equal(seen.clientId, 'claude-fixture'); assert.ok(seen.firstToolAt);
+    assert.deepEqual((await (await app.request('/api/state')).json()).connection, seen);
+    assert.equal(await (await app.request('/api/connection', { user: 'bob' })).json(), null);
+    assert.equal((await app.request('/api/connection', { user: 'unknown' })).status, 401);
+    assert.equal((await app.request('/api/connection', { csrf: app.token('bob') })).status, 403);
+    // The website cannot write it: there is no POST route and a client's own marker file is ignored if malformed.
+    assert.equal((await app.request('/api/connection', { data: { firstSeenAt: new Date().toISOString() } })).status, 404);
+    await app.workspaces.get('bob').write(CONNECTION_SEEN_PATH, '{"firstSeenAt":"yesterday"}');
+    assert.equal(await (await app.request('/api/connection', { user: 'bob' })).json(), null);
+  } finally { await app.close(); }
+});
+test('Claude needs no plan; an unknown plan or provider is still refused; website tasks still go through the chat', async () => {
+  const app = await startHostedFixture();
+  try {
+    assert.equal((await app.request('/api/onboarding', { data: { provider: 'claude' } })).status, 200);
+    assert.deepEqual(JSON.parse(await app.workspaces.get('alice').read('data/plainhand/onboarding.json')), { provider: 'claude', plan: '' });
+    assert.equal((await app.request('/api/onboarding', { data: { provider: 'claude', plan: 'Platinum' } })).status, 400);
+    assert.equal((await app.request('/api/onboarding', { data: { provider: 'chatgpt' } })).status, 400);
+    assert.equal((await app.request('/api/onboarding', { data: { provider: 'chatgpt', plan: 'Plus' } })).status, 200);
+    // Hosted safety rules are unchanged: the website never starts AI work, and approvals stay candidate-only.
+    for (const [path, data] of [['/api/tasks', { kind: 'standard' }], ['/api/conversation', { text: 'hi' }], ['/api/action', { name: 'tasks.prepare', input: { jobId: 'x' } }]]) assert.equal((await app.request(path, { data })).status, 409, path);
+    assert.equal((await app.workspaces.get('alice').load()).tasks.length, 0);
+  } finally { await app.close(); }
+});
+test('prompts, links and connection summary: short, plain, encoded, honest about use', () => {
+  assert.equal(claudeNewChatUrl('Use Plainhand to draft my master resume.'), 'https://claude.ai/new?q=Use%20Plainhand%20to%20draft%20my%20master%20resume.');
+  assert.equal(claudeNewChatUrl('a&b=c d'), 'https://claude.ai/new?q=a%26b%3Dc%20d');
+  assert.deepEqual(connectionSummary(null), { connected: false, used: false });
+  const now = Date.parse('2026-12-08T12:00:00Z');
+  assert.deepEqual(connectionSummary({ firstSeenAt: '2026-12-08T11:00:00Z', lastSeenAt: '2026-12-08T11:30:00Z', firstToolAt: null }, now), { connected: true, used: false, idleDays: 0 });
+  assert.deepEqual(connectionSummary({ firstSeenAt: '2026-12-01T11:00:00Z', lastSeenAt: '2026-12-05T11:00:00Z', firstToolAt: '2026-12-01T11:05:00Z' }, now), { connected: true, used: true, idleDays: 3 });
+  for (const prompt of EXAMPLE_PROMPTS) { assert.match(prompt, /^Use Plainhand to /); assert.ok(prompt.length < 80); }
+  // Claude's steps name every button the way Claude does, and the failure copy covers each known case.
+  const steps = setupCoverage.claude.steps.map(s => s.text).join(' ');
+  for (const word of ['Customize', 'Connectors', 'Add custom connector', 'Connect', 'Allow']) assert.ok(steps.includes(word), word);
+  assert.deepEqual(CLAUDE_PROBLEMS.map(p => p.id), ['no-button', 'cannot-reach', 'not-in-chat', 'signed-out']);
+  const free = CLAUDE_PROBLEMS[0].body.join(' ');
+  for (const word of ['Free plan', 'one custom connector', 'Team or Enterprise', 'Owner', 'Organization settings']) assert.ok(free.includes(word), word);
+  assert.match(ADMIN_MESSAGE('https://plainhand.test'), /https:\/\/plainhand\.test\/mcp/);
 });
