@@ -34,7 +34,7 @@ export function JobList({ jobs, filter, setFilter, query, setQuery, limit, searc
     </div>
     ${list.length ? html`<ul class="job-list">${list.map((job, i) => html`<${JobRow} key=${job.id} job=${job} index=${i} focused=${store.focus?.id === job.id} />`)}</ul>` : jobs.length
       ? html`<${Empty} compact title=${query ? 'No matching roles' : 'Nothing here yet'}>${query ? 'Try another company, role or location.' : 'Roles move into this list as you work on them.'}</${Empty}>`
-      : html`<${Empty} icon="briefcase" title="Start with a role that interests you.">Paste a job link to evaluate it, or add a company career board to discover openings.</${Empty}>`}
+      : html`<${Empty} icon="briefcase" title="Start with a role that interests you.">Paste a job link to evaluate it, or follow a company’s careers page to discover openings.</${Empty}>`}
     ${limit && shown.length > limit ? html`<div class="list-more"><a href="#jobs" class="button ghost small">View all ${shown.length} roles<${Icon} name="arrow" /></a></div>` : null}
   </div>`;
 }
@@ -51,7 +51,7 @@ export function JobsPage() {
   return html`
     <${PageHeading} title="Jobs" subtitle="Save a role you found, or check the company boards you follow. Nothing starts an application by itself."
       actions=${html`<${Button} class="primary" icon="plus" onClick=${() => openDialog({ type: 'add-job' })}>Add a job</${Button}>`} />
-    <${Card} title="Job sources" icon="search" id="sources-title" subtitle="Company career boards, checked only when you ask. Greenhouse, Lever, Ashby, Workable, SmartRecruiters and Recruitee are supported."
+    <${Card} title="Job sources" icon="search" id="sources-title" subtitle="Companies you follow, checked only when you ask. Add a company’s own careers page or its Greenhouse, Lever, Ashby, Workable, SmartRecruiters or Recruitee board."
       actions=${html`<${Button} class="small" icon="plus" onClick=${() => openDialog({ type: 'add-source' })}>Add a company board</${Button}>`}>
       ${state.sources.length ? html`<ul class="source-list">${state.sources.map(s => html`<li key=${s.id} class="source-chip"><span class="source-name">${s.name}</span><a href=${safeLink(s.url)} target="_blank" rel="noreferrer">${hostOf(s.url)}<${Icon} name="external" /></a><${IconButton} icon="close" label=${`Remove ${s.name} source`} onClick=${async () => { try { await api('sources/remove', { id: s.id }); toast('Source removed.'); refresh(); } catch (e) { toast(e.message, true); } }} /></li>`)}</ul>`
         : html`<p class="muted-text">No sources yet. Add the companies you would like to work for.</p>`}
@@ -130,12 +130,12 @@ export function AddSourceDialog() {
     event.preventDefault();
     await api('sources', { ...source, url: withScheme(source.url) });
     clear(); closeDialog(); refresh();
-    toast('Company board added. Check sources to discover roles.');
+    toast('Company added. Check sources to discover roles.');
   }
-  return html`<${Dialog} title="Follow a company board" description="Add a public career board: Greenhouse, Lever, Ashby, Workable, SmartRecruiters or Recruitee." onClose=${closeDialog}>
+  return html`<${Dialog} title="Follow a company’s jobs" description="Paste the company’s own careers page, such as company.com/careers, or its Greenhouse, Lever, Ashby, Workable, SmartRecruiters or Recruitee board. Job boards such as LinkedIn and Indeed are not supported." onClose=${closeDialog}>
     <form class="form-grid" onSubmit=${e => submit(e).catch(error => toast(error.message, true))}>
       <${Field} form="source" name="name" label="Company name" placeholder="A company you care about" required full value=${source.name} onInput=${v => setSource({ ...source, name: v })} />
-      <${Field} form="source" name="url" label="Career board URL" autocomplete="url" placeholder="https://jobs.lever.co/company" required full value=${source.url} onInput=${v => setSource({ ...source, url: v })} />
+      <${Field} form="source" name="url" label="Careers page or board URL" autocomplete="url" placeholder="https://company.com/careers" hint="Plainhand reads the page and any board it links to. It never applies or signs in." required full value=${source.url} onInput=${v => setSource({ ...source, url: v })} />
       <div class="form-footer full"><small>Sources are checked only when you ask.</small><button type="submit" class="button primary"><${Icon} name="plus" />Add source</button></div>
     </form>
   </${Dialog}>`;

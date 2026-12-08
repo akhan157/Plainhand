@@ -19,6 +19,7 @@ import { isSensitiveLabel } from './field-policy.mjs';
 import { postingKey } from './posting-lookup.mjs';
 import { pickCountryOption, pickNamedOption, pickDegreeOption, countryCode, countryAliases, schoolName, searchQueries } from './option-names.mjs';
 import { AuditLog } from './audit.mjs';
+import { careersPageJobs } from './careers-page.mjs';
 export { isSensitiveLabel };
 const transfers = new WeakMap();
 const FIELD_SELECTOR = 'input,textarea,select,[role="combobox"],[contenteditable="true"]';
@@ -114,15 +115,18 @@ function discoveryTarget(target) {
 // Reuse the career-ops provider adapters behind a Plainhand-owned boundary. Adding a
 // source and checking it use the same detection, so a board that is accepted can be read.
 const BOARD_PROVIDERS = [greenhouse, lever, ashby, workable, smartrecruiters, recruitee];
-export const UNSUPPORTED_BOARD = 'Use a supported company board URL (Greenhouse, Lever, Ashby, Workable, SmartRecruiters, or Recruitee).';
+export const UNSUPPORTED_BOARD = 'Use a company’s own careers page (such as https://company.com/careers) or its Greenhouse, Lever, Ashby, Workable, SmartRecruiters or Recruitee board. Job boards such as LinkedIn and Indeed are not supported.';
 export function boardProvider(name, url) {
   try { return BOARD_PROVIDERS.find(p => p.detect({ name, careers_url: url })) || null; } catch { return null; }
 }
-export async function discover(source, filter = '', location = '') {
+// options.render: false skips the browser fallback for careers pages (hosted mode).
+export async function discover(source, filter = '', location = '', options = {}) {
   const url = jobUrl(source.url);
   const entry = { name: source.name, careers_url: url };
   const provider = boardProvider(source.name, url);
-  if (!provider) throw new Error(UNSUPPORTED_BOARD);
+  // Any other employer page is a careers page (plainhand/careers-page.mjs); a board it
+  // embeds or links is read through the same providers below.
+  if (!provider) return careersPageJobs(source, filter, location, { ...options, discoverBoard: board => discover({ ...source, url: board }, filter, location, options) });
   const request = async (target, options = {}) => {
     if (!discoveryTarget(target)) throw new Error('Unsupported discovery endpoint.');
     const response = await fetch(target, { redirect: 'error', signal: AbortSignal.timeout(options.timeoutMs || 30000) });

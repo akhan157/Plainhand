@@ -171,7 +171,7 @@ try {
   await page.getByRole('button', { name: 'Add a company board', exact: true }).click();
   await page.getByRole('textbox', { name: 'Company name', exact: true }).fill('Test Company');
   // Pasted without the scheme, as people do: the app adds https:// instead of a browser bubble.
-  await page.getByRole('textbox', { name: 'Career board URL' }).fill('jobs.lever.co/test');
+  await page.getByRole('textbox', { name: 'Careers page or board URL' }).fill('jobs.lever.co/test');
   await page.evaluate(() => window.plainhandTheme.set('light'));
   assert.equal(await page.getByRole('textbox', { name: 'Company name', exact: true }).inputValue(), 'Test Company', 'Theme changes preserve unsaved source details.');
   await page.evaluate(() => window.plainhandTheme.set('dark'));

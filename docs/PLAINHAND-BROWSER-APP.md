@@ -455,9 +455,14 @@ they are not exercised by the offline suite.
 
 ## Current limits
 
-- Discovery uses user-configured company boards, on demand or through scheduled
-  campaigns that run while Plainhand is open (see Campaigns). There is no broad
-  web-search engine, and nothing scans while Plainhand is closed.
+- Discovery uses the companies you follow: supported ATS boards or a company's own
+  careers page, on demand or through scheduled campaigns that run while Plainhand is
+  open (see Campaigns). A careers page that shows or links a supported board is read
+  through that board; otherwise Plainhand reads the page's JSON-LD postings and
+  posting links, and on your computer renders a script-built list once in the guarded
+  browser (`plainhand/careers-page.mjs`). The hosted app does not render. Job boards
+  such as LinkedIn and Indeed are never read. There is no broad web-search engine,
+  and nothing scans while Plainhand is closed.
 - Browser verification and form assistance support any public HTTPS portal; measured
   end-to-end on Greenhouse, Lever, Ashby, Recruitee and Workable. Workday stops at its
   account sign-in step, SmartRecruiters at a DataDome challenge. See
