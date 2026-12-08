@@ -55,6 +55,19 @@ export function clearableRoles(state, { scope = 'discovered', includeEvaluated =
   return { roles, kept };
 }
 
+// True when the candidate cleared this role. It matches the way discovery spots a role
+// it already has: the same link, or the same company and title (Workday lists one role
+// in several places under different links).
+export function sameRole(a, b) {
+  if (!a || !b) return false;
+  if (a.url && a.url === b.url) return true;
+  const key = r => `${String(r.company || '').trim().toLowerCase()}\n${String(r.title || '').trim().toLowerCase()}`;
+  return Boolean(a.company && a.title) && key(a) === key(b);
+}
+export function wasCleared(state, role) {
+  return (Array.isArray(state?.dismissedRoles) ? state.dismissedRoles : []).some(entry => sameRole(entry, role));
+}
+
 // The source names a clear can be narrowed to, with how many roles came from each.
 export function discoverySources(state) {
   const counts = new Map();

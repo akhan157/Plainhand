@@ -384,3 +384,20 @@ test('a careers page that links a Workday board is read through the Workday prov
   assert.deepEqual(detectBoards(html, 'Firefly'), [FIREFLY]);
   assert.deepEqual(detectBoards('<a href="https://evil.myworkdayjobs.com/x">x</a>', 'Evil'), []);
 });
+
+test('a cleared role stays cleared when the board lists it again under another link (same company and title)', async () => {
+  const workspace = new Workspace('fixture', { storage: new MemoryStorage() });
+  const twin = { ...found('x'), url: found('x').url + '-2' };
+  const scanner = async () => [found('x'), twin].map(({ title, url, company }) => ({ title, url, company, location: 'Cedar Park, TX' }));
+  const workflow = new Workflow(workspace, { scanner });
+  const { createRegistry } = await import('../plainhand/actions.mjs');
+  const registry = createRegistry({ workspace, workflow, features: [] });
+  await workspace.mutate(state => { state.sources.push({ id: 's', name: 'Firefly', url: FIREFLY }); });
+  await registry.run('tasks.discover', {}); await workflow.queue;
+  let state = await workspace.load();
+  assert.equal(state.jobs.length, 1, 'the twin is the same role');
+  await registry.run('jobs.remove', { jobId: state.jobs[0].id });
+  await registry.run('tasks.discover', {}); await workflow.queue;
+  state = await workspace.load();
+  assert.deepEqual(state.jobs, [], 'neither link brings the cleared role back');
+});

@@ -12,6 +12,7 @@ import { deliverNotifications } from '../../lib/notification-delivery.mjs';
 import { createDesktopAdapter, notificationPayload } from '../notification-channels.mjs';
 import { CampaignInputError, MAX_CAMPAIGNS, SCAN_HISTORY_FILE, isDue, loadConfig, loadRuns, localDay, mutateCampaigns, nextRunAt, normalizeCampaign, scheduleLabel } from './campaigns/config.mjs';
 import { runCampaign, mergeLedger } from './campaigns/scan.mjs';
+import { wasCleared } from '../web/ui/role-cleanup.mjs';
 
 export const TASK_KIND = 'campaign-scan';
 const RUN_HISTORY = 10;
@@ -86,7 +87,7 @@ export function createCampaignsFeature({ now = () => new Date(), scanner = null,
         const existing = latest.jobs.find(j => j.url === role.url || (j.company.toLowerCase() === role.company.toLowerCase() && j.title.toLowerCase() === role.title.toLowerCase()));
         if (existing) { role.jobId = existing.id; role.skipped = 'already saved'; continue; }
         // A role the candidate cleared stays cleared until they save it again.
-        if ((latest.dismissedRoles || []).some(d => d?.url === role.url)) { role.skipped = 'cleared'; continue; }
+        if (wasCleared(latest, role)) { role.skipped = 'cleared'; continue; }
         const job = { id: randomUUID(), company: role.company, title: role.title, url: role.url, location: role.location, stage: 'inbox', createdAt: at, description: '', selected: false,
           campaign: { id: campaign.id, name: campaign.name, runId, reason: role.reason, source: role.source, firstSeenAt: role.firstSeenAt, surfacedAt: at } };
         latest.jobs.unshift(job); role.jobId = job.id; saved.push(job);

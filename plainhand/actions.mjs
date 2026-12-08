@@ -19,7 +19,7 @@ import { cleanFormat } from './resume-format.mjs';
 import { providerDescription } from './posting-integrity.mjs';
 import { writeManualKit } from './manual-kit.mjs';
 import { storyReplies } from './web/ui/profile-progress.mjs';
-import { clearableRoles, roleProtection, CLEAR_SCOPES } from './web/ui/role-cleanup.mjs';
+import { clearableRoles, roleProtection, sameRole, CLEAR_SCOPES } from './web/ui/role-cleanup.mjs';
 
 // One definition per Plainhand capability, shared by the screens, the in-app agent
 // and the MCP server. Tiers are enforced here, never by the caller.
@@ -549,7 +549,7 @@ export function createRegistry({ workspace, workflow, usage = workflow?.usage, f
         if (state.jobs.some(j => sameName(j) && !(key && postingKey(j.url)))) throw new ActionError('failed', 'This company and role are already in your workspace.');
         state.jobs.unshift(job);
         // Saving a cleared role by hand brings it back for later source checks too.
-        if (Array.isArray(state.dismissedRoles)) state.dismissedRoles = state.dismissedRoles.filter(d => d?.url !== job.url);
+        if (Array.isArray(state.dismissedRoles)) state.dismissedRoles = state.dismissedRoles.filter(d => !sameRole(d, job));
       });
       const saved = digest(job);
       return { result: { id: job.id }, undo: () => workspace.mutate(state => {

@@ -5,6 +5,7 @@ import yaml from 'js-yaml';
 import { digest, hasEvidence, now, syncTracker, requireText } from './store.mjs';
 import { executeAgent, INTERVIEW_INSTRUCTION, EVALUATE_INSTRUCTION, PACKET_INSTRUCTION, REVIEW_INSTRUCTION, STANDARD_INSTRUCTION } from './agents.mjs';
 import { discover, verifyJob, defaultFieldAnswers, isSensitiveLabel } from './jobs.mjs';
+import { wasCleared } from './web/ui/role-cleanup.mjs';
 import { UsageLedger } from './usage.mjs';
 import { AnswerBank } from './answer-bank.mjs';
 import { providerJob } from './application-record.mjs';
@@ -651,7 +652,7 @@ export class Workflow {
           for (const item of found) {
             if (latest.jobs.some(j => j.url === item.url || (j.company.toLowerCase() === item.company.toLowerCase() && j.title.toLowerCase() === item.title.toLowerCase()))) continue;
             // A role the candidate cleared stays cleared until they save it again.
-            if ((latest.dismissedRoles || []).some(d => d?.url === item.url)) continue;
+            if (wasCleared(latest, item)) continue;
             latest.jobs.push({ ...item, id: randomUUID(), stage: 'inbox', createdAt: now(), description: '', selected: false }); added++;
           }
           latest.events.unshift({ at: now(), text: `Discovery added ${added} new roles. ${failures.length ? failures.join(' ') : 'No applications were started.'}` });
