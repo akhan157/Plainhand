@@ -19,7 +19,8 @@
   stay. Roles you chose, prepared a packet for, applied to, are tracking, or added
   notes or answers to are never cleared. A backup file is saved, the next check
   doesn't add the cleared roles back, and **Undo** works for 10 minutes. It works
-  the same in the hosted app.
+  the same in the hosted app, and the cleared list moves with a workspace export
+  or a move between this computer and the hosted app.
 - An untouched role has a trash button on its row to remove just that one.
 
 ## 1.2.2 (2026-12-07)

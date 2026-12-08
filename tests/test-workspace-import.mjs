@@ -198,3 +198,22 @@ test('a version-1 export without the newer keys imports with the migration defau
     } finally { await app.close(); }
   } finally { await rm(root, { recursive: true, force: true }); }
 });
+
+test('cleared roles travel with an export, so the next source check after an import does not add them back', async () => {
+  const roots = [await mkdtemp(path.join(tmpdir(), 'plainhand-dismiss-a-')), await mkdtemp(path.join(tmpdir(), 'plainhand-dismiss-b-'))];
+  try {
+    const app = await createPlainhand({ root: roots[0], providers: fixtureProviders });
+    const fresh = await app.workspace.load();
+    await app.workspace.saveProfile({ ...fresh.profile, ...candidate }, fresh.revision);
+    const cleared = { url: 'https://acme.wd1.myworkdayjobs.com/Acme/job/X_1', company: 'Acme', title: 'Engineer', at: '2026-12-07T00:00:00.000Z' };
+    await app.workspace.mutate(state => { state.dismissedRoles = [cleared, { url: 42, evil: true }, 'nope']; });
+    const { exportWorkspace, importWorkspace } = await import('../plainhand/workspace-import.mjs');
+    const data = await exportWorkspace(app.workspace);
+    await app.close();
+    const target = await createPlainhand({ root: roots[1], providers: fixtureProviders });
+    try {
+      await importWorkspace({ workspace: target.workspace, data, busy: false });
+      assert.deepEqual((await target.workspace.load()).dismissedRoles, [cleared], 'kept and cleaned to the known fields');
+    } finally { await target.close(); }
+  } finally { for (const root of roots) await rm(root, { recursive: true, force: true }); }
+});

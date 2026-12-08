@@ -26,11 +26,18 @@ export const IMPORT_MARKER = 'data/plainhand/backups/import-marker.json';
 // One source file larger than this is left out of the export and reported, never
 // truncated silently; the import then counts the claims whose quote did not travel.
 export const MAX_SOURCE_BYTES = 1024 * 1024;
-const STATE_KEYS = ['profile', 'provider', 'jobs', 'sources', 'tasks', 'conversation', 'events', 'contextPrefs', 'inbox', 'skillPlan', 'conflictReview'];
+const STATE_KEYS = ['profile', 'provider', 'jobs', 'sources', 'tasks', 'conversation', 'events', 'contextPrefs', 'inbox', 'skillPlan', 'conflictReview', 'dismissedRoles'];
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const HISTORY_FILE = 'data/plainhand/conversation.jsonl', PROPOSALS_FILE = 'data/plainhand/agent-proposals.json';
 const MAX_SAMPLES = 10, MAX_SAMPLE_TEXT = 8000, MAX_SAMPLE_TITLE = 120;
 const MAX_DECISIONS = 300, MAX_STATEMENTS = 30, MAX_ANSWERS = 200, MAX_CORRECTIONS = 200;
+// Roles the candidate cleared from Your roles, so source checks do not add them back.
+const MAX_DISMISSED = 2000;
+export function cleanDismissed(value) {
+  if (!Array.isArray(value)) return [];
+  const text = (v, max) => typeof v === 'string' ? v.slice(0, max) : '';
+  return value.filter(object).map(d => ({ url: text(d.url, 2000), company: text(d.company, 300), title: text(d.title, 300), at: text(d.at, 40) })).filter(d => d.url || (d.company && d.title)).slice(0, MAX_DISMISSED);
+}
 const MAX_QUESTION = 500, MAX_ANSWER = 5000, MAX_QUOTE = 2000, MAX_EVIDENCE = 12;
 
 export class ImportError extends Error { constructor(message) { super(message); this.name = 'ImportError'; this.code = 'invalid_import'; } }
@@ -305,6 +312,7 @@ function prepareImport(data) {
     writingSamples: cleanSamples(data.writingSamples), understandingFeedback: cleanFeedback(data.understandingFeedback), claimLine: cleanClaimLine(data.claimLine) || { decisions: [], statements: [] }, standard: cleanStandard(data.standard),
     resumeFormat: cleanResumeFormat(data.resumeFormat), settings: cleanSettings(data.settings) || cleanSettings({}), understanding: cleanUnderstanding(data.understanding),
     conflictReview: cleanConflictReview(data.conflictReview) || { decisions: [], questionChecks: [] },
+    dismissedRoles: cleanDismissed(data.dismissedRoles),
     filesOmitted: Array.isArray(data.filesOmitted) ? data.filesOmitted.filter(file => EXPORT_FILES.includes(file)) : [],
   };
 }
