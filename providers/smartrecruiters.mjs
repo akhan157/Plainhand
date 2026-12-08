@@ -87,7 +87,8 @@ export default {
  * - location: prefer `fullLocation`; else assemble from city/region/country
  *   parts (skipping empties); append "Remote" when `location.remote` is true.
  * - url: `j.ref` is an `api.smartrecruiters.com/v1/companies/<slug>/postings/<id>`
- *   URL — rewrite to the public `jobs.smartrecruiters.com/<slug>/postings/<id>`.
+ *   URL — rewrite to the public posting page `jobs.smartrecruiters.com/<slug>/<id>`
+ *   (the `/postings/` segment exists only on the API; that page path is a 404).
  *   If `ref` is missing, synthesise a URL from the SmartRecruiters company slug
  *   (the careers URL's first path segment) + posting id; the display name is only
  *   a fallback because it often differs from the slug. A posting with no title or
@@ -116,8 +117,8 @@ export function parseSmartRecruitersResponse(json, companyName, companySlug = ''
           && parsedRef.protocol === 'https:'
           && parsedRef.hostname === 'api.smartrecruiters.com'
           && parsedRef.pathname.startsWith('/v1/companies/')) {
-        const restOfPath = parsedRef.pathname.slice('/v1/companies/'.length);
-        url = `https://jobs.smartrecruiters.com/${restOfPath}`;
+        const [refSlug, segment, id] = parsedRef.pathname.slice('/v1/companies/'.length).split('/');
+        if (refSlug && segment === 'postings' && id) url = `https://jobs.smartrecruiters.com/${refSlug}/${id}`;
       }
     }
     if (!url && j.id) {

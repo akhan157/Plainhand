@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { digest, now, requireText, cleanText, syncTracker, recordStatusChange, storyKey, PRIVATE_PROFILE_FIELDS, redactPrivateText } from './store.mjs';
-import { jobUrl, isBoardUrl, boardProvider, UNSUPPORTED_BOARD } from './jobs.mjs';
+import { jobUrl, isBoardUrl } from './jobs.mjs';
+import { sourceUrl } from './careers-page.mjs';
 import { postingKey } from './posting-lookup.mjs';
 import { assertPacketFresh, packetIdentity } from './workflow.mjs';
 import { Corrections } from './corrections.mjs';
@@ -623,11 +624,13 @@ export function createRegistry({ workspace, workflow, usage = workflow?.usage, f
       });
       return { result: { status: input.status } };
     } });
-  define({ name: 'sources.add', tier: 'write', title: 'Add a company board', description: 'Add a Greenhouse, Lever, Ashby, Workable, SmartRecruiters or Recruitee board for discovery.', input: { name: 'string', url: 'string' },
+  define({ name: 'sources.add', tier: 'write', title: 'Add a company board', description: 'Add a company job source for discovery: its own careers page (https://company.com/careers) or a Greenhouse, Lever, Ashby, Workable, SmartRecruiters or Recruitee board. Job boards such as LinkedIn and Indeed are refused.', input: { name: 'string', url: 'string' },
     summarize: input => `Add ${input.name} as a job source`,
     run: async (ctx, input) => {
-      const source = { id: randomUUID(), name: requireText(input.name, 'company', 200), url: jobUrl(input.url) };
-      if (!boardProvider(source.name, source.url)) throw new ActionError('invalid_input', UNSUPPORTED_BOARD);
+      const name = requireText(input.name, 'company', 200);
+      let url;
+      try { ({ url } = await sourceUrl(name, input.url)); } catch (error) { throw new ActionError('invalid_input', error.message); }
+      const source = { id: randomUUID(), name, url };
       let added = false;
       await workspace.mutate(state => { if (!state.sources.some(s => s.url === source.url)) { state.sources.push(source); added = true; } });
       return { result: { id: added ? source.id : null }, undo: added ? () => workspace.mutate(state => { state.sources = state.sources.filter(s => s.id !== source.id); }) : null };

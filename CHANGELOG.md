@@ -2,6 +2,45 @@
 
 ## Unreleased
 
+### Company board links
+
+- EU Lever boards (`jobs.eu.lever.co/<company>`) can be checked now. Before,
+  every check failed with "Unsupported discovery endpoint."
+- SmartRecruiters roles link to the posting
+  (`jobs.smartrecruiters.com/<company>/<id>`). Before, every link pointed to a
+  page that returned "not found".
+- Workable roles open the posting and application page (`/<company>/j/<id>/`).
+  Before, they opened a plain-text copy of the posting.
+- "Follow a company board" accepts more of the links people copy: one job's
+  page or apply page, `boards.eu.greenhouse.io`, Greenhouse embed and API links,
+  `<company>.workable.com`, SmartRecruiters one-click links, and links that
+  start with `http://` or have no `https://`. Plainhand saves the board itself,
+  so the same board isn't added twice.
+- A link to a board that doesn't exist now says "No public board was found at
+  that link" instead of "Retry later", and Ashby boards aren't retried for it.
+- If a board API redirects, Plainhand follows the redirect only when it goes to
+  another supported board API on a public address. It checks every step.
+
+### Follow a company's own careers page
+
+- **Any company's careers page can be a job source.** Under Jobs, "Add a company
+  board" now takes a company's own careers page, such as `company.com/careers`,
+  as well as a Greenhouse, Lever, Ashby, Workable, SmartRecruiters or Recruitee
+  board. Before, anything else was refused.
+- When you check sources, Plainhand reads the page. If the page shows or links a
+  supported board (Vercel, Linear, Notion and Figma do), it reads
+  that board, so you get the full list. Otherwise it takes the postings listed on
+  the page and leaves out menu, footer, filter and social links.
+- On your computer, a page that builds its job list with scripts (Cloudflare,
+  Tailscale) is opened once in Plainhand's guarded browser, read and closed.
+  Nothing is clicked, typed or sent. The hosted app reads only the page itself and
+  says so when that isn't enough.
+- A page behind a bot check or a sign-in gets a plain explanation, and Plainhand
+  never tries to get past either. LinkedIn, Indeed, Glassdoor and other job boards
+  are still refused, with a note to use the company's own page.
+- Only public HTTPS addresses are read. Every redirect is checked first, and a slow
+  or very large page is cut off instead of holding up the check.
+
 ### Profile & brain: say what's wrong, see your story, fill gaps where they show
 
 - **Step 4 lets you correct Plainhand directly.** Under the summary, either choose
