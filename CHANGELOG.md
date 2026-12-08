@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 1.2.3 (2026-12-07)
+
 ### Workday boards and clearing searched roles
 
 - **Workday career sites can be followed.** Add a link like
