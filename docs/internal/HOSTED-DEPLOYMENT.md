@@ -163,7 +163,7 @@ matching record, any file `age` cannot authenticate end to end, and any non-empt
 destination, and applies the dump in one transaction.
 
 CI job `backup-restore` (`npm run test:cloud:backup`) runs the real scripts against
-Postgres 17 and MinIO with fictional users. The dump is pg_dump 17 against Postgres
+Postgres 17 and a local S3-compatible server (moto) with fictional users. The dump is pg_dump 17 against Postgres
 17, the version of the Supabase project; re-run the drill after a major upgrade.
 
 ## Owner review and test deployment commands (not executed here)

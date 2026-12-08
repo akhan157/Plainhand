@@ -1,6 +1,6 @@
 // Proves the hosted backup → restore path end to end with no cloud account:
 // a real Postgres, the real scripts/cloud/backup.sh and restore.sh, real `age` encryption
-// and a local S3-compatible store (MinIO in CI). All people and data are fictional.
+// and a local S3-compatible store (moto in CI). All people and data are fictional.
 //
 // Needs: PLAINHAND_TEST_DATABASE_URL (a superuser connection), PLAINHAND_TEST_S3_ENDPOINT,
 // and psql, pg_dump, pg_restore, age, age-keygen and aws on PATH (pg_dump at least the

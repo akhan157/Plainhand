@@ -107,7 +107,7 @@ const inventory = {
     external: {
       ...(desktopSmoke ? {} : { 'desktop smoke': 'Launches the Electron app and needs the Electron binary plus a display: pass --desktop-smoke with the desktop or all lane (use xvfb-run -a when headless); CI desktop-check.yml runs it with xvfb.' }),
       'hosted Docker render smoke': 'Docker-based check in the CI cloud job: render-smoke inside node:22-bookworm-slim. The cloud lane runs the same trace and render smoke without Docker (cloud-trace).',
-      'hosted backup → restore proof': 'tests/test-cloud-backup-restore.mjs needs Postgres, age, pg_dump 17 and an S3-compatible store (MinIO); CI job backup-restore runs it (npm run test:cloud:backup).',
+      'hosted backup → restore proof': 'tests/test-cloud-backup-restore.mjs needs Postgres, age, pg_dump 17 and an S3-compatible store (moto); CI job backup-restore runs it (npm run test:cloud:backup).',
     },
   },
 };

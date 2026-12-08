@@ -247,7 +247,7 @@ The CI job `backup-restore` (see `.github/workflows/test.yml`) runs
 `npm run test:cloud:backup` on every pull request, with no cloud account. It starts
 Postgres 17, loads the hosted schema with fictional users and workspaces (including binary
 files, non-English file names and a multi-megabyte file), then runs the real `backup.sh`
-as the read-only role into a local MinIO bucket with a throwaway `age` key, and the real
+as the read-only role into a local S3-compatible (moto) bucket with a throwaway `age` key, and the real
 `restore.sh` into a fresh database. It checks that every table and every user's workspace
 is identical afterwards, that the stored object contains no readable data, that a wrong
 key fails, that tampered, truncated and half-uploaded files are refused with a clear message
