@@ -150,7 +150,13 @@ const actions = {
   },
 };
 
+// Only this extension's own pages (the popup and its options view) start an action. A
+// content script runs inside the job page, so a message from one (its sender.url is the
+// page's address) is never trusted to fill, save or record a submission.
+const fromPopup = sender => sender?.id === chrome.runtime.id && typeof sender.url === 'string' && sender.url.startsWith(chrome.runtime.getURL('/'));
+
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+  if (!fromPopup(sender)) { sendResponse({ ok: false, error: 'Open the Plainhand popup and click again.' }); return false; }
   const run = async () => {
     const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
     const action = actions[message?.type];
