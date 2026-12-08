@@ -34,6 +34,7 @@ import { exportWorkspace } from '../workspace-import.mjs';
 import { readConnectionCheck } from './connection-check.mjs';
 import { handleWorkspaceTransfer } from './workspace-transfer.mjs';
 import { renderCloudPacket, verifyCloudJob } from './runtime.mjs';
+import { discover } from '../jobs.mjs';
 import { publicPage } from './public-pages.mjs';
 import { reportServerError } from './diagnostics.mjs';
 import { setupCoverage } from '../web/ui/connect-data.mjs';
@@ -199,7 +200,8 @@ export function createCloudApp(deps) {
     const workspace = accounts.workspaceFor(userId);
     const agent = makeAgent ? makeAgent({ userId, workspace }) : async () => { throw new Error('Connect your AI first. Open Connect your AI to set it up.'); };
     const makeWorkflow = agentImpl => {
-      const workflow = new Workflow(workspace, { agent: agentImpl, renderer: deps.renderer || renderCloudPacket, verifier: deps.verifier || verifyCloudJob });
+      // Careers pages are read from their HTML only here: the hosted app runs no local browser for them.
+      const workflow = new Workflow(workspace, { agent: agentImpl, renderer: deps.renderer || renderCloudPacket, verifier: deps.verifier || verifyCloudJob, scanner: deps.scanner || ((source, filter, location) => discover(source, filter, location, { render: false })) });
       for (const feature of features) for (const [kind, task] of Object.entries(feature.tasks || {})) workflow.registerTask(kind, task);
       return workflow;
     };

@@ -64,7 +64,7 @@ test('links that are not a readable board are refused', () => {
   ]) {
     assert.equal(boardProvider('Acme', input), null, input);
   }
-  assert.match(UNSUPPORTED_BOARD, /supported company board/);
+  assert.match(UNSUPPORTED_BOARD, /own careers page/);
   assert.match(UNSUPPORTED_BOARD, /Greenhouse, Lever, Ashby, Workable, SmartRecruiters or Recruitee/);
 });
 
@@ -109,7 +109,8 @@ test('discovery reads each provider from its public API and keeps real posting l
     assert.equal(calls[0].init.redirect, 'manual', 'redirects are checked by Plainhand, not followed blindly');
     assert.deepEqual(jobs, [{ ...expected, company: 'Acme' }], link);
   }
-  await assert.rejects(discover({ name: 'Acme', url: 'https://careers.example.com/jobs' }, '', '', { fetcher: () => assert.fail('no request') }), /supported company board/);
+  // A link that is not a board is read as a careers page; a job board is refused before any request.
+  await assert.rejects(discover({ name: 'Acme', url: 'https://www.linkedin.com/jobs/view/1' }, '', '', { fetcher: () => assert.fail('no request') }), /does not read job boards/);
 });
 
 test('discovery follows a redirect only to another board API endpoint', async () => {

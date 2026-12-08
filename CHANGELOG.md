@@ -21,6 +21,26 @@
 - If a board API redirects, Plainhand follows the redirect only when it goes to
   another supported board API on a public address. It checks every step.
 
+### Follow a company's own careers page
+
+- **Any company's careers page can be a job source.** Under Jobs, "Add a company
+  board" now takes a company's own careers page, such as `company.com/careers`,
+  as well as a Greenhouse, Lever, Ashby, Workable, SmartRecruiters or Recruitee
+  board. Before, anything else was refused.
+- When you check sources, Plainhand reads the page. If the page shows or links a
+  supported board (Vercel, Linear, Notion and Figma do), it reads
+  that board, so you get the full list. Otherwise it takes the postings listed on
+  the page and leaves out menu, footer, filter and social links.
+- On your computer, a page that builds its job list with scripts (Cloudflare,
+  Tailscale) is opened once in Plainhand's guarded browser, read and closed.
+  Nothing is clicked, typed or sent. The hosted app reads only the page itself and
+  says so when that isn't enough.
+- A page behind a bot check or a sign-in gets a plain explanation, and Plainhand
+  never tries to get past either. LinkedIn, Indeed, Glassdoor and other job boards
+  are still refused, with a note to use the company's own page.
+- Only public HTTPS addresses are read. Every redirect is checked first, and a slow
+  or very large page is cut off instead of holding up the check.
+
 ## 1.2.1 (2026-12-07)
 
 ### Small fixes from the 1.2.1 audit

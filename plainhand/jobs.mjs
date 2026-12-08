@@ -19,6 +19,7 @@ import { isSensitiveLabel } from './field-policy.mjs';
 import { postingKey } from './posting-lookup.mjs';
 import { pickCountryOption, pickNamedOption, pickDegreeOption, countryCode, countryAliases, schoolName, searchQueries } from './option-names.mjs';
 import { AuditLog } from './audit.mjs';
+import { careersPageJobs } from './careers-page.mjs';
 export { isSensitiveLabel };
 const transfers = new WeakMap();
 const FIELD_SELECTOR = 'input,textarea,select,[role="combobox"],[contenteditable="true"]';
@@ -46,6 +47,9 @@ const PRIVATE_HOST = /^(localhost|.*\.localhost|.*\.local|.*\.internal|.*\.home\
 const PRIVATE_RANGES = new BlockList();
 for (const [net, bits] of [['0.0.0.0', 8], ['10.0.0.0', 8], ['100.64.0.0', 10], ['127.0.0.0', 8], ['169.254.0.0', 16], ['172.16.0.0', 12], ['192.168.0.0', 16], ['224.0.0.0', 3]]) PRIVATE_RANGES.addSubnet(net, bits, 'ipv4');
 for (const [net, bits] of [['::', 127], ['::1', 128], ['fc00::', 7], ['fe80::', 10], ['ff00::', 8]]) PRIVATE_RANGES.addSubnet(net, bits, 'ipv6');
+// True for a loopback, private, link-local or multicast IP address (IPv4-mapped IPv6
+// included: BlockList matches IPv4 rules against ::ffff:a.b.c.d).
+export const privateAddress = address => PRIVATE_RANGES.check(address, isIP(address) === 6 ? 'ipv6' : 'ipv4');
 const resolvedHosts = new Map();
 // True when a hostname is, or resolves to, a loopback, private, link-local or
 // multicast address. Checked on every browser request, so a public-looking name
@@ -53,8 +57,7 @@ const resolvedHosts = new Map();
 export async function privateHost(hostname) {
   const host = hostname.replace(/^\[|\]$/g, '');
   if (PRIVATE_HOST.test(hostname)) return true;
-  // BlockList also matches IPv4 rules against IPv4-mapped IPv6 (::ffff:a.b.c.d).
-  const blocked = address => PRIVATE_RANGES.check(address, isIP(address) === 6 ? 'ipv6' : 'ipv4');
+  const blocked = privateAddress;
   if (isIP(host)) return blocked(host);
   if (!resolvedHosts.has(host)) {
     resolvedHosts.set(host, lookup(host, { all: true }).then(list => list.some(a => blocked(a.address)), () => false));
@@ -114,7 +117,7 @@ function discoveryTarget(target) {
 // Reuse the career-ops provider adapters behind a Plainhand-owned boundary. Adding a
 // source and checking it use the same detection, so a board that is accepted can be read.
 const BOARD_PROVIDERS = [greenhouse, lever, ashby, workable, smartrecruiters, recruitee];
-export const UNSUPPORTED_BOARD = 'Use a supported company board link from Greenhouse, Lever, Ashby, Workable, SmartRecruiters or Recruitee, such as https://jobs.lever.co/company. On a company’s own careers page, open one of its jobs and copy the board link it leads to.';
+export const UNSUPPORTED_BOARD = 'Use a company’s own careers page (such as https://company.com/careers) or its Greenhouse, Lever, Ashby, Workable, SmartRecruiters or Recruitee board. Job boards such as LinkedIn and Indeed are not supported.';
 const BOARD_SLUG = /^[A-Za-z0-9][A-Za-z0-9_.-]*$/;
 const GREENHOUSE_HOSTS = new Map([['boards.greenhouse.io', 'boards.greenhouse.io'], ['job-boards.greenhouse.io', 'job-boards.greenhouse.io'], ['job-boards.eu.greenhouse.io', 'job-boards.eu.greenhouse.io'], ['boards.eu.greenhouse.io', 'job-boards.eu.greenhouse.io']]);
 const WORKABLE_RESERVED = new Set(['www', 'apply', 'jobs', 'api', 'help', 'resources', 'careers']);
@@ -167,10 +170,15 @@ export async function discoveryRequest(target, { timeoutMs = 30000, fetcher = fe
   }
   throw new Error('The job source redirected too many times.');
 }
-export async function discover(source, filter = '', location = '', { fetcher = fetch } = {}) {
+// options.fetcher replaces fetch (tests); options.render: false skips the browser
+// fallback for careers pages (hosted mode).
+export async function discover(source, filter = '', location = '', options = {}) {
+  const { fetcher = fetch } = options;
   const url = boardUrl(source.url);
   const provider = url && boardProvider(source.name, url);
-  if (!provider) throw new Error(UNSUPPORTED_BOARD);
+  // Any other employer page is a careers page (plainhand/careers-page.mjs); a board it
+  // embeds or links is read through the same providers below.
+  if (!provider) return careersPageJobs(source, filter, location, { ...options, discoverBoard: board => discover({ ...source, url: board }, filter, location, options) });
   const entry = { name: source.name, careers_url: url };
   const request = (target, options = {}) => discoveryRequest(target, { timeoutMs: options.timeoutMs, fetcher });
   const jobs = await provider.fetch(entry, {
