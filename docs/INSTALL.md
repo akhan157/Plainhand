@@ -52,6 +52,15 @@ be pointed elsewhere with `PLAINHAND_HOME=/path` and
 
 Plan on about 15 minutes for the full first-time setup.
 
+Packaged desktop installers (`.dmg` for macOS, `.exe` for Windows) are not
+released yet; the one-line command above is the supported install. If you'd
+rather not install anything, the hosted website at
+[plainhand-cloud.vercel.app](https://plainhand-cloud.vercel.app) is a beta with
+fewer features: it uses the manual apply kit instead of filling forms, and it
+doesn't have automatic cloud backups yet, so export your workspace regularly
+(**Workspace → Export**). The Chrome/Edge extension in `extension/` is a
+developer preview that you load unpacked; it isn't in the Chrome Web Store yet.
+
 ## 1. Install Node.js 22 or newer (development checkout only)
 
 The one-command installer above does this for you.
@@ -135,7 +144,7 @@ Full steps, including rollback: [UPDATING.md](UPDATING.md).
 
 | Problem | Fix |
 | --- | --- |
-| `node: command not found` or version below 22 | Install Node.js 22+ (step 1), then open a new terminal |
+| `node: command not found` or version below 22 (manual checkout) | Install Node.js 22+ (step 1), then open a new terminal. The one-line installer doesn't need this. |
 | "Chromium not installed" | `npx playwright install chromium` |
 | The page says to use the 127.0.0.1 address | Open `http://127.0.0.1:3210`, not `localhost` |
 | Port 3210 in use | `npm start -- --port 3220`, then open that port |

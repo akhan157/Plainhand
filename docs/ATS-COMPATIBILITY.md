@@ -1,5 +1,18 @@
 # ATS compatibility — measured 20 October 2026
 
+> **Status as of v1.2.3 (December 2026).** Form filling in the local app is
+> live-checked (fill only, nothing submitted) on Greenhouse, Lever and Ashby
+> (v1.2.1 live run, early December 2026) and read-only on the sites below. **Workday** is split in
+> two: finding roles on a company's `*.myworkdayjobs.com` board works and was
+> checked live (v1.2.3); applying stops at Workday's sign-in, and after you sign
+> in Plainhand reads each step on a best-effort basis that has not been
+> verified end to end on a live Workday site. **LinkedIn and Indeed** are never
+> opened or automated by Plainhand's browser; save the posting and use the
+> employer's own application link, or apply with the manual apply kit, which
+> always works. The Chrome/Edge extension (`extension/`) is a developer preview
+> loaded unpacked, not yet in the Chrome Web Store. The measurements below are
+> the original 20 October probe.
+
 Scope: browser application assistance. No application was submitted; the
 submission guard is unchanged. Probes ran headless from this workstation
 (Verizon residential IP, New York). Fields were read, never typed, unless noted.

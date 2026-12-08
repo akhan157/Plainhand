@@ -1,7 +1,13 @@
 # Using Plainhand
 
 A walkthrough from first start to a submitted application. Install first:
-[INSTALL.md](INSTALL.md).
+[INSTALL.md](INSTALL.md). The one-line installer brings its own Node.js.
+
+This guide describes the local app, which has every feature. The hosted website
+([plainhand-cloud.vercel.app](https://plainhand-cloud.vercel.app)) is a beta: your
+AI connects through a custom MCP connector in your own chat, you apply with the
+manual apply kit, and automatic cloud backups aren't turned on yet, so use
+**Workspace → Export workspace** regularly.
 
 ## The idea
 
@@ -83,8 +89,8 @@ boards on a schedule while Plainhand is open and surface new roles.
 
 Under **Job sources**, follow a company's Greenhouse, Lever, Ashby, Workable,
 SmartRecruiters, Recruitee or Workday board (for example
-`https://company.wd5.myworkdayjobs.com/en-US/Careers`) and press **Check
-sources** to add its open roles. When the list gets long, **Clear searched
+`https://company.wd5.myworkdayjobs.com/en-US/Careers`), or a company's own
+careers page, and press **Check sources** to add its open roles. When the list gets long, **Clear searched
 roles** on **Your roles** removes the ones you haven't started. Roles you chose,
 prepared, applied to or are tracking always stay. A backup is saved, the next
 check won't add the cleared roles back, and you can undo for 10 minutes. The
@@ -125,7 +131,9 @@ In the **Apply** tab of an approved application:
    resume and cover letter, and continues through form steps. It stops at
    sign-in pages and security checks (**Handle sign-in or verification**, then
    **Resume inspection**), at questions it can't answer, and always before the
-   final submit.
+   final submit. On Workday, sign in or create your account first; the steps
+   after sign-in are read on a best-effort basis that hasn't been verified end to
+   end on a live Workday site yet, so check each one.
 4. **Before you submit** shows what's filled, what still needs you, and
    anything the page didn't keep. Answers you type can be saved for next time
    (you approve them under **Workspace**).
@@ -138,9 +146,11 @@ hosted website), the Apply tab shows the kit instead: a link to the application,
 approved resume and cover letter PDFs, and every prepared answer with a copy
 button. Press **Apply by hand instead** to see it any time. Apply on the site,
 then press **I submitted this application** so tracking and follow-ups carry
-on. On the Plainhand website, the browser extension can fill the open
-application page from the same approved answers, including on LinkedIn and
-Indeed; you still make the final submit click.
+on. The kit always works, including for LinkedIn and Indeed postings, which
+Plainhand's browser never opens or automates. A Chrome/Edge extension that fills
+the open application page from the same approved answers is in developer
+preview: it isn't in the Chrome Web Store yet, so you load `extension/` from the
+repository as an unpacked extension. You still make the final submit click.
 
 ## 8. After applying
 
@@ -157,14 +167,16 @@ there's enough data, and suggests changes for you to accept or reject.
   submits.
 - **Workspace → What your agent sees:** turn off any source or profile field
   you'd rather not send to the AI provider.
-- **Workspace → Export workspace:** a backup you can import elsewhere.
+- **Workspace → Export workspace:** a backup you can import elsewhere. On the
+  hosted beta, export regularly: automatic cloud backups aren't turned on yet.
 - **Workspace → Remote view (Vercel):** optionally publish a read-only copy of
   your applications, reports and PDFs to your own Vercel account. It has its own
   password, can update while Plainhand runs, and does not expose the app or let
   anyone apply remotely. See [the browser app reference](PLAINHAND-BROWSER-APP.md#remote-view-optional-vercel).
 - **Phone & PWA (iPhone & Android):** Plainhand works in mobile browsers and can
   be installed to your Home Screen as a web app (PWA) on iPhone and Android.
-  Native iOS (`.ipa`) packaging is deferred for later. See [MOBILE.md](MOBILE.md).
+  Native iOS (`.ipa`) packaging is deferred, and the Android app is
+  build-from-source only for now. See [MOBILE.md](MOBILE.md).
 
 ## Talking to it by voice
 

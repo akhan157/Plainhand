@@ -2,7 +2,7 @@ import { CloudProgress, CloudChatCard } from './onboarding.mjs';
 // Home: a briefing computed from the workspace (no model call), the assistant
 // thread when the agent engine is available, and a compact list of roles.
 import { html, useState, store, api, refresh, toast, openJob, openDialog, navigate, queueTask, update, Icon, ago, Day, relativeDay, daysUntil, todayISO, plural, ACTIVE, SUBMITTED, TASK_TITLES } from './core.mjs';
-import { Button, ActionButton, PageHeading, Card, Pill } from './components.mjs';
+import { Button, ActionButton, PageHeading, Card, Pill, HostedBetaNotice } from './components.mjs';
 import { TaskCard } from './conversation.mjs';
 import { JobList } from './jobs.mjs';
 import { AssistantThread, AssistantLocked, agentAvailable, profileMissing } from './agent.mjs';
@@ -163,7 +163,7 @@ export function HomePage() {
       actions=${html`<${Button} class="primary" icon="plus" onClick=${() => openDialog({ type: 'add-job' })}>Add a job</${Button}>`} />
     ${state.jobs.length ? html`<ul class="summary-strip" aria-label="Workspace summary">
       <li><strong>${counts.roles}</strong> ${counts.roles === 1 ? 'role' : 'roles'}</li><li><strong>${counts.selected}</strong> selected</li><li><strong>${counts.review}</strong> to review</li><li><strong>${counts.applied}</strong> submitted, confirmed by you</li></ul>` : null}
-    ${state.cloud ? html`<${CloudProgress} />` : setupNeeded ? html`<${SetupSteps} state=${state} />` : null}
+    ${state.cloud ? html`<${HostedBetaNotice} /><${CloudProgress} />` : setupNeeded ? html`<${SetupSteps} state=${state} />` : null}
     ${setupNeeded && !items.length && !running.length && !agentAvailable() ? null : html`<section class="card briefing" aria-labelledby="briefing-title">
       <header class="card-head"><div class="card-title"><span class="card-icon"><span class="brand-mark small" aria-hidden="true">p</span></span><div><h2 id="briefing-title">Today’s briefing</h2><p>Computed from your workspace: follow-ups, tasks, reviews and interviews.</p></div></div></header>
       ${running.map(task => html`<${TaskCard} key=${task.id} task=${task} onCancel=${async () => { await api('tasks/cancel', { id: task.id }); toast('Cancellation requested. Saved work is preserved.'); refresh(); }} />`)}

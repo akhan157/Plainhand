@@ -6,7 +6,9 @@ career-ops foundation. It does not require a hosted account or a cloud database.
 
 ## Start
 
-Use Node.js 22 or newer. One command checks your computer, installs the
+The easiest install is the one-line installer in the [README](../README.md#quick-start),
+which downloads its own Node.js if needed. For a development checkout, use
+Node.js 22 or newer. One command checks your computer, installs the
 dependencies and the Playwright browser, and tells you what is optional:
 
 ```bash
@@ -464,8 +466,13 @@ they are not exercised by the offline suite.
   such as LinkedIn and Indeed are never read. There is no broad web-search engine,
   and nothing scans while Plainhand is closed.
 - Browser verification and form assistance support any public HTTPS portal; measured
-  end-to-end on Greenhouse, Lever, Ashby, Recruitee and Workable. Workday stops at its
-  account sign-in step, SmartRecruiters at a DataDome challenge. See
+  end-to-end on Greenhouse, Lever, Ashby, Recruitee and Workable. Workday board
+  discovery works; Workday applications stop at the account sign-in step, and the
+  steps after sign-in are read on a best-effort basis that has not been verified
+  live end to end. SmartRecruiters stops at a DataDome challenge. LinkedIn and
+  Indeed are never opened or automated; use the employer's link or the manual
+  apply kit. The Chrome/Edge extension (`extension/`) is a developer preview loaded
+  unpacked, not yet in the Chrome Web Store. See
   [ATS compatibility](ATS-COMPATIBILITY.md)
   URLs. Other HTTPS job URLs can be saved and evaluated from pasted descriptions,
   with verification explicitly unconfirmed and manual application required.

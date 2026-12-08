@@ -11,10 +11,9 @@ A job-application assistant that runs on your computer with your own AI account.
 [![Tests](https://img.shields.io/github/actions/workflow/status/akhan157/plainhand/test.yml?branch=main&label=tests)](https://github.com/akhan157/plainhand/actions/workflows/test.yml)
 [![Installers](https://img.shields.io/github/actions/workflow/status/akhan157/plainhand/installer-check.yml?branch=main&label=installers%20%28Windows%2C%20macOS%29)](https://github.com/akhan157/plainhand/actions/workflows/installer-check.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-2f8a52)](LICENSE)
-![Node 22+](https://img.shields.io/badge/node-22%2B-2f8a52)
 ![Runs locally](https://img.shields.io/badge/runs-locally-2f8a52)
 
-[Web app & PWA](https://plainhand-cloud.vercel.app) · [Quick start](#quick-start) · [Install](docs/INSTALL.md) · [Updating](docs/UPDATING.md) · [User guide](docs/USER-GUIDE.md) · [Mobile & PWA](docs/MOBILE.md) · [Security](SECURITY.md) · [Changelog](CHANGELOG.md)
+[Quick start](#quick-start) · [Web app (beta)](https://plainhand-cloud.vercel.app) · [Install](docs/INSTALL.md) · [Updating](docs/UPDATING.md) · [User guide](docs/USER-GUIDE.md) · [Mobile & PWA](docs/MOBILE.md) · [Security](SECURITY.md) · [Changelog](CHANGELOG.md)
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/home-dark.png">
@@ -32,9 +31,21 @@ couldn't answer. **You review and submit every application yourself.**
 
 ## Quick start
 
-**Use the hosted web app & mobile PWA (no install needed):** open **[https://plainhand-cloud.vercel.app](https://plainhand-cloud.vercel.app)** on your computer or phone (install to your Home Screen on iPhone or Android), and pair it with the Chrome/Edge browser extension (`extension/`) for form filling. If you already have a local workspace, you can transfer it with **Workspace → Export** and **Workspace → Import**.
+There are two ways to use Plainhand. The local app has every feature; the
+hosted website is a beta.
 
-**Or run locally on your computer:** one command downloads the latest release, sets it up and starts Plainhand, then opens it in your browser. Nothing else needs installing first: if your computer has no Node.js 22, the installer downloads a private copy for Plainhand. Run `plainhand update` later to upgrade with automatic workspace migrations and rollback (`plainhand rollback`); your workspace is kept. See [docs/UPDATING.md](docs/UPDATING.md).
+### 1. Local install (recommended, full features)
+
+One command downloads the latest release, sets it up, starts Plainhand and opens
+it in your browser. You don't need to install Node.js first: if your computer
+doesn't have Node.js 22 or newer, the installer downloads a private copy for
+Plainhand. The local app is the full-capability path: your AI account connects
+directly, Plainhand fills forms in its own application browser (Playwright),
+reads careers pages that build their job list with scripts, and runs campaigns
+and Insights, with every file kept on your computer. Run `plainhand update`
+later to upgrade with automatic workspace migrations and rollback
+(`plainhand rollback`); your workspace is kept. See
+[docs/UPDATING.md](docs/UPDATING.md).
 
 On a Mac, open **Terminal** (press Cmd+Space, type Terminal, press Return), paste this line and press Return. On Linux, use your terminal app.
 
@@ -57,6 +68,27 @@ your user PATH). Run `plainhand --port 3211` if 3210 is busy,
 `plainhand --check` to see what is installed without starting. Step-by-step help
 is in [docs/INSTALL.md](docs/INSTALL.md).
 
+Packaged desktop installers (`.dmg`, `.exe`) are not released yet; the one-line
+installer above is the supported way to install.
+
+### 2. Hosted web app and mobile PWA (beta)
+
+Open **[https://plainhand-cloud.vercel.app](https://plainhand-cloud.vercel.app)**
+on a computer or phone, or add it to your iPhone or Android Home Screen. It is
+in **beta**:
+
+- Your AI works through a custom MCP connector that you add in your own Claude
+  or ChatGPT chat; the website itself doesn't run AI tasks.
+- Applying uses the manual apply kit: the application link, your approved PDFs
+  and every answer with a copy button. The Chrome/Edge extension that fills
+  pages is a developer preview (load `extension/` unpacked); it isn't in the
+  Chrome Web Store yet.
+- Automatic cloud backups aren't turned on yet. Use **Workspace → Export**
+  regularly to keep your own copy.
+
+To move between the two, use **Workspace → Export** in one and
+**Workspace → Import** in the other.
+
 ## What it does
 
 - **A profile that sounds like you.** Built by conversation and from a few
@@ -77,9 +109,9 @@ is in [docs/INSTALL.md](docs/INSTALL.md).
   shorter" or "lead with the pump project" revises it; queues let you review
   and send several in a row.
 - **Forms filled, gaps flagged.** On Greenhouse, Lever, Ashby, Recruitee,
-  Workable, and employers' own careers sites it fills what it can from your
-  approved packet and profile (via local Playwright or the Chrome/Edge browser
-  extension), uploads your resume and cover letter (including Greenhouse S3 and
+  Workable, and employers' own careers sites the local app fills what it can
+  from your approved packet and profile in its own application browser
+  (Playwright), uploads your resume and cover letter (including Greenhouse S3 and
   Ashby GraphQL uploads), and shows a pre-submit list of what's filled, what
   needs you and what to double-check.
 - **Works on your phone too (iPhone & Android).** Open
@@ -88,7 +120,8 @@ is in [docs/INSTALL.md](docs/INSTALL.md).
   quick packet review, approvals, follow-ups, and tracking. On Android, the PWA
   installs as a standalone app with Home Screen shortcuts and **Share →
   Plainhand** from Chrome, LinkedIn, or Indeed. Form filling stays on a
-  computer, and a native iPhone app (`.ipa`) is deferred for later. See
+  computer. A native iPhone app (`.ipa`) is deferred, and the Android app in
+  `mobile/` is build-from-source only (no APK is published in Releases). See
   [docs/MOBILE.md](docs/MOBILE.md).
 - **Your data stays with you.** In a local install, everything stays in your
   workspace (`~/.plainhand` with the one-command install, or the checkout folder
@@ -109,9 +142,9 @@ Screenshots use the built-in sample workspace (**Take a look around** on Home). 
 | Where the application is | What Plainhand does |
 | --- | --- |
 | Greenhouse, Lever, Ashby, Recruitee, Workable | Reads the form, fills what your approved packet and profile cover (including Greenhouse locale/geocode/S3 and Ashby GraphQL resume uploads), uploads your resume and cover letter, and lists what's left for you. See [ATS compatibility](docs/ATS-COMPATIBILITY.md). |
-| Workday | Opens the application and stops at Workday's sign-in. Sign in or create your account in the application browser, then Plainhand reads each step. |
+| Workday | Finding roles works: follow a company's `*.myworkdayjobs.com` board and **Check sources** lists its open roles. Applying opens the form and stops at Workday's sign-in. After you sign in or create your account in the application browser, Plainhand reads each step on a best-effort basis; filling past sign-in has not yet been verified end to end on a live Workday site. |
 | A company's own careers site | Works on the employer's own site, including Greenhouse forms embedded in it. If the application moves to a site Plainhand doesn't support, it says so and you finish by hand. |
-| LinkedIn, Indeed and other job boards | Never opened in Plainhand's browser, because their terms prohibit automation. Save the posting and give Plainhand the employer's application link. |
+| LinkedIn, Indeed and other job boards | Never opened or automated by Plainhand's browser, because their terms prohibit automation. Save the posting (paste its description) and give Plainhand the employer's own application link. The manual apply kit always works. |
 
 If a site shows a captcha or asks for a code, Plainhand pauses until you deal
 with it. On 5 November 2026 the form reader was checked read-only on live
@@ -123,8 +156,9 @@ Salesforce; nothing was typed or submitted. Details are in
 
 - A Mac, Windows or Linux computer with a desktop (the application browser
   opens on screen).
-- Nothing else to install first. The installer uses your Node.js 22+ if you
-  have it and otherwise downloads its own copy.
+- Nothing else to install first. The one-line installer uses your Node.js 22+
+  if you have it and otherwise downloads its own copy. Node.js 22 or newer is
+  needed only for a manual `git clone` checkout.
 - A paid AI plan: ChatGPT Plus or Pro, Claude Pro or Max, or a Google account
   with Antigravity installed. Free ChatGPT and Claude accounts are not enough.
   You don't install or configure an AI tool yourself: **Connections** in
@@ -134,7 +168,8 @@ Salesforce; nothing was typed or submitted. Details are in
 
 ## Manual install (development checkout)
 
-For working on Plainhand itself, or if you prefer a local clone:
+For working on Plainhand itself, or if you prefer a local clone. This path
+needs Node.js 22 or newer installed first.
 
 ```bash
 git clone https://github.com/akhan157/plainhand.git
@@ -181,7 +216,7 @@ look first? **Take a look around** on the home screen opens a sample workspace.
 
 ## Help and docs
 
-- [Hosted web app & PWA](https://plainhand-cloud.vercel.app) · [Mobile & PWA (iPhone & Android)](docs/MOBILE.md)
+- [Hosted web app & PWA (beta)](https://plainhand-cloud.vercel.app) · [Mobile & PWA (iPhone & Android)](docs/MOBILE.md)
 - [Install guide](docs/INSTALL.md) · [Updating & rollback](docs/UPDATING.md) · [User guide](docs/USER-GUIDE.md)
 - [Browser app reference](docs/PLAINHAND-BROWSER-APP.md) (features, limits, data files, optional remote view)
 - [ATS compatibility](docs/ATS-COMPATIBILITY.md) · [Use Plainhand from your own agent (MCP)](docs/MCP.md)

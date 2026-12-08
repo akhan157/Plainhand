@@ -39,6 +39,13 @@ export function Pill({ tone = 'neutral', children, icon }) {
   return html`<span class=${'pill tone-' + tone}>${icon ? html`<${Icon} name=${icon} />` : null}${children}</span>`;
 }
 
+// The hosted website is a beta: its automated encrypted backup job
+// (.github/workflows/hosted-backup.yml) is owner-gated and not turned on, so the
+// candidate keeps their own copy with Workspace → Export.
+export function HostedBetaNotice({ onWorkspace = false }) {
+  return html`<${Notice} tone="info" title="The Plainhand website is in beta" class="hosted-beta">Automatic cloud backups aren't turned on yet. ${onWorkspace ? 'Use Export workspace below every so often' : html`Every so often, open <a href="#workspace">Workspace</a> and choose Export workspace`} to keep your own copy of your data.</${Notice}>`;
+}
+
 export function Notice({ tone = 'neutral', icon, title, children, class: className = '' }) {
   const glyph = icon || ({ success: 'checkCircle', danger: 'alert', warn: 'alert', info: 'info' })[tone] || 'info';
   return html`<div class=${cx('notice', 'tone-' + tone, className)}><${Icon} name=${glyph} /><div class="notice-body">${title ? html`<strong>${title}</strong>` : null}${children}</div></div>`;

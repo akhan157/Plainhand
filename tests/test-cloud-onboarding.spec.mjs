@@ -40,7 +40,7 @@ test('first run: PDF preview, explicit save, targets, AI plan, actionable route;
   await page.getByRole('button', { name: 'Save target roles' }).click();
   await page.getByLabel('Your plan', { exact: true }).selectOption('Plus');
   await page.getByRole('button', { name: 'Continue with this plan' }).click();
-  await expect(page.getByText('A packaged desktop installer has not been released.', { exact: false })).toBeVisible();
+  await expect(page.getByText('Packaged desktop installers (.dmg and .exe) aren', { exact: false })).toBeVisible();
   expect(await page.getByRole('link', { name: /Download/ }).count()).toBe(0);
   await cleanAxe(page);
   await nav(page, 'Home').click();

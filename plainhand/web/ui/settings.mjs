@@ -1,7 +1,7 @@
 // Connections (AI providers, sample workspace) and Workspace settings
 // (appearance, files, boundaries, answer bank, corrections, audit, export).
 import { html, useEffect, useState, store, api, refresh, toast, loadProviders, navigate, openDialog, closeDialog, Icon, ago, safeLink, providerNames, providerSymbol, useTheme } from './core.mjs';
-import { ActionButton, Button, IconButton, LinkButton, Card, PageHeading, Notice, Pill, Empty, Dialog, Spinner } from './components.mjs';
+import { ActionButton, Button, IconButton, LinkButton, Card, PageHeading, Notice, HostedBetaNotice, Pill, Empty, Dialog, Spinner } from './components.mjs';
 import { startDemo } from './home.mjs';
 import { agentClient } from './agent.mjs';
 import { localReleaseCommand } from './local-release.mjs';
@@ -457,7 +457,7 @@ function UpdatesCard({ cloud, desktop }) {
 export function WorkspacePage() {
   const state = store.state;
   const theme = useTheme();
-  if (state.cloud) return html`<${PageHeading} title="Online workspace" subtitle="Your candidate data is stored in Supabase on the server, rather than on this computer. Your connected AI receives context for the tasks you request." /><${Card} title="Your account and data"><p>Export your saved workspace before switching to the desktop app. A desktop installer has not been released yet.</p><div class="action-row"><${ActionButton} icon="download" onClick=${exportWorkspace}>Export workspace</${ActionButton}><label class="button"><${Icon} name="upload" /><span>Upload a workspace export</span><input type="file" accept="application/json,.json" class="visually-hidden" aria-label="Upload a workspace export" onChange=${chooseImport} /></label><a class="button" href="/account/delete">Delete my account</a><a class="button" href="#help">Get help</a></div></${Card}><${UpdatesCard} cloud=${true} /><${MobileAppCard} cloud=${true} /><${DataPanel} />`;
+  if (state.cloud) return html`<${PageHeading} title="Online workspace" subtitle="Your candidate data is stored in Supabase on the server, rather than on this computer. Your connected AI receives context for the tasks you request." /><${Card} title="Your account and data"><${HostedBetaNotice} onWorkspace=${true} /><p>To move to the local app on your computer, export your workspace here and import it there. The local app installs with one command and brings its own Node.js (<a href="https://github.com/akhan157/Plainhand#quick-start" target="_blank" rel="noreferrer">install steps on GitHub</a>). Packaged desktop installers (.dmg and .exe) aren't released yet.</p><div class="action-row"><${ActionButton} icon="download" onClick=${exportWorkspace}>Export workspace</${ActionButton}><label class="button"><${Icon} name="upload" /><span>Upload a workspace export</span><input type="file" accept="application/json,.json" class="visually-hidden" aria-label="Upload a workspace export" onChange=${chooseImport} /></label><a class="button" href="/account/delete">Delete my account</a><a class="button" href="#help">Get help</a></div></${Card}><${UpdatesCard} cloud=${true} /><${MobileAppCard} cloud=${true} /><${DataPanel} />`;
   return html`
     <${PageHeading} title="Workspace" subtitle="Your data is inspectable, portable and kept separate from the application code." />
     <${Card} title="Appearance" icon=${theme.resolved === 'dark' ? 'moon' : 'sun'} id="appearance-title" subtitle="Your choice is saved in this browser and shared between its tabs.">
