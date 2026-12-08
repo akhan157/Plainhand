@@ -18,7 +18,7 @@ export async function startHostedFixture({ transfer = false } = {}) {
   });
   const token = id => createHmac('sha256', env.SESSION_SECRET).update('csrf:' + id).digest('base64url');
   const request = (path, { user = 'alice', data, method = data === undefined ? 'GET' : 'POST', csrf = token(user) } = {}) => fetch(base + path, { method, headers: { cookie: `${SESSION_COOKIE}=${user}`, 'x-plainhand-token': csrf, origin: env.SITE_URL, 'content-type': 'application/json' }, ...(data === undefined ? {} : { body: JSON.stringify(data) }) });
-  return { base, server, workspaces, token, request, close: () => new Promise(resolve => server.close(resolve)) };
+  return { base, server, workspaces, env, token, request, close: () => new Promise(resolve => server.close(resolve)) };
 }
 // A tiny genuine PDF with correct byte offsets, no fixture candidates or external files.
 export function textPdf({ text = 'Candidate supplied resume', pages = 1, repeats = 1, encrypted = false } = {}) {

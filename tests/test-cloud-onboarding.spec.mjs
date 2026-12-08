@@ -99,6 +99,22 @@ test('cloud hides local features and offers copyable requests; export/delete/hel
   const help = JSON.parse(await app.workspaces.get('alice').read('data/plainhand/help/' + files[0]));
   expect(Object.keys(help).sort()).toEqual(['at', 'email', 'errorIds', 'id', 'message', 'screen', 'status']);
 });
+test('the beta backup note shows until the owner confirms backups, then hides on Home and Workspace', async ({ page }) => {
+  const note = page.locator('.hosted-beta');
+  await page.goto(app.base);
+  await expect(note).toContainText("Automatic cloud backups aren't turned on yet");
+  await nav(page, 'Workspace').click();
+  await expect(note).toBeVisible();
+  app.env.PLAINHAND_BACKUPS_CONFIRMED = 'yes';
+  try {
+    await page.goto(app.base);
+    await expect(nav(page, 'Get started')).toBeVisible();
+    await expect(note).toHaveCount(0);
+    await nav(page, 'Workspace').click();
+    await expect(page.getByRole('button', { name: 'Export workspace' })).toBeVisible();
+    await expect(note).toHaveCount(0);
+  } finally { delete app.env.PLAINHAND_BACKUPS_CONFIRMED; }
+});
 test('walkthrough keyboard focus, old/wrong/read-only marker isolation, successful live check and timeout', async ({ page, context }) => {
   await context.grantPermissions(['clipboard-read', 'clipboard-write']);
   await page.goto(app.base + '/#connections');

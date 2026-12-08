@@ -297,6 +297,8 @@ export function createCloudApp(deps) {
     for (const job of state.jobs) if (job.calibration) job.calibration = currentCalibration(state, job);
     return { ...state,
       cloud: true,
+      // Set by the owner (PLAINHAND_BACKUPS_CONFIRMED=yes) only after a backup and a restore drill succeeded.
+      backupsConfirmed: env.PLAINHAND_BACKUPS_CONFIRMED === 'yes',
       // Each story carries the key the edit and delete routes accept, including an
       // older message that has no id of its own.
       conversation: (state.conversation || []).map(message => ({ ...message, key: storyKey(message) })),
@@ -475,7 +477,7 @@ export function createCloudApp(deps) {
       await sql`select 1`; // also keeps the Supabase project awake
       await sessions.purgeExpired?.();
       await limiter.purge();
-      return json(res, 200, { ok: true, job: 'maintenance', dailyJobChecks: 'pending' });
+      return json(res, 200, { ok: true, job: 'maintenance', dailyJobChecks: 'pending', backupsConfirmed: env.PLAINHAND_BACKUPS_CONFIRMED === 'yes' });
     }
 
     const ip = clientIp(req);

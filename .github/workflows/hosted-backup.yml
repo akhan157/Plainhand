@@ -1,33 +1,78 @@
 name: Hosted encrypted backup (owner gated)
+# Off until the owner follows docs/HOSTED-BACKUPS.md. Every run is skipped unless BOTH repository
+# variables PLAINHAND_BACKUPS_ENABLED=true and PLAINHAND_BACKUP_DESTINATION_APPROVED=yes exist.
+# scripts/cloud/backup.sh, restore.sh and the backup-restore job in test.yml prove the same scripts
+# against a local Postgres and S3 store; this file only adds the owner's real destination.
 on:
   schedule:
     - cron: '30 5 * * *'
   workflow_dispatch:
 permissions:
   contents: read
+concurrency:
+  group: hosted-backup
+  cancel-in-progress: false
 jobs:
   backup:
     if: vars.PLAINHAND_BACKUPS_ENABLED == 'true' && vars.PLAINHAND_BACKUP_DESTINATION_APPROVED == 'yes'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     container: postgres:17-bookworm
+    # Protected environment with a required reviewer (docs/HOSTED-BACKUPS.md, step 4). Its
+    # secrets are only released to this job after the reviewer approves a run.
     environment: hosted-backups
-    # Configure this protected environment and its least-privilege AWS identity first.
+    defaults:
+      run:
+        shell: bash
     permissions:
       contents: read
       id-token: write
     steps:
       - uses: actions/checkout@v6
+      # Pick the destination login. Two ways, set exactly one up (see the runbook):
+      #   AWS role (OIDC, no stored key): variable PLAINHAND_BACKUP_AWS_ROLE
+      #   Access key (Cloudflare R2, MinIO, or an AWS user): variable PLAINHAND_BACKUP_S3_ENDPOINT
+      #     plus secrets PLAINHAND_BACKUP_S3_ACCESS_KEY_ID and PLAINHAND_BACKUP_S3_SECRET_ACCESS_KEY
+      - name: Check the destination settings
+        env:
+          ROLE: ${{ vars.PLAINHAND_BACKUP_AWS_ROLE }}
+          ENDPOINT: ${{ vars.PLAINHAND_BACKUP_S3_ENDPOINT }}
+          KEY_ID: ${{ secrets.PLAINHAND_BACKUP_S3_ACCESS_KEY_ID }}
+          SECRET: ${{ secrets.PLAINHAND_BACKUP_S3_SECRET_ACCESS_KEY }}
+          URI: ${{ vars.PLAINHAND_BACKUP_S3_URI }}
+          RECIPIENT: ${{ vars.PLAINHAND_BACKUP_AGE_RECIPIENT }}
+          DB: ${{ secrets.PLAINHAND_BACKUP_DATABASE_URL }}
+        run: |
+          missing=()
+          [[ -n "$URI" ]] || missing+=('variable PLAINHAND_BACKUP_S3_URI')
+          [[ -n "$RECIPIENT" ]] || missing+=('variable PLAINHAND_BACKUP_AGE_RECIPIENT')
+          [[ -n "$DB" ]] || missing+=('secret PLAINHAND_BACKUP_DATABASE_URL')
+          if [[ -z "$ROLE" && ( -z "$ENDPOINT" || -z "$KEY_ID" || -z "$SECRET" ) ]]; then
+            missing+=('a destination login: either variable PLAINHAND_BACKUP_AWS_ROLE, or variable PLAINHAND_BACKUP_S3_ENDPOINT with secrets PLAINHAND_BACKUP_S3_ACCESS_KEY_ID and PLAINHAND_BACKUP_S3_SECRET_ACCESS_KEY')
+          fi
+          if (( ${#missing[@]} )); then
+            printf '::error::Backups are switched on but not fully set up. Missing: %s. See docs/HOSTED-BACKUPS.md.\n' "$(IFS=';'; echo "${missing[*]}")"
+            exit 1
+          fi
       - uses: aws-actions/configure-aws-credentials@v4
+        if: vars.PLAINHAND_BACKUP_AWS_ROLE != ''
         with:
           role-to-assume: ${{ vars.PLAINHAND_BACKUP_AWS_ROLE }}
           aws-region: ${{ vars.PLAINHAND_BACKUP_AWS_REGION }}
       - run: |
           apt-get update
           apt-get install -y --no-install-recommends age awscli
-      - run: bash scripts/cloud/backup.sh
+      - name: Back up
+        # An empty key variable would hide the AWS role's login, so the keys are exported only when set.
+        run: |
+          if [[ -n "$S3_KEY_ID" ]]; then export AWS_ACCESS_KEY_ID="$S3_KEY_ID" AWS_SECRET_ACCESS_KEY="$S3_SECRET"; fi
+          bash scripts/cloud/backup.sh | tee -a "$GITHUB_STEP_SUMMARY"
         env:
           BACKUP_DATABASE_URL: ${{ secrets.PLAINHAND_BACKUP_DATABASE_URL }}
           BACKUP_AGE_RECIPIENT: ${{ vars.PLAINHAND_BACKUP_AGE_RECIPIENT }}
           BACKUP_S3_URI: ${{ vars.PLAINHAND_BACKUP_S3_URI }}
+          BACKUP_S3_ENDPOINT: ${{ vars.PLAINHAND_BACKUP_S3_ENDPOINT }}
           BACKUP_DESTINATION_APPROVED: ${{ vars.PLAINHAND_BACKUP_DESTINATION_APPROVED }}
+          S3_KEY_ID: ${{ secrets.PLAINHAND_BACKUP_S3_ACCESS_KEY_ID }}
+          S3_SECRET: ${{ secrets.PLAINHAND_BACKUP_S3_SECRET_ACCESS_KEY }}
+          AWS_DEFAULT_REGION: ${{ vars.PLAINHAND_BACKUP_AWS_REGION || 'auto' }}

@@ -19,7 +19,7 @@ nothing was submitted.
 | Clear searched roles (1.2.3) | — | Unit and UI suites (rules shared by server and screen, undo, backup, hosted mode) | Live use on a large real list |
 | Workday after sign-in | — | Fixture tests of the multi-step adapter | **NOT VERIFIED LIVE**: needs a real Workday account |
 | Real submission by a user (M7) | — | Submission guard tests | **NOT VERIFIED**: only the user submits |
-| Hosted encrypted backups | — | — | **NOT ACTIVE**: `hosted-backup.yml` runs are all skipped; its variables, secrets and `hosted-backups` environment aren't configured (checked 8 December 2026). The hosted UI shows a beta note asking users to export |
+| Hosted encrypted backups | — | Backup → restore → compare every user's workspace against Postgres 17 and a local S3 store; wrong key, tampered, truncated and half-uploaded files refused; failed backup leaves the health record alone; one-person restore (CI job `backup-restore`) | **NOT ACTIVE in production**: `hosted-backup.yml` runs are all skipped; its variables, secrets and `hosted-backups` environment aren't configured (checked 8 December 2026), and no real bucket or Supabase connection has been tried. The hosted UI shows a beta note asking users to export until the owner follows `docs/HOSTED-BACKUPS.md` and sets `PLAINHAND_BACKUPS_CONFIRMED=yes` |
 | Chrome/Edge extension | — | Extension tests in the suite | Not in the Chrome Web Store or Edge Add-ons; developer preview loaded unpacked |
 | Android APK | — | `android-check.yml` emulator check | No APK published in any release; build from source |
 
