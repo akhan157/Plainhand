@@ -23,6 +23,8 @@ import { DEFAULT_FORMAT, cleanFormat, renderResumeHtml } from '../plainhand/resu
 import { FIXTURE_HOSTS, fixtureUrl, startSiteFixtures } from '../plainhand/test-site-fixtures.mjs';
 import { installFakeClaude } from './helpers/journey-fake-claude.mjs';
 
+const POSTING_TEXT = 'LOCAL FIXTURE, NOT A REAL EMPLOYER. Acme Robotics seeks a Graduate Mechanical Engineer in Boston to design lightweight chassis components with the vehicle team, run physical tests and write up what the tests showed. Entry-level; a degree expected within the year is fine.';
+const MARKER = '.journey-marker';
 const phase = process.argv[2] || 'journey';
 const here = path.dirname(fileURLToPath(import.meta.url));
 const win = process.platform === 'win32';
@@ -35,10 +37,12 @@ const STATE_FILE = path.join(WORKSPACE, 'data', 'plainhand', 'workspace.json');
 const FAKE_BIN = path.join(OUT, 'fake-bin');
 const FAKE_LOG = path.join(OUT, 'fake-claude.log');
 const CDP_PORT = '9333';
+// 3210 is the launcher's default. JOURNEY_PORT only moves it on a developer machine where it is taken.
+const PORT = Number(process.env.JOURNEY_PORT || 3210);
 const summary = { phase, platform: process.platform, steps: [], checks: [] };
 let shotNumber = 0;
-const serverLog = createWriteStream(path.join(OUT, 'server.log'), { flags: 'a' });
 await mkdir(SHOTS, { recursive: true });
+const serverLog = createWriteStream(path.join(OUT, 'server.log'), { flags: 'a' });
 
 const say = text => console.log(`[journey] ${text}`);
 const record = (kind, name, detail = '') => { summary[kind].push({ name, detail }); say(`${kind === 'steps' ? 'step' : 'check'}: ${name}${detail ? ` (${detail})` : ''}`); };
@@ -50,7 +54,7 @@ const hasNode = dir => existsSync(path.join(dir, win ? 'node.exe' : 'node'));
 const withoutNode = value => String(value || '').split(path.delimiter).filter(dir => dir && !hasNode(dir)).join(path.delimiter);
 // JOURNEY_LOCAL=1 is for trying the driver on a developer machine that has its own Node.js.
 const local = process.env.JOURNEY_LOCAL === '1';
-const cleanEnv = (extra = {}) => ({ ...process.env, [pathKey]: [FAKE_BIN, local ? process.env[pathKey] : withoutNode(process.env[pathKey])].join(path.delimiter), ...extra });
+const cleanEnv = (extra = {}) => ({ ...process.env, [pathKey]: [FAKE_BIN, local ? process.env[pathKey] : withoutNode(process.env[pathKey])].join(path.delimiter), ...(PORT === 3210 ? {} : { PLAINHAND_PORT: String(PORT) }), ...extra });
 
 // ── The launcher, as a person starts it ────────────────────────────────────
 let launches = 0;
@@ -144,18 +148,18 @@ async function main() {
 async function journey() {
   // Port 3210 busy: a clear message, and another port works.
   const squatter = net.createServer();
-  await listenOn(squatter, 3210);
+  await listenOn(squatter, PORT);
   try {
     const busy = await launcherOnce(['--no-open'], cleanEnv());
     assert.notEqual(busy.code, 0, 'plainhand exited successfully while port 3210 was busy');
-    assert.match(busy.output, /Port 3210 is already in use\. Try --port 3211\./, busy.output);
-    record('checks', 'port 3210 busy: plainhand stops with a clear message', 'Port 3210 is already in use. Try --port 3211.');
-    const other = startLauncher(['--no-open', '--port', '3211'], cleanEnv());
+    assert.match(busy.output, new RegExp(`Port ${PORT} is already in use\\. Try --port ${PORT + 1}\\.`), busy.output);
+    record('checks', `port ${PORT} busy: plainhand stops with a clear message`, `Port ${PORT} is already in use. Try --port ${PORT + 1}.`);
+    const other = startLauncher(['--no-open', '--port', String(PORT + 1)], cleanEnv());
     try {
       const url = await ready(other);
-      assert.equal(url, 'http://127.0.0.1:3211');
+      assert.equal(url, `http://127.0.0.1:${PORT + 1}`);
       assert.equal((await fetch(url)).status, 200);
-      record('checks', 'port 3210 busy: --port 3211 serves the page', url);
+      record('checks', `port ${PORT} busy: --port ${PORT + 1} serves the page`, url);
     } finally { await stop(other); }
   } finally { await new Promise(resolve => squatter.close(resolve)); }
   await sleep(500);
@@ -172,7 +176,7 @@ async function journey() {
       PLAINHAND_JOURNEY_CDP_PORT: CDP_PORT,
     }));
     const base = await ready(run);
-    assert.equal(base, 'http://127.0.0.1:3210', 'the launcher uses the default port when it is free');
+    assert.equal(base, `http://127.0.0.1:${PORT}`, 'the launcher uses the default port when it is free');
     record('checks', 'the launcher starts the app on the default port', base);
     const context = await browser.newContext({ viewport: { width: 1360, height: 960 } });
     context.setDefaultTimeout(60000);
@@ -205,7 +209,7 @@ async function journey() {
     await shot(page, 'profile-resume-imported');
     await page.getByRole('button', { name: 'Save my profile' }).click();
     await toast(page, 'Profile saved.');
-    await openStep(page, /Your resume format/);
+    await openStep(page, /^\d Your resume format/);
     await page.getByLabel('Resume PDF to read the format from').setInputFiles({ name: 'my-resume.pdf', mimeType: 'application/pdf', buffer: pdf });
     await toast(page, 'Read your format.');
     await page.getByRole('button', { name: 'Save format', exact: true }).click();
@@ -215,14 +219,14 @@ async function journey() {
     record('steps', '2 Profile: basics, PDF resume import without Poppler, format from the PDF');
 
     // 3. A short interview turn, then the two approvals the next steps need.
-    await openStep(page, /Tell your story/);
+    await openStep(page, /^\d Tell your story/);
     await page.getByRole('textbox', { name: 'Your message' }).fill('I personally designed the chassis and ran the physical tests.');
     await page.getByRole('button', { name: 'Send', exact: true }).click();
     await page.getByRole('button', { name: 'This reflects me' }).waitFor({ timeout: 90000 });
     await shot(page, 'interview-reply');
     await page.getByRole('button', { name: 'This reflects me' }).click();
     await toast(page, 'Understanding reviewed.');
-    await openStep(page, /Approve your master resume/);
+    await openStep(page, /^\d Approve your master resume/);
     await page.getByRole('button', { name: 'Write my master resume' }).click();
     await page.getByRole('button', { name: 'Approve my master resume' }).waitFor({ timeout: 90000 });
     await page.getByRole('button', { name: 'Approve my master resume' }).click();
@@ -239,6 +243,8 @@ async function journey() {
     await dialog.getByLabel('Company').fill('Acme Robotics');
     await dialog.getByLabel('Role', { exact: true }).fill('Graduate Mechanical Engineer');
     await dialog.getByLabel('Job posting URL').fill(posting);
+    // The fixture page is short, so the person pastes the posting text, as the dialog invites.
+    await dialog.getByLabel('Job description').fill(POSTING_TEXT);
     await shot(page, 'add-job-dialog');
     await dialog.getByRole('button', { name: /Save role/ }).click();
     await toast(page, 'Role saved.');
@@ -288,6 +294,8 @@ async function journey() {
     await verifyStandInArguments();
     const after = state();
     await writeFile(path.join(OUT, 'workspace-before.json'), JSON.stringify(workspaceFacts(after), null, 2));
+    // The next phase proves a second install replaced the code folder but not the workspace.
+    await writeFile(path.join(HOME, 'app', MARKER), 'written by the journey before the second install\n');
   } catch (error) {
     if (page) await shot(page, 'failure');
     throw error;
@@ -352,7 +360,8 @@ const workspaceFacts = s => ({ name: s.profile?.name, provider: s.provider, jobs
 async function afterReinstall() {
   const before = JSON.parse(await readFile(path.join(OUT, 'workspace-before.json'), 'utf8'));
   assert.deepEqual(workspaceFacts(state()), before, 'the workspace file changed when the installer ran again');
-  record('checks', 'running the installer again kept the workspace on disk', `${before.name}, ${before.jobs.length} job`);
+  assert.ok(!existsSync(path.join(HOME, 'app', MARKER)), 'the second install did not replace the app folder');
+  record('checks', 'running the installer again replaced the app and kept the workspace on disk', `${before.name}, ${before.jobs.length} job`);
   const browser = await chromium.launch({ headless: true });
   const run = startLauncher(['--no-open'], cleanEnv());
   let page;
@@ -364,7 +373,7 @@ async function afterReinstall() {
     await page.goto(`${base}/#jobs`);
     await page.getByRole('button', { name: 'Graduate Mechanical Engineer', exact: true }).waitFor();
     await shot(page, 'reinstalled-jobs');
-    await nav(page, 'Connections').click();
+    await page.goto(`${base}/#connections`);
     await page.getByText('In use', { exact: true }).waitFor();
     await shot(page, 'reinstalled-connections');
     record('steps', 'After a second install: the app starts with the same profile, job and AI connection');
