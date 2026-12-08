@@ -19,7 +19,7 @@ import { isSensitiveLabel } from './field-policy.mjs';
 import { postingKey } from './posting-lookup.mjs';
 import { pickCountryOption, pickNamedOption, pickDegreeOption, countryCode, countryAliases, schoolName, searchQueries } from './option-names.mjs';
 import { AuditLog } from './audit.mjs';
-import { careersPageJobs } from './careers-page.mjs';
+import { careersPageJobs, pinnedFetch } from './careers-page.mjs';
 export { isSensitiveLabel };
 const transfers = new WeakMap();
 const FIELD_SELECTOR = 'input,textarea,select,[role="combobox"],[contenteditable="true"]';
@@ -189,8 +189,10 @@ const MAX_DISCOVERY_REDIRECTS = 3;
 // endpoint on a public address, checked again at every hop, so a board can move
 // without discovery ever reaching an arbitrary or private host. The one POST is a
 // Workday board's own job search: a small JSON body to exactly that endpoint, with
-// no redirect followed. hostCheck is a test seam; production resolves DNS.
-export async function discoveryRequest(target, { timeoutMs = 30000, fetcher = fetch, hostCheck = privateHost, method = 'GET', body } = {}) {
+// no redirect followed. hostCheck is a test seam; production resolves DNS. The default
+// fetcher connects only to the addresses that passed the public check (publicLookup),
+// so a name cannot resolve to a private address between the check and the connection.
+export async function discoveryRequest(target, { timeoutMs = 30000, fetcher = pinnedFetch, hostCheck = privateHost, method = 'GET', body } = {}) {
   const signal = AbortSignal.timeout(Math.min(timeoutMs || 30000, 30000));
   const post = String(method).toUpperCase() === 'POST';
   if (!post && String(method).toUpperCase() !== 'GET') throw new Error('Unsupported discovery request.');
@@ -219,7 +221,7 @@ export async function discoveryRequest(target, { timeoutMs = 30000, fetcher = fe
 // options.fetcher replaces fetch (tests); options.render: false skips the browser
 // fallback for careers pages (hosted mode).
 export async function discover(source, filter = '', location = '', options = {}) {
-  const { fetcher = fetch, hostCheck = privateHost } = options;
+  const { fetcher = pinnedFetch, hostCheck = privateHost } = options;
   const url = boardUrl(source.url);
   const provider = url && boardProvider(source.name, url);
   // Any other employer page is a careers page (plainhand/careers-page.mjs); a board it

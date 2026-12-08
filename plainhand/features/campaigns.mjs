@@ -85,6 +85,8 @@ export function createCampaignsFeature({ now = () => new Date(), scanner = null,
       for (const role of run.surfaced) {
         const existing = latest.jobs.find(j => j.url === role.url || (j.company.toLowerCase() === role.company.toLowerCase() && j.title.toLowerCase() === role.title.toLowerCase()));
         if (existing) { role.jobId = existing.id; role.skipped = 'already saved'; continue; }
+        // A role the candidate cleared stays cleared until they save it again.
+        if ((latest.dismissedRoles || []).some(d => d?.url === role.url)) { role.skipped = 'cleared'; continue; }
         const job = { id: randomUUID(), company: role.company, title: role.title, url: role.url, location: role.location, stage: 'inbox', createdAt: at, description: '', selected: false,
           campaign: { id: campaign.id, name: campaign.name, runId, reason: role.reason, source: role.source, firstSeenAt: role.firstSeenAt, surfacedAt: at } };
         latest.jobs.unshift(job); role.jobId = job.id; saved.push(job);

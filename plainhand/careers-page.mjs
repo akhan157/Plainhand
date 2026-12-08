@@ -3,7 +3,7 @@
 // Checking one is read-only and runs in three steps:
 //   A. Fetch the page (GET, HTTPS, public hosts only, every redirect re-checked, byte
 //      and time caps). If it embeds or links a supported board (Greenhouse, Lever,
-//      Ashby, Workable, SmartRecruiters, Recruitee), read that board instead.
+//      Ashby, Workable, SmartRecruiters, Recruitee, Workday), read that board instead.
 //   B. Otherwise read the postings on the page itself: JSON-LD JobPosting data, then
 //      links that look like single postings, skipping navigation and footer links.
 //   C. When the page builds its job list with JavaScript and steps A and B found
@@ -23,7 +23,7 @@ export const MAX_REDIRECTS = 4;
 const PAGE_TIMEOUT_MS = 15000;
 const RENDER_TIMEOUT_MS = 20000;
 
-export const BLOCKED_SOURCE = 'Plainhand does not read job boards such as LinkedIn, Indeed or Glassdoor. Paste the company’s own careers page (for example https://company.com/careers) or its Greenhouse, Lever, Ashby, Workable, SmartRecruiters or Recruitee board instead.';
+export const BLOCKED_SOURCE = 'Plainhand does not read job boards such as LinkedIn, Indeed or Glassdoor. Paste the company’s own careers page (for example https://company.com/careers) or its Greenhouse, Lever, Ashby, Workable, SmartRecruiters, Recruitee or Workday board instead.';
 const pageError = (message, extra = {}) => Object.assign(new Error(message), extra);
 
 // The address people paste: "company.com/careers" gets https://. Plain http, sign-in
@@ -75,11 +75,13 @@ export function publicLookup(hostname, options, callback) {
   });
 }
 const NULL_BODY = new Set([101, 103, 204, 205, 304]);
-// GET over HTTPS through publicLookup, returned as a fetch Response. Redirects are not
-// followed (fetchPage checks each hop) and no compression is requested.
-export function pinnedFetch(target, { headers = {}, signal } = {}) {
+// HTTPS through publicLookup, returned as a fetch Response. Redirects are not followed
+// (callers check each hop) and no compression is requested. GET by default; board
+// discovery also sends Workday's one JSON search POST through it.
+export function pinnedFetch(target, { headers = {}, signal, method = 'GET', body } = {}) {
   return new Promise((resolve, reject) => {
-    const request = https.get(target, { headers, signal, lookup: publicLookup }, res => {
+    const payload = body == null ? null : Buffer.from(String(body));
+    const request = https.request(target, { method, headers: payload ? { ...headers, 'content-length': String(payload.length) } : headers, signal, lookup: publicLookup }, res => {
       const responseHeaders = new Headers();
       for (const [key, value] of Object.entries(res.headers)) for (const item of [].concat(value ?? [])) responseHeaders.append(key, String(item));
       const status = res.statusCode >= 200 && res.statusCode <= 599 ? res.statusCode : 502;
@@ -87,6 +89,7 @@ export function pinnedFetch(target, { headers = {}, signal } = {}) {
       resolve(new Response(Readable.toWeb(res), { status, headers: responseHeaders }));
     });
     request.on('error', reject);
+    request.end(payload || undefined);
   });
 }
 
@@ -161,6 +164,7 @@ const BOARD_PATTERNS = [
   [/https?:\/\/api\.ashbyhq\.com\/posting-api\/job-board\/([A-Za-z0-9_.%-]+)/g, s => `https://jobs.ashbyhq.com/${s}`],
   [/https?:\/\/apply\.workable\.com\/(?:api\/v[13]\/accounts\/)?([A-Za-z0-9_-]+)/g, s => ['j', 'api'].includes(s) ? null : `https://apply.workable.com/${s}`],
   [/https?:\/\/(?:jobs|careers)\.smartrecruiters\.com\/([A-Za-z0-9_-]+)/g, s => s === 'oneclick-ui' ? null : `https://jobs.smartrecruiters.com/${s}`],
+  [/https?:\/\/([a-z0-9][a-z0-9-]*\.wd\d{1,3}\.myworkdayjobs\.com\/(?:[a-z]{2}-(?:[a-z]{2}|\d{3})\/)?[A-Za-z0-9][A-Za-z0-9_-]*)/gi, s => `https://${s}`],
   [/https?:\/\/([a-z0-9][a-z0-9-]*)\.recruitee\.com\b/g, s => ['www', 'app', 'api', 'cdn', 'assets'].includes(s) ? null : `https://${s}.recruitee.com/`],
 ];
 // Most-mentioned first: a page that links its own board many times and a partner's

@@ -17,6 +17,7 @@ import { MemoryStorage } from '../plainhand/storage.mjs';
 import { Workflow } from '../plainhand/workflow.mjs';
 import { clearableRoles, roleProtection, discoverySources } from '../plainhand/web/ui/role-cleanup.mjs';
 import { fixtureProviders } from '../plainhand/test-fixtures.mjs';
+import { pinnedFetch, detectBoards } from '../plainhand/careers-page.mjs';
 
 const FIREFLY = 'https://fireflyspace.wd115.myworkdayjobs.com/en-US/Firefly';
 const FIREFLY_API = 'https://fireflyspace.wd115.myworkdayjobs.com/wday/cxs/fireflyspace/Firefly/jobs';
@@ -199,7 +200,10 @@ test('discover() reads a Workday board with POST only to its search endpoint, fi
 
 test('discover() refuses private tenant hosts, non-Workday POSTs and oversized bodies; other boards stay GET', async () => {
   await assert.rejects(discover({ name: 'Firefly', url: FIREFLY }, '', '', { fetcher: async () => response({}), hostCheck: async () => true }), /Unsupported discovery endpoint/);
-  await assert.rejects(discover({ name: 'Acme', url: 'https://careers.example.com/jobs' }), { message: UNSUPPORTED_BOARD });
+  // Any other employer page is a careers page (plainhand/careers-page.mjs), never the Workday provider.
+  assert.equal(boardProvider('Acme', 'https://careers.example.com/jobs'), null);
+  assert.equal(boardProvider('Acme', 'https://acme.myworkdayjobs.com.attacker.example/en-US/Acme'), null);
+  assert.match(UNSUPPORTED_BOARD, /Workday/);
   // A Lever board is read with GET and no body, whatever a provider asks for.
   const lever = [];
   await discover({ name: 'Zoox', url: 'https://jobs.lever.co/zoox' }, '', '', { hostCheck: async () => false, fetcher: async (url, init) => { lever.push(init); return response([{ text: 'Engineer', hostedUrl: 'https://jobs.lever.co/zoox/1', categories: { location: 'Remote' } }]); } });
@@ -366,4 +370,17 @@ test('hosted app: clearing and undo work through the same /api/action routes', a
     assert.equal((await post('action/undo', { undoToken: cleared.data.undoToken })).status, 200);
     assert.deepEqual((await workspace.load()).jobs.map(j => j.id), ['1', '2']);
   } finally { await new Promise(resolve => server.close(resolve)); }
+});
+
+test('board discovery connects only to public addresses it checked (no DNS rebinding), including the Workday POST', async () => {
+  // pinnedFetch resolves the name itself and refuses a private address at connect time,
+  // whatever an earlier check said.
+  await assert.rejects(pinnedFetch('https://localhost/wday/cxs/a/b/jobs', { method: 'POST', body: '{}', headers: { 'content-type': 'application/json' } }), error => error.code === 'EPRIVATE');
+  await assert.rejects(discoveryRequest('https://localhost/', { hostCheck: async () => false }), /Unsupported discovery endpoint/);
+});
+
+test('a careers page that links a Workday board is read through the Workday provider', () => {
+  const html = `<a href="${FIREFLY}/job/Cedar-Park-TX/Engineer_JR1">Engineer</a><a href="${FIREFLY}">All jobs</a>`;
+  assert.deepEqual(detectBoards(html, 'Firefly'), [FIREFLY]);
+  assert.deepEqual(detectBoards('<a href="https://evil.myworkdayjobs.com/x">x</a>', 'Evil'), []);
 });
