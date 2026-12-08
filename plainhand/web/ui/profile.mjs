@@ -1,14 +1,15 @@
 // Profile & brain: the foundation form, resume import, the profile interview
 // conversation and the reviewed understanding.
-import { html, useState, store, api, refresh, toast, navigate, queueTask, runningTask, Icon, useDraft, openDialog, closeDialog } from './core.mjs';
+import { html, useState, store, api, refresh, toast, navigate, queueTask, runningTask, Icon, useDraft, openDialog, closeDialog, ago } from './core.mjs';
 import { ActionButton, Button, Card, PageHeading, Field, Notice, Pill, Meter, Dialog } from './components.mjs';
 import { CopyRequest } from './onboarding.mjs';
 import { MessageList, Composer } from './conversation.mjs';
 import { agentAvailable, agentClient } from './agent.mjs';
 import { fillEmptyContact } from './resume-contact.mjs';
-import { profileProgress, progressChecks, STORIES_NEEDED, skipFormatChoice, skipFormatNow } from './profile-progress.mjs';
+import { profileProgress, progressChecks, STORIES_NEEDED, skipFormatChoice, skipFormatNow, currentStory } from './profile-progress.mjs';
 import { failedMasterTask } from './master-status.mjs';
 import { displayResume } from './resume-layout.mjs';
+import { FlaggedIssues, OverrideControl, OverrideBadge } from './fact-check.mjs';
 
 // The side card lists the same steps, with the same done flags, as the Profile page
 // (profileProgress), so "3/5" here and "3 of 5" there cannot disagree.
@@ -96,25 +97,33 @@ function Interview() {
   return html`<${Card} title="Let’s connect the dots." icon="brain" id="interview-title" subtitle="A conversation, not another questionnaire. Only what you write becomes evidence." class="interview">
     ${!state.provider ? html`<${Notice} tone="info">First connect your AI account, then Plainhand can talk with you here. <a href="#connections">Connect it</a></${Notice}>`
       : !state.profile.resume ? html`<${Notice} tone="info">First save your basics and resume in step 1; Plainhand uses them to ask better questions.</${Notice}>`
-      : html`<${MessageList} label="Profile interview" messages=${state.conversation.length ? state.conversation.slice(-12) : [opening]} streaming=${interviewing ? ' ' : null} authorFor=${m => m.role === 'user' ? first : 'Plainhand'} renderExtra=${m => !store.demo && m.role === 'user' && m.key ? html`<${StoryControls} message=${m} />` : null} />`}
+      : html`<${MessageList} label="Profile interview" expandable limit=${12} messages=${state.conversation.length ? state.conversation : [opening]} streaming=${interviewing ? ' ' : null} authorFor=${m => m.role === 'user' ? first : 'Plainhand'} renderExtra=${m => !store.demo && m.role === 'user' && m.key ? html`<${StoryControls} message=${m} idPrefix="interview" />` : null} />`}
     <${Composer} draftKey="interview" label="Your message" placeholder="Tell me a little about it…" disabled=${blocked} busy=${!!interviewing}
       hint="Shared with your selected agent · Enter to send"
       onSend=${async text => { await api('conversation', { text }); toast('Your agent is connecting the dots…'); refresh(); }} />
   </${Card}>`;
 }
 
+// Step 3's live view of the story Plainhand holds, beside the conversation that builds it.
+function StoryCard() {
+  const { count } = currentStory(store.state);
+  return html`<${Card} title="Your current story" icon="quote" id="current-story-title" subtitle="Everything Plainhand holds as your story, in your words. Edit or delete any part; this updates as you go." actions=${html`<${Pill} tone=${count ? 'info' : 'neutral'}>${entries(count)}</${Pill}>`}>
+    <${CurrentStory} idPrefix="story-card" heading=${false} />
+  </${Card}>`;
+}
+
 // Editing and deleting one saved story. A story is evidence, so either change clears
 // the understanding and every packet approval; earlier backups keep the old version.
-function StoryControls({ message }) {
+function StoryControls({ message, idPrefix = 'story' }) {
   const [editing, setEditing] = useState(false);
   const [text, setText] = useState(message.text);
   if (!editing) return html`<div class="story-actions">
-    <${Button} class="link-button small" icon="edit" onClick=${() => { setText(message.text); setEditing(true); }}>Edit</${Button}>
-    <${Button} class="link-button small" icon="trash" onClick=${() => openDialog({ type: 'remove-story', storyKey: message.key })}>Delete</${Button}>
+    <${Button} class="link-button small" icon="edit" aria-label=${`Edit story: ${String(message.text).slice(0, 60)}`} onClick=${() => { setText(message.text); setEditing(true); }}>Edit</${Button}>
+    <${Button} class="link-button small" icon="trash" aria-label=${`Delete story: ${String(message.text).slice(0, 60)}`} onClick=${() => openDialog({ type: 'remove-story', storyKey: message.key })}>Delete</${Button}>
   </div>`;
   return html`<div class="story-edit">
-    <label class="visually-hidden" for=${'story-text-' + message.key}>Your story, in your own words</label>
-    <textarea id=${'story-text-' + message.key} rows="4" value=${text} onInput=${e => setText(e.currentTarget.value)}></textarea>
+    <label class="visually-hidden" for=${`${idPrefix}-story-text-${message.key}`}>Your story, in your own words</label>
+    <textarea id=${`${idPrefix}-story-text-${message.key}`} rows="4" value=${text} onInput=${e => setText(e.currentTarget.value)}></textarea>
     <div class="action-row">
       <${Button} class="ghost" onClick=${() => setEditing(false)}>Cancel</${Button}>
       <${ActionButton} class="primary" icon="check" disabled=${!text.trim()} onClick=${async () => { await api('story/edit', { key: message.key, text: text.trim() }); setEditing(false); toast('Story updated. Your understanding and packet approvals were cleared.'); refresh(); }}>Save story</${ActionButton}>
@@ -129,21 +138,133 @@ export function RemoveStoryDialog({ storyKey }) {
   </${Dialog}>`;
 }
 
+// Everything Plainhand currently holds as the candidate's story, in their own words: the
+// step 1 story text and every saved story from the conversation (all of them, never only
+// the newest). Each can be edited or deleted here, and the list follows every change.
+const entries = n => `${n} ${n === 1 ? 'entry' : 'entries'}`;
+
+function CurrentStory({ idPrefix = 'story', heading = true }) {
+  const state = store.state;
+  const { base, told, count } = currentStory(state);
+  const [editing, setEditing] = useState(false);
+  const [text, setText] = useState(base);
+  const titleId = idPrefix + '-current-title';
+  async function saveBase() {
+    try {
+      await api('profile', { profile: { ...store.state.profile, story: text.trim() }, revision: store.state.revision });
+      setEditing(false); toast('Your story is updated. Rebuild how Plainhand sees you when you’re ready.'); refresh();
+    } catch (error) {
+      if (/workspace changed/i.test(error.message)) await refresh();
+      toast(error.message, true);
+    }
+  }
+  return html`<section class="current-story" aria-labelledby=${heading ? titleId : undefined} aria-label=${heading ? undefined : 'Your current story'}>
+    ${heading ? html`<div class="current-story-head"><h4 id=${titleId}>Your current story</h4><span class="muted-text">${entries(count)}</span></div>` : null}
+    <p class="muted-text">What Plainhand holds as your story right now, word for word. Changes show here as soon as you make them.</p>
+    <ol class="story-entries" aria-live="polite">
+      <li class="story-entry" key="base">
+        <div class="story-entry-head"><strong>Your story from step 1</strong></div>
+        ${editing ? html`<div class="story-edit">
+            <label class="visually-hidden" for=${idPrefix + '-base-story'}>Your story from step 1</label>
+            <textarea id=${idPrefix + '-base-story'} rows="5" value=${text} onInput=${e => setText(e.currentTarget.value)}></textarea>
+            <div class="action-row"><${Button} class="ghost" onClick=${() => setEditing(false)}>Cancel</${Button}><${ActionButton} class="primary" icon="check" onClick=${saveBase}>Save story</${ActionButton}></div>
+          </div>`
+          : html`${base ? html`<p class="story-text">${base}</p>` : html`<p class="muted-text">Nothing written here yet.</p>`}
+            ${store.demo ? null : html`<div class="story-actions"><${Button} class="link-button small" icon="edit" aria-label=${base ? 'Edit your story from step 1' : 'Write your story from step 1'} onClick=${() => { setText(base); setEditing(true); }}>${base ? 'Edit' : 'Write it'}</${Button}></div>`}`}
+      </li>
+      ${told.map(m => html`<li class="story-entry" key=${m.key}>
+        <div class="story-entry-head"><strong>${m.via === 'assistant' ? 'Saved by your agent, in your words' : m.via === 'profile' ? 'You added this' : 'You told Plainhand'}</strong>${m.at ? html`<time datetime=${m.at}>${m.editedAt ? 'edited ' + ago(m.editedAt) : ago(m.at)}</time>` : null}</div>
+        <p class="story-text">${m.text}</p>
+        ${store.demo ? null : html`<${StoryControls} message=${m} idPrefix=${idPrefix} />`}
+      </li>`)}
+    </ol>
+    ${store.demo ? null : html`<${AddStory} id=${idPrefix + '-add'} label="Add to your story" placeholder="A project, job or result in your own words: what you did, how, and what came of it." />`}
+  </section>`;
+}
+
+// Saves the candidate's own words as one story (profile.addStory). No AI call.
+function AddStory({ id, label, placeholder, topic, hint, onSaved }) {
+  const [draft, setDraft, clear] = useDraft(id, '');
+  const text = (draft || '').trim();
+  return html`<div class="add-story">
+    <${Field} form=${id} name="text" area label=${label} placeholder=${placeholder} hint=${hint} value=${draft || ''} onInput=${setDraft} />
+    <${ActionButton} class="small" icon="plus" disabled=${!text} onClick=${async () => { await api('story/add', { text, ...(topic ? { topic } : {}) }); clear(); toast('Saved to your story in your words.'); await refresh(); onSaved?.(); }}>Save to my story</${ActionButton}>
+  </div>`;
+}
+
+// "Still to learn": the candidate answers one or more gaps right here. Each answer is
+// saved as their own story, then the understanding is rebuilt with it.
+function GapAnswers({ gaps, blocked }) {
+  const [answers, setAnswers, clear] = useDraft('understanding-gaps', {});
+  const filled = gaps.filter(gap => (answers?.[gap] || '').trim());
+  async function save() {
+    for (const gap of filled) await api('story/add', { text: answers[gap].trim(), topic: gap.slice(0, 200) });
+    clear();
+    const saved = filled.length === 1 ? 'Your answer is saved to your story.' : `${filled.length} answers are saved to your story.`;
+    // Hosted: the connected chat rebuilds (queueTask opens that request).
+    if (store.state.cloud) { toast(saved); await queueTask('interview'); return; }
+    if (!blocked) { await api('tasks', { kind: 'interview' }); toast(`${saved} Plainhand is rebuilding how it sees you.`); }
+    else toast(saved);
+    await refresh();
+  }
+  return html`<div class="gap-answers">
+    <p class="muted-text">Answer any of these in your own words. Each answer is saved to your story as evidence, then Plainhand rebuilds how it sees you. Leave out anything you haven't done.</p>
+    ${gaps.map((gap, i) => html`<${Field} key=${gap} form="understanding-gap" name=${'gap-' + i} area label=${gap} placeholder="What you actually did, with a number if you have one" value=${answers?.[gap] || ''} onInput=${value => setAnswers({ ...(answers || {}), [gap]: value })} />`)}
+    <${ActionButton} class="primary" icon="check" disabled=${!filled.length} onClick=${save}>${blocked ? 'Save my answers' : 'Save answers and rebuild'}</${ActionButton}>
+  </div>`;
+}
+
+// Step 4's direct review: agree, or say what is wrong and rebuild with it.
+function UnderstandingFeedback({ blocked, busy }) {
+  const [draft, setDraft, clear] = useDraft('understanding-feedback', '');
+  const text = (draft || '').trim();
+  async function submit() {
+    const result = await api('understanding/feedback', { text });
+    clear();
+    if (result?.chat) await queueTask('interview', null, { fromFeedback: true });
+    else if (result?.taskId) toast('Saved. Plainhand is rebuilding how it sees you with your changes.');
+    else toast(`Your note is saved. ${result?.message || 'Rebuild when you’re ready.'}`, !!result?.message);
+    await refresh();
+  }
+  return html`<div class="understanding-feedback">
+    <${Field} form="understanding-feedback" name="text" area label="What’s wrong, or what should change?" hint="About the summary, strengths, voice or sample answer. Your words are saved and used every time it’s rebuilt." placeholder="I supported the audit, I didn’t lead it. Mention my volunteer tutoring. I sound more formal than this." value=${draft || ''} onInput=${setDraft} />
+    <${ActionButton} class="primary" icon="refresh" disabled=${!text || blocked || busy} onClick=${submit}>Rebuild with my changes</${ActionButton}>
+  </div>`;
+}
+
+function FeedbackNotes() {
+  const notes = store.state.understandingFeedback || [];
+  if (!notes.length) return null;
+  return html`<div class="feedback-notes"><h4>Your notes to Plainhand</h4>
+    <ul class="plain-list">${notes.map(note => html`<li key=${note.id}><span>“${note.text}”</span>${store.demo ? null : html`<${ActionButton} class="link-button small" aria-label=${`Remove note: ${note.text.slice(0, 60)}`} onClick=${async () => { await api('understanding/feedback/remove', { id: note.id }); refresh(); }}>Remove</${ActionButton}>`}</li>`)}</ul>
+  </div>`;
+}
+
 function Understanding() {
   const state = store.state;
   const u = state.understanding;
   const interviewing = runningTask('interview');
   const blocked = (!state.provider && !state.cloud) || !state.profile.resume;
+  const story = currentStory(state);
   return html`<${Card} title="How your agent sees you" icon="spark" id="understanding-title" subtitle="You review this before it becomes trusted guidance." actions=${u?.approved ? html`<${Pill} tone="success" icon="check">Reviewed</${Pill}>` : u ? html`<${Pill} tone="warn">Awaiting your review</${Pill}>` : null}>
     ${u ? html`<div class="understanding">
         <p class="understanding-summary">${u.result.summary}</p>
         <h4>Strengths</h4><ul class="plain-list">${u.result.strengths.map((s, i) => html`<li key=${i}>${s}</li>`)}</ul>
         <h4>Your voice</h4><p>${u.result.voice}</p>
         <h4>A sample answer</h4><blockquote class="sample">${u.result.sampleAnswer}</blockquote>
-        ${u.result.gaps.length ? html`<h4>Still to learn</h4><ul class="plain-list">${u.result.gaps.map((s, i) => html`<li key=${i}>${s}</li>`)}</ul>` : null}
+        ${u.result.gaps.length ? html`<h4>Still to learn</h4><ul class="plain-list">${u.result.gaps.map((s, i) => html`<li key=${i}>${s}</li>`)}</ul>
+          ${store.demo ? null : html`<${GapAnswers} gaps=${u.result.gaps.slice(0, 5)} blocked=${blocked || !!interviewing} />`}` : null}
       </div>
-      ${!u.approved ? html`<${ActionButton} class="primary wide" icon="check" onClick=${async () => { await api('understanding/approve', {}); toast('Understanding reviewed. Your original evidence remains the source of truth.'); refresh(); }}>This reflects me</${ActionButton}>` : null}`
-      : html`<p class="muted-text">After a conversation, an understanding of your background and voice appears here.</p>`}
+      ${store.demo ? null : html`<section class="understanding-review" aria-labelledby="understanding-review-title">
+        <h4 id="understanding-review-title">Is this you?</h4>
+        ${u.approved ? html`<p class="muted-text">You approved this. If something is off, say what and Plainhand rebuilds it.</p>`
+          : html`<p class="muted-text">Approve it if it’s right. If anything is off, say what, and Plainhand rebuilds it with your changes.</p>
+            <${ActionButton} class="primary wide" icon="check" onClick=${async () => { await api('understanding/approve', {}); toast('Understanding reviewed. Your original evidence remains the source of truth.'); refresh(); }}>This reflects me</${ActionButton}>`}
+        <${UnderstandingFeedback} blocked=${blocked} busy=${!!interviewing} />
+      </section>`}`
+      : html`<p class="muted-text">${interviewing ? 'Plainhand is building how it sees you…' : 'After a conversation, an understanding of your background and voice appears here.'}</p>`}
+    <${FeedbackNotes} />
+    <details class="trace current-story-details"><summary><${Icon} name="quote" />Your current story · ${entries(story.count)}</summary><${CurrentStory} idPrefix="understanding-story" heading=${false} /></details>
     <${ActionButton} class="ghost wide" icon="refresh" disabled=${blocked || !!interviewing} onClick=${() => queueTask('interview')}>Build understanding</${ActionButton}>
   </${Card}>`;
 }
@@ -199,12 +320,92 @@ export function strengthRows(s) {
       : 'No understanding built yet'],
   ];
 }
+// Inline inputs beside each gap, so the missing data can be given where it is named.
+const FOUNDATION_INPUTS = {
+  name: ['Full name', 'How you introduce yourself', false],
+  roles: ['Roles you’re looking for', 'Financial analyst, software engineer…', false],
+  location: ['Location', 'City, country · remote preferences', false],
+  resume: ['Your resume', 'Paste your resume. Keep real dates, project details and achievements.', true],
+  story: ['The story your resume doesn’t tell', 'Projects you cared about, team contributions, obstacles…', true],
+  voice: ['How you sound', 'Paste a short piece of your own writing.', true],
+};
+function FoundationFix({ fields }) {
+  const [values, setValues, clear] = useDraft('strength-foundation', {});
+  const filled = fields.filter(key => (values?.[key] || '').trim());
+  async function save() {
+    try {
+      const latest = store.state;
+      await api('profile', { profile: { ...latest.profile, ...Object.fromEntries(filled.map(key => [key, values[key].trim()])) }, revision: latest.revision });
+      clear(); toast('Saved to your profile.'); refresh();
+    } catch (error) { if (/workspace changed/i.test(error.message)) await refresh(); toast(error.message, true); }
+  }
+  return html`<div class="gap-fix" role="group" aria-label="Fill in what your foundation is missing">
+    ${fields.filter(key => FOUNDATION_INPUTS[key]).map(key => { const [label, placeholder, area] = FOUNDATION_INPUTS[key]; return html`<${Field} key=${key} form="strength-foundation" name=${key} label=${label} placeholder=${placeholder} area=${area} value=${values?.[key] || ''} onInput=${value => setValues({ ...(values || {}), [key]: value })} />`; })}
+    <${ActionButton} class="small" icon="check" disabled=${!filled.length} onClick=${save}>Save to my profile</${ActionButton}>
+  </div>`;
+}
+
+// Role coverage below the minimum: add a posting by link (or pick a saved one) and evaluate
+// it here. Above it: say what real experience covers the requirements roles found no
+// evidence for; each answer is saved to the story in the candidate's own words.
+function CoverageFix({ coverage }) {
+  const state = store.state;
+  const [posting, setPosting, clearPosting] = useDraft('strength-posting', { url: '', company: '', title: '' });
+  const [pick, setPick] = useState('');
+  const value = posting || { url: '', company: '', title: '' };
+  const noAgent = !state.provider && !state.cloud;
+  const saved = state.jobs.filter(job => !job.evaluation && !job.submittedAt && !['Discarded', 'SKIP'].includes(job.status));
+  const chosen = saved.find(job => job.id === pick) || saved[0];
+  if (coverage.evaluated < coverage.minimum) {
+    const need = coverage.minimum - coverage.evaluated;
+    async function add() {
+      const { id } = await api('jobs', { url: value.url.trim(), company: value.company.trim(), title: value.title.trim() });
+      clearPosting();
+      if (noAgent) { toast('Job saved. Connect your AI account to evaluate it.'); return refresh(); }
+      await queueTask('evaluate', id);
+    }
+    return html`<div class="gap-fix" role="group" aria-label="Add roles to evaluate">
+      <p class="muted-text">${need === 1 ? 'One more evaluated role' : `${need} more evaluated roles`} and Plainhand can tell how well your evidence covers what employers ask for.${noAgent ? ' Connect your AI account to evaluate them.' : ''}</p>
+      <div class="gap-fix-grid">
+        <${Field} form="strength-posting" name="url" type="url" label="Job posting link" placeholder="https://jobs.lever.co/…" value=${value.url} onInput=${url => setPosting({ ...value, url })} />
+        <${Field} form="strength-posting" name="company" label=${state.cloud ? 'Company' : 'Company (optional)'} value=${value.company} onInput=${company => setPosting({ ...value, company })} />
+        <${Field} form="strength-posting" name="title" label=${state.cloud ? 'Role' : 'Role (optional)'} value=${value.title} onInput=${title => setPosting({ ...value, title })} />
+      </div>
+      <${ActionButton} class="small" icon="plus" disabled=${!value.url.trim() || (state.cloud && (!value.company.trim() || !value.title.trim()))} onClick=${add}>${noAgent ? 'Save this job' : 'Add and evaluate'}</${ActionButton}>
+      ${saved.length ? html`<div class="gap-fix-pick">
+        <div class="field"><label for="strength-saved-job">Or evaluate a job you saved</label><select id="strength-saved-job" value=${chosen?.id || ''} onChange=${e => setPick(e.currentTarget.value)}>${saved.map(job => html`<option key=${job.id} value=${job.id}>${job.company} — ${job.title}</option>`)}</select></div>
+        <${ActionButton} class="small" icon="search" disabled=${noAgent || !chosen || !!runningTask('evaluate', chosen?.id)} onClick=${() => queueTask('evaluate', chosen.id)}>Evaluate this role</${ActionButton}>
+      </div>` : null}
+    </div>`;
+  }
+  if (!coverage.uncovered?.length) return null;
+  return html`<${EvidenceFix} gaps=${coverage.uncovered.slice(0, 3)} />`;
+}
+function EvidenceFix({ gaps }) {
+  const [answers, setAnswers, clear] = useDraft('strength-evidence', {});
+  const filled = gaps.filter(gap => (answers?.[gap.text] || '').trim());
+  async function save() {
+    for (const gap of filled) await api('story/add', { text: answers[gap.text].trim(), topic: gap.text.slice(0, 200) });
+    clear(); toast(filled.length === 1 ? 'Saved to your story. The next evaluation can use it.' : `${filled.length} answers saved to your story. The next evaluation can use them.`); refresh();
+  }
+  return html`<div class="gap-fix" role="group" aria-label="Back the uncovered requirements with your experience">
+    <p class="muted-text">Requirements your evaluated roles found no evidence for. If you have real experience with one, say what you did; leave the rest blank.</p>
+    ${gaps.map((gap, i) => html`<${Field} key=${gap.text} form="strength-evidence" name=${'gap-' + i} area label=${`${gap.text} (${gap.roles === 1 ? '1 role' : gap.roles + ' roles'})`} placeholder="What you actually did, where, and the result" value=${answers?.[gap.text] || ''} onInput=${value => setAnswers({ ...(answers || {}), [gap.text]: value })} />`)}
+    <${ActionButton} class="small" icon="check" disabled=${!filled.length} onClick=${save}>Save to my story</${ActionButton}>
+  </div>`;
+}
+
 function Strength() {
   const s = store.state.profileStrength;
   if (!s) return null;
+  const fixes = store.demo ? {} : {
+    Foundation: s.foundation.missingFields?.length ? html`<${FoundationFix} fields=${s.foundation.missingFields} />` : null,
+    'Story depth': s.depth.level !== 'strong' ? html`<div class="gap-fix"><${AddStory} id="strength-story" label="Add a story or a result with a number" placeholder="What you did, how, and the result: cut month-end close from 6 days to 4; tutored 30 students a term…" /></div>` : null,
+    'Role coverage': html`<${CoverageFix} coverage=${s.coverage} />`,
+  };
   return html`<${Card} title="Profile strength" icon="layers" id="strength-title" subtitle="How well your agent knows you, counted from what you’ve shared. Not a grade.">
     ${s.questions?.repeated ? html`<p class="muted-text">${s.questions.repeated} ${s.questions.repeated === 1 ? 'question was' : 'questions were'} asked again even though your sources already answered ${s.questions.repeated === 1 ? 'it' : 'them'}.</p>` : null}
-    <ul class="strength-rows">${strengthRows(s).map(([name, level, detail]) => html`<li key=${name}><div><strong>${name}</strong><span>${detail}</span></div><${Pill} tone=${LEVEL[level][0]}>${LEVEL[level][1]}</${Pill}></li>`)}</ul>
+    <ul class="strength-rows">${strengthRows(s).map(([name, level, detail]) => html`<li key=${name}><div class="strength-row-head"><div><strong>${name}</strong><span>${detail}</span></div><${Pill} tone=${LEVEL[level][0]}>${LEVEL[level][1]}</${Pill}></div>${fixes[name] || null}</li>`)}</ul>
     ${s.next.length ? html`<h4>What would help most</h4><ol class="plain-list strength-next">${s.next.map((n, i) => html`<li key=${i}>${n.text}</li>`)}</ol>
       ${agentAvailable() ? html`<${ActionButton} class="ghost wide" icon="spark" onClick=${async () => { navigate('home'); await agentClient.send('Help me strengthen my profile'); }}>Work on this with your agent</${ActionButton}>` : null}`
       : html`<p class="muted-text">Nothing stands out. Keep adding stories as you have new experiences.</p>`}
@@ -219,26 +420,49 @@ function RequestBox({ id, label, placeholder, onSubmit, disabled }) {
 }
 const STANDARD_PILL = { approved: ['success', 'Approved'], draft: ['warn', 'Awaiting your review'], stale: ['danger', 'Out of date'] };
 const MASTER_ITEM_KIND = { role: 'Role', credential: 'Certification', degree: 'Degree', result: 'Result' };
+// One master resume document, as approved and as each application receives it.
+function MasterDocument({ draft, label = 'Master resume' }) {
+  return html`<article class="document" aria-label=${label}><h4 class="doc-name">${draft.headline}</h4>
+    ${displayResume(draft.resume).map((entry, i, shown) => { const prev = shown[i - 1], h = entry.heading, newHeading = h && (!prev || JSON.stringify(prev.heading || null) !== JSON.stringify(h) || prev.section !== entry.section);
+      // The heading is part of what is approved and of what each application receives, so show it.
+      return html`${i === 0 || prev.section !== entry.section ? html`<h5>${entry.section}</h5>` : null}${newHeading ? html`<p class="doc-role"><span class="doc-role-text"><strong>${h.org || h.title}</strong>${h.org && h.title ? html`, <em>${h.title}</em>` : null}${h.location ? html` · ${h.location}` : null}</span>${h.dates ? html`<span class="doc-dates">${h.dates}</span>` : null}</p>` : null}${entry.text ? html`<p key=${i} class=${h ? 'doc-bullet' : ''}>${entry.text}</p>` : null}`; })}</article>`;
+}
+
+// A master resume draft the factual review flagged: kept, shown with every flagged
+// issue, and kept as the master only if the candidate explicitly overrides.
+function FlaggedMaster({ flagged, blocked }) {
+  return html`<section class="flagged-draft" aria-labelledby="standard-flagged-title">
+    <${Notice} tone="danger" title="The fact check flagged your new draft">
+      <p id="standard-flagged-title">Plainhand kept the draft so you can read it. These are the exact issues the factual review found:</p>
+      <${FlaggedIssues} issues=${flagged.issues} />
+      <p>If a flagged line is wrong, add the real facts to your story and rewrite. If you checked it and it’s true, you can keep the draft below.</p>
+    </${Notice}>
+    <details class="trace" open><summary><${Icon} name="file" />The flagged draft</summary><${MasterDocument} draft=${flagged.draft} label="Flagged master resume draft" /></details>
+    ${store.demo ? null : html`<${OverrideControl} idPrefix="standard" what="master resume" disabled=${blocked} onOverride=${async note => { await api('standard/override', { confirm: true, note }); toast('Override recorded. Read the draft again, then approve it if it’s right.'); refresh(); }} />`}
+  </section>`;
+}
+
 function Standard() {
   const state = store.state;
   const s = state.standard, status = state.standardStatus || 'none';
   const writing = runningTask('standard'), blocked = (!state.provider && !state.cloud) || !state.profile.resume || !!writing;
   // The newest master-resume task: when it failed, say so on this card, not only in Activity.
   const failed = writing ? null : failedMasterTask(state);
+  // A flagged draft from the current profile is shown in full instead of a bare error.
+  const flagged = !writing && state.standardBlocked?.draft && state.standardBlocked.contextHash === state.contextHash ? state.standardBlocked : null;
   const pill = STANDARD_PILL[status];
-  return html`<${Card} title="Your master resume" icon="file" id="standard-title" subtitle="Everything you have done, in wording you approve once. It is never sent as it is: each application picks and orders what fits that job." actions=${pill ? html`<${Pill} tone=${pill[0]}>${pill[1]}</${Pill}>` : null}>
-    ${failed ? html`<${Notice} tone="danger" title="Your master resume did not finish">${failed.message || 'The last attempt stopped before it finished.'} ${s ? 'Your earlier version is unchanged. ' : ''}Try again below.</${Notice}>` : null}
-    ${!s ? html`<p class="muted-text">After your profile has your resume and a few stories, write your master resume. You review it like any application; nothing is used until you approve it.</p>
-        <${ActionButton} class="primary wide" icon="file" disabled=${blocked} onClick=${() => queueTask('standard')}>Write my master resume</${ActionButton}>` : html`
+  return html`<${Card} title="Your master resume" icon="file" id="standard-title" subtitle="Everything you have done, in wording you approve once. It is never sent as it is: each application picks and orders what fits that job." actions=${pill || s?.factCheckOverride ? html`${s?.factCheckOverride && status !== 'stale' ? html`<${Pill} tone="warn" icon="shield">Fact check overridden</${Pill}>` : null}${pill ? html`<${Pill} tone=${pill[0]}>${pill[1]}</${Pill}>` : null}` : null}>
+    ${failed && (!flagged || Date.parse(failed.createdAt) > Date.parse(flagged.createdAt)) ? html`<${Notice} tone="danger" title="Your master resume did not finish">${failed.message || 'The last attempt stopped before it finished.'} ${s ? 'Your earlier version is unchanged. ' : ''}Try again below.</${Notice}>` : null}
+    ${flagged ? html`<${FlaggedMaster} flagged=${flagged} blocked=${blocked} />${s ? html`<h4 class="section-subheading">Your current master resume (unchanged)</h4>` : null}` : null}
+    ${!s ? html`${flagged ? null : html`<p class="muted-text">After your profile has your resume and a few stories, write your master resume. You review it like any application; nothing is used until you approve it.</p>`}
+        <${ActionButton} class=${flagged ? 'ghost wide' : 'primary wide'} icon="file" disabled=${blocked} onClick=${() => queueTask('standard')}>${flagged ? 'Write it again' : 'Write my master resume'}</${ActionButton}>` : html`
       ${status === 'stale' ? (s.kind === 'master'
         ? html`<${Notice} tone="danger" title="Your profile changed">Rewrite your master resume so it reflects what you've added.</${Notice}>`
         : html`<${Notice} tone="danger" title="Write your master resume">Plainhand now keeps a master resume with everything you have done, and picks from it for each job. Rewrite this once to replace your old standard resume.</${Notice}>`) : null}
       ${s.coverage?.missing?.length ? html`<${Notice} tone="warn" title=${`Covers ${s.coverage.covered} of ${s.coverage.lines} lines from your resume`}>These lines from your resume aren't in it yet. Ask for them below, or rewrite it.<ul>${s.coverage.missing.map((line, i) => html`<li key=${i}>${line}</li>`)}</ul></${Notice}>` : null}
       ${s.completeness?.missing?.length ? html`<${Notice} tone="warn" title=${`${s.completeness.missing.length} ${s.completeness.missing.length === 1 ? 'item is' : 'items are'} missing from your sources`}>Your master resume is meant to hold everything you have done. ${s.completeness.counts?.present ?? 0} of ${s.completeness.counts?.total ?? s.completeness.missing.length} roles, credentials, degrees and numbered results were found in it. Ask for these below, or rewrite it.<ul>${s.completeness.missing.slice(0, 10).map((item, i) => html`<li key=${i}><strong>${MASTER_ITEM_KIND[item.kind] || 'Item'}:</strong> ${String(item.label || item.text || '').slice(0, 300)}</li>`)}</ul></${Notice}>` : null}
-      <article class="document" aria-label="Master resume"><h4 class="doc-name">${s.draft.headline}</h4>
-        ${displayResume(s.draft.resume).map((entry, i, shown) => { const prev = shown[i - 1], h = entry.heading, newHeading = h && (!prev || JSON.stringify(prev.heading || null) !== JSON.stringify(h) || prev.section !== entry.section);
-          // The heading is part of what is approved and of what each application receives, so show it.
-          return html`${i === 0 || prev.section !== entry.section ? html`<h5>${entry.section}</h5>` : null}${newHeading ? html`<p class="doc-role"><span class="doc-role-text"><strong>${h.org || h.title}</strong>${h.org && h.title ? html`, <em>${h.title}</em>` : null}${h.location ? html` · ${h.location}` : null}</span>${h.dates ? html`<span class="doc-dates">${h.dates}</span>` : null}</p>` : null}${entry.text ? html`<p key=${i} class=${h ? 'doc-bullet' : ''}>${entry.text}</p>` : null}`; })}</article>
+      ${status !== 'stale' ? html`<${OverrideBadge} override=${s.factCheckOverride} what="master resume" />` : null}
+      <${MasterDocument} draft=${s.draft} />
       <details class="trace"><summary><${Icon} name="file" />Base cover letter</summary><article class="document letter" aria-label="Base cover letter"><p>${s.draft.coverLetter}</p></article></details>
       ${s.calibration ? html`<p class="muted-text">${s.calibration.counts.balanced} of ${s.calibration.total} claims match your evidence${s.calibration.counts.stretched + s.calibration.counts.unsupported ? ` · ${s.calibration.counts.stretched + s.calibration.counts.unsupported} stronger than it` : ''}${s.calibration.counts.undersold ? ` · ${s.calibration.counts.undersold} undersold` : ''}.</p>` : null}
       ${status === 'draft' && !store.demo ? html`<${ActionButton} class="primary wide" icon="check" onClick=${async () => { await api('standard/approve', {}); toast('Master resume approved. New applications pick from it.'); refresh(); }}>Approve my master resume</${ActionButton}>` : null}
@@ -342,7 +566,7 @@ function profileSteps(state, advance) {
     { key: 'format', title: 'Your resume format', optional: true, why: 'Upload your own resume PDF so every resume and cover letter looks like yours. Optional.', done: progress.format.done, locked: !basics && 'Do step 1 first.',
       body: () => html`<${Format} onSaved=${advance} />${state.resumeFormat ? null : html`<div class="center-row"><${Button} class="ghost" onClick=${async () => { skipFormatNow(); await refresh(); advance?.(); }}>Use the default format for now</${Button}></div>`}` },
     { key: 'story', title: 'Tell your story', why: 'Talk about projects and jobs you’re proud of, and paste a few things you’ve written. Plainhand keeps your words exactly.', done: progress.story.done, progress: statements ? `${statements} so far · ${STORIES_NEEDED} or more works well` : '', locked: !basics ? 'Do step 1 first.' : !state.provider && 'Connect your AI account first (Connections).',
-      body: () => html`<${Interview} /><${Samples} />` },
+      body: () => html`<${Interview} /><${StoryCard} /><${Samples} />` },
     { key: 'understanding', title: 'Check how Plainhand sees you', why: 'Plainhand sums up your strengths and voice. Approve it only if it’s right.', done: progress.understanding.done, locked: statements < 1 && 'Tell your story first (step 3).', body: () => html`<${Understanding} />` },
     { key: 'standard', title: 'Approve your master resume', why: 'Everything you have done, in wording you approve. Each application picks what fits the job from it.', done: progress.standard.done, locked: !state.understanding?.approved && 'Approve how Plainhand sees you first (step 4).', body: () => html`<${Standard} />` },
   ];
@@ -371,7 +595,7 @@ function Steps() {
 
 export function ProfilePage() {
   const state = store.state;
-  if (state.cloud) return html`<${PageHeading} title="Profile & brain" subtitle="Save only your real facts. Use your connected chat to build drafts; review them here." /><${Foundation} /><${Interview} /><${Samples} /><${Understanding} /><${Standard} />`;
+  if (state.cloud) return html`<${PageHeading} title="Profile & brain" subtitle="Save only your real facts. Use your connected chat to build drafts; review them here." /><${Foundation} /><${Interview} /><${StoryCard} /><${Samples} /><${Understanding} /><${Standard} />`;
   const steps = profileSteps(state), done = steps.filter(s => s.done).length;
   const started = (state.conversation || []).some(m => m.role === 'user');
   return html`

@@ -11,7 +11,7 @@ import { providerJob } from './application-record.mjs';
 import { integrityRecord, providerDescription } from './posting-integrity.mjs';
 import { logUnderstanding } from './profile-strength.mjs';
 import { prepareMemoryCheck, recordQuestionChecks } from './memory-checks.mjs';
-import { gradePacket, blockingFindings, factualSources, currentCalibration, summarize } from './claim-calibration.mjs';
+import { gradePacket, blockingFindings, overrideBlocking, factualSources, currentCalibration, summarize } from './claim-calibration.mjs';
 import { lineInput, candidateLine, markApplied } from './claim-line.mjs';
 import { STANDARD_JOB, standardInput, compareToStandard, autoPrepareDecision, masterCoverage, roleOrderOf, fitScore } from './standard.mjs';
 import { masterCompleteness, completeMasterResume } from './master-completeness.mjs';
@@ -58,6 +58,8 @@ const careerBreakNote = (suggestions, dropped, again = 'prepare again') => [
   ...(dropped.length ? [`Left out the career break because it has no dates. Add the months or years to your story and ${again} to list it.`] : []),
 ];
 const PACKET_EVIDENCE_ERROR = 'The packet contains a claim without an exact source reference. No packet was approved. Check your evidence and retry.';
+// One unsupported claim, written as the line the candidate reads beside the draft.
+const claimIssue = claim => `"${String(claim.text || '').slice(0, 200)}": ${claim.reason || 'a number your sources do not state'}`;
 const MASTER_EVIDENCE_ERROR = 'The master resume contains a claim without an exact source reference. Check your evidence and retry.';
 // The evidence gate's retry feedback: each failing entry by kind and index, its text,
 // and the quote the model gave, so the redraft can quote a source exactly or drop it.
@@ -610,7 +612,12 @@ export class Workflow {
         // What was already asked and answered, by topic: the model sees only the candidate's
         // own messages, so without this it cannot know it asked "since November?" last turn.
         const askedBefore = answeredTopics(state.conversation).slice(-8).map(question => condensed(question, 400));
-        const asking = repair => run(INTERVIEW_INSTRUCTION, { conversation: interviewEvidence(state.conversation), ...(askedBefore.length ? { askedBefore } : {}), ...(repair ? { repair } : {}) });
+        // The candidate's own notes on earlier summaries ("I did not lead that team") are
+        // applied to every rebuild; a rebuild they asked for writes the full summary now.
+        const feedback = (state.understandingFeedback || []).slice(-5).map(note => ({ at: note.at, text: condensed(note.text, 4000) }));
+        const previousUnderstanding = feedback.length && state.understanding?.result ? (({ summary, strengths, voice, sampleAnswer }) => ({ summary, strengths, voice, sampleAnswer }))(state.understanding.result) : null;
+        const asking = repair => run(INTERVIEW_INSTRUCTION, { conversation: interviewEvidence(state.conversation), ...(askedBefore.length ? { askedBefore } : {}), ...(repair ? { repair } : {}),
+          ...(feedback.length ? { candidateFeedback: feedback } : {}), ...(previousUnderstanding ? { previousUnderstanding } : {}), ...(task.input?.fromFeedback ? { rebuildFromFeedback: true } : {}) });
         let result = await asking(null);
         const repeats = reply => Array.isArray(reply?.questions) && reply.questions.slice(0, 1).some(question => repeatsAnswered(String(question), askedBefore));
         // A question about a period or topic the candidate already answered is never asked
@@ -808,7 +815,9 @@ export class Workflow {
           if (reviewed) fallback = { draft, review, humanizer };
           if (attempt === 0) await this.progress(id, reviewed ? 'Adding resume lines the first draft left out' : 'Correcting unsupported claims using the reviewer’s source checks');
         }
-        if (!review.passed || review.issues.length) throw new Error(`The factual review found issues in your master resume: ${review.issues.slice(0, 3).join(' ')}`);
+        // A draft the factual review flagged is kept with every flagged issue, never thrown
+        // away: the candidate reads both and either tries again or explicitly overrides.
+        const flagged = !review.passed || review.issues.length > 0;
         // Last resort after the one retry: a credential the candidate stated, or a role
         // the source resume states, is never lost because the draft omitted it. Each
         // added row carries its exact source quote; nothing is invented.
@@ -824,10 +833,21 @@ export class Workflow {
         draft.suggestions = reconcileNotes(guardSuggestions(cleanNotes(draft.suggestions), draft.resume, draft.coverLetter), { resume: draft.resume, coverLetter: draft.coverLetter, profile: state.profile, corpus: context.sources.map(source => source.text).join('\n') });
         const clean = { headline: draft.headline, resume: draft.resume.map(({ section, heading, text, evidence }) => ({ section, heading: heading || null, text, evidence })), coverLetter: draft.coverLetter, suggestions: draft.suggestions };
         const calibration = { ...gradePacket({ ...clean, answers: [] }, context.sources, review.calibration, candidateLine(state)), gradedAt: now() };
-        if (blockingFindings(calibration).length) throw new Error('Resolve unsupported factual claims in the master resume before approval.');
+        const unsupported = blockingFindings(calibration);
+        const record = { kind: 'master', draft: clean, review, reviewAttempts, humanizer, calibration, coverage: masterCoverage(ownResume, clean.resume), completeness: masterCompleteness(context.sources, clean.resume), ...(repairs.length ? { repairs: repairs.map(({ section, heading, text }) => ({ section, heading, text })) } : {}), contextHash: context.hash, createdAt: now(), approvedAt: null, approvedHash: null };
+        if (flagged || unsupported.length) {
+          const issues = flagged ? (review.issues.length ? [...review.issues] : ['The factual review did not pass this draft.']) : unsupported.map(claimIssue);
+          await this.workspace.mutate(async latest => {
+            check(); await this.assertContext(latest, context);
+            latest.standardBlocked = { ...record, issues, ...(request ? { request } : {}) };
+            latest.events.unshift({ at: now(), text: 'The factual review flagged your new master resume draft. It is kept with every flagged line for you to read; nothing was approved.' });
+          });
+          throw new Error(flagged ? `The factual review found issues in your master resume: ${review.issues.slice(0, 3).join(' ')}` : 'Resolve unsupported factual claims in the master resume before approval.');
+        }
         await this.workspace.mutate(async latest => {
           check(); await this.assertContext(latest, context);
-          latest.standard = { kind: 'master', draft: clean, review, reviewAttempts, humanizer, calibration, coverage: masterCoverage(ownResume, clean.resume), completeness: masterCompleteness(context.sources, clean.resume), ...(repairs.length ? { repairs: repairs.map(({ section, heading, text }) => ({ section, heading, text })) } : {}), contextHash: context.hash, createdAt: now(), approvedAt: null, approvedHash: null };
+          latest.standard = record;
+          delete latest.standardBlocked;
           if (request) latest.revisions = [...(latest.revisions || []), { at: now(), jobId: null, request }].slice(-200);
           latest.events.unshift({ at: now(), text: request ? 'Master resume revised. Review it before applications use it.' : 'Master resume written. Review it before applications use it.' });
         });
@@ -1094,9 +1114,15 @@ export class Workflow {
         job.review = review;
         job.reviewAttempts = reviewAttempts;
         if (!review.passed || review.issues.length) {
+          // The flagged draft and its exact issues are kept, never discarded: the candidate
+          // reads both, and may explicitly override the fact check (overridePacketFactCheck).
+          const factCheck = { packet: structuredClone(packet), review, reviewAttempts, humanizer: humanizer || null, contextHash: context.hash,
+            packetJobHash: digest([job.url, job.company, job.title, job.description]), packetAnswersHash: answersHash(job),
+            revising, ...(request ? { request } : {}), draftStarted, createdAt: now() };
           await this.workspace.mutate(latest => {
             const current = latest.jobs.find(j => j.id === job.id);
             assertJob(current);
+            current.factCheck = factCheck;
             if (!current.approvedHash) Object.assign(current, { review, reviewAttempts, stage: 'review-blocked' });
           });
           throw new Error(failureMessage(problems, job.company));
@@ -1116,6 +1142,8 @@ export class Workflow {
         packet.coverLetter = frameLetter(packet.coverLetter, { name: state.profile.name, manager: hiringManagerName(job, providerDescription(job.description || '')) });
         packet.callLog = job.callLog;
         job.packet = packet; job.packetJobHash = digest([job.url, job.company, job.title, job.description]); job.packetAnswersHash = answersHash(job);
+        // A packet that passed replaces any flagged draft and any earlier override.
+        job.factCheck = undefined; job.factCheckOverride = undefined;
         await this.progress(id, 'Rendering your application documents');
         // Rendered to new, versioned paths before any state is committed: a failed render
         // or a canceled revision leaves the approved documents and state untouched.
@@ -1222,6 +1250,54 @@ export class Workflow {
       await syncTracker(this.workspace, latest);
     });
     return { text: claim.suggestion, claim };
+  }
+  // "Override fact check & keep this draft": the candidate read a draft the factual review
+  // flagged, checked the flagged lines themselves and keeps it. Nothing is redrafted and no
+  // model is called: the kept draft is graded, rendered and saved exactly as it was
+  // reviewed, with an auditable record (time, every flagged issue, the candidate's note).
+  // It still needs the candidate's own approval, and nothing is ever submitted.
+  async overridePacketFactCheck(jobId, { note = '' } = {}) {
+    const state = await this.workspace.load();
+    const job = state.jobs.find(item => item.id === jobId);
+    if (!job) throw new Error('Job not found.');
+    const flagged = job.factCheck;
+    if (!flagged?.packet) throw new Error('There is no flagged draft for this role. Prepare the application first.');
+    if (job.submittedAt || ['Applied', 'Responded', 'Interview', 'Offer', 'Rejected'].includes(job.status)) throw new Error('This application was already submitted, so its packet is not changed.');
+    if (!job.selected || !job.evaluation) throw new Error('Evaluate this role and choose it before keeping a draft.');
+    if (fitScore(job.evaluation) < 4 && !job.overrideReason) throw new Error('This role scored below 4/5. Record why you want to pursue it before continuing.');
+    const context = await this.workspace.context(state, { jobId });
+    if (job.contextHash !== context.hash || flagged.contextHash !== context.hash || flagged.packetJobHash !== digest([job.url, job.company, job.title, job.description]) || flagged.packetAnswersHash !== answersHash(job)) throw new Error('Your profile or this role changed since this draft was written. Prepare the application again.');
+    const packet = structuredClone(flagged.packet);
+    const issues = [...(flagged.review?.issues || [])];
+    const override = { factCheckOverridden: true, at: now(), issues, problems: flagged.review?.problems || issues.map(problemOf), note: String(note || '').trim().slice(0, 1000), draftCreatedAt: flagged.createdAt };
+    const jobText = `${job.title}\n${providerDescription(job.description || '')}`;
+    const draft = structuredClone(job);
+    draft.calibration = { ...overrideBlocking(gradePacket(packet, context.sources, flagged.review?.calibration, candidateLine(state), { jobText })), gradedAt: now(), line: Boolean(lineInput(state, job.id)) };
+    draft.fromStandard = compareToStandard(packet, standardInput(state, context.hash));
+    packet.coverLetter = frameLetter(packet.coverLetter, { name: state.profile.name, manager: hiringManagerName(job, providerDescription(job.description || '')) });
+    packet.callLog = job.callLog;
+    draft.packet = packet;
+    const artifacts = await this.renderer(this.workspace, state, draft, packet);
+    const atsCheck = await this.atsCheck(artifacts, state.profile, packet, draft, context);
+    const review = { ...flagged.review, overridden: true };
+    await this.workspace.mutate(async latest => {
+      await this.assertContext(latest, context);
+      const current = latest.jobs.find(item => item.id === jobId);
+      if (!current?.factCheck || current.factCheck.createdAt !== flagged.createdAt) throw new Error('The flagged draft changed while you were reading it. Read the new one first.');
+      if (artifacts.coverPdf || artifacts.coverPdfHash) await verifyPacketFiles(this.workspace, artifacts);
+      Object.assign(current, artifacts, { packet, review, reviewAttempts: flagged.reviewAttempts || [], calibration: draft.calibration, fromStandard: draft.fromStandard, humanizer: flagged.humanizer || null,
+        packetJobHash: flagged.packetJobHash, packetAnswersHash: flagged.packetAnswersHash, factCheckOverride: override, atsCheck, approvedHash: null,
+        stage: packet.questions.length ? 'awaiting-answer' : 'packet-ready', status: current.status === 'Evaluated' ? 'Apply' : current.status });
+      delete current.factCheck;
+      markApplied(latest, jobId, flagged.draftStarted || flagged.createdAt);
+      if (flagged.revising && flagged.request) latest.revisions = [...(latest.revisions || []), { at: now(), jobId, request: flagged.request }].slice(-200);
+      await this.workspace.write(`output/packet-${jobId}.json`, JSON.stringify({ jobId, company: current.company, role: current.title, contextHash: context.hash, packet, review, reviewAttempts: current.reviewAttempts, calibration: current.calibration, factCheckOverride: override, callLog: current.callLog, ...artifacts }, null, 2));
+      const report = current.reportPath ? await this.workspace.read(current.reportPath) : null;
+      if (report) await this.workspace.write(current.reportPath, report.replace(/^\*\*PDF:\*\* .+$/m, () => '**PDF:** ' + artifacts.pdf));
+      latest.events.unshift({ at: now(), text: `You overrode the fact check for ${current.company} — ${current.title} and kept the flagged draft (${issues.length} flagged ${issues.length === 1 ? 'issue' : 'issues'}). Read it again before approving. Nothing was sent.` });
+      await syncTracker(this.workspace, latest);
+    });
+    return { override };
   }
   async assertContext(state, context) { if ((await this.workspace.context(state)).hash !== context.hash) throw new Error('Your profile changed during this task. Retry with the current profile.'); }
 }

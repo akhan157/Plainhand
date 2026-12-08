@@ -26,9 +26,11 @@ export function candidateStatements(state) {
 
 // Stories told in conversation count for the story field.
 function foundation(profile = {}, hasStatements = false, hasSamples = false) {
-  const missing = FOUNDATION.filter(([key]) => !String(profile[key] || '').trim() && !(key === 'story' && hasStatements) && !(key === 'voice' && hasSamples)).map(([, label]) => label);
+  const absent = FOUNDATION.filter(([key]) => !String(profile[key] || '').trim() && !(key === 'story' && hasStatements) && !(key === 'voice' && hasSamples));
+  const missing = absent.map(([, label]) => label);
   const present = FOUNDATION.length - missing.length;
-  return { level: present === FOUNDATION.length ? 'strong' : present >= 4 ? 'good' : 'thin', present, total: FOUNDATION.length, missing };
+  // missingFields names the profile fields, so the page can offer an input for each.
+  return { level: present === FOUNDATION.length ? 'strong' : present >= 4 ? 'good' : 'thin', present, total: FOUNDATION.length, missing, missingFields: absent.map(([key]) => key) };
 }
 
 function depth(state) {
@@ -59,6 +61,12 @@ export function clusterGaps(evaluated) {
   return clusters;
 }
 
+// The requirements evaluated roles found no evidence for, most-flagged first: what the
+// candidate could answer right beside the coverage row. Model-written from postings.
+export function uncoveredRequirements(evaluated, limit = 5) {
+  return clusterGaps(evaluated).sort((a, b) => b.jobs.size - a.jobs.size).slice(0, limit).map(c => ({ text: c.text, roles: c.jobs.size }));
+}
+
 export function recurringGaps(evaluated) {
   return clusterGaps(evaluated).filter(c => c.jobs.size >= 2).sort((a, b) => b.jobs.size - a.jobs.size).map(c => ({ text: c.text, roles: c.jobs.size }));
 }
@@ -70,7 +78,7 @@ function coverage(jobs = []) {
   const fromStories = quotes.filter(e => STORY_SOURCES.has(e.sourceId)).length;
   const average = perJob.length ? Math.round(perJob.reduce((a, b) => a + b, 0) / perJob.length * 100) / 100 : null;
   const level = evaluated.length < MIN_EVALUATIONS ? 'not-enough-data' : average >= 0.75 ? 'strong' : average >= 0.6 ? 'good' : 'thin';
-  return { level, evaluated: evaluated.length, minimum: MIN_EVALUATIONS, average, storyEvidenceShare: ratio(fromStories, quotes.length), recurringGaps: recurringGaps(evaluated).slice(0, 5) };
+  return { level, evaluated: evaluated.length, minimum: MIN_EVALUATIONS, average, storyEvidenceShare: ratio(fromStories, quotes.length), recurringGaps: recurringGaps(evaluated).slice(0, 5), uncovered: uncoveredRequirements(evaluated) };
 }
 
 // The understanding log records each summary built and each approval, so rebuilding

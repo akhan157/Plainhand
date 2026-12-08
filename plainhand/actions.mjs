@@ -13,7 +13,7 @@ import { memoryReport, conflictDecision } from './memory-checks.mjs';
 import { profileCoverage } from './profile-coverage.mjs';
 import { currentCalibration } from './claim-calibration.mjs';
 import { candidateLine, recordDecision } from './claim-line.mjs';
-import { approveStandard, autonomyOf, standardStatus } from './standard.mjs';
+import { approveStandard, autonomyOf, standardStatus, overrideStandardFactCheck } from './standard.mjs';
 import { cleanFormat } from './resume-format.mjs';
 import { providerDescription } from './posting-integrity.mjs';
 import { writeManualKit } from './manual-kit.mjs';
@@ -211,7 +211,7 @@ export function createRegistry({ workspace, workflow, usage = workflow?.usage, f
     run: async () => {
       const result = profileStrength(await workspace.load());
       // Recurring gaps are written from job postings, so reading them taints the turn.
-      return { result, taintSources: result.coverage.recurringGaps.length ? [{ kind: 'evaluation-gaps', id: 'profile-strength', label: 'Gaps from evaluated postings' }] : [] };
+      return { result, taintSources: result.coverage.recurringGaps.length || result.coverage.uncovered?.length ? [{ kind: 'evaluation-gaps', id: 'profile-strength', label: 'Gaps from evaluated postings' }] : [] };
     } });
 
   define({ name: 'conflicts.list', tier: 'read', title: 'Facts that disagree', description: 'Unresolved contradictions between the candidate’s factual sources, with the shared quotes and the source ids involved, plus how many questions the sources already settled were asked again.', input: {},
@@ -240,6 +240,17 @@ export function createRegistry({ workspace, workflow, usage = workflow?.usage, f
         state.events.unshift({ at: now(), text: 'Master resume approved. New applications select from it.' });
       });
       return { result: { ok: true } };
+    } });
+  define({ name: 'standard.overrideFactCheck', tier: 'candidate', title: 'Override the fact check on your master resume', description: 'The candidate read a master resume draft the factual review flagged, checked each flagged line themselves, and keeps it. Records the override (time, every flagged issue, an optional note). The draft still needs their approval.', input: { confirm: 'boolean', note: 'string?' }, panel: () => ({ type: 'profile' }),
+    run: async (ctx, input) => {
+      if (input.confirm !== true) throw new ActionError('invalid_input', 'Confirm that you checked every flagged line yourself before keeping this draft.');
+      let override;
+      await workspace.mutate(async state => {
+        override = overrideStandardFactCheck(state, (await workspace.context(state)).hash, { note: input.note, at: now() });
+        state.events.unshift({ at: now(), text: `You overrode the fact check on your master resume and kept the flagged draft (${override.issues.length} flagged ${override.issues.length === 1 ? 'issue' : 'issues'}). Approve it only if every line is true.` });
+      });
+      await audit.append({ action: 'ui-candidate', reason: `standard.overrideFactCheck: kept a flagged master resume draft (${override.issues.length} issues)`, outcome: 'done' }).catch(() => {});
+      return { result: { override } };
     } });
   define({ name: 'format.save', tier: 'candidate', title: 'Save your resume format', description: 'The candidate saves the resume format (page, margins, fonts, heading style and section names, dates, bullets) that every resume and cover letter is rendered in. reset: true returns to the default format.', input: { format: 'object?', reset: 'boolean?' }, panel: () => ({ type: 'profile' }),
     run: async (ctx, input) => {
@@ -412,7 +423,8 @@ export function createRegistry({ workspace, workflow, usage = workflow?.usage, f
     run: async (ctx, input) => {
       const text = requireText(input.text, 'story', 15000), at = now(), id = randomUUID();
       if (ctx?.actor === 'mcp') throw new ActionError('candidate_only', 'Enter your story in your own words on your profile page.', { panel: { type: 'profile' } });
-      await workspace.mutate(state => { state.conversation.push({ id, role: 'user', text, at, via: 'assistant' }); invalidateProfile(state); });
+      // Typed on the profile page (the candidate) or saved by the in-app agent from their words.
+      await workspace.mutate(state => { state.conversation.push({ id, role: 'user', text, at, via: ctx?.actor === 'ui' ? 'profile' : 'assistant' }); invalidateProfile(state); });
       return { result: { saved: true, key: id }, undo: () => workspace.mutate(state => {
         const index = state.conversation.findIndex(m => m.id === id);
         if (index < 0) throw new ActionError('failed', 'That statement is no longer in your story.');
@@ -636,7 +648,8 @@ export function createRegistry({ workspace, workflow, usage = workflow?.usage, f
 
   // ── task ────────────────────────────────────────────────────────────────
   const task = kind => async (ctx, input) => ({ result: { taskId: await workflow.enqueue(kind, input.jobId || null, { filter: cleanText(input.filter, 500), location: cleanText(input.location, 300), retryOf: cleanText(input.retryOf, 100) || null }) } });
-  define({ name: 'tasks.interview', tier: 'task', title: 'Continue the profile interview', description: 'Ask the provider for the next interview questions from the conversation.', input: { retryOf: 'string?' }, summarize: () => 'Continue your profile interview', run: task('interview') });
+  define({ name: 'tasks.interview', tier: 'task', title: 'Continue the profile interview', description: 'Ask the provider for the next interview questions from the conversation. fromFeedback rebuilds the full summary using the candidate’s saved notes on it.', input: { retryOf: 'string?', fromFeedback: 'boolean?' }, summarize: input => input.fromFeedback ? 'Rebuild how Plainhand sees you with your notes' : 'Continue your profile interview',
+    run: async (ctx, input) => ({ result: { taskId: await workflow.enqueue('interview', null, { retryOf: cleanText(input.retryOf, 100) || null, ...(input.fromFeedback ? { fromFeedback: true } : {}) }) } }) });
   define({ name: 'tasks.discover', tier: 'task', title: 'Check job sources', description: 'Run discovery on the configured boards with optional text filters. Never starts applications.', input: { filter: 'string?', location: 'string?', retryOf: 'string?' }, summarize: input => `Check your job sources${input.filter ? ` for "${input.filter}"` : ''}`, run: task('discover') });
   define({ name: 'tasks.evaluate', tier: 'task', title: 'Evaluate a role', description: 'Verify the posting and evaluate fit against the candidate evidence.', input: { jobId: 'string', retryOf: 'string?' }, summarize: () => 'Evaluate this role', run: task('evaluate') });
   define({ name: 'tasks.prepare', tier: 'task', title: 'Prepare the application', description: 'Write and fact-check the resume, cover letter and answers for a selected role.', input: { jobId: 'string', retryOf: 'string?' }, summarize: () => 'Prepare the application packet', run: task('prepare') });
@@ -663,13 +676,41 @@ export function createRegistry({ workspace, workflow, usage = workflow?.usage, f
       });
       return { result: { ok: true } };
     } });
+  define({ name: 'understanding.feedback', tier: 'candidate', title: 'Tell Plainhand what to change in how it sees you', description: "The candidate writes, in their own words, what is wrong or should change in the profile summary, strengths, voice or sample answer. Saved and given to every rebuild of the understanding; the current summary is no longer treated as reviewed.", input: { text: 'string' }, panel: () => ({ type: 'profile' }),
+    run: async (ctx, input) => {
+      const text = requireText(input.text, 'feedback', 4000), id = randomUUID(), at = now();
+      await workspace.mutate(state => {
+        state.understandingFeedback = [...(state.understandingFeedback || []), { id, text, at }].slice(-10);
+        if (state.understanding?.approved) state.understanding.approved = false;
+        logUnderstanding(state, { event: 'feedback' });
+        state.events.unshift({ at, text: 'Your notes on how Plainhand sees you were saved. The next summary uses them.' });
+      });
+      return { result: { id } };
+    } });
+  define({ name: 'understanding.removeFeedback', tier: 'candidate', title: 'Remove a note about how Plainhand sees you', description: 'The candidate removes one of their saved notes on the understanding.', input: { id: 'string' }, panel: () => ({ type: 'profile' }),
+    run: async (ctx, input) => {
+      await workspace.mutate(state => {
+        if (!(state.understandingFeedback || []).some(item => item.id === input.id)) throw new ActionError('failed', 'That note is no longer saved.');
+        state.understandingFeedback = state.understandingFeedback.filter(item => item.id !== input.id);
+      });
+      return { result: { removed: true } };
+    } });
+  define({ name: 'packet.overrideFactCheck', tier: 'candidate', title: 'Override the fact check on this packet', description: 'The candidate read a packet draft the factual review flagged, checked each flagged line themselves, and keeps it. Records the override (time, every flagged issue, an optional note) on the job. The packet still needs their approval and is never submitted.', input: { jobId: 'string', confirm: 'boolean', note: 'string?' }, panel: input => ({ type: 'packet', id: input.jobId }),
+    run: async (ctx, input) => {
+      if (input.confirm !== true) throw new ActionError('invalid_input', 'Confirm that you checked every flagged line yourself before keeping this draft.');
+      const { override } = await workflow.overridePacketFactCheck(input.jobId, { note: input.note });
+      await audit.append({ action: 'ui-candidate', reason: `packet.overrideFactCheck: kept a flagged packet draft (${override.issues.length} issues)`, jobId: input.jobId, outcome: 'done' }).catch(() => {});
+      return { result: { override } };
+    } });
   define({ name: 'packet.approve', tier: 'candidate', title: 'Approve this packet', description: 'The candidate approves the exact packet after reading it.', input: { jobId: 'string' }, panel: input => ({ type: 'packet', id: input.jobId }),
     run: async (ctx, input) => {
       await workspace.mutate(async state => {
         const job = findJob(state, input.jobId);
         assertPacketFresh(job, await workspace.context(state));
         if (job.evaluation?.score < 4 && !job.overrideReason) throw new ActionError('failed', 'Record a specific reason for pursuing this role below 4/5.');
-        if (!job.selected || !job.review?.passed || job.review.issues.length || job.packet.questions.length) throw new ActionError('failed', 'Resolve open questions and factual review issues before approval.');
+        // A review the candidate explicitly overrode (recorded on the job) no longer blocks.
+        const reviewed = (job.review?.passed && !job.review.issues.length) || (job.review?.overridden === true && job.factCheckOverride?.factCheckOverridden === true);
+        if (!job.selected || !reviewed || job.packet.questions.length) throw new ActionError('failed', 'Resolve open questions and factual review issues before approval.');
         job.approvedHash = packetIdentity(job); job.stage = 'approved';
         state.events.unshift({ at: now(), text: `Reviewed the application packet for ${job.company} — ${job.title}.` });
         await syncTracker(workspace, state);

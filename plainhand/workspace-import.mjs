@@ -68,6 +68,13 @@ export function validateExport(data) {
 
 // ── Sanitizers: every imported value is rebuilt from a known shape, never copied. ──
 
+// The candidate's notes on how Plainhand sees them (understanding.feedback).
+export function cleanFeedback(value) {
+  if (!Array.isArray(value)) return [];
+  return value.filter(item => object(item) && typeof item.text === 'string' && item.text.trim())
+    .slice(-10).map(item => ({ id: typeof item.id === 'string' && UUID.test(item.id) ? item.id : randomUUID(), text: item.text.trim().slice(0, 4000), at: typeof item.at === 'string' ? item.at.slice(0, 40) : now() }));
+}
+
 export function cleanSamples(value) {
   if (!Array.isArray(value)) return [];
   const samples = [];
@@ -295,7 +302,7 @@ function prepareImport(data) {
     tasks: Array.isArray(data.tasks) ? data.tasks : [], conversation: Array.isArray(data.conversation) ? data.conversation : [],
     events: Array.isArray(data.events) ? data.events : [], contextPrefs: object(data.contextPrefs) ? data.contextPrefs : undefined,
     inbox: Array.isArray(data.inbox) ? data.inbox : [], skillPlan: object(data.skillPlan) ? data.skillPlan : undefined,
-    writingSamples: cleanSamples(data.writingSamples), claimLine: cleanClaimLine(data.claimLine) || { decisions: [], statements: [] }, standard: cleanStandard(data.standard),
+    writingSamples: cleanSamples(data.writingSamples), understandingFeedback: cleanFeedback(data.understandingFeedback), claimLine: cleanClaimLine(data.claimLine) || { decisions: [], statements: [] }, standard: cleanStandard(data.standard),
     resumeFormat: cleanResumeFormat(data.resumeFormat), settings: cleanSettings(data.settings) || cleanSettings({}), understanding: cleanUnderstanding(data.understanding),
     conflictReview: cleanConflictReview(data.conflictReview) || { decisions: [], questionChecks: [] },
     filesOmitted: Array.isArray(data.filesOmitted) ? data.filesOmitted.filter(file => EXPORT_FILES.includes(file)) : [],
@@ -411,6 +418,7 @@ export async function importWorkspace({ workspace, data, busy = false }) {
       for (const key of STATE_KEYS) if (key !== 'profile' && prepared[key] !== undefined) state[key] = prepared[key];
       state.jobs ||= []; state.sources ||= []; state.tasks ||= []; state.conversation ||= []; state.events ||= [];
       state.writingSamples = prepared.writingSamples;
+      state.understandingFeedback = prepared.understandingFeedback;
       state.claimLine = prepared.claimLine;
       state.standard = prepared.standard;
       state.resumeFormat = prepared.resumeFormat;

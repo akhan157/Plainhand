@@ -3,7 +3,7 @@
 // (State, task and action names still say "standard", the earlier name, so saved
 // workspaces and agent contracts keep working.) Also the autonomy setting that
 // lets Plainhand prepare strong matches on its own (never submit).
-import { blockingFindings } from './claim-calibration.mjs';
+import { blockingFindings, overrideBlocking } from './claim-calibration.mjs';
 import { digest } from './store.mjs';
 
 export const STANDARD_JOB = { company: '{company}', title: '{role}', description: 'The candidate’s master resume and base cover letter, not for a specific job. {company} and {role} are slots filled per application.' };
@@ -62,6 +62,23 @@ export function approveStandard(state, at) {
   if (blockingFindings(state.standard.calibration).length) throw new Error('Resolve unsupported factual claims before approving the master resume.');
   state.standard.approvedHash = identity(state.standard.draft);
   state.standard.approvedAt = at;
+}
+
+// "Override fact check & keep this draft" for the master resume: the draft the factual
+// review flagged (state.standardBlocked) becomes the master resume draft, with an
+// auditable record of the override (time, every flagged issue, the candidate's note).
+// It still waits for the candidate's own approval; the flagged lines stay visible.
+export function overrideStandardFactCheck(state, contextHash, { note = '', at } = {}) {
+  const flagged = state.standardBlocked;
+  if (!flagged?.draft) throw new Error('There is no flagged master resume draft to keep.');
+  if (contextHash && flagged.contextHash !== contextHash) throw new Error('Your profile changed since this draft was written. Rewrite your master resume.');
+  const issues = [...(flagged.issues || flagged.review?.issues || [])];
+  const override = { factCheckOverridden: true, at, issues, note: String(note || '').trim().slice(0, 1000), draftCreatedAt: flagged.createdAt };
+  const { issues: _issues, request, ...record } = flagged;
+  state.standard = { ...record, review: { ...flagged.review, overridden: true }, calibration: overrideBlocking(flagged.calibration), factCheckOverride: override, approvedAt: null, approvedHash: null };
+  if (request) state.revisions = [...(state.revisions || []), { at, jobId: null, request }].slice(-200);
+  delete state.standardBlocked;
+  return override;
 }
 
 const words = text => new Set(String(text || '').toLowerCase().match(/[a-z0-9%$]+/g) || []);

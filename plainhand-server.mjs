@@ -391,6 +391,14 @@ export async function createPlainhand({ root = APP_ROOT, workflowOptions = {}, b
       }
       if (url.pathname === '/api/action/undo') return json(res, 200, await registry.undo(cleanText(input.undoToken, 100)));
       if (url.pathname === '/api/understanding/approve') { await ui('understanding.approve'); return json(res, 200, { ok: true }); }
+      if (url.pathname === '/api/understanding/feedback') {
+        // The note is saved first; the rebuild that uses it is queued after. A rebuild that
+        // cannot start (no AI account yet) leaves the note saved for the next one.
+        const { id } = await ui('understanding.feedback', { text: input.text });
+        try { const { taskId } = await ui('tasks.interview', { fromFeedback: true }); return json(res, 202, { id, taskId }); }
+        catch (error) { return json(res, 200, { id, taskId: null, message: error.message }); }
+      }
+      if (url.pathname === '/api/understanding/feedback/remove') { await ui('understanding.removeFeedback', { id: input.id }); return json(res, 200, { ok: true }); }
       if (url.pathname === '/api/sources') { await ui('sources.add', { name: input.name, url: input.url }); return json(res, 200, { ok: true }); }
       if (url.pathname === '/api/sources/remove') { await ui('sources.remove', { sourceId: input.id }); return json(res, 200, { ok: true }); }
       if (url.pathname === '/api/jobs/lookup') {
@@ -498,6 +506,7 @@ export async function createPlainhand({ root = APP_ROOT, workflowOptions = {}, b
         } finally { await browserInstance.close(); }
       }
       if (url.pathname === '/api/standard/approve') { await ui('standard.approve', {}); return json(res, 200, { ok: true }); }
+      if (url.pathname === '/api/standard/override') return json(res, 200, await ui('standard.overrideFactCheck', { confirm: input.confirm === true, ...(typeof input.note === 'string' ? { note: input.note } : {}) }));
       if (url.pathname === '/api/settings/autonomy') return json(res, 200, await ui('settings.autonomy', { enabled: input.enabled === true, ...(input.perDay != null ? { perDay: Number(input.perDay) } : {}), ...(input.minScore != null ? { minScore: Number(input.minScore) } : {}) }));
       if (url.pathname === '/api/settings/role-order') return json(res, 200, await ui('settings.roleOrder', { order: input.order }));
 
@@ -516,10 +525,12 @@ export async function createPlainhand({ root = APP_ROOT, workflowOptions = {}, b
       if (url.pathname === '/api/samples/remove') { await ui('profile.removeWritingSample', { id: input.id }); return json(res, 200, { ok: true }); }
       if (url.pathname === '/api/story/edit') return json(res, 200, await ui('profile.editStory', { key: input.key, text: input.text }));
       if (url.pathname === '/api/story/remove') { await ui('profile.removeStory', { key: input.key }); return json(res, 200, { ok: true }); }
+      if (url.pathname === '/api/story/add') return json(res, 200, await ui('profile.addStory', { text: input.text, ...(typeof input.topic === 'string' && input.topic ? { topic: input.topic } : {}) }));
       if (url.pathname === '/api/conflicts/record') return json(res, 200, await ui('conflicts.record', { id: input.id, sourceId: input.sourceId }));
       if (url.pathname === '/api/calibration/decide') { return json(res, 200, (await ui('calibration.decide', { jobId: input.id, claimId: input.claimId, decision: input.decision })) || { ok: true }); }
       if (url.pathname === '/api/line/remove') { await ui('line.removeStatement', { index: input.index }); return json(res, 200, { ok: true }); }
       if (url.pathname === '/api/packet/approve') { await ui('packet.approve', { jobId: input.id }); return json(res, 200, { ok: true }); }
+      if (url.pathname === '/api/packet/override') return json(res, 200, await ui('packet.overrideFactCheck', { jobId: input.id, confirm: input.confirm === true, ...(typeof input.note === 'string' ? { note: input.note } : {}) }));
       if (url.pathname.startsWith('/api/browser/')) {
         const result = await workspace.mutate(async state => {
           const job = state.jobs.find(j => j.id === input.id);

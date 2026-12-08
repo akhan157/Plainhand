@@ -66,7 +66,7 @@ export function briefing(state) {
       else if (!job.approvedHash) items.push({ key: 'p-' + job.id, rank: 3, tone: 'accent', icon: 'file', title: `Review the packet for ${job.company}`, meta: `${job.title} · resume, cover letter and answers are ready to read`, action: { label: 'Review', run: () => openJob(job.id, 'packet') } });
       else items.push({ key: 'p-' + job.id, rank: 5, tone: 'success', icon: 'checkCircle', title: `Ready to apply at ${job.company}`, meta: 'Packet approved. Open form assistance or apply manually, then confirm when you have submitted.', action: { label: 'Continue', run: () => openJob(job.id, 'apply') } });
     } else if (job.review && !job.review.passed && !runningFor('prepare', job.id)) {
-      items.push({ key: 'p-' + job.id, rank: 2, tone: 'danger', icon: 'alert', title: `Factual review blocked ${job.company}`, meta: 'Add evidence or corrections, then prepare again.', action: { label: 'Open', run: () => openJob(job.id, 'packet') } });
+      items.push({ key: 'p-' + job.id, rank: 2, tone: 'danger', icon: 'alert', title: `Factual review blocked ${job.company}`, meta: job.factCheck ? 'Read the flagged draft. Add evidence and prepare again, or keep it if you checked every flagged line.' : 'Add evidence or corrections, then prepare again.', action: { label: 'Open', run: () => openJob(job.id, 'packet') } });
     } else if (job.selected && job.evaluation && !runningFor('prepare', job.id)) {
       items.push({ key: 's-' + job.id, rank: 5, tone: 'info', icon: 'file', title: `Prepare your application for ${job.company}`, meta: `${job.title} · selected, fit ${job.evaluation.score}/5`, action: { label: 'Open role', run: () => openJob(job.id, 'fit') } });
     }

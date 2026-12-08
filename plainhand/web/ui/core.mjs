@@ -388,6 +388,7 @@ const ICONS = {
   arrow: [P('M4 12h16m-6-6 6 6-6 6')],
   chevron: [P('m9 5 7 7-7 7')],
   chevronDown: [P('m5 9 7 7 7-7')],
+  chevronUp: [P('m5 15 7-7 7 7')],
   plus: [P('M12 5v14M5 12h14')],
   check: [P('m5 12 4 4L19 6')],
   circle: [C(12, 12, 8)],

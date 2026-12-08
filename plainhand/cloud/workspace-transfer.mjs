@@ -23,7 +23,7 @@ function prepare(data) {
   for (const [key, value] of Object.entries(data.profile)) {
     if (key in emptyProfile() && typeof value !== 'string') throw new ImportError(`The profile's ${key} must be text.`);
   }
-  for (const key of ['tasks', 'sources', 'conversation', 'events', 'agentConversation', 'agentUsage', 'agentProposals', 'answerBank', 'corrections', 'writingSamples']) {
+  for (const key of ['tasks', 'sources', 'conversation', 'events', 'agentConversation', 'agentUsage', 'agentProposals', 'answerBank', 'corrections', 'writingSamples', 'understandingFeedback']) {
     if (data[key] !== undefined && (!Array.isArray(data[key]) || data[key].some(x => !object(x)))) throw new ImportError(`The export's ${key} must be a list of objects.`);
   }
   for (const key of ['claimLine', 'standard', 'resumeFormat', 'settings', 'understanding']) {
@@ -46,7 +46,7 @@ function prepare(data) {
     return Object.fromEntries(Object.entries(value).filter(([key]) => !/^(?:__proto__|prototype|constructor|.*token|.*secret|.*password|credentials|cookies|localStorage|browserCheckpoint|approvedHash|approvedAt|connectionChecks)$/i.test(key)).map(([k, v]) => [k, strip(v)]));
   };
   const result = { version: 1, profile: Object.fromEntries(Object.keys(emptyProfile()).map(k => [k, data.profile[k] || ''])), provider: null, agentProposals: [] };
-  for (const key of ['jobs', 'sources', 'tasks', 'conversation', 'events', 'contextPrefs', 'agentConversation', 'agentUsage', 'exportedAt', 'writingSamples', 'claimLine', 'standard', 'resumeFormat', 'settings', 'understanding', 'answerBank', 'corrections']) if (data[key] !== undefined) result[key] = strip(data[key]);
+  for (const key of ['jobs', 'sources', 'tasks', 'conversation', 'events', 'contextPrefs', 'agentConversation', 'agentUsage', 'exportedAt', 'writingSamples', 'understandingFeedback', 'claimLine', 'standard', 'resumeFormat', 'settings', 'understanding', 'answerBank', 'corrections']) if (data[key] !== undefined) result[key] = strip(data[key]);
   if (object(data.files)) result.files = Object.fromEntries(SOURCE_FILES.filter(file => typeof data.files[file] === 'string' && data.files[file]).map(file => [file, data.files[file]]));
   for (const [i, job] of (result.jobs || []).entries()) if (data.jobs[i].approvedHash) job.approvedHash = 'reset-on-import';
   // Existing importer interrupts queued/running tasks; imported deferred tasks cannot resume.
