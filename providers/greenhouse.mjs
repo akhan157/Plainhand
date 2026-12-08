@@ -9,6 +9,7 @@ const ALLOWED_GREENHOUSE_HOSTS = new Set([
   'boards.greenhouse.io',
   'job-boards.greenhouse.io',
   'job-boards.eu.greenhouse.io',
+  'boards.eu.greenhouse.io',
 ]);
 
 function assertGreenhouseUrl(url) {
@@ -33,7 +34,8 @@ function resolveApiUrl(entry) {
   // embed form `/embed/job_board?for=<slug>`) and on job-boards(.eu).greenhouse.io.
   let parsed;
   try { parsed = new URL(entry.careers_url || ''); } catch { return null; }
-  if (!['boards.greenhouse.io', 'job-boards.greenhouse.io', 'job-boards.eu.greenhouse.io'].includes(parsed.hostname)) return null;
+  // EU boards are read from the same boards-api host as US boards.
+  if (!['boards.greenhouse.io', 'job-boards.greenhouse.io', 'job-boards.eu.greenhouse.io', 'boards.eu.greenhouse.io'].includes(parsed.hostname)) return null;
   const [first, second] = parsed.pathname.split('/').filter(Boolean);
   const slug = first === 'embed' && second === 'job_board' ? parsed.searchParams.get('for') : first;
   if (slug && /^[A-Za-z0-9_-]+$/.test(slug)) return `https://boards-api.greenhouse.io/v1/boards/${slug}/jobs`;

@@ -818,8 +818,8 @@ try {
     fail(`parseWorkableMarkdown row 0 = ${JSON.stringify(jobs[0])}`);
   }
 
-  if (jobs[0]?.url === 'https://apply.workable.com/optimile/jobs/view/ABC123') {
-    pass('parseWorkableMarkdown strips .md suffix from job URL');
+  if (jobs[0]?.url === 'https://apply.workable.com/optimile/j/ABC123/') {
+    pass('parseWorkableMarkdown links the posting page (/j/<id>/), not the markdown view');
   } else {
     fail(`parseWorkableMarkdown should strip .md; got url=${JSON.stringify(jobs[0]?.url)}`);
   }
@@ -890,7 +890,7 @@ try {
     '| Senior PM (full | part-time) | Product | Remote | Full-time | — | 2026-04-01 | [View](https://apply.workable.com/x/jobs/view/PIPE.md) |',
   ].join('\n');
   const strayJobs = parseWorkableMarkdown(strayPipeMd, 'X');
-  if (strayJobs.length === 1 && strayJobs[0].url === 'https://apply.workable.com/x/jobs/view/PIPE') {
+  if (strayJobs.length === 1 && strayJobs[0].url === 'https://apply.workable.com/x/j/PIPE/') {
     pass('parseWorkableMarkdown extracts URL from line-level regex (survives stray pipes in title)');
   } else {
     fail(`stray-pipe row not handled correctly: ${JSON.stringify(strayJobs)}`);
@@ -984,7 +984,7 @@ try {
     fail(`row 1 location = ${JSON.stringify(jobs[1]?.location)}, expected "Paris, France, Remote"`);
   }
 
-  if (jobs[0]?.url === 'https://jobs.smartrecruiters.com/sgs/postings/abc-123') {
+  if (jobs[0]?.url === 'https://jobs.smartrecruiters.com/sgs/abc-123') {
     pass('parseSmartRecruitersResponse rewrites api.smartrecruiters.com → jobs.smartrecruiters.com');
   } else {
     fail(`row 0 url = ${JSON.stringify(jobs[0]?.url)}`);

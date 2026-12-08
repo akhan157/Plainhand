@@ -132,7 +132,7 @@ export function AddSourceDialog() {
     clear(); closeDialog(); refresh();
     toast('Company board added. Check sources to discover roles.');
   }
-  return html`<${Dialog} title="Follow a company board" description="Add a public career board: Greenhouse, Lever, Ashby, Workable, SmartRecruiters or Recruitee." onClose=${closeDialog}>
+  return html`<${Dialog} title="Follow a company board" description="Paste a public career board link from Greenhouse, Lever, Ashby, Workable, SmartRecruiters or Recruitee. A link to one of its jobs works too." onClose=${closeDialog}>
     <form class="form-grid" onSubmit=${e => submit(e).catch(error => toast(error.message, true))}>
       <${Field} form="source" name="name" label="Company name" placeholder="A company you care about" required full value=${source.name} onInput=${v => setSource({ ...source, name: v })} />
       <${Field} form="source" name="url" label="Career board URL" autocomplete="url" placeholder="https://jobs.lever.co/company" required full value=${source.url} onInput=${v => setSource({ ...source, url: v })} />

@@ -63,6 +63,8 @@ export default {
         }));
       } catch (e) {
         lastErr = e;
+        // A missing board (404) or another client error will not change on retry.
+        if (e?.status >= 400 && e.status < 500 && e.status !== 429) break;
       }
     }
     throw lastErr;

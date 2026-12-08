@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { digest, now, requireText, cleanText, syncTracker, recordStatusChange, storyKey, PRIVATE_PROFILE_FIELDS, redactPrivateText } from './store.mjs';
-import { jobUrl, isBoardUrl, boardProvider, UNSUPPORTED_BOARD } from './jobs.mjs';
+import { jobUrl, isBoardUrl, boardProvider, boardUrl, UNSUPPORTED_BOARD } from './jobs.mjs';
 import { postingKey } from './posting-lookup.mjs';
 import { assertPacketFresh, packetIdentity } from './workflow.mjs';
 import { Corrections } from './corrections.mjs';
@@ -614,8 +614,10 @@ export function createRegistry({ workspace, workflow, usage = workflow?.usage, f
   define({ name: 'sources.add', tier: 'write', title: 'Add a company board', description: 'Add a Greenhouse, Lever, Ashby, Workable, SmartRecruiters or Recruitee board for discovery.', input: { name: 'string', url: 'string' },
     summarize: input => `Add ${input.name} as a job source`,
     run: async (ctx, input) => {
-      const source = { id: randomUUID(), name: requireText(input.name, 'company', 200), url: jobUrl(input.url) };
-      if (!boardProvider(source.name, source.url)) throw new ActionError('invalid_input', UNSUPPORTED_BOARD);
+      // Any link on a supported board is saved as that board's root (boardUrl).
+      const name = requireText(input.name, 'company', 200), url = boardUrl(input.url);
+      if (!url || !boardProvider(name, url)) throw new ActionError('invalid_input', UNSUPPORTED_BOARD);
+      const source = { id: randomUUID(), name, url };
       let added = false;
       await workspace.mutate(state => { if (!state.sources.some(s => s.url === source.url)) { state.sources.push(source); added = true; } });
       return { result: { id: added ? source.id : null }, undo: added ? () => workspace.mutate(state => { state.sources = state.sources.filter(s => s.id !== source.id); }) : null };
