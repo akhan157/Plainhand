@@ -51,7 +51,9 @@ const save = () => writeFile(path.join(OUT, `summary-${phase}.json`), JSON.strin
 // ── PATH without Node.js ────────────────────────────────────────────────────
 const pathKey = Object.keys(process.env).find(key => key.toLowerCase() === 'path') || 'PATH';
 const hasNode = dir => existsSync(path.join(dir, win ? 'node.exe' : 'node'));
-const withoutNode = value => String(value || '').split(path.delimiter).filter(dir => dir && !hasNode(dir)).join(path.delimiter);
+// Nor Poppler: a clean computer has no pdftotext, and the PDF steps must work on the built-in reader.
+const hasPoppler = dir => ['pdftotext', 'pdffonts', 'pdftohtml'].some(name => existsSync(path.join(dir, win ? `${name}.exe` : name)));
+const withoutNode = value => String(value || '').split(path.delimiter).filter(dir => dir && !hasNode(dir) && !hasPoppler(dir)).join(path.delimiter);
 // JOURNEY_LOCAL=1 is for trying the driver on a developer machine that has its own Node.js.
 const local = process.env.JOURNEY_LOCAL === '1';
 const cleanEnv = (extra = {}) => ({ ...process.env, [pathKey]: [FAKE_BIN, local ? process.env[pathKey] : withoutNode(process.env[pathKey])].join(path.delimiter), ...(PORT === 3210 ? {} : { PLAINHAND_PORT: String(PORT) }), ...extra });
@@ -137,6 +139,8 @@ async function main() {
     assert.notEqual(probe.status, 0, 'Node.js is still reachable on the journey PATH');
     record('checks', 'machine has no Node.js on PATH; the installer brought its own', nodeDir);
   }
+  const found = String(process.env[pathKey] || '').split(path.delimiter).filter(dir => dir && hasPoppler(dir));
+  record('checks', 'PDF tools hidden from the app, as on a clean computer', found.length ? `hid ${found.join(', ')}` : 'none on this machine');
   await installFakeClaude({ dir: FAKE_BIN, appRoot: path.join(HOME, 'app'), logFile: FAKE_LOG });
 
   if (phase === 'journey') await journey();
