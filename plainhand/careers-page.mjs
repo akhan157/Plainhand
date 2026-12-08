@@ -132,7 +132,7 @@ const BOARD_PATTERNS = [
 // Most-mentioned first: a page that links its own board many times and a partner's
 // once reads its own board.
 export function detectBoards(html, name = '') {
-  const text = String(html || '').replace(/\\u002[fF]/g, '/').replace(/\\\//g, '/').replace(/&amp;/g, '&').replace(/&#x2F;|&#47;/gi, '/');
+  const text = String(html || '').replace(/\\u002[fF]|\\\/|&#x2F;|&#47;|&amp;/gi, m => m.toLowerCase() === '&amp;' ? '&' : '/');
   const counts = new Map();
   for (const [pattern, build] of BOARD_PATTERNS) {
     for (const match of text.matchAll(pattern)) {
