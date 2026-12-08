@@ -175,7 +175,7 @@ const FETCH_CASES = [
     id: 'smartrecruiters-paged', provider: smartRecruitersProvider, entry: { name: 'Fictional Robotics Inc.', careers_url: 'https://careers.smartrecruiters.com/FictionalRobotics' },
     responses: { [srUrl(0)]: srPage(0, 100), [srUrl(100)]: srPage(100, 3) },
     expect: { count: 103, requests: 2, redirect: 'error', firstUrls: [
-      'https://jobs.smartrecruiters.com/FictionalRobotics/postings/0',
+      'https://jobs.smartrecruiters.com/FictionalRobotics/0',
       // No ref: built from the SmartRecruiters company slug, not the display name.
       'https://jobs.smartrecruiters.com/FictionalRobotics/1-role-1',
     ], locations: ['Springfield, IL, USA', 'Springfield, us, Remote'] },

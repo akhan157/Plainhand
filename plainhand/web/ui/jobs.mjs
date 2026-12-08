@@ -132,7 +132,7 @@ export function AddSourceDialog() {
     clear(); closeDialog(); refresh();
     toast('Company added. Check sources to discover roles.');
   }
-  return html`<${Dialog} title="Follow a company’s jobs" description="Paste the company’s own careers page, such as company.com/careers, or its Greenhouse, Lever, Ashby, Workable, SmartRecruiters or Recruitee board. Job boards such as LinkedIn and Indeed are not supported." onClose=${closeDialog}>
+  return html`<${Dialog} title="Follow a company’s jobs" description="Paste the company’s own careers page, such as company.com/careers, or its Greenhouse, Lever, Ashby, Workable, SmartRecruiters or Recruitee board (a link to one of its jobs works too). Job boards such as LinkedIn and Indeed are not supported." onClose=${closeDialog}>
     <form class="form-grid" onSubmit=${e => submit(e).catch(error => toast(error.message, true))}>
       <${Field} form="source" name="name" label="Company name" placeholder="A company you care about" required full value=${source.name} onInput=${v => setSource({ ...source, name: v })} />
       <${Field} form="source" name="url" label="Careers page or board URL" autocomplete="url" placeholder="https://company.com/careers" hint="Plainhand reads the page and any board it links to. It never applies or signs in." required full value=${source.url} onInput=${v => setSource({ ...source, url: v })} />

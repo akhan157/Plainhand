@@ -128,6 +128,12 @@ test('undo restores the previous state once, and refuses when the record changed
     const source = await h.registry.run('sources.add', { name: 'Acme', url: 'https://boards.greenhouse.io/acme' });
     await h.registry.undo(source.undoToken);
     assert.equal((await h.app.workspace.load()).sources.length, 0);
+    // A posting link, http:// or a missing scheme is saved once, as the board's root.
+    await h.registry.run('sources.add', { name: 'Lever Co', url: 'jobs.eu.lever.co/acme/123/apply?lever-source=x' });
+    const again = await h.registry.run('sources.add', { name: 'Lever Co', url: 'http://jobs.eu.lever.co/acme/' });
+    assert.equal(again.result.id, null, 'the same board is not added twice');
+    assert.deepEqual((await h.app.workspace.load()).sources.map(s => s.url), ['https://jobs.eu.lever.co/acme']);
+    await h.registry.run('sources.remove', { sourceId: (await h.app.workspace.load()).sources[0].id });
 
     const another = await h.addJob(2);
     const state = await h.app.workspace.load();

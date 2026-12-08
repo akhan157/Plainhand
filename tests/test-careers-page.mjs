@@ -247,3 +247,20 @@ test('discover reads a careers page source; the hosted app checks them without a
   const cloud = readFileSync(new URL('../plainhand/cloud/app.mjs', import.meta.url), 'utf8');
   assert.match(cloud, /scanner: deps\.scanner \|\| \(\(source, filter, location\) => discover\(source, filter, location, \{ render: false \}\)\)/);
 });
+
+test('careers pages connect only to the address that passed the public check (no DNS rebinding)', async () => {
+  const { publicLookup } = await import('../plainhand/careers-page.mjs');
+  const viaLookup = (host, options = {}) => new Promise(resolve => publicLookup(host, options, (error, address) => resolve({ error, address })));
+  const loopback = await viaLookup('localhost');
+  assert.equal(loopback.error?.code, 'EPRIVATE');
+  const all = await viaLookup('localhost', { all: true });
+  assert.equal(all.error?.code, 'EPRIVATE');
+});
+
+test('a board link of any shape is saved as its board, and other company pages as careers pages', async () => {
+  const { sourceUrl } = await import('../plainhand/careers-page.mjs');
+  assert.deepEqual(await sourceUrl('Acme', 'https://jobs.eu.lever.co/acme/0b9f6f3a-1111-2222-3333-444455556666/apply'), { url: 'https://jobs.eu.lever.co/acme', kind: 'board' });
+  assert.deepEqual(await sourceUrl('Acme', 'acme.workable.com'), { url: 'https://apply.workable.com/acme', kind: 'board' });
+  await assert.rejects(sourceUrl('Acme', 'https://www.indeed.com/viewjob?jk=1'), /does not read job boards/);
+  await assert.rejects(sourceUrl('Acme', 'https://127.0.0.1/careers'), /private/);
+});

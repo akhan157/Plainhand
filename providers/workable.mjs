@@ -66,7 +66,8 @@ export default {
  * where `Details` holds a markdown link
  *   [View](https://apply.workable.com/<slug>/jobs/view/<id>.md)
  * URLs are validated against `https://apply.workable.com/` — off-domain or
- * non-HTTPS [View] links are skipped (not emitted).
+ * non-HTTPS [View] links are skipped (not emitted). A `/jobs/view/<id>` link is
+ * rewritten to the posting page `/<slug>/j/<id>/`.
  *
  * @param {string} text — markdown body
  * @param {string} companyName — value to write into job.company
@@ -92,7 +93,10 @@ export function parseWorkableMarkdown(text, companyName) {
     try {
       const parsedUrl = new URL(url);
       if (parsedUrl.protocol !== 'https:' || parsedUrl.hostname !== 'apply.workable.com') continue;
-      url = parsedUrl.href;
+      // /<slug>/jobs/view/<id> serves the feed's markdown; the posting page people
+      // read and apply on is /<slug>/j/<id>/.
+      const view = parsedUrl.pathname.match(/^\/([^/]+)\/jobs\/view\/([^/]+)\/?$/);
+      url = view ? `https://apply.workable.com/${view[1]}/j/${view[2]}/` : parsedUrl.href;
     } catch {
       continue;
     }

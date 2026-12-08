@@ -11,8 +11,11 @@
 //      only) and run A and B again on the result. Hosted mode skips this step.
 // Nothing is clicked, typed or submitted, and bot challenges are never touched: a page
 // behind one gets a plain explanation instead.
+import https from 'node:https';
+import { lookup as dnsLookup } from 'node:dns';
+import { Readable } from 'node:stream';
 import { chromium } from 'playwright';
-import { privateHost, isBoardUrl, boardProvider, guardBrowser, portalRoot, jobUrl } from './jobs.mjs';
+import { privateHost, privateAddress, isBoardUrl, boardProvider, boardUrl, guardBrowser, portalRoot, jobUrl } from './jobs.mjs';
 
 export const CAREERS_LIMIT = 100;
 export const PAGE_BYTES = 4 * 1024 * 1024;
@@ -40,11 +43,13 @@ export function careersPageUrl(value) {
   return href;
 }
 
-// What sources.add stores: a supported board as it is, any other employer page as a
-// careers page after the same checks discovery makes before it fetches anything.
+// What sources.add stores: any link on a supported board as that board's root
+// (boardUrl), any other employer page as a careers page after the same checks
+// discovery makes before it fetches anything.
 export async function sourceUrl(name, value) {
+  const board = boardUrl(value);
+  if (board && boardProvider(name, board)) return { url: board, kind: 'board' };
   const url = careersPageUrl(value);
-  if (boardProvider(name, url)) return { url, kind: 'board' };
   if (await privateHost(new URL(url).hostname)) throw pageError('Use a public careers page; local and private network addresses are not supported.');
   return { url, kind: 'careers-page' };
 }
@@ -55,6 +60,34 @@ async function assertPublic(href) {
   if (url.username || url.password || url.port) throw pageError('The careers page redirected to an address with sign-in details or a custom port, so Plainhand stopped.');
   if (isBoardUrl(href)) throw pageError(`The careers page sent Plainhand to ${url.hostname.replace(/^www\./, '')}, a job board it does not read. Paste the company’s own careers page or board link instead.`);
   if (await privateHost(url.hostname)) throw pageError('The careers page redirected to a private network address, so Plainhand stopped.');
+}
+
+// Resolves the name once and connects only to the addresses that passed the check, so
+// a name cannot look public to privateHost and then resolve to a private address when
+// the connection is made (DNS rebinding).
+export function publicLookup(hostname, options, callback) {
+  if (typeof options === 'function') { callback = options; options = {}; }
+  dnsLookup(hostname, { ...options, all: true }, (error, addresses) => {
+    if (error) return callback(error);
+    if (!addresses.length || addresses.some(entry => privateAddress(entry.address))) return callback(Object.assign(new Error(`${hostname} resolves to a private network address.`), { code: 'EPRIVATE' }));
+    if (options.all) return callback(null, addresses);
+    return callback(null, addresses[0].address, addresses[0].family);
+  });
+}
+const NULL_BODY = new Set([101, 103, 204, 205, 304]);
+// GET over HTTPS through publicLookup, returned as a fetch Response. Redirects are not
+// followed (fetchPage checks each hop) and no compression is requested.
+export function pinnedFetch(target, { headers = {}, signal } = {}) {
+  return new Promise((resolve, reject) => {
+    const request = https.get(target, { headers, signal, lookup: publicLookup }, res => {
+      const responseHeaders = new Headers();
+      for (const [key, value] of Object.entries(res.headers)) for (const item of [].concat(value ?? [])) responseHeaders.append(key, String(item));
+      const status = res.statusCode >= 200 && res.statusCode <= 599 ? res.statusCode : 502;
+      if (NULL_BODY.has(status)) { res.resume(); return resolve(new Response(null, { status, headers: responseHeaders })); }
+      resolve(new Response(Readable.toWeb(res), { status, headers: responseHeaders }));
+    });
+    request.on('error', reject);
+  });
 }
 
 async function readCapped(response, maxBytes) {
@@ -74,7 +107,7 @@ async function readCapped(response, maxBytes) {
 
 // GET one page with redirects followed by hand, so each hop is checked before it is
 // requested. A page larger than maxBytes is cut off there, not read into memory.
-export async function fetchPage(target, { fetcher = fetch, timeoutMs = PAGE_TIMEOUT_MS, maxBytes = PAGE_BYTES, maxRedirects = MAX_REDIRECTS } = {}) {
+export async function fetchPage(target, { fetcher = pinnedFetch, timeoutMs = PAGE_TIMEOUT_MS, maxBytes = PAGE_BYTES, maxRedirects = MAX_REDIRECTS } = {}) {
   const signal = AbortSignal.timeout(timeoutMs);
   const seen = new Set();
   let next = target;
@@ -87,6 +120,7 @@ export async function fetchPage(target, { fetcher = fetch, timeoutMs = PAGE_TIME
       response = await fetcher(next, { method: 'GET', redirect: 'manual', signal, headers: { accept: 'text/html,application/xhtml+xml;q=0.9,*/*;q=0.5', 'user-agent': 'Mozilla/5.0 (compatible; Plainhand careers page reader)' } });
     } catch (error) {
       if (error?.name === 'TimeoutError' || error?.name === 'AbortError') throw pageError('The careers page took too long to answer. Retry later.');
+      if (error?.code === 'EPRIVATE') throw pageError('The careers page address points to a private network address, so Plainhand stopped.');
       throw pageError(`Plainhand could not reach ${new URL(next).hostname}. Check the address and retry.`);
     }
     const location = response.status >= 300 && response.status < 400 ? response.headers.get('location') : null;
@@ -136,7 +170,8 @@ export function detectBoards(html, name = '') {
   const counts = new Map();
   for (const [pattern, build] of BOARD_PATTERNS) {
     for (const match of text.matchAll(pattern)) {
-      const board = build(...match.slice(1));
+      const built = build(...match.slice(1));
+      const board = built && boardUrl(built);
       if (board && boardProvider(name, board)) counts.set(board, (counts.get(board) || 0) + 1);
     }
   }
@@ -397,7 +432,7 @@ function filterJobs(jobs, filter, location) {
 
 // A careers-page source checked the way a board is: jobs for discovery, or an Error
 // whose message tells the candidate what to do next.
-export async function careersPageJobs(source, filter = '', location = '', { fetcher = fetch, render = true, launch, renderer = renderPage, discoverBoard } = {}) {
+export async function careersPageJobs(source, filter = '', location = '', { fetcher = pinnedFetch, render = true, launch, renderer = renderPage, discoverBoard } = {}) {
   const url = careersPageUrl(source.url);
   const name = String(source.name || '');
   const page = await fetchPage(url, { fetcher });
