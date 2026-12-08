@@ -199,7 +199,7 @@ test('discover() reads a Workday board with POST only to its search endpoint, fi
 
 test('discover() refuses private tenant hosts, non-Workday POSTs and oversized bodies; other boards stay GET', async () => {
   await assert.rejects(discover({ name: 'Firefly', url: FIREFLY }, '', '', { fetcher: async () => response({}), hostCheck: async () => true }), /Unsupported discovery endpoint/);
-  await assert.rejects(discover({ name: 'Acme', url: 'https://careers.example.com/jobs' }), new RegExp(UNSUPPORTED_BOARD.replace(/[()?.]/g, '\\$&')));
+  await assert.rejects(discover({ name: 'Acme', url: 'https://careers.example.com/jobs' }), { message: UNSUPPORTED_BOARD });
   // A Lever board is read with GET and no body, whatever a provider asks for.
   const lever = [];
   await discover({ name: 'Zoox', url: 'https://jobs.lever.co/zoox' }, '', '', { hostCheck: async () => false, fetcher: async (url, init) => { lever.push(init); return response([{ text: 'Engineer', hostedUrl: 'https://jobs.lever.co/zoox/1', categories: { location: 'Remote' } }]); } });
