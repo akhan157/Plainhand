@@ -28,10 +28,13 @@ export function StreamingMessage({ text, author = 'Plainhand' }) {
 // has scrolled up to read history.
 // In page-flow mode the list grows with the page (the assistant thread); the
 // newest entry is brought into view while the candidate is using the thread.
-export function MessageList({ messages, authorFor, renderExtra, streaming, streamingKey, empty, label = 'Conversation', pageFlow, limit }) {
+// expandable adds a "Show the whole conversation" toggle that lifts the bounded height,
+// so a long interview can be read without scrolling a small box.
+export function MessageList({ messages, authorFor, renderExtra, streaming, streamingKey, empty, label = 'Conversation', pageFlow, limit, expandable, id }) {
   const ref = useRef();
   const stick = useRef(true);
   const [showAll, setShowAll] = useState(false);
+  const [tall, setTall] = useState(false);
   const showStream = streaming !== null && streaming !== undefined && streaming !== false;
   useEffect(() => {
     const el = ref.current;
@@ -42,18 +45,27 @@ export function MessageList({ messages, authorFor, renderExtra, streaming, strea
   }, [messages.length, showStream, typeof streaming === 'string' ? streaming.length : 0]);
   const hidden = limit && !showAll ? Math.max(0, messages.length - limit) : 0;
   const shown = hidden ? messages.slice(hidden) : messages;
-  return html`<div class=${'message-list' + (pageFlow ? ' page-flow' : '')} ref=${ref} role="log" aria-label=${label} aria-live="polite" aria-relevant="additions" tabindex=${pageFlow ? undefined : 0} onScroll=${event => { const el = event.currentTarget; stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 40; }}>
+  const listId = id || (expandable ? 'message-list-' + label.toLowerCase().replace(/[^a-z0-9]+/g, '-') : undefined);
+  const list = html`<div class=${'message-list' + (pageFlow ? ' page-flow' : '') + (tall ? ' expanded' : '')} id=${listId} ref=${ref} role="log" aria-label=${label} aria-live="polite" aria-relevant="additions" tabindex=${pageFlow ? undefined : 0} onScroll=${event => { const el = event.currentTarget; stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 40; }}>
     ${hidden ? html`<div class="show-earlier"><button type="button" class="button ghost small" onClick=${() => setShowAll(true)}><${Icon} name="clock" />Show ${hidden} earlier ${hidden === 1 ? 'message' : 'messages'}</button></div>` : null}
     ${shown.length ? shown.map((m, i) => { const extra = renderExtra?.(m); return html`<div class=${'entry from-' + m.role} key=${m.id || i} data-id=${m.id}><${Message} message=${m} author=${authorFor(m)} />${extra ? html`<div class="entry-extras">${extra}</div>` : null}</div>`; }) : !showStream ? empty || null : null}
     ${showStream ? html`<${StreamingMessage} key=${streamingKey || 'stream'} text=${typeof streaming === 'string' ? streaming.trim() : ''} />` : null}
+  </div>`;
+  if (!expandable || pageFlow) return list;
+  return html`<div class="message-list-wrap">
+    <div class="message-list-tools"><button type="button" class="button ghost small" aria-expanded=${tall ? 'true' : 'false'} aria-controls=${listId} onClick=${() => setTall(v => !v)}><${Icon} name=${tall ? 'chevronUp' : 'chevronDown'} />${tall ? 'Collapse conversation' : 'Expand conversation'}</button></div>
+    ${list}
   </div>`;
 }
 
 // Text entry with a send button. Enter sends; Shift+Enter adds a line.
 // The draft is kept in the session store, so a refresh never clears it.
+// Expand turns the two-line box into a roomy editor (and back); the box can also be
+// dragged taller.
 export function Composer({ draftKey, onSend, disabled, busy, running, onStop, placeholder = 'Write a message…', label = 'Your message', hint, sendLabel = 'Send' }) {
   const [value, setValue] = useDraft(draftKey, '');
   const [sending, setSending] = useState(false);
+  const [expanded, setExpanded] = useState(false);
   async function send(event) {
     event?.preventDefault();
     const text = value.trim();
@@ -73,10 +85,11 @@ export function Composer({ draftKey, onSend, disabled, busy, running, onStop, pl
     if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) send(event);
   }
   const id = 'composer-' + draftKey;
-  return html`<form class="composer" onSubmit=${send}>
+  return html`<form class=${'composer' + (expanded ? ' expanded' : '')} onSubmit=${send}>
     <label class="visually-hidden" for=${id}>${label}</label>
-    <textarea id=${id} name="text" rows="2" value=${value} placeholder=${placeholder} disabled=${disabled} onInput=${e => setValue(e.currentTarget.value)} onKeyDown=${key}></textarea>
+    <textarea id=${id} name="text" rows=${expanded ? 10 : 2} value=${value} placeholder=${placeholder} disabled=${disabled} onInput=${e => setValue(e.currentTarget.value)} onKeyDown=${key}></textarea>
     <div class="composer-bar"><small>${hint || 'Enter to send · Shift+Enter for a new line'}</small>
+      <button type="button" class="button ghost small composer-expand" aria-expanded=${expanded ? 'true' : 'false'} aria-controls=${id} aria-label=${expanded ? 'Collapse the message box' : 'Expand the message box'} onClick=${() => setExpanded(!expanded)}><${Icon} name=${expanded ? 'chevronUp' : 'chevronDown'} /><span>${expanded ? 'Collapse' : 'Expand'}</span></button>
       ${running && onStop ? html`<${ActionButton} class="small stop" icon="pause" onClick=${onStop}>Stop</${ActionButton}>`
         : html`<button type="submit" class="button primary small" disabled=${disabled || busy || sending || !value.trim()}>${busy || sending ? html`<${Spinner} />` : html`<${Icon} name="send" />`}${sendLabel}</button>`}</div>
   </form>`;

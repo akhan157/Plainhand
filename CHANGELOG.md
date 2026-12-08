@@ -41,6 +41,42 @@
 - Only public HTTPS addresses are read. Every redirect is checked first, and a slow
   or very large page is cut off instead of holding up the check.
 
+### Profile & brain: say what's wrong, see your story, fill gaps where they show
+
+- **Step 4 lets you correct Plainhand directly.** Under the summary, either choose
+  "This reflects me" or write what's wrong ("I supported the audit, I didn't lead
+  it") and choose "Rebuild with my changes". Your note is saved, listed under "Your
+  notes to Plainhand", and applied every time the summary is rebuilt. You can remove
+  a note.
+- **Your current story, live.** Step 3 has a "Your current story" card with your step 1
+  story and every story you've saved, not only the newest 12. Edit, delete or add one
+  right there; the list updates straight away. Step 4 has the same view, folded under
+  the summary.
+- **Answer gaps where Plainhand names them.** Profile strength now has inputs beside
+  each gap: fill a missing essential, add a story with a number, paste a job link (or
+  pick a saved job) to evaluate when you have fewer than three evaluated roles, and,
+  once you have three, describe real experience for the requirements your roles found
+  no evidence for. Step 4's "Still to learn" has an answer box for each item, saved to
+  your story before the summary is rebuilt.
+- **A roomier chat box.** The message box has an Expand button (and can be dragged
+  taller), and the profile interview has "Expand conversation" so a long chat isn't
+  squeezed into a small window.
+
+### Keeping a draft the fact check flagged
+
+- When the factual review flags your master resume or an application packet, the draft
+  and every flagged issue are kept and shown, instead of only an error. You can still
+  add the real facts and try again.
+- If you checked each flagged line yourself and it's true, tick the confirmation and
+  choose "Override fact check & keep this draft". Plainhand records when you did it,
+  what was flagged and your note, and the master resume or packet shows a "You overrode
+  the automated fact check" note for as long as you use it. You still approve it
+  yourself; the same flags no longer block that approval. A later draft that passes
+  replaces the override.
+- Nothing else changes: Plainhand still writes only from your sources, never hides a
+  flag, never submits an application and never answers work authorization, sponsorship
+  or demographic questions for you.
+
 ## 1.2.1 (2026-12-07)
 
 ### Small fixes from the 1.2.1 audit

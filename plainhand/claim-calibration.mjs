@@ -64,7 +64,16 @@ export const factualSources = sources => (Array.isArray(sources) ? sources : [])
 // A deterministic unsupported finding (a number no factual source states) must be
 // resolved before approval; it is never only advice.
 export const BLOCKING_SIGNALS = ['number-not-in-sources'];
-export const blockingFindings = calibration => (calibration?.claims || []).filter(claim => claim.rating === 'unsupported' && (claim.signals || []).some(code => BLOCKING_SIGNALS.includes(code)));
+// A claim the candidate explicitly kept after reading the flag (a fact-check override,
+// recorded with its time and the flagged issues) no longer blocks; it stays unsupported
+// in the calibration, so it is still shown, never hidden.
+export const blockingFindings = calibration => (calibration?.claims || []).filter(claim => claim.rating === 'unsupported' && !claim.factCheckOverridden && (claim.signals || []).some(code => BLOCKING_SIGNALS.includes(code)));
+// Marks the claims that block today as kept by the candidate's fact-check override.
+export function overrideBlocking(calibration) {
+  if (!calibration?.claims) return calibration;
+  const ids = new Set(blockingFindings(calibration).map(claim => claim.id));
+  return { ...calibration, claims: calibration.claims.map(claim => ids.has(claim.id) ? { ...claim, factCheckOverridden: true } : claim) };
+}
 // "about 20%", "nearly $2,000", "~40": rounding the reader is told about.
 const HEDGE = /(?:about|around|approximately|approx\.?|roughly|nearly|almost|close to|~)\s*\$?\s*$/i;
 // Stock phrasing hiring managers name as a sign of generic, AI-written applications.

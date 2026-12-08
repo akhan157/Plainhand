@@ -392,6 +392,9 @@ export function createCloudApp(deps) {
     }
     if (p === '/api/action/undo') return json(res, 200, await registry.undo(cleanText(input.undoToken, 100)));
     if (p === '/api/understanding/approve') { await ui('understanding.approve'); return json(res, 200, { ok: true }); }
+    // Hosted: the note is saved here; the connected chat rebuilds the summary with it.
+    if (p === '/api/understanding/feedback') return json(res, 200, { ...(await ui('understanding.feedback', { text: input.text })), taskId: null, chat: true });
+    if (p === '/api/understanding/feedback/remove') { await ui('understanding.removeFeedback', { id: input.id }); return json(res, 200, { ok: true }); }
     if (p === '/api/sources') { await ui('sources.add', { name: input.name, url: input.url }); return json(res, 200, { ok: true }); }
     if (p === '/api/sources/remove') { await ui('sources.remove', { sourceId: input.id }); return json(res, 200, { ok: true }); }
     if (p === '/api/jobs') {
@@ -437,15 +440,18 @@ export function createCloudApp(deps) {
     if (p === '/api/jobs/apply-link') return json(res, 200, await ui('jobs.setApplyLink', { jobId: input.id, applyUrl: input.applyUrl }));
     if (p === '/api/format/save') return json(res, 200, await ui('format.save', input.reset ? { reset: true } : { format: input.format }));
     if (p === '/api/standard/approve') { await ui('standard.approve', {}); return json(res, 200, { ok: true }); }
+    if (p === '/api/standard/override') return json(res, 200, await ui('standard.overrideFactCheck', { confirm: input.confirm === true, ...(typeof input.note === 'string' ? { note: input.note } : {}) }));
     if (p === '/api/settings/autonomy') return json(res, 200, await ui('settings.autonomy', { enabled: input.enabled === true, ...(input.perDay != null ? { perDay: Number(input.perDay) } : {}), ...(input.minScore != null ? { minScore: Number(input.minScore) } : {}) }));
     if (p === '/api/settings/role-order') return json(res, 200, await ui('settings.roleOrder', { order: input.order }));
     if (p === '/api/samples/add') return json(res, 200, await ui('profile.addWritingSample', { title: input.title || '', text: input.text }));
     if (p === '/api/samples/remove') { await ui('profile.removeWritingSample', { id: input.id }); return json(res, 200, { ok: true }); }
     if (p === '/api/story/edit') return json(res, 200, await ui('profile.editStory', { key: input.key, text: input.text }));
     if (p === '/api/story/remove') { await ui('profile.removeStory', { key: input.key }); return json(res, 200, { ok: true }); }
+    if (p === '/api/story/add') return json(res, 200, await ui('profile.addStory', { text: input.text, ...(typeof input.topic === 'string' && input.topic ? { topic: input.topic } : {}) }));
     if (p === '/api/calibration/decide') return json(res, 200, (await ui('calibration.decide', { jobId: input.id, claimId: input.claimId, decision: input.decision })) || { ok: true });
     if (p === '/api/line/remove') { await ui('line.removeStatement', { index: input.index }); return json(res, 200, { ok: true }); }
     if (p === '/api/packet/approve') { await ui('packet.approve', { jobId: input.id }); return json(res, 200, { ok: true }); }
+    if (p === '/api/packet/override') return json(res, 200, await ui('packet.overrideFactCheck', { jobId: input.id, confirm: input.confirm === true, ...(typeof input.note === 'string' ? { note: input.note } : {}) }));
     return json(res, 404, { error: 'Not found.' });
   }
 

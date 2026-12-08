@@ -12,6 +12,7 @@ import { RequestBox } from './profile.mjs';
 import { AppFill, nativeBrowser } from './native-fill.mjs';
 import { contextSave } from './job-context.mjs';
 import { displayResume } from './resume-layout.mjs';
+import { FlaggedIssues, OverrideControl, OverrideBadge } from './fact-check.mjs';
 
 const artifactHref = file => `/api/artifact?path=${encodeURIComponent(file)}&token=${encodeURIComponent(token)}`;
 const artifactLabel = file => file.endsWith('.md') ? 'Answers' : file.includes('cover-letter') ? 'Cover letter PDF' : 'Resume PDF';
@@ -191,19 +192,44 @@ function QueueNav({ job, kind }) {
 
 // A prepare the factual review stopped: which sentence, why, and what to do about it.
 // Only a claim the sources do not back stops a packet; wording concerns arrive as notes.
+// The flagged draft is kept (job.factCheck) and shown under the issues, so the candidate
+// can read it and, if they checked every flagged line, explicitly override the fact check.
 function ReviewFailure({ job, preparing }) {
-  const review = job.review;
-  if (!review || (review.passed && !(review.issues || []).length)) return null;
+  const review = job.factCheck?.review || job.review;
+  if (!review || review.overridden || (review.passed && !(review.issues || []).length)) return null;
   const problems = review.problems?.length ? review.problems : (review.issues || []).map(reason => ({ where: null, sentence: null, reason }));
+  const flagged = job.factCheck?.packet ? job.factCheck : null;
+  const current = flagged && flagged.contextHash === store.state.contextHash && !job.submittedAt;
   return html`<${Notice} tone="danger" title=${problems.length > 1 ? 'Plainhand could not finish this packet: some sentences are not backed by your sources' : 'Plainhand could not finish this packet: one sentence is not backed by your sources'}>
-    <ul class="plain-list">${problems.map((p, k) => html`<li key=${k}>${p.where ? html`<strong>${p.where === 'cover letter' ? 'Cover letter' : p.where === 'answer' ? 'Answer' : 'Resume line'}</strong> ` : null}${p.sentence ? html`<q>${p.sentence}</q> ` : null}${p.reason ? html`<span class="muted-text">${p.reason}</span>` : null}</li>`)}</ul>
+    <${FlaggedIssues} problems=${problems} />
     <p><strong>What you can do</strong></p>
     <ul class="plain-list">
       <li><strong>Edit:</strong> if it is true, add it under “Your answers or corrections” on the Fit tab. Your sources then back it.</li>
       <li><strong>Try again:</strong> if it is not true or you can do without it, prepare again. The next draft is written without it.</li>
+      ${flagged ? html`<li><strong>Keep it:</strong> if you checked every flagged line yourself and it is true, read the draft below and override the fact check.</li>` : null}
     </ul>
     <div class="action-row"><${Button} class="small" iconEnd="arrow" onClick=${() => setJobTab('fit')}>Add it on the Fit tab</${Button}><${ActionButton} class="small" icon="file" disabled=${!!preparing || !job.selected || !job.evaluation} onClick=${() => queueTask('prepare', job.id)}>Prepare again</${ActionButton}></div>
-  </${Notice}>`;
+  </${Notice}>
+  ${flagged ? html`<section class="flagged-draft" aria-label="Flagged packet draft">
+    <details class="trace" open=${!job.packet}><summary><${Icon} name="file" />Read the flagged draft</summary>
+      <${PacketDocuments} packet=${flagged.packet} idPrefix=${'flagged-' + job.id} label="Flagged" />
+    </details>
+    ${store.demo ? null : current ? html`<${OverrideControl} idPrefix=${'packet-' + job.id} what="packet" disabled=${!!preparing} onOverride=${async note => { await api('packet/override', { id: job.id, confirm: true, note }); toast('Override recorded. The documents were built from this draft; read them, then approve if they’re right.'); refresh(); }} />`
+      : html`<p class="muted-text">${job.submittedAt ? 'This application was already submitted.' : 'Your profile changed since this draft was written, so it can’t be kept. Prepare the application again.'}</p>`}
+  </section>` : null}`;
+}
+
+// The resume, cover letter and answers of one packet, as the reader sees them.
+function PacketDocuments({ packet, idPrefix, label = '' }) {
+  return html`<div class="packet-documents" id=${idPrefix}>
+    <article class="document" aria-label=${(label ? label + ' ' : '') + 'resume'}>
+      <h4 class="doc-name">${store.state.profile.name}</h4><p class="doc-contact">${[store.state.profile.email, store.state.profile.location].filter(Boolean).join(' · ')}</p>
+      ${displayResume(packet.resume).map((entry, i, shown) => { const prev = shown[i - 1], h = entry.heading, newHeading = h && (!prev || JSON.stringify(prev.heading || null) !== JSON.stringify(h) || prev.section !== entry.section);
+        return html`${i === 0 || prev.section !== entry.section ? html`<h5>${entry.section}</h5>` : null}${newHeading ? html`<p class="doc-heading"><strong>${h.org || h.title}</strong>${h.org && h.title ? html`, <em>${h.title}</em>` : null}${h.dates ? html`<span>${h.dates}</span>` : null}</p>` : null}${entry.text ? html`<p key=${i} class=${h ? 'doc-bullet' : ''}>${entry.text}</p>` : null}`; })}
+    </article>
+    <article class="document letter" aria-label=${(label ? label + ' ' : '') + 'cover letter'}><p>${packet.coverLetter}</p></article>
+    ${(packet.answers || []).map((a, i) => html`<div class="qa" key=${i}><h4>${a.question}</h4><p>${a.answer}</p></div>`)}
+  </div>`;
 }
 
 function PacketTab({ job }) {
@@ -221,6 +247,7 @@ function PacketTab({ job }) {
     <${QueueNav} job=${job} kind="review" />
     <${ReviewFailure} job=${job} preparing=${preparing} />
     ${job.stale ? html`<${Notice} tone="danger" title="This packet is out of date">Your profile or the job context changed. Re-evaluate and prepare again before using it.</${Notice}>`
+      : job.factCheckOverride?.factCheckOverridden ? html`<${OverrideBadge} override=${job.factCheckOverride} what="packet" />`
       : html`<${Notice} tone="success">Source references and a separate factual review passed. Read the actual wording and documents before approving.</${Notice}>`}
     ${packet.questions.length ? html`<${Notice} tone="warn" title="Your agent needs a few answers before approval"><ul class="plain-list">${packet.questions.map((q, i) => html`<li key=${i}>${q}</li>`)}</ul><${Button} class="small" iconEnd="arrow" onClick=${() => setJobTab('fit')}>Add answers in role context</${Button}></${Notice}>` : null}
     ${packet.suggestions?.length ? html`<${Section} title="Optional ways to strengthen this application" id="pk-suggest"><ul class="plain-list">${packet.suggestions.map((s, i) => html`<li key=${i}>${s}</li>`)}</ul></${Section}>` : null}
@@ -455,6 +482,7 @@ function timeline(job) {
   if (job.selected) add(job.selectedAt || job.createdAt, 'Chosen for application', 'flag');
   if (job.packet) add(job.packetAt || job.updatedAt || job.createdAt, 'Application packet prepared', 'file');
   if (job.review?.passed) add(job.reviewedAt || job.updatedAt || job.createdAt, 'Factual review passed', 'shield');
+  if (job.factCheckOverride?.factCheckOverridden) add(job.factCheckOverride.at, 'You overrode the automated fact check', 'shield');
   if (job.approvedHash) add(job.approvedAt || job.updatedAt || job.createdAt, 'Packet approved for browser assistance', 'checkCircle');
   if (job.browserCheckpoint) add(job.browserCheckpoint.at || job.updatedAt || job.createdAt, 'Form progress saved', 'layers');
   for (const contact of job.record?.contacts || []) add(contact.addedAt, `Contact added: ${contact.name}${contact.role ? ', ' + contact.role : ''}`, 'user');

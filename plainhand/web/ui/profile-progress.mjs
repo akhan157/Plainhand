@@ -66,3 +66,12 @@ export function setupChecklist(state, options = {}) {
     needed: !connect.done || profile.some(step => !step.done && !step.optional) || !job.done,
   };
 }
+
+// Everything Plainhand currently holds as the candidate's story, in their own words: the
+// step 1 story text and every saved story from the conversation (all of them, in order,
+// never only the newest). Pure, so the Profile page and the tests read the same list.
+export function currentStory(state) {
+  const base = String(state?.profile?.story || '').trim();
+  const told = (state?.conversation || []).filter(m => m?.role === 'user' && m.key);
+  return { base, told, count: told.length + (base ? 1 : 0) };
+}
