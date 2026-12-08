@@ -36,10 +36,12 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: macOS, os: macos-latest, browsers: /Users/runner/Library/Caches/ms-playwright }
-          - { name: Windows, os: windows-latest, browsers: 'C:\Users\runneradmin\AppData\Local\ms-playwright' }
+          - { name: macOS, os: macos-latest }
+          - { name: Windows, os: windows-latest }
     env:
       JOURNEY_OUT: output/clean-machine-journey
+      # One Chromium folder for the driver, the installer and the app, so it can be cached.
+      PLAYWRIGHT_BROWSERS_PATH: ${{ github.workspace }}/.ms-playwright
     steps:
       # The commit a pull request proposes, not the merge with main: the installer below
       # downloads this same commit, so the test runs the code under review.
@@ -55,7 +57,7 @@ jobs:
       - name: Cache Chromium
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
-          path: ${{ matrix.browsers }}
+          path: ${{ github.workspace }}/.ms-playwright
           key: playwright-chromium-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
       - name: Install Chromium for the journey driver
         run: npx playwright install chromium
