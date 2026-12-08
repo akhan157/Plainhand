@@ -12,7 +12,7 @@ import { ActivityPage, UsagePage } from './ui/activity.mjs';
 import { ConnectionsPage, WorkspacePage, AntigravityDialog, ClearConversationDialog, ImportDialog } from './ui/settings.mjs';
 import { LocalReleaseNotice } from './ui/local-release.mjs';
 import { syncWithState } from './ui/agent.mjs';
-import { JobPanel, ConfirmSubmissionDialog } from './ui/jobpanel.mjs';
+import { JobPanel, ConfirmSubmissionDialog, UnsubmitDialog } from './ui/jobpanel.mjs';
 import { TaskCard } from './ui/conversation.mjs';
 import { InsightsPage } from './ui/insights.mjs';
 import { initPwa, usePwa, promptInstall, applyUpdate, IosInstallDialog, extractLaunchAction } from './ui/pwa.mjs';
@@ -158,6 +158,7 @@ function Dialogs() {
   if (d.type === 'add-source') return html`<${AddSourceDialog} />`;
   if (d.type === 'clear-roles') return html`<${ClearRolesDialog} />`;
   if (d.type === 'confirm-submit') return html`<${ConfirmSubmissionDialog} id=${d.id} />`;
+  if (d.type === 'unsubmit') return html`<${UnsubmitDialog} id=${d.id} />`;
   if (d.type === 'antigravity') return html`<${AntigravityDialog} />`;
   if (d.type === 'clear-conversation') return html`<${ClearConversationDialog} />`;
   if (d.type === 'remove-story') return html`<${RemoveStoryDialog} storyKey=${d.storyKey} />`;

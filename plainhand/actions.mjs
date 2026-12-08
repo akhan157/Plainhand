@@ -34,6 +34,7 @@ const UNDO_TTL_MS = 10 * 60 * 1000;
 // Statuses that only follow a real submission. An external agent cannot move a role
 // that was never sent into one of them; the candidate confirms the submission first.
 const SUBMISSION_DEPENDENT_STATUSES = new Set(['Responded', 'Interview', 'Offer', 'Rejected']);
+const PRESUBMIT_STATUSES = new Set(['Apply', 'Evaluated']);
 // Older tracker imports may have an Applied row without a submission timestamp.
 const hasSubmission = job => Boolean(job.submittedAt || job.submittedPacket?.submittedAt)
   || job.status === 'Applied' || (Array.isArray(job.statusHistory) && job.statusHistory.some(entry => entry?.to === 'Applied'));
@@ -143,7 +144,29 @@ export function buildDigest(state, { features = FEATURES } = {}) {
   };
 }
 
-export function createRegistry({ workspace, workflow, usage = workflow?.usage, features = FEATURES } = {}) {
+// What a submission writes on a job. Taking it back puts exactly these back.
+const SUBMISSION_FIELDS = ['status', 'stage', 'statusHistory', 'submittedAt', 'submittedAtBasis', 'confirmedAt', 'submittedPacket', 'submissionSource', 'submissionEvidence'];
+const pickSubmission = job => Object.fromEntries(SUBMISSION_FIELDS.map(key => [key, structuredClone(job[key])]));
+// Where an application stands before anything is sent, from what the job already holds.
+function presubmitStage(job) {
+  if (job.approvedHash) return job.browserCheckpoint?.packetHash === job.approvedHash ? 'awaiting-user-submit' : 'approved';
+  if (job.packet) return job.packet.questions?.length ? 'awaiting-answer' : 'packet-ready';
+  return job.evaluation ? 'evaluated' : job.stage;
+}
+// The status the job had before the candidate said it was submitted.
+function presubmitStatus(job) {
+  const history = Array.isArray(job.statusHistory) ? job.statusHistory : [];
+  const confirmed = history.findLast(entry => entry?.to === 'Applied');
+  const before = confirmed?.from;
+  if (before && STATUS_VALUES.has(before) && !['Applied', 'Responded', 'Interview', 'Offer', 'Rejected'].includes(before)) return before;
+  return job.packet ? 'Apply' : 'Evaluated';
+}
+const isoOrNull = (value, createdAt) => {
+  const time = Date.parse(value);
+  return Number.isFinite(time) && time <= Date.now() + 60_000 && time >= Date.parse(createdAt || 0) ? new Date(time).toISOString() : null;
+};
+
+export function createRegistry({ workspace, workflow, usage = workflow?.usage, features = FEATURES, onSubmitted = null } = {}) {
   const undos = new Map();
   const digestOf = state => buildDigest(state, { features });
   const audit = new AuditLog(workspace);
@@ -672,6 +695,15 @@ export function createRegistry({ workspace, workflow, usage = workflow?.usage, f
       if (input.status === 'Applied') throw new ActionError('candidate_only', 'Confirm that you personally submitted this application.', { panel: { type: 'job', id: input.jobId } });
       await mutateJob(input.jobId, async (job, state) => {
         if (!job.evaluation) throw new ActionError('failed', 'Evaluate this job before adding it to the application tracker.');
+        // Moving a role back to a status from before sending takes the submission back too:
+        // a role cannot be "Apply" and also carry a submitted record that locks it. Only the
+        // candidate may do this; an agent never reopens an application the candidate sent.
+        if (PRESUBMIT_STATUSES.has(input.status) && (job.submittedAt || job.submittedPacket)) {
+          if (ctx?.actor !== 'ui') throw new ActionError('candidate_only', 'This application is marked as submitted. Only you can take that back, in Plainhand (“I haven’t submitted yet” on the Apply tab).', { panel: { type: 'job', id: input.jobId } });
+          clearSubmission(job, input.status);
+          await syncTracker(workspace, state);
+          return;
+        }
         // An external agent cannot skip the submission: the candidate confirms it first.
         if (ctx?.actor === 'mcp' && SUBMISSION_DEPENDENT_STATUSES.has(input.status) && !hasSubmission(job)) throw new ActionError('candidate_only', `${input.status} follows a submitted application. Confirm that you submitted this application in Plainhand first.`, { panel: { type: 'job', id: input.jobId } });
         recordStatusChange(job, input.status);
@@ -779,20 +811,59 @@ export function createRegistry({ workspace, workflow, usage = workflow?.usage, f
     run: async (ctx, input) => ({ result: await new Corrections(workspace).approve(cleanText(input.id, 100)) }) });
   define({ name: 'corrections.reject', tier: 'candidate', title: 'Reject a correction', description: 'The candidate rejects a proposed correction.', input: { id: 'string' }, panel: () => ({ type: 'workspace' }),
     run: async (ctx, input) => ({ result: await new Corrections(workspace).reject(cleanText(input.id, 100)) }) });
-  define({ name: 'jobs.confirmSubmitted', tier: 'candidate', title: 'I submitted this application', description: 'The candidate confirms they personally submitted the application; records Applied and the exact packet they sent. A later revision never changes that submitted record.', input: { jobId: 'string' }, panel: input => ({ type: 'job', id: input.jobId }),
+  define({ name: 'jobs.confirmSubmitted', tier: 'candidate', title: 'I submitted this application', description: 'The candidate confirms they personally submitted the application; records Applied and the exact packet they sent. A later revision never changes that submitted record.', input: { jobId: 'string', detectedAt: 'string?', applicationId: 'string?', evidence: 'string[]?' }, panel: input => ({ type: 'job', id: input.jobId }),
     run: async (ctx, input) => {
+      let before, after, confirmedAt;
       await mutateJob(input.jobId, async (job, state) => {
         if (!job.evaluation) throw new ActionError('failed', 'Evaluate this job before adding it to the application tracker.');
-        const submittedAt = job.submittedAt || now();
+        before = pickSubmission(job);
+        // When Plainhand saw the employer's confirmation, that is when it was sent; the
+        // candidate's click comes later. The record says which of the two it holds.
+        const detected = job.submittedAt ? null : isoOrNull(input.detectedAt, job.createdAt);
+        confirmedAt = now();
+        const submittedAt = job.submittedAt || detected || confirmedAt;
         // The packet identity is frozen at the candidate's confirmation: later edits
         // cannot rewrite which version was actually sent with the application.
         if (!job.submittedPacket) job.submittedPacket = { approvedHash: job.approvedHash || null, packetHash: job.packet ? digest(job.packet) : null, submittedAt };
         recordStatusChange(job, 'Applied');
         job.stage = 'submitted'; job.submittedAt = submittedAt; job.submissionSource = 'candidate-confirmed';
+        if (!before.submittedAt) {
+          job.submittedAtBasis = detected ? 'detected' : 'confirmed'; job.confirmedAt = confirmedAt;
+          const id = typeof input.applicationId === 'string' && /^[A-Za-z0-9-]{3,64}$/.test(input.applicationId) ? input.applicationId : '';
+          if (detected && (id || input.evidence?.length)) job.submissionEvidence = { ...(id ? { applicationId: id } : {}), lines: (input.evidence || []).slice(0, 4).map(line => cleanText(line, 200)) };
+        }
+        after = digest(pickSubmission(job));
         await syncTracker(workspace, state);
       });
-      return { result: { status: 'Applied' } };
+      // The application window has done its job. Closing it also stops a logged-in browser
+      // from lingering with Plainhand's guard off. A failure here never undoes the confirmation.
+      try { await onSubmitted?.(input.jobId); } catch {}
+      return { result: { status: 'Applied' }, undo: before.submittedAt ? null : () => mutateJob(input.jobId, async (job, state) => {
+        // Only this very confirmation can be taken back this way.
+        if (digest(pickSubmission(job)) !== after) throw new ActionError('failed', 'This application changed since; undo is no longer safe. Use “I haven’t submitted yet” on the Apply tab instead.');
+        clearSubmission(job);
+        await syncTracker(workspace, state);
+      }) };
     } });
+  define({ name: 'jobs.unconfirmSubmitted', tier: 'candidate', title: 'I haven’t submitted yet', description: 'The candidate says they did not send this application after all, or sent it by mistake in the tracker. Clears the submitted record and returns the role to where it was before, so browser help works again. Recorded in the status history.', input: { jobId: 'string' }, panel: input => ({ type: 'job', id: input.jobId }),
+    run: async (ctx, input) => {
+      await mutateJob(input.jobId, async (job, state) => {
+        if (!job.submittedAt && !job.submittedPacket && job.status !== 'Applied') throw new ActionError('failed', 'This application is not marked as submitted.');
+        if (['Responded', 'Interview', 'Offer', 'Rejected'].includes(job.status)) throw new ActionError('failed', `This application is marked ${job.status}, which only follows a real submission. Change its status first if you need to take the submission back.`);
+        clearSubmission(job);
+        await syncTracker(workspace, state);
+      });
+      return { result: { status: 'Apply' } };
+    } });
+  // Shared by the explicit action and the ten-minute undo of the confirmation.
+  function clearSubmission(job, chosen = null) {
+    const target = chosen || presubmitStatus(job);
+    const from = job.status;
+    for (const key of ['submittedAt', 'submittedAtBasis', 'confirmedAt', 'submittedPacket', 'submissionSource', 'submissionEvidence']) delete job[key];
+    if (from !== target) recordStatusChange(job, target).reason = 'not-submitted';
+    else job.statusHistory = [...(job.statusHistory || []), { from, to: target, at: now(), reason: 'not-submitted' }].slice(-50);
+    job.stage = presubmitStage(job);
+  }
 
   for (const feature of features) feature.register?.({ define, workspace, workflow, usage, helpers: { mutateJob, recordWrite, findJob, label, ActionError, buildDigest, run: (name, input, options) => registry.run(name, input, options), undo: (token, options) => registry.undo(token, options) } });
 

@@ -320,7 +320,9 @@ inspecting again, so in-session edits and the current form step are preserved.
 
 When login or a challenge needs your attention, use **Handle sign-in or
 verification** to take control, then **Resume inspection** to reapply the write
-guard and inspect the same page. Your local browser must be visible for manual
+guard and inspect the same page. After **Take over the browser** (for your own
+Submit), **Resume inspection** only reads the page and leaves the guard off;
+**Let Plainhand hold the form again** puts it back. Your local browser must be visible for manual
 steps. Never treat this as confirmation that a CAPTCHA has been solved.
 
 Changing candidate evidence invalidates approval through context fingerprints.
