@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 1.2.2 (2026-12-07)
+
 ### Company board links
 
 - EU Lever boards (`jobs.eu.lever.co/<company>`) can be checked now. Before,
@@ -38,8 +40,10 @@
 - A page behind a bot check or a sign-in gets a plain explanation, and Plainhand
   never tries to get past either. LinkedIn, Indeed, Glassdoor and other job boards
   are still refused, with a note to use the company's own page.
-- Only public HTTPS addresses are read. Every redirect is checked first, and a slow
-  or very large page is cut off instead of holding up the check.
+- Only public HTTPS addresses are read. Every redirect is checked first, Plainhand
+  connects only to the address it checked (so a name can't switch to a private
+  address in between), and a slow or very large page is cut off instead of holding
+  up the check.
 
 ### Profile & brain: say what's wrong, see your story, fill gaps where they show
 
