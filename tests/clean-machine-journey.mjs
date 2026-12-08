@@ -167,7 +167,7 @@ async function journey() {
   const sites = await startSiteFixtures();
   const browser = await chromium.launch({ headless: true });
   const pdf = await resumePdf(browser);
-  const errors = [];
+  const errors = [], apiFailures = [];
   let run, page;
   try {
     run = startLauncher(['--no-open'], cleanEnv({
@@ -183,6 +183,12 @@ async function journey() {
     page = await context.newPage();
     page.on('pageerror', error => errors.push(error.message));
     page.on('console', message => { if (message.type() === 'error') errors.push(message.text()); });
+    // A failed request names its cause in the log, not only as a toast that fades.
+    page.on('response', async response => {
+      if (!response.url().includes('/api/') || response.status() < 400) return;
+      const line = `${response.request().method()} ${new URL(response.url()).pathname} -> ${response.status()} ${(await response.text().catch(() => '')).slice(0, 400)}`;
+      apiFailures.push(line); say(`api failure: ${line}`);
+    });
 
     // 1. Connections: choose Claude, check it.
     await page.goto(`${base}/#connections`);

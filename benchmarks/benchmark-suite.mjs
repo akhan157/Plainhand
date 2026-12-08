@@ -68,7 +68,8 @@ const specs = files.filter(name => name.endsWith('.spec.mjs'));
 if (specs.join() !== Object.values(configs).sort().join()) {
   throw new Error('Register each Playwright spec and its config in benchmark-suite.mjs.');
 }
-const support = ['cloud-test-db.mjs', 'extension-fixture.mjs', 'run-test-suite.mjs', 'test-all.mjs', ...Object.keys(configs)];
+// Run by .github/workflows/clean-machine-journey.yml against an installed copy, never in-process.
+const support = ['clean-machine-journey.mjs', 'cloud-test-db.mjs', 'extension-fixture.mjs', 'run-test-suite.mjs', 'test-all.mjs', ...Object.keys(configs)];
 const unclassified = files.filter(name => /\.[cm]?js$/.test(name) && ![...nodeFiles, ...specs, ...optIn, ...support].includes(name));
 if (unclassified.length) throw new Error(`Classify these tests/ files in benchmark-suite.mjs: ${unclassified.join(', ')}`);
 const desktopFiles = (await readdir(path.join(root, 'desktop/tests'))).filter(name => name.endsWith('.test.cjs')).sort();

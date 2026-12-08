@@ -9,7 +9,7 @@ import { spawnSync } from 'node:child_process';
 import path from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
-import { executeAgent, CLI_INSTRUCTIONS } from '../plainhand/agents.mjs';
+import { executeAgent, CLI_INSTRUCTIONS, windowsShellCommand, claudeModelArgs } from '../plainhand/agents.mjs';
 import { installFakeClaude } from './helpers/journey-fake-claude.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -64,4 +64,32 @@ test('install.sh installs a full commit or a branch and refuses other versions',
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
+});
+
+// What a Windows program's C runtime makes of a command line (CommandLineToArgvW rules).
+function windowsSplit(line) {
+  const args = [];
+  let current = '', has = false, quoted = false;
+  for (let i = 0; i < line.length; i++) {
+    let slashes = 0;
+    while (line[i] === '\\') { slashes++; i++; }
+    if (line[i] === '"') {
+      current += '\\'.repeat(Math.floor(slashes / 2)); has = true;
+      if (slashes % 2) current += '"'; else quoted = !quoted;
+    } else {
+      current += '\\'.repeat(slashes);
+      if (i >= line.length) break;
+      if (/\s/.test(line[i]) && !quoted) { if (has || current) args.push(current); current = ''; has = false; } else { current += line[i]; has = true; }
+    }
+  }
+  if (has || current) args.push(current);
+  return args;
+}
+
+test('on Windows every argument reaches a .cmd command whole: empty, JSON, a sentence, a path with spaces', () => {
+  const args = ['-p', '--output-format', 'json', '--tools', '', '--mcp-config', '{"mcpServers":{}}', '--setting-sources', '', ...claudeModelArgs({ PLAINHAND_CLAUDE_MODEL: 'sonnet', PLAINHAND_CLAUDE_EFFORT: 'low' }), '--system-prompt', CLI_INSTRUCTIONS,
+    '-c', 'model_instructions_file="C:\\Users\\Ana Lopez\\AppData\\Local\\Temp\\plainhand-agent-x\\instructions.txt"', 'ends with a slash\\', 'say "hi" & (bye)'];
+  const command = 'C:\\Users\\Ana Lopez\\.plainhand\\app\\node_modules\\.bin\\claude.cmd';
+  assert.deepEqual(windowsSplit(windowsShellCommand(command, args)), [command, ...args]);
+  assert.equal(windowsShellCommand('claude', ['--tools', '', 'plain-1.2']), 'claude --tools "" plain-1.2');
 });
