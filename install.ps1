@@ -8,7 +8,8 @@ $HomeDir = if ($env:PLAINHAND_HOME) { $env:PLAINHAND_HOME } else { Join-Path $HO
 $BinDir = if ($env:PLAINHAND_BIN_DIR) { $env:PLAINHAND_BIN_DIR } else { Join-Path $HomeDir "bin" }
 $App = Join-Path $HomeDir "app"
 $Workspace = Join-Path $HomeDir "workspace"
-# latest (default) = newest GitHub release; main = development version; or a tag such as v1.1.2.
+# latest (default) = newest GitHub release; main = development version; a tag such as
+# v1.1.2; or, for testing, a full commit or refs/heads/<branch>.
 $Version = if ($env:PLAINHAND_VERSION) { $env:PLAINHAND_VERSION } else { "latest" }
 $NoStart = ($env:PLAINHAND_NO_START -eq "1") -or ($args -contains "--no-start")
 
@@ -64,8 +65,13 @@ try {
     $Ref = "refs/tags/$Tag"; $Label = $Tag
   } elseif ($Version -match '^v[0-9]') {
     $Ref = "refs/tags/$Version"; $Label = $Version
+  } elseif ($Version -cmatch '^[0-9a-f]{40}$') {
+    # A full commit or a branch, so a pull request can install and test its own code.
+    $Ref = $Version; $Label = "commit $($Version.Substring(0, 7))"
+  } elseif ($Version -cmatch '^refs/heads/[A-Za-z0-9._/-]+$') {
+    $Ref = $Version; $Label = "branch $($Version.Substring(11))"
   } else {
-    throw "PLAINHAND_VERSION must be latest, main or a release tag such as v1.1.2."
+    throw "PLAINHAND_VERSION must be latest, main, a release tag such as v1.1.2, a full commit, or refs/heads/<branch>."
   }
   Write-Host "Downloading Plainhand $Label..."
   $zip = Join-Path $temp "plainhand.zip"
