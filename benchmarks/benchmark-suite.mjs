@@ -62,6 +62,7 @@ const cloudFiles = nodeFiles.filter(name => /^test-(cloud-|extension-|mobile-pwa
 const coreFiles = nodeFiles.filter(name => !cloudFiles.includes(name));
 const configs = {
   'playwright-onboarding.config.mjs': 'test-cloud-onboarding.spec.mjs',
+  'playwright-claude-handoff.config.mjs': 'test-cloud-claude-handoff.spec.mjs',
   'playwright-workspace-transfer.config.mjs': 'test-cloud-workspace-transfer.spec.mjs',
 };
 const specs = files.filter(name => name.endsWith('.spec.mjs'));
