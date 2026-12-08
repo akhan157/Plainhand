@@ -1,5 +1,28 @@
 # Plainhand verification matrix
 
+## Plainhand 1.2.1 to 1.2.3, 6–8 December 2026
+
+Three kinds of evidence: **live** (real model or real third-party site),
+**automated** (CI and local suites on fixtures and simulated portals), and
+**not verified**. Live runs used a fictional candidate in a throwaway workspace;
+nothing was submitted.
+
+| Area | Live | Automated | Not verified |
+| --- | --- | --- | --- |
+| Master resume and packets (1.2.1) | PASS on Claude Opus: master finished; packets for Stripe, Harvey, Outreach and a fictional role; 2 of 4 prepares that stopped before the redraft fix now finish | `test:plainhand`, `test-u14-cost` (faulted-note master) | Other providers on this build |
+| Form fill, Greenhouse / Ashby / Lever (1.2.1) | PASS, fill only: Stripe (Greenhouse via redirect) 15 filled / 8 left; Harvey (Ashby) 9 / 6; Outreach (Lever) 6 / 12; resume uploads accepted | `test-plainhand-real-portal-regressions`, UI suite | Real submission (M7) |
+| Other 1.2.1 flows | PASS: suggested wording, role notes after approval, interview prep, follow-ups, CSV download, `.ics` time, PDF import without `pdftotext`, workspace export/import | Unit and UI suites | — |
+| Board links (1.2.2) | PASS, GET only, all six board providers on live public boards | Discovery unit tests | — |
+| Company careers pages (1.2.2) | PASS, GET only: Vercel (84), Linear (31), bunq (16), Stripe (7), Tailscale via render (91), Cloudflare via render (100 cap), PostHog (1); LinkedIn, Indeed, Glassdoor and private addresses refused | `test-careers-page` (14 tests, real Chromium render through the guard) | — |
+| Profile Step 4, current story, gap inputs, fact-check override (1.2.2) | PASS: 14/14 post-merge end-to-end checks on combined `main`, including 390px mobile | Unit and UI suites | — |
+| Workday board discovery (1.2.3) | PASS, read only: Firefly (100 of 191 roles, keyword search), NVIDIA (100 with `engineer`); posting URLs HTTP 200 | Discovery unit tests | — |
+| Clear searched roles (1.2.3) | — | Unit and UI suites (rules shared by server and screen, undo, backup, hosted mode) | Live use on a large real list |
+| Workday after sign-in | — | Fixture tests of the multi-step adapter | **NOT VERIFIED LIVE**: needs a real Workday account |
+| Real submission by a user (M7) | — | Submission guard tests | **NOT VERIFIED**: only the user submits |
+| Hosted encrypted backups | — | — | **NOT ACTIVE**: `hosted-backup.yml` runs are all skipped; its variables, secrets and `hosted-backups` environment aren't configured (checked 8 December 2026). The hosted UI shows a beta note asking users to export |
+| Chrome/Edge extension | — | Extension tests in the suite | Not in the Chrome Web Store or Edge Add-ons; developer preview loaded unpacked |
+| Android APK | — | `android-check.yml` emulator check | No APK published in any release; build from source |
+
 ## Evaluation harness, 10 November 2026
 
 | Check | Result | Evidence |

@@ -2,6 +2,26 @@
 
 ## Unreleased
 
+### Saying what Plainhand does today
+
+- **The website says it's a beta.** Home and Workspace on the hosted website
+  now note that automatic cloud backups aren't turned on yet, and ask you to
+  export your workspace every so often to keep your own copy.
+- **Install wording is accurate.** The website no longer says no installer is
+  released. It points to the one-line local install, which brings its own
+  Node.js, and says packaged desktop installers (`.dmg`, `.exe`) aren't
+  released yet.
+- **The extension isn't presented as published.** The Apply tab on the website
+  says the apply kit is how you apply there today, and that the Chrome/Edge
+  extension is a developer preview you load unpacked, not yet in the Chrome Web
+  Store.
+- **Docs match v1.2.3.** The README puts the local install first and describes
+  the website as a beta. Workday wording separates finding roles (works) from
+  applying past sign-in (best effort, not yet checked on a live Workday site).
+  LinkedIn and Indeed wording matches the user guide. The Android app is marked
+  as build-from-source only, since no APK has been published. The verification
+  matrix and the internal gap analysis are updated through 8 December 2026.
+
 ## 1.2.3 (2026-12-07)
 
 ### Workday boards and clearing searched roles

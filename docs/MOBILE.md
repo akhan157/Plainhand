@@ -1,6 +1,8 @@
 # Plainhand on Mobile (iPhone & Android)
 
-Plainhand supports **iPhone and Android today** through both **mobile browsers** and an **installable Progressive Web App (PWA)** at **[https://plainhand-cloud.vercel.app](https://plainhand-cloud.vercel.app)**. On Android there is also a **Plainhand app** (`mobile/`) that fills application forms inside the app; you still tap Submit yourself. A native iOS app (`.ipa` / App Store build) is deferred for a later phase.
+Plainhand supports **iPhone and Android today** through both **mobile browsers** and an **installable Progressive Web App (PWA)** at **[https://plainhand-cloud.vercel.app](https://plainhand-cloud.vercel.app)**. The hosted website is in **beta**: automatic cloud backups aren't turned on yet, so export your workspace regularly (**Workspace → Export**).
+
+The **Android app** (`mobile/`), which fills application forms inside the app, is **deferred**: no APK is published in GitHub Releases or the Play Store yet, so it is build-from-source only. A native iOS app (`.ipa` / App Store build) is also deferred.
 
 ## 1. Mobile options available today
 
@@ -25,7 +27,9 @@ Installing Plainhand as a PWA puts it on your Home Screen and launches it in sta
 
 **Moving an existing local setup to Hosted / Mobile:** In your local Plainhand app, export your workspace (**Workspace → Export**, `.json` up to 3 MiB), then sign in at [https://plainhand-cloud.vercel.app](https://plainhand-cloud.vercel.app) and import it via **Workspace → Import**. Your profile, resume, jobs, writing samples, answer bank, corrections, and core user-layer documents transfer over; credentials, browser cookies, and approvals intentionally reset so you review and reconnect safely.
 
-### Option D: The Plainhand Android app (fills forms on your phone)
+### Option D: The Plainhand Android app (deferred, build from source)
+> **Not published yet.** No APK is attached to any GitHub Release, so there is nothing to download. Developers can build and sideload a debug build from `mobile/` (see below). The rest of this section describes how the app works once built.
+
 The Android app is your hosted Plainhand account plus an **in-app application browser**:
 
 1. Open a role with an approved packet and go to **Apply → Open & fill the application**.
@@ -39,8 +43,8 @@ Details:
 - The employer's page runs in a separate browser view with no access to Plainhand, your files or the app's plugins. It loads over https only.
 - Build and test it: `npm ci --prefix mobile && npm --prefix mobile run build:debug`, then `node mobile/tests/e2e-emulator.mjs` with an emulator running (JDK 21 and the Android SDK are needed). CI runs the same check on Android 15 (`.github/workflows/android-check.yml`).
 
-**Install it (from GitHub Releases, not the Play Store):**
-1. On your Android phone, open the [latest release](https://github.com/akhan157/Plainhand/releases/latest) and download `Plainhand-<version>.apk`.
+**Installing a published release (once an APK is published; none is yet):**
+1. On your Android phone, open the [latest release](https://github.com/akhan157/Plainhand/releases/latest) and download `Plainhand-<version>.apk` if the release lists one.
 2. Open the file. Android asks you to allow your browser to install apps the first time; allow it, then tap **Install**.
 3. Open Plainhand and sign in with the same account you use on the website. Android opens your browser for Google sign-in, then the verified link returns to Plainhand. An email sign-in link can also return to the app. If Android opens the callback in the browser, enable **Settings → Apps → Plainhand → Open by default → Open supported links** and try again.
 
@@ -68,7 +72,7 @@ If you keep Plainhand strictly local on your computer (`127.0.0.1:3210`) and tur
 | Log interviews, contacts, next actions & confirm submissions | Yes | Yes |
 | Chat with connected Claude / ChatGPT (using your mobile AI app) | Yes (once connected) | Yes |
 | Initial AI connector setup (ChatGPT / Claude custom MCP) | Needs computer once | Yes |
-| Automatic browser form filling | Android app: yes, in its in-app browser (you submit). Mobile browsers and the iPhone web app: no | Yes (extension or local app) |
+| Automatic browser form filling | No. (The deferred Android app does this in its in-app browser when built from source.) | Local app: yes. Hosted website: manual apply kit; the Chrome/Edge extension is a developer preview loaded unpacked |
 
 ## 3. Privacy & offline behavior
 
