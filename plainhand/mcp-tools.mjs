@@ -14,7 +14,7 @@ export const TIER_TEXT = {
 export const FALLBACK_PANELS = { 'understanding.approve': () => ({ type: 'profile' }), 'packet.approve': input => ({ type: 'packet', id: input.jobId }),
   'corrections.approve': () => ({ type: 'workspace' }), 'corrections.reject': () => ({ type: 'workspace' }),
   'jobs.confirmSubmitted': input => ({ type: 'job', id: input.jobId }), 'jobs.setStatus': input => ({ type: 'job', id: input.jobId }) };
-export const PANEL_VIEWS = { job: 'applications', packet: 'applications', record: 'applications', profile: 'profile', workspace: 'settings', insights: 'insights', campaigns: 'campaigns', inbox: 'applications' };
+export const PANEL_VIEWS = { job: 'applications', packet: 'applications', record: 'applications', profile: 'profile', workspace: 'settings', insights: 'insights', campaigns: 'campaigns', inbox: 'applications', discover: 'jobs' };
 const PANEL_TABS = { packet: 'packet', record: 'record', form: 'apply' };
 
 // `record.setNextAction` → `plainhand_record_setNextAction`. MCP tool names allow

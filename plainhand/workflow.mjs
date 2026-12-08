@@ -641,7 +641,7 @@ export class Workflow {
         const found = [], failures = [];
         for (const source of sources) {
           check(); await this.progress(id, `Checking ${source.name}`);
-          try { found.push(...await this.scanner(source, task.input.filter || '', task.input.location || '')); }
+          try { for (const item of await this.scanner(source, task.input.filter || '', task.input.location || '')) found.push({ ...item, discovered: { source: source.name, at: now() } }); }
           catch (error) { failures.push(`${source.name}: ${error.message}`); }
         }
         check();
@@ -650,6 +650,8 @@ export class Workflow {
           added = 0;
           for (const item of found) {
             if (latest.jobs.some(j => j.url === item.url || (j.company.toLowerCase() === item.company.toLowerCase() && j.title.toLowerCase() === item.title.toLowerCase()))) continue;
+            // A role the candidate cleared stays cleared until they save it again.
+            if ((latest.dismissedRoles || []).some(d => d?.url === item.url)) continue;
             latest.jobs.push({ ...item, id: randomUUID(), stage: 'inbox', createdAt: now(), description: '', selected: false }); added++;
           }
           latest.events.unshift({ at: now(), text: `Discovery added ${added} new roles. ${failures.length ? failures.join(' ') : 'No applications were started.'}` });

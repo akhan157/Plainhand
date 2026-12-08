@@ -5,7 +5,7 @@
  * Three parts, all with fictional employers and local fixtures:
  *
  *   providers  Every scan provider in providers/ (greenhouse, lever, ashby, workable,
- *              smartrecruiters, recruitee, local-parser): which careers URLs each one
+ *              smartrecruiters, recruitee, workday, local-parser): which careers URLs each one
  *              claims, the exact API URL and fetch options it uses, and the jobs it
  *              parses from recorded-shape JSON, Markdown or parser output. Every job
  *              must meet the Job contract (providers/_types.js).
@@ -32,6 +32,7 @@ import ashbyProvider from '../providers/ashby.mjs';
 import workableProvider from '../providers/workable.mjs';
 import smartRecruitersProvider from '../providers/smartrecruiters.mjs';
 import recruiteeProvider from '../providers/recruitee.mjs';
+import workdayProvider from '../providers/workday.mjs';
 import localParserProvider from '../providers/local-parser.mjs';
 import {
   PORTAL_ADAPTERS, detectPortalAdapter, detectPortalFamily, portalFamilyForAdapter,
@@ -58,9 +59,9 @@ function fixtureCtx(responses) {
   const answer = (url, opts = {}) => {
     requests.push({ url, redirect: opts.redirect || null, timeoutMs: opts.timeoutMs || null });
     if (!(url in responses)) throw new Error('unexpected request ' + url);
-    return typeof responses[url] === 'function' ? responses[url](url) : structuredClone(responses[url]);
+    return typeof responses[url] === 'function' ? responses[url](url, opts) : structuredClone(responses[url]);
   };
-  return { requests, ctx: { transport: 'http', fetchJson: async (url, opts) => answer(url, opts), fetchText: async (url, opts) => answer(url, opts) } };
+  return { requests, ctx: { transport: 'http', sleep: async () => {}, fetchJson: async (url, opts) => answer(url, opts), fetchText: async (url, opts) => answer(url, opts) } };
 }
 
 // Job contract: non-empty title, absolute http(s) URL, company and location strings.
@@ -101,6 +102,10 @@ const DETECT_CASES = [
   [smartRecruitersProvider, { careers_url: 'https://evil.example/careers.smartrecruiters.com/x' }, null],
   [recruiteeProvider, { careers_url: 'https://fictionalrobotics.recruitee.com/' }, 'https://fictionalrobotics.recruitee.com/api/offers/'],
   [recruiteeProvider, { careers_url: 'https://fictionalrobotics.recruitee.com.evil.example/' }, null],
+  [workdayProvider, { careers_url: 'https://fictionalrobotics.wd5.myworkdayjobs.com/en-US/Careers' }, 'https://fictionalrobotics.wd5.myworkdayjobs.com/wday/cxs/fictionalrobotics/Careers/jobs'],
+  [workdayProvider, { careers_url: 'https://fictionalrobotics.wd115.myworkdayjobs.com/Careers/job/Springfield/Test-Engineer_JR1?src=x' }, 'https://fictionalrobotics.wd115.myworkdayjobs.com/wday/cxs/fictionalrobotics/Careers/jobs'],
+  [workdayProvider, { careers_url: 'https://fictionalrobotics.wd5.myworkdayjobs.com.evil.example/Careers' }, null],
+  [workdayProvider, { careers_url: 'http://fictionalrobotics.wd5.myworkdayjobs.com/Careers' }, null],
   [localParserProvider, { careers_url: 'https://careers.fictional.example/' }, null],
 ];
 
@@ -145,6 +150,13 @@ const RECRUITEE = { offers: [
   { title: 'No URL' },
 ] };
 
+const WD_API = 'https://fictionalrobotics.wd5.myworkdayjobs.com/wday/cxs/fictionalrobotics/Careers/jobs';
+const wdPage = (url, opts) => {
+  const { offset } = JSON.parse(opts.body);
+  const count = offset ? 3 : 20;
+  return { ...(offset ? { total: 0 } : { total: 23 }), jobPostings: Array.from({ length: count }, (_, i) => ({ title: `Role ${offset + i}`, externalPath: `/job/Springfield/Role-${offset + i}_JR${offset + i}`, locationsText: i === 1 ? '2 Locations' : 'Springfield, IL' })) };
+};
+
 const FETCH_CASES = [
   {
     id: 'greenhouse-board', provider: greenhouseProvider, entry: { name: 'Fictional Robotics', careers_url: 'https://boards.greenhouse.io/fictionalrobotics' },
@@ -184,6 +196,11 @@ const FETCH_CASES = [
     id: 'recruitee-offers', provider: recruiteeProvider, entry: { name: 'Fictional Robotics', careers_url: 'https://fictionalrobotics.recruitee.com/' },
     responses: { 'https://fictionalrobotics.recruitee.com/api/offers/': RECRUITEE },
     expect: { urls: ['https://fictionalrobotics.recruitee.com/o/lab-lead', 'https://fictionalrobotics.recruitee.com/o/explicit'], locations: ['Utrecht, Netherlands, Remote', 'Remote, EMEA'], redirect: 'error' },
+  },
+  {
+    id: 'workday-cxs-paged', provider: workdayProvider, entry: { name: 'Fictional Robotics', careers_url: 'https://fictionalrobotics.wd5.myworkdayjobs.com/en-US/Careers' },
+    responses: { [WD_API]: wdPage },
+    expect: { count: 23, requests: 2, redirect: 'error', firstUrls: ['https://fictionalrobotics.wd5.myworkdayjobs.com/en-US/Careers/job/Springfield/Role-0_JR0'], locations: ['Springfield, IL', 'Springfield and 1 other location'] },
   },
 ];
 

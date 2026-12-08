@@ -4,7 +4,7 @@ import { html, render, useEffect, useLayoutEffect, useRef, store, update, useSto
 import { Button, IconButton, Meter, trapTab } from './ui/components.mjs';
 import { GetStartedPage, ConnectPage, HelpPage, ChatRequestDialog } from './ui/onboarding.mjs';
 import { HomePage } from './ui/home.mjs';
-import { JobsPage, AddJobDialog, AddSourceDialog } from './ui/jobs.mjs';
+import { JobsPage, AddJobDialog, AddSourceDialog, ClearRolesDialog } from './ui/jobs.mjs';
 import { ApplicationsPage } from './ui/applications.mjs';
 import { CampaignsPage } from './ui/campaigns.mjs';
 import { ProfilePage, brainChecks, RemoveStoryDialog } from './ui/profile.mjs';
@@ -156,6 +156,7 @@ function Dialogs() {
   if (d.type === 'chat-request') return html`<${ChatRequestDialog} text=${d.text} />`;
   if (d.type === 'add-job') return html`<${AddJobDialog} prefill=${d.prefill} />`;
   if (d.type === 'add-source') return html`<${AddSourceDialog} />`;
+  if (d.type === 'clear-roles') return html`<${ClearRolesDialog} />`;
   if (d.type === 'confirm-submit') return html`<${ConfirmSubmissionDialog} id=${d.id} />`;
   if (d.type === 'antigravity') return html`<${AntigravityDialog} />`;
   if (d.type === 'clear-conversation') return html`<${ClearConversationDialog} />`;
