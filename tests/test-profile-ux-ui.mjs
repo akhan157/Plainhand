@@ -60,7 +60,19 @@ let browser;
 const settle = () => app.workflow.queue;
 const toast = (page, text) => page.getByRole('status').filter({ hasText: text }).first().waitFor();
 const shot = async (page, name) => { await page.evaluate(() => window.scrollTo(0, 0)); await page.screenshot({ path: path.join(shots, name), fullPage: true }); };
-const openStep = async (page, name) => { const head = page.getByRole('button', { name }); if (await head.getAttribute('aria-expanded') !== 'true') await head.click(); };
+// A step can open by itself when the state refresh moves "current" to it (approving the
+// summary opens the master resume), so a click made just before that refresh would
+// close it again. Click only while it is closed and wait until it stays open.
+const openStep = async (page, name) => {
+  const head = page.getByRole('button', { name });
+  const expanded = async () => await head.getAttribute('aria-expanded') === 'true';
+  for (let attempt = 0; attempt < 20; attempt++) {
+    if (!await expanded()) await head.click();
+    await page.waitForTimeout(250);
+    if (await expanded()) { await page.waitForTimeout(250); if (await expanded()) return; }
+  }
+  throw new Error(`The profile step ${name} did not stay open.`);
+};
 // Same rule as the U12 review: a box is clipped only if an ancestor does not own the scroll.
 const overflow = page => page.evaluate(() => {
   const width = window.innerWidth;
