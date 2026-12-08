@@ -185,14 +185,19 @@ export function boardProvider(name, url) {
   try { return BOARD_PROVIDERS.find(p => p.detect({ name, careers_url: board })) || null; } catch { return null; }
 }
 const MAX_DISCOVERY_REDIRECTS = 3;
+// The transport board discovery uses by default: pinnedFetch, which connects only to the
+// addresses that passed the public check. CLI tests that run a script end to end hand it
+// their fake through this symbol, set by their --import preload.
+const TEST_DISCOVERY_FETCH = Symbol.for('plainhand.test.discoveryFetch');
+const discoveryFetch = (target, init) => (globalThis[TEST_DISCOVERY_FETCH] || pinnedFetch)(target, init);
 // Board APIs are read with GET. A redirect is followed only to another board API
 // endpoint on a public address, checked again at every hop, so a board can move
 // without discovery ever reaching an arbitrary or private host. The one POST is a
 // Workday board's own job search: a small JSON body to exactly that endpoint, with
 // no redirect followed. hostCheck is a test seam; production resolves DNS. The default
-// fetcher connects only to the addresses that passed the public check (publicLookup),
+// fetcher (discoveryFetch) connects only to the addresses that passed the public check,
 // so a name cannot resolve to a private address between the check and the connection.
-export async function discoveryRequest(target, { timeoutMs = 30000, fetcher = pinnedFetch, hostCheck = privateHost, method = 'GET', body } = {}) {
+export async function discoveryRequest(target, { timeoutMs = 30000, fetcher = discoveryFetch, hostCheck = privateHost, method = 'GET', body } = {}) {
   const signal = AbortSignal.timeout(Math.min(timeoutMs || 30000, 30000));
   const post = String(method).toUpperCase() === 'POST';
   if (!post && String(method).toUpperCase() !== 'GET') throw new Error('Unsupported discovery request.');
@@ -221,7 +226,7 @@ export async function discoveryRequest(target, { timeoutMs = 30000, fetcher = pi
 // options.fetcher replaces fetch (tests); options.render: false skips the browser
 // fallback for careers pages (hosted mode).
 export async function discover(source, filter = '', location = '', options = {}) {
-  const { fetcher = pinnedFetch, hostCheck = privateHost } = options;
+  const { fetcher = discoveryFetch, hostCheck = privateHost } = options;
   const url = boardUrl(source.url);
   const provider = url && boardProvider(source.name, url);
   // Any other employer page is a careers page (plainhand/careers-page.mjs); a board it

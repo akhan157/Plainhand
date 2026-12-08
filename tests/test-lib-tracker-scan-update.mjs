@@ -77,6 +77,7 @@ if (process.env.FAKE_FETCH_ROUTES) {
     Object.defineProperty(response, 'url', { value: route.finalUrl || target });
     return response;
   };
+  globalThis[Symbol.for('plainhand.test.discoveryFetch')] = globalThis.fetch;
 }
 `);
 // A fake 'playwright': pages answer from FAKE_PW_ROUTES by URL substring. Headed
