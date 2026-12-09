@@ -16,6 +16,8 @@ import { gradePacket, blockingFindings, overrideBlocking, factualSources, curren
 import { lineInput, candidateLine, markApplied } from './claim-line.mjs';
 import { STANDARD_JOB, standardInput, compareToStandard, autoPrepareDecision, masterCoverage, roleOrderOf, fitScore } from './standard.mjs';
 import { masterCompleteness, completeMasterResume } from './master-completeness.mjs';
+import { restoreRoleHeadings, dropRestoredHeadingNotes } from './role-headings.mjs';
+import { careerGaps, gapAddressed, gapQuestion } from './career-gaps.mjs';
 import { answeredTopics, repeatsAnswered } from './profile-coverage.mjs';
 import { HUMANIZE_INSTRUCTION, humanizeItems, applyHumanized, aiTells } from './humanize.mjs';
 import { voiceTargetOf } from './voice-target.mjs';
@@ -624,7 +626,10 @@ export class Workflow {
         // applied to every rebuild; a rebuild they asked for writes the full summary now.
         const feedback = (state.understandingFeedback || []).slice(-5).map(note => ({ at: note.at, text: condensed(note.text, 4000) }));
         const previousUnderstanding = feedback.length && state.understanding?.result ? (({ summary, strengths, voice, sampleAnswer }) => ({ summary, strengths, voice, sampleAnswer }))(state.understanding.result) : null;
+        // Stretches of six months or more between the jobs on the resume that nobody has asked about yet.
+        const openGaps = careerGaps(context.sources, { asOf: new Date(now()) }).filter(gap => !gapAddressed(gap, state.conversation, askedBefore)).slice(0, 2);
         const asking = repair => run(INTERVIEW_INSTRUCTION, { conversation: interviewEvidence(state.conversation), ...(askedBefore.length ? { askedBefore } : {}), ...(repair ? { repair } : {}),
+          ...(openGaps.length ? { careerGaps: openGaps.map(gap => ({ between: `${gap.fromLabel} to ${gap.toLabel}`, months: gap.months, after: gap.after, before: gap.before })) } : {}),
           ...(feedback.length ? { candidateFeedback: feedback } : {}), ...(previousUnderstanding ? { previousUnderstanding } : {}), ...(task.input?.fromFeedback ? { rebuildFromFeedback: true } : {}) });
         let result = await asking(null);
         const repeats = reply => Array.isArray(reply?.questions) && reply.questions.slice(0, 1).some(question => repeatsAnswered(String(question), askedBefore));
@@ -637,6 +642,14 @@ export class Workflow {
         requireText(result.summary, 'profile summary'); requireText(result.voice, 'voice'); requireText(result.sampleAnswer, 'sample answer');
         for (const key of ['strengths', 'questions', 'gaps']) result[key] = strings(result[key], key);
         result.questions = repeats(result) ? [] : result.questions.slice(0, 1);
+        // A gap is asked about in the first two turns whatever the model chose to ask: the answer
+        // may change how the whole story is told, and a person should never discover later that
+        // nobody asked. The question is kind and optional (career-gaps.mjs).
+        if (openGaps.length && interviewEvidence(state.conversation).length <= 2) {
+          const [gap] = openGaps;
+          const asksIt = question => new RegExp(`\\b(?:gap|break|time (?:off|away)|between (?:jobs|roles))\\b|${gap.fromYear}|${gap.toYear}`, 'i').test(String(question));
+          if (!result.questions.some(asksIt)) result.questions = [gapQuestion(gap)];
+        }
         await this.workspace.mutate(async latest => {
           if ((await this.workspace.context(latest)).hash !== context.hash || digest(latest.conversation) !== digest(state.conversation)) throw new Error('Your profile or interview changed. Run the understanding step again.');
           latest.understanding = { result, contextHash: context.baseHash, approved: false, createdAt: now() };
@@ -759,6 +772,9 @@ export class Workflow {
             }
             for (const item of draft.resume) { requireText(item.section, 'resume section', 100); if (!headingOnlyRow(item) && !headingOnlyRoleRow(item)) requireText(item.text, 'resume entry', 10000); }
             verifyHeadings(draft.resume, factualSources(context.sources));
+            // Titles and dates the candidate's own resume states for a role (two titles over one block
+            // of bullets, say) are given back to lines whose heading carries the employer alone.
+            { const restoredHeadings = restoreRoleHeadings(draft.resume, context.sources); draft.resume = restoredHeadings.resume; draft.suggestions = dropRestoredHeadingNotes(draft.suggestions, restoredHeadings.restored); }
             draft.resume = normalizeResume(draft.resume.filter(item => !blankText(item) || Boolean(item?.heading)), { sections: formatSections });
             if (!draft.resume.length) throw new Error(MASTER_EVIDENCE_ERROR);
             // A line whose employer the conversation makes clear goes under that employer; a
@@ -921,6 +937,7 @@ export class Workflow {
           for (const item of packet.resume) { requireText(item.section, 'resume section', 100); if (!headingOnlyRow(item)) requireText(item.text, 'resume entry', 10000); }
           for (const item of packet.answers) { requireText(item.question, 'question', 2000); requireText(item.answer, 'answer', 15000); }
           verifyHeadings(packet.resume, factualSources(context.sources));
+          { const restoredHeadings = restoreRoleHeadings(packet.resume, context.sources); packet.resume = restoredHeadings.resume; packet.suggestions = dropRestoredHeadingNotes(packet.suggestions, restoredHeadings.restored); }
           // A heading the sources cannot confirm may lose fields; keep a blank row only
           // while some part of its heading survives, never as an invisible empty line.
           packet.resume = normalizeResume(packet.resume.filter(item => !blankText(item) || Boolean(item?.heading)), { sections: formatSections });

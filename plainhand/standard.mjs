@@ -10,6 +10,8 @@ export const STANDARD_JOB = { company: '{company}', title: '{role}', description
 // Shared with new workspaces (store.mjs) and the 1 → 2 migration: plainhand/state-defaults.mjs.
 export { DEFAULT_AUTONOMY, DEFAULT_ROLE_ORDER, ROLE_ORDERS } from './state-defaults.mjs';
 import { DEFAULT_AUTONOMY, DEFAULT_ROLE_ORDER, ROLE_ORDERS } from './state-defaults.mjs';
+import { sectionOf } from './master-completeness.mjs';
+import { cleanImportedText } from './web/ui/resume-clean.mjs';
 
 // What the candidate approved is exactly what the drafter receives. A heading is
 // one projection: fixed fields, trimmed, and no other key can travel. The heading
@@ -60,6 +62,9 @@ export function standardInput(state, contextHash) {
 export function approveStandard(state, at) {
   if (!state.standard?.draft) throw new Error('Write your master resume first.');
   if (blockingFindings(state.standard.calibration).length) throw new Error('Resolve unsupported factual claims before approving the master resume.');
+  // A degree is the most important line of a new graduate's resume: it is never approved away.
+  const degree = (state.standard.completeness?.missing || []).find(item => item.kind === 'degree' && item.core && item.org);
+  if (degree) throw new Error(`Your master resume leaves out your degree, ${degree.core}${degree.org ? ` (${degree.org})` : ''}. Ask for it in the box below ("Add my degree to Education"), then approve.`);
   state.standard.approvedHash = identity(state.standard.draft);
   state.standard.approvedAt = at;
 }
@@ -112,10 +117,16 @@ const contentWords = text => (String(text || '').toLowerCase().match(/[a-z0-9%$&
 // Contact details the app redacted before a provider saw them ([phone withheld], [email withheld]) are contact
 // lines too: the master states the candidate's real details, never the placeholder.
 const isContact = line => /@|https?:\/\/|\[(?:phone|email) withheld\]/i.test(line) || (line.match(/\+?\(?\d[\d\s().-]{7,}\d/g) || []).some(m => m.replace(/\D/g, '').length >= 9 && !/^(?:\d{1,2}[./])?(?:19|20)\d\d\s*[-–]\s*(?:\d{1,2}[./])?(?:19|20)\d\d$/.test(m.trim()));
+// A section title ("ACTIVITIES AND PART-TIME WORK", "Education", "Selected publications") is a label for
+// the lines below it, not a line the master must repeat.
+const isSectionTitle = line => Boolean(sectionOf(line))
+  || (line === line.toUpperCase() && /[A-Z]{3}/.test(line) && !/\d|[.!?]$/.test(line) && line.split(/\s+/).length <= 7);
 export function masterCoverage(resumeText, entries) {
   const have = new Set(contentWords((entries || []).map(e => [e.text, e.section, e.heading?.org, e.heading?.title, e.heading?.location, e.heading?.dates].filter(Boolean).join(' ')).join('\n')));
-  const lines = String(resumeText || '').split(/\r?\n/).map(line => line.replace(/^[\s•·*\-–—▪◦]+/, '').trim())
-    .filter(line => !isContact(line) && contentWords(line).length >= 4);
+  // Personal details a CV prints (date of birth, marital status, a photo box, a declaration) are not resume
+  // lines, and a date printed above its title reads with it: the same tidy-up the importer applies.
+  const lines = cleanImportedText(String(resumeText || '')).text.split(/\r?\n/).map(line => line.replace(/^[\s•·*\-–—▪◦]+/, '').trim())
+    .filter(line => !isContact(line) && !isSectionTitle(line) && contentWords(line).length >= 4);
   const missing = lines.filter(line => { const need = [...new Set(contentWords(line))]; return need.filter(w => have.has(w)).length / need.length < 0.6; });
   return { lines: lines.length, covered: lines.length - missing.length, missing: missing.slice(0, 12).map(line => line.slice(0, 300)) };
 }

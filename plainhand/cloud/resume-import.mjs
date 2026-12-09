@@ -3,8 +3,11 @@
 // Pinned pdfjs-dist 6.5.438 requires Node >=22.13.0 (including the Node 22 serverless runtime).
 export const RESUME_LIMITS = Object.freeze({ bytes: 2 * 1024 * 1024, pages: 20, characters: 100000 });
 const PASTE = 'Paste your resume text instead, then review it before saving.';
+const HOSTED_SCAN = 'This looks like a scan or a photo, so there is no text in it to copy. Open the file in Google Docs (File → Open → Upload; it reads the text for you), choose File → Download → PDF, and import that. Or paste your resume text instead, then review it before saving.';
 export async function importResume({ name, content } = {}) {
   if (typeof name !== 'string' || !name.trim() || name.length > 200 || /[\\/\x00-\x1f\x7f]/.test(name) || name === '.' || name === '..') throw new Error('Choose a valid resume filename without folders.');
+  if (/\.(?:docx?|pages|rtf|odt)$/i.test(name)) throw new Error('Save your resume as a PDF first: in Word choose File → Save As → PDF, in Pages choose File → Export To → PDF, in Google Docs choose File → Download → PDF. Then import that file. Or paste your resume text instead.');
+  if (/\.(?:png|jpe?g|heic|gif|webp|tiff?)$/i.test(name)) throw new Error(HOSTED_SCAN);
   if (!/\.(pdf|txt|md)$/i.test(name)) throw new Error('Choose a PDF, Markdown or plain text resume.');
   if (typeof content !== 'string' || !content.length || content.length > 4 * Math.ceil(RESUME_LIMITS.bytes / 3) || content.length % 4 !== 0 || !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(content)) throw new Error('Invalid or oversized file data. Choose a file under 2 MB.');
   const bytes = Buffer.from(content, 'base64');
@@ -42,11 +45,11 @@ async function extractPdf(bytes) {
         text += '\n';
       } finally { page.cleanup(); }
     }
-    if (!text.trim()) throw new Error('This PDF has no selectable text (it may be a scan or image). ' + PASTE);
+    if (!text.trim()) throw new Error(HOSTED_SCAN);
     return text;
   } catch (error) {
     if (error.name === 'PasswordException') throw new Error('This PDF is password protected. Export an unlocked copy or paste your resume text instead.');
-    if (/pages or fewer|100,000|no selectable text/.test(error.message)) throw error;
+    if (/pages or fewer|100,000|scan or a photo/.test(error.message)) throw error;
     throw new Error('This PDF is damaged or cannot be read. ' + PASTE);
   } finally { await task.destroy(); }
 }

@@ -1409,7 +1409,9 @@ test('profile imports and reviews a resume, configures format and writing voice,
     const resume = page.getByLabel('Your resume', { exact: true });
     const replacement = candidate.resume + '\nBuilt a synthetic sensor fixture.';
     await page.locator('#resume-file').setInputFiles({ name: 'resume.md', mimeType: 'text/markdown', buffer: Buffer.from(replacement) });
-    await toastSays(page, 'Resume imported. Check the text, then save your profile.');
+    // The message names the contact field the file did not give (the fixture profile has no phone)
+    // instead of claiming everything was filled.
+    await toastSays(page, 'Resume imported. I could not find your phone number in the file. Please type it in above. Check everything, then save your profile.');
     assert.equal(await resume.inputValue(), replacement);
     assert.equal((await local.app.workspace.load()).profile.resume, candidate.resume);
     await page.getByRole('button', { name: 'Save my profile' }).click();

@@ -120,6 +120,57 @@ F14–F21). Every failure now says what happened in plain words and what to do n
   cross-site posts" failed about 1 run in 64 when the random token began with
   the same letter the test used to forge a bad one.
 
+### Resume import and resume content, for people with nobody to ask
+
+- **Scanned and photographed resumes no longer dead-end.** A PDF with no text,
+  or a `.png` / `.jpg` picture of a resume, now offers **Read it with Claude**.
+  Plainhand says what it will do (send the file to your own Claude, about a
+  minute, a little of your plan), Claude copies the words out, and you check
+  and fix the text before anything is saved. Nothing is read until you say yes.
+  If Claude isn't your connected AI, the message says how to get a PDF from
+  Google Docs instead.
+- **Word files import.** `.docx` can be picked and is read on your computer.
+  `.doc`, `.pages`, `.rtf`, `.odt` and `.heic` get a plain "save it as PDF or
+  Word first" message that says how.
+- **The import message says what really happened.** It lists which contact
+  fields were filled and which you still need to type, and never says
+  "contact details filled in" when the name, phone or location are still empty.
+- **Non-US CVs and two-column PDFs are read properly.** International phone
+  numbers (`+91 98765 43210`), addresses such as "Bengaluru, Karnataka, India",
+  and a name under "Curriculum Vitae" are found. A two-column or sidebar PDF is
+  read one column at a time, so Experience stays together and a right-aligned
+  date sits on its job's line.
+- **Personal details stay out of your master resume.** Date of birth, marital
+  status, nationality, a photo box and a declaration are left out of the
+  imported text, and the message names each one.
+- **The resume format reader keeps every section.** It reads section names from
+  every page (a long CV no longer stops at page one) and from both columns.
+  If it can't find your work history, it says so and what to do, instead of
+  "Read your format". A failed read clears the previous file's values.
+- **A broken `pdftotext` no longer stops you.** On Windows, a Git for Windows
+  `pdftotext` can exit with code 99. Plainhand now falls back to its built-in
+  PDF reader whenever `pdftotext` fails, not only when it is missing.
+- **Your own preferences aren't "missing from your sources".** "I can travel up
+  to 25%" or "I like smaller companies" is no longer counted as a result the
+  master resume must repeat.
+- **Titles and dates survive.** When a CV lists two titles above one block of
+  bullets, the master resume and every packet keep both titles and both date
+  ranges. Role dates printed on the line above the title no longer get dropped
+  from long CVs.
+- **A new graduate's degree is never left out.** The completeness check knows
+  more degree forms (`B.B.A.`, `B.Tech`, `MEng`...), no longer lists a section
+  title such as "Activities and part-time work" as a missing line, restores a
+  missing degree with its school and date, and blocks approval while it is
+  missing. Dropped publications, patents and awards lines come back word for
+  word.
+- **The Apply screen speaks plainly.** Fields show their readable names ("Text-
+  message consent", not `smsConsent`), and a question about where you would
+  work is "About where you work", not "Personal or legal". Plainhand still
+  never answers it for you.
+- **Career gaps get asked about, kindly.** When your resume shows a gap of six
+  months or more, the first interview turn asks about the newest one: what was
+  noticed, that gaps are common, and that skipping is fine.
+
 ### Saying what Plainhand does today
 
 - **The website says it's a beta.** Home and Workspace on the hosted website
