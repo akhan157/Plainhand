@@ -35,7 +35,7 @@ const SPECIAL = [
   { name: 'task_status', title: 'Continue a Plainhand task', description: 'Resume a task started through this connection after an interruption or a "checking" reply. Returns its next pending step or saved outcome. May update task progress.', input: { taskId: 'string' }, read: false },
 ];
 
-export async function handleMcp(req, res, { userId, grant, workspace, registry, stepRunner, siteUrl, scans = memoryScanStore() }) {
+export async function handleMcp(req, res, { userId, grant, workspace, registry, stepRunner, siteUrl, scans = memoryScanStore(), renderPage = scanPage }) {
   const origin = new URL(siteUrl).origin;
   res.setHeader('Cache-Control', 'no-store');
   // Browser-origin requests must come from our website. Server-to-server chat
@@ -96,16 +96,19 @@ export async function handleMcp(req, res, { userId, grant, workspace, registry, 
         if (name === 'read_scanned_resume') {
           if (!input.scanId) return errorResult('Nothing was read: this needs the scan code from the person’s message (“Scan code: …”). If their message has none, ask them to press Read it with Claude on the Plainhand website (Profile, Your resume) and send the message it opens.');
           const page = input.page === undefined ? 1 : input.page;
-          // Bound to this scan id: recording the page and taking the file happen together, and
-          // a replaced, cancelled or expired scan gives no picture.
+          // Bound to this scan id. The file is fetched only while the scan waits; the page counts
+          // as read only once its picture is ready and the scan is still live (acknowledgePage).
           let read;
-          try { read = await scans.readPage(userId, input.scanId, page); } catch (error) { return errorResult(error.message); }
+          try { read = await scans.fetchPage(userId, input.scanId, page); } catch (error) { return errorResult(error.message); }
           if (!read.ok) return errorResult(read.reason === 'page'
             ? `Nothing was read: ${read.pages ? `this file has ${read.pages} page${read.pages === 1 ? '' : 's'}; ask for page 1${read.pages > 1 ? ` to ${read.pages}` : ''}.` : 'ask for a page number from 1.'}`
             : `Nothing was read. ${ENDED[read.reason] || ENDED.unknown} Tell the person in plain words; if they want to try again, they press Read it with Claude on the Plainhand website and send the new message.`);
           const scan = read.scan;
           let picture;
-          try { picture = await scanPage(scan, page); } catch (error) { return errorResult(error.message + ' Tell the person this in plain words.'); }
+          try { picture = await renderPage(scan, page); }
+          catch (error) { return errorResult(`Nothing was read from page ${page}, so the text cannot be saved yet: ${error.message} Try page ${page} again; if it fails again, tell the person in plain words.`); }
+          const ack = await scans.acknowledgePage(userId, scan.id, page);
+          if (!ack.ok) return errorResult(`Nothing was read. ${ENDED[ack.reason] || ENDED.unknown} Tell the person in plain words; if they want to try again, they press Read it with Claude on the Plainhand website and send the new message.`);
           const next = page < scan.pages ? `Next, call read_scanned_resume with this scanId and page ${page + 1}.` : 'That was the last page. Now call save_scanned_resume_text with this scanId and the text of every page, in order.';
           const meta = { scanId: scan.id, page, pages: scan.pages, file: scan.name };
           const head = text(`${SCAN_RULES}\n\nscanId: ${scan.id}. Page ${page} of ${scan.pages}. ${next}`);

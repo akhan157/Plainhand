@@ -2,7 +2,7 @@
 // person would actually pick: a text PDF, a two-column PDF, a photo, a scanned PDF, a Word file.
 // Everything is rendered at test time, so no PDF or picture is committed.
 import { readFileSync } from 'node:fs';
-import { deflateRawSync } from 'node:zlib';
+import { deflateRawSync, deflateSync } from 'node:zlib';
 
 const dir = new URL('../fixtures/novice-resumes/', import.meta.url);
 export const fixtureHtml = name => readFileSync(new URL(`${name}.html`, dir), 'utf8');
@@ -75,4 +75,30 @@ export function makeDocx(lines, { declared } = {}) {
     ['_rels/.rels', '<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>'],
     ['word/document.xml', document, declared],
   ]);
+}
+
+// A picture-only PDF built byte by byte (no browser): one grey picture per page, each page
+// with its own bar. Pages listed in `broken` carry an image stream that is not valid data,
+// as a damaged scan file would.
+export function picturePdf(pages, broken = []) {
+  const objects = [];
+  const add = body => { objects.push(body); return objects.length; };
+  const catalog = add(null), pagesId = add(null);
+  const kids = [];
+  for (let n = 1; n <= pages; n++) {
+    const w = 400, h = 520, raw = Buffer.alloc(w * h, 255);
+    for (let y = 40 + n * 10; y < 60 + n * 10; y++) for (let x = 40; x < 360; x++) raw[y * w + x] = 0;
+    const data = broken.includes(n) ? Buffer.from('this is not a zlib stream at all, it is broken '.repeat(20)) : deflateSync(raw);
+    const img = add(Buffer.concat([Buffer.from(`<< /Type /XObject /Subtype /Image /Width ${w} /Height ${h} /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /FlateDecode /Length ${data.length} >>\nstream\n`), data, Buffer.from('\nendstream')]));
+    const draw = Buffer.from(`q 612 0 0 792 0 0 cm /Im1 Do Q`);
+    const content = add(Buffer.concat([Buffer.from(`<< /Length ${draw.length} >>\nstream\n`), draw, Buffer.from('\nendstream')]));
+    kids.push(add(`<< /Type /Page /Parent ${pagesId} 0 R /MediaBox [0 0 612 792] /Resources << /XObject << /Im1 ${img} 0 R >> >> /Contents ${content} 0 R >>`));
+  }
+  objects[catalog - 1] = `<< /Type /Catalog /Pages ${pagesId} 0 R >>`;
+  objects[pagesId - 1] = `<< /Type /Pages /Kids [${kids.map(k => `${k} 0 R`).join(' ')}] /Count ${pages} >>`;
+  const parts = [Buffer.from('%PDF-1.7\n')], offsets = [];
+  let length = parts[0].length;
+  objects.forEach((body, i) => { const chunk = Buffer.concat([Buffer.from(`${i + 1} 0 obj\n`), Buffer.isBuffer(body) ? body : Buffer.from(body), Buffer.from('\nendobj\n')]); offsets.push(length); parts.push(chunk); length += chunk.length; });
+  const xref = `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n${offsets.map(o => `${String(o).padStart(10, '0')} 00000 n \n`).join('')}trailer\n<< /Size ${objects.length + 1} /Root ${catalog} 0 R >>\nstartxref\n${length}\n%%EOF\n`;
+  return Buffer.concat([...parts, Buffer.from(xref)]);
 }

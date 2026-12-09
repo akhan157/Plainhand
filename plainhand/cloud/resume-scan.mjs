@@ -119,20 +119,31 @@ export function createScanStore({ sql, now = () => new Date() }) {
       const [r] = await sql`select ${cols()}, content from plainhand.resume_scans where user_id = ${userId} and status = 'waiting' and expires_at > ${now()} order by created_at desc limit 1`;
       return row(r);
     },
-    // One page for the connector. Recording the page and taking the file are one statement on
-    // (this scan id, still waiting, not expired): a scan that was replaced, cancelled or
-    // expired returns no bytes and says why.
-    async readPage(userId, id, page) {
+    // One page for the connector, in two steps around rendering it:
+    //   fetchPage        reads the file of this scan id if it still waits; changes nothing
+    //   acknowledgePage  counts the page as read only if the scan is still waiting and
+    //                    unexpired at that moment
+    // The connector renders between them and returns the picture only after the
+    // acknowledgement succeeded. A page that fails to render is never counted, so the text
+    // cannot be saved (and the file deleted) without it; a scan that ended while the page was
+    // being prepared gives no picture.
+    async fetchPage(userId, id, page) {
       id = scanId(id);
       if (!Number.isInteger(page) || page < 1) return { ok: false, reason: 'page' };
       await sweep();
-      const [r] = await sql`update plainhand.resume_scans set pages_served = array(select distinct unnest(pages_served || ${page}::int) order by 1)
-        where user_id = ${userId} and id = ${id} and status = 'waiting' and expires_at > ${now()} and ${page} <= pages returning ${cols()}, content`;
+      const [r] = await sql`select ${cols()}, content from plainhand.resume_scans where user_id = ${userId} and id = ${id} and status = 'waiting' and expires_at > ${now()} and ${page} <= pages`;
       if (r) return { ok: true, scan: row(r) };
       const why = await reason(userId, id);
       if (why === 'waiting') { const [w] = await sql`select pages from plainhand.resume_scans where id = ${id}`; return { ok: false, reason: 'page', pages: w.pages }; }
       return { ok: false, reason: why };
     },
+    async acknowledgePage(userId, id, page) {
+      id = scanId(id);
+      const [r] = await sql`update plainhand.resume_scans set pages_served = array(select distinct unnest(pages_served || ${page}::int) order by 1)
+        where user_id = ${userId} and id = ${id} and status = 'waiting' and expires_at > ${now()} and ${page} <= pages returning id`;
+      return r ? { ok: true } : { ok: false, reason: await reason(userId, id) };
+    },
+    async readPage(userId, id, page) { const got = await this.fetchPage(userId, id, page); if (!got.ok) return got; const ack = await this.acknowledgePage(userId, id, page); return ack.ok ? got : ack; },
     async served(userId, id, page) { return this.readPage(userId, id, page); },
     async save(userId, id, text) {
       id = scanId(id);
@@ -186,15 +197,23 @@ export function memoryScanStore({ now = () => new Date(), fail = {} } = {}) {
     },
     async view(userId, id) { sweep(); return publicView(mine(userId, id)) || { id, status: 'unknown', message: ENDED.unknown }; },
     async current(userId) { sweep(); return [...rows.values()].filter(r => r.userId === userId && r.status === 'waiting').sort((a, b) => b.createdAt - a.createdAt)[0] || null; },
-    async readPage(userId, id, page) {
+    async fetchPage(userId, id, page) {
       if (!Number.isInteger(page) || page < 1) return { ok: false, reason: 'page' };
       sweep();
       const r = mine(userId, id);
       if (!r || r.status !== 'waiting') return { ok: false, reason: why(r) };
       if (page > r.pages) return { ok: false, reason: 'page', pages: r.pages };
-      if (!r.pagesServed.includes(page)) r.pagesServed = [...r.pagesServed, page].sort((a, b) => a - b);
-      return { ok: true, scan: { ...r, content: Buffer.from(r.content) } };
+      return { ok: true, scan: { ...r, pagesServed: [...r.pagesServed], content: Buffer.from(r.content) } };
     },
+    async acknowledgePage(userId, id, page) {
+      sweep();
+      const r = mine(userId, id);
+      if (!r || r.status !== 'waiting') return { ok: false, reason: why(r) };
+      if (page > r.pages) return { ok: false, reason: 'page', pages: r.pages };
+      if (!r.pagesServed.includes(page)) r.pagesServed = [...r.pagesServed, page].sort((a, b) => a - b);
+      return { ok: true };
+    },
+    async readPage(userId, id, page) { const got = await this.fetchPage(userId, id, page); if (!got.ok) return got; const ack = await this.acknowledgePage(userId, id, page); return ack.ok ? got : ack; },
     async served(userId, id, page) { return this.readPage(userId, id, page); },
     async save(userId, id, text) {
       sweep();
@@ -251,12 +270,33 @@ export async function scanPage(scan, page = 1) {
 }
 
 // ── Pictures from a scanned PDF, with no canvas ──────────────────────────────────
-const pdfOptions = bytes => ({ data: new Uint8Array(bytes), isEvalSupported: false, useSystemFonts: false, disableFontFace: true, useWorkerFetch: false, isOffscreenCanvasSupported: false, isImageDecoderSupported: false, verbosity: 0 });
-async function openPdf(bytes) {
+// stopAtErrors: a damaged page fails instead of coming back blank, which Claude would copy as nothing.
+const pdfOptions = bytes => ({ data: new Uint8Array(bytes), stopAtErrors: true, isEvalSupported: false, useSystemFonts: false, disableFontFace: true, useWorkerFetch: false, isOffscreenCanvasSupported: false, isImageDecoderSupported: false, verbosity: 0 });
+async function openPdf(bytes, { warnings = false } = {}) {
   const { getDocument, OPS } = await import('pdfjs-dist/legacy/build/pdf.mjs');
   await import('pdfjs-dist/legacy/build/pdf.worker.mjs');
-  return { task: getDocument(pdfOptions(bytes)), OPS };
+  return { task: getDocument({ ...pdfOptions(bytes), ...(warnings ? { verbosity: 1 } : {}) }), OPS };
 }
+// PDF.js reads a damaged stream or picture as a blank one and only prints a warning, from its
+// shared in-process worker (outside the caller's async context). So scan pages render one at a
+// time in this process, the warnings printed meanwhile are collected instead of printed, and a
+// stream or picture warning fails the page: a blank picture would be copied as nothing. Another
+// PDF read at that moment can only make a good page fail (Claude is told to try it again),
+// never let a damaged one pass.
+let capturing = null, consoleWrapped = false, renderQueue = Promise.resolve();
+function collectPdfWarnings() {
+  if (consoleWrapped) return;
+  consoleWrapped = true;
+  for (const method of ['warn', 'log']) {
+    const original = console[method].bind(console);
+    console[method] = (...args) => {
+      if (capturing && typeof args[0] === 'string' && /^Warning: /.test(args[0])) { capturing.push(args.join(' ')); return; }
+      original(...args);
+    };
+  }
+}
+const DAMAGE = /Invalid stream|Unable to decode|image|JpegError|JBIG2|JPX|FormatError|Bad (?:encoding|FCHECK)|Unknown compression/i;
+export class DamagedPageError extends Error {}
 const pdfError = error => error?.name === 'PasswordException'
   ? new Error('This PDF is password protected. Export an unlocked copy, or take a photo of each page instead.')
   : new Error('Plainhand could not get the pages out of this PDF. Take a photo of each page instead, or paste the text.');
@@ -267,7 +307,16 @@ export async function pdfPageCount(bytes) {
 // The largest picture painted on one page, scaled down and written as a grey PNG (text reads
 // the same; a third of the size). Null for a page with no picture (a blank page).
 export async function pdfPagePicture(bytes, pageNumber) {
-  const { task, OPS } = await openPdf(bytes);
+  collectPdfWarnings();
+  const run = renderQueue.then(async () => {
+    const warnings = capturing = [];
+    try { return await renderPdfPage(bytes, pageNumber, warnings); } finally { capturing = null; }
+  });
+  renderQueue = run.catch(() => {});
+  return run;
+}
+async function renderPdfPage(bytes, pageNumber, warnings) {
+  const { task, OPS } = await openPdf(bytes, { warnings: true });
   try {
     const pdf = await task.promise;
     const paint = new Set([OPS.paintImageXObject, OPS.paintInlineImageXObject, OPS.paintJpegXObject].filter(Number.isInteger));
@@ -281,12 +330,14 @@ export async function pdfPagePicture(bytes, pageNumber) {
         const image = typeof arg === 'string' ? await objectOf(page, arg) : arg;
         if (image?.data && image.width * image.height > (best ? best.width * best.height : 0)) best = image;
       }
+      const damaged = warnings.find(line => DAMAGE.test(line));
+      if (damaged) throw new DamagedPageError(`Page ${pageNumber} of this PDF is damaged, so Plainhand could not get a picture of it. Try that page again; if it fails again, scan or photograph it again, or paste its text.`);
       if (!best) return null;
       let png = encodePng(greyOf(best, SCAN_LIMITS.longEdge));
       if (png.length > SCAN_LIMITS.pictureBytes) png = encodePng(greyOf(best, SCAN_LIMITS.smallerEdge));
       return png;
     } finally { page.cleanup(); }
-  } catch (error) { throw pdfError(error); } finally { await task.destroy(); }
+  } catch (error) { throw error instanceof DamagedPageError ? error : pdfError(error); } finally { await task.destroy(); }
 }
 const objectOf = (page, id) => new Promise((resolve, reject) => {
   const timer = setTimeout(() => reject(new Error('timeout')), 15000);

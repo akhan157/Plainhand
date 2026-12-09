@@ -20,6 +20,7 @@ import { MemoryStorage } from '../plainhand/storage.mjs';
 import { Workflow } from '../plainhand/workflow.mjs';
 import { fixtureAgent, candidate } from '../plainhand/test-fixtures.mjs';
 import { startHostedFixture } from './helpers/hosted-onboarding.mjs';
+import { picturePdf } from './helpers/novice-resumes.mjs';
 import { freshDatabase, skip as noDatabase } from './cloud-test-db.mjs';
 
 const db = freshDatabase();
@@ -281,6 +282,73 @@ test('connector: two tabs interleaved between pages; each chat reads only its ow
   const exact = 'x'.repeat(SCAN_LIMITS.text);
   assert.ok(!(await chatA.callTool({ name: 'save_scanned_resume_text', arguments: { scanId: codeC, text: exact } })).isError);
   assert.equal((await store.view(userId, codeC)).text.length, SCAN_LIMITS.text, 'exactly the limit is kept whole');
+});
+
+// ── A page that cannot be prepared is never counted as read ───────────────────────
+async function connectorFor(store, t, { renderPage } = {}) {
+  const workspace = new Workspace('scan-mcp-render', { storage: new MemoryStorage() });
+  const makeWorkflow = agent => new Workflow(workspace, { agent, verifier: async () => ({ state: 'active' }), scanner: async () => [], renderer: async () => ({}) });
+  const context = { workspace, registry: createRegistry({ workspace, workflow: makeWorkflow(fixtureAgent), features: [] }), stepRunner: createStepRunner({ workspace, makeWorkflow }) };
+  const userId = randomUUID();
+  const server = http.createServer((req, res) => handleMcp(req, res, { ...context, userId, grant: { clientId: 'claude', clientKind: 'claude' }, siteUrl: 'https://plainhand.test', scans: store, ...(renderPage ? { renderPage } : {}) }).catch(e => { res.writeHead(500); res.end(e.message); }));
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  const client = new Client({ name: 'claude-fixture', version: '1' });
+  await client.connect(new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${server.address().port}/mcp`)));
+  t.after(async () => { await client.close(); await new Promise(resolve => server.close(resolve)); });
+  const call = (name, args = {}) => client.callTool({ name, arguments: args });
+  return { userId, call };
+}
+const imagesIn = result => result.content.filter(c => c.type === 'image').length;
+const wordsIn = result => result.content.filter(c => c.type === 'text').map(c => c.text).join(' ');
+
+test('a damaged last page: Claude gets an error and no picture, the page is not counted, and saving is refused until it is read', { timeout: 120000 }, async t => {
+  const store = memoryScanStore();
+  const { userId, call } = await connectorFor(store, t);
+  const pdf = picturePdf(3, [3]);
+  // The website treats it as a scan (no text, page pictures).
+  assert.deepEqual(await importResume({ name: 'damaged.pdf', content: pdf.toString('base64') }), { text: '', scan: 'pdf', preview: true });
+  const scan = await store.request(userId, await checkScanFile({ name: 'damaged.pdf', content: pdf.toString('base64') }));
+  for (const page of [1, 2]) assert.equal(imagesIn(await call('read_scanned_resume', { scanId: scan.id, page })), 1, `page ${page}`);
+  const broken = await call('read_scanned_resume', { scanId: scan.id, page: 3 });
+  assert.equal(broken.isError, true);
+  assert.equal(imagesIn(broken), 0);
+  assert.match(wordsIn(broken), /Nothing was read from page 3, so the text cannot be saved yet: Page 3 of this PDF is damaged/);
+  assert.equal((await store.view(userId, scan.id)).pagesRead, 2, 'the failed page is not counted');
+  // Claude saves what it has: refused, the original is kept, the person can still cancel.
+  const save = await call('save_scanned_resume_text', { scanId: scan.id, text: 'text of pages one and two' });
+  assert.equal(save.isError, true);
+  assert.match(wordsIn(save), /Nothing was saved: you have not read page 3 yet/);
+  assert.equal((await store.view(userId, scan.id)).status, 'waiting');
+  assert.ok(store.rows.get(scan.id).content?.length > 0, 'the original file is not deleted');
+  // A retry of the damaged page fails the same way; it never turns into a blank page.
+  assert.equal(imagesIn(await call('read_scanned_resume', { scanId: scan.id, page: 3 })), 0);
+  assert.equal((await store.view(userId, scan.id)).pagesRead, 2);
+  assert.deepEqual(await store.cancel(userId, scan.id), { ok: true, status: 'cancelled' });
+  // The same file without the damage reads in full.
+  const fine = await store.request(userId, await checkScanFile({ name: 'fine.pdf', content: picturePdf(3).toString('base64') }));
+  for (const page of [1, 2, 3]) assert.equal(imagesIn(await call('read_scanned_resume', { scanId: fine.id, page })), 1);
+  assert.ok(!(await call('save_scanned_resume_text', { scanId: fine.id, text: 'all three pages' })).isError);
+});
+
+test('a scan that ends while its page is being prepared gives no picture and does not count the page', async t => {
+  const store = memoryScanStore();
+  let during = async () => {};
+  const { userId, call } = await connectorFor(store, t, { renderPage: async (scan, page) => { await during(scan); return { mimeType: 'image/png', data: PIXEL }; } });
+  for (const [label, end] of [['cancelled', scan => store.cancel(userId, scan.id)], ['replaced', () => store.request(userId, photo)]]) {
+    const scan = await store.request(userId, photo);
+    during = end;
+    const read = await call('read_scanned_resume', { scanId: scan.id });
+    assert.equal(read.isError, true, label);
+    assert.equal(imagesIn(read), 0, `${label}: no picture once the scan ended`);
+    assert.match(wordsIn(read), label === 'cancelled' ? /cancelled and deleted/ : /started reading another file/);
+    assert.equal((await store.view(userId, scan.id)).pagesRead, 0);
+    assert.equal((await store.save(userId, scan.id, 'x')).ok, false);
+  }
+  // Nothing in the way: the page is counted only after it is ready.
+  during = async scan => assert.equal((await store.view(userId, scan.id)).pagesRead, 0, 'not counted before it is ready');
+  const scan = await store.request(userId, photo);
+  assert.equal(imagesIn(await call('read_scanned_resume', { scanId: scan.id })), 1);
+  assert.equal((await store.view(userId, scan.id)).pagesRead, 1);
 });
 
 // ── The website's routes ────────────────────────────────────────────────────────
