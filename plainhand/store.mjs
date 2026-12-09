@@ -245,7 +245,7 @@ const FACTUAL_SOURCES = new Set(FACTUAL_SOURCE_IDS);
 // can say why instead of only "invalid evidence".
 export const NON_FACTUAL_SOURCE_REASONS = Object.freeze({
   'writing-samples': 'a factual source quote, not a writing sample: samples record how you write, never what is true',
-  'reviewed-understanding': 'a factual source quote, not the reviewed understanding: it is the agent’s summary of your sources, not a source',
+  'reviewed-understanding': 'a factual source quote, not the reviewed understanding: it is the AI’s summary of your sources, not a source',
 });
 export const factualSource = sourceId => FACTUAL_SOURCES.has(sourceId);
 export const nonFactualSource = sourceId => Object.hasOwn(NON_FACTUAL_SOURCE_REASONS, sourceId) ? NON_FACTUAL_SOURCE_REASONS[sourceId] : null;

@@ -2,10 +2,11 @@
 // conversation and the reviewed understanding.
 import { html, useState, store, api, refresh, toast, navigate, queueTask, runningTask, Icon, useDraft, openDialog, closeDialog, ago } from './core.mjs';
 import { ActionButton, Button, Card, PageHeading, Field, Notice, Pill, Meter, Dialog } from './components.mjs';
-import { CopyRequest } from './onboarding.mjs';
-import { MessageList, Composer } from './conversation.mjs';
+import { MessageList, Composer, TaskFailureNotice } from './conversation.mjs';
 import { agentAvailable, agentClient } from './agent.mjs';
-import { fillEmptyContact } from './resume-contact.mjs';
+import { fillEmptyContact, contactReport } from './resume-contact.mjs';
+import { omittedNote } from './resume-clean.mjs';
+import { HostedScanNotice, HOSTED_RESUME_PICKER } from './resume-scan.mjs';
 import { profileProgress, progressChecks, STORIES_NEEDED, skipFormatChoice, skipFormatNow, currentStory } from './profile-progress.mjs';
 import { failedMasterTask } from './master-status.mjs';
 import { displayResume } from './resume-layout.mjs';
@@ -30,8 +31,8 @@ const FIELDS = [
   ['links', 'Portfolio & professional links', 'LinkedIn, GitHub, portfolio…', { full: true }],
 ];
 const STORY = [
-  ['story', 'The story your resume doesn’t tell', 'Projects you cared about, team contributions, obstacles, work outside school…', 'Real examples help your agent find the right story for each application.'],
-  ['voice', 'How you sound', 'Paste a short piece of your writing. Add preferences such as direct, warm, concise…', 'Your agent matches this voice in cover letters and answers.'],
+  ['story', 'The story your resume doesn’t tell', 'Projects you cared about, team contributions, obstacles, work outside school…', 'Real examples help Plainhand find the right story for each application.'],
+  ['voice', 'How you sound', 'Paste a short piece of your writing. Add preferences such as direct, warm, concise…', 'Plainhand matches this voice in cover letters and answers.'],
   ['constraints', 'What matters to you', 'Industries, locations, deal-breakers, things to avoid…', ''],
 ];
 
@@ -48,38 +49,64 @@ function Foundation() {
     event.preventDefault();
     try {
       await api('profile', { profile: values, revision: draft?.revision ?? state.revision });
-      clear(); toast('Profile saved. Your agent has a stronger foundation.'); refresh();
+      clear(); toast('Profile saved. Plainhand has more to work with.'); refresh();
     } catch (error) {
       if (/workspace changed/i.test(error.message)) { await refresh(); setDraft({ revision: store.state.revision, values }); }
       toast(error.message, true);
     }
   }
+  // What the last import did, in words: which contact fields it filled, which still need typing.
+  const [importNote, setImportNote] = useState(null);
+  // A photo or a scan waiting for the person to let Claude read it.
+  const [scan, setScan] = useState(null);
+  function finishImport(result) {
+    // Contact fields still empty are filled from the resume's own header; what the
+    // candidate already typed is kept. Nothing is saved until they choose Save.
+    const filled = fillEmptyContact(values, result.text);
+    const report = contactReport(values, filled);
+    setDraft({ revision: draft?.revision ?? store.state.revision, values: { ...filled, resume: result.text } });
+    const parts = [report.text, omittedNote(result.omitted), result.scanned ? 'Claude copied this from your file, so read it through and fix anything it got wrong.' : ''].filter(Boolean);
+    const message = parts.length ? `Resume imported. ${parts.join(' ')} Check everything, then save your profile.` : 'Resume imported. Check the text, then save your profile.';
+    setImportNote(parts.length ? { text: message, tone: report.missing.length ? 'warn' : 'info' } : null);
+    toast(message);
+  }
   async function importResume(event) {
     const file = event.currentTarget.files[0];
     event.currentTarget.value = '';
     if (!file) return;
+    setScan(null); setImportNote(null);
     try {
       if (file.size > (state.cloud ? 2 : 5) * 1024 * 1024) throw new Error(`Choose a file under ${state.cloud ? 2 : 5} MB.`);
       const content = await readFile(file);
       toast('Reading your resume…');
       const result = await api('resume/import', { name: file.name, content });
-      // Contact fields still empty are filled from the resume's own header; what the
-      // candidate already typed is kept. Nothing is saved until they choose Save.
-      const filled = fillEmptyContact(values, result.text);
-      const added = ['name', 'email', 'phone', 'location', 'links'].filter(key => filled[key] !== values[key]);
-      setDraft({ revision: draft?.revision ?? store.state.revision, values: { ...filled, resume: result.text } });
-      toast(added.length ? 'Resume imported and contact details filled in. Check them, then save your profile.' : 'Resume imported. Check the text, then save your profile.');
+      // A photo or a PDF with no text can only be read by looking at it: ask first.
+      if (result.scan) { setScan({ name: file.name, content, kind: result.scan, error: '' }); return; }
+      finishImport(result);
     } catch (error) { toast(error.message, true); }
   }
-  return html`<${Card} title="Your foundation" icon="file" id="foundation-title" subtitle="A starting point. Your agent asks about the rest." actions=${state.profile.resume ? html`<${Pill} tone="success" icon="lock">${state.cloud ? 'Saved online' : 'Saved on this computer'}</${Pill}>` : null}>
+  async function readScan() {
+    try {
+      const result = await api('resume/scan', { name: scan.name, content: scan.content });
+      setScan(null); finishImport(result);
+    } catch (error) { setScan(current => current && { ...current, error: error.message }); toast(error.message, true); }
+  }
+  return html`<${Card} title="Your foundation" icon="file" id="foundation-title" subtitle="A starting point. Plainhand asks about the rest." actions=${state.profile.resume ? html`<${Pill} tone="success" icon="lock">${state.cloud ? 'Saved online' : 'Saved on this computer'}</${Pill}>` : null}>
     <form id="profile-form" class="form-grid" onSubmit=${save}>
       ${FIELDS.map(([name, label, placeholder, opts]) => html`<${Field} key=${name} form="profile" name=${name} label=${label} placeholder=${placeholder} value=${values[name] || ''} onInput=${set(name)} ...${opts} />`)}
       <div class="field full">
         <label for="profile-resume">Your resume</label>
-        <label class="upload-box" for="resume-file"><${Icon} name="upload" /><span>Import a PDF, Markdown or text file</span><small>up to ${state.cloud ? 2 : 5} MB</small></label>
-        <input type="file" class="visually-hidden" id="resume-file" accept=".pdf,.md,.txt" onChange=${importResume} />
+        <label class="upload-box" for="resume-file"><${Icon} name="upload" /><span>Import a PDF, Word (.docx), photo or text file</span><small>up to ${state.cloud ? 2 : 5} MB</small></label>
+        <input type="file" class="visually-hidden" id="resume-file" accept=${state.cloud ? HOSTED_RESUME_PICKER : '.pdf,.docx,.md,.txt,.png,.jpg,.jpeg'} onChange=${importResume} />
+        ${scan && state.cloud ? html`<${HostedScanNotice} scan=${scan} onClose=${() => setScan(null)} onText=${text => { setScan(null); finishImport({ text, scanned: true }); }} />`
+          : scan ? html`<${Notice} tone="info" title=${scan.kind === 'image' ? 'This is a picture of a resume' : 'This PDF looks like a scan or a photo'}>
+          <p>There is no text in it to copy, so Plainhand asks Claude to read it for you. This sends the file to your own Claude account, takes about a minute and uses a little of your Claude plan. Nothing is saved until you check the text and press Save my profile.</p>
+          ${scan.error ? html`<p role="alert"><strong>${scan.error}</strong></p>` : null}
+          <div class="action-row"><${ActionButton} class="primary" icon="spark" busyLabel="Claude is reading your file…" onClick=${readScan}>Read it with Claude</${ActionButton}><${Button} class="ghost" onClick=${() => setScan(null)}>No thanks, I'll paste the text</${Button}></div>
+        </${Notice}>` : null}
+        ${importNote ? html`<${Notice} tone=${importNote.tone}>${importNote.text}</${Notice}>` : null}
         <textarea id="profile-resume" name="resume" class="large" required placeholder="Or paste your resume here. Keep real dates, project details and achievements." value=${values.resume || ''} onInput=${e => set('resume')(e.currentTarget.value)} aria-describedby="profile-resume-hint"></textarea>
-        <small id="profile-resume-hint">PDFs up to 20 pages with selectable text are supported. Paste text for scanned or encrypted PDFs. Imported text appears here for your review before saving.</small>
+        <small id="profile-resume-hint">${state.cloud ? 'PDFs up to 20 pages, Word (.docx) and text files are read by Plainhand. A photo or scan is read by your own Claude, after you say yes. Imported text appears here for your review before saving.' : 'PDFs up to 20 pages, Word (.docx) files and text files are read on this computer. A photo or scan is read by Claude, after you say yes. Imported text appears here for your review before saving.'}</small>
       </div>
       ${STORY.map(([name, label, placeholder, hint]) => html`<${Field} key=${name} form="profile" name=${name} label=${label} placeholder=${placeholder} hint=${hint} area full value=${values[name] || ''} onInput=${set(name)} />`)}
       <div class="form-footer full"><small>${dirty ? html`<strong>Unsaved changes</strong> · ` : state.cloud ? 'Saved online when you choose Save · ' : 'Saved locally when you choose Save · '}You control the facts.</small><button type="submit" class="button primary"><${Icon} name="check" />Save my profile</button></div>
@@ -90,7 +117,8 @@ function Foundation() {
 function Interview() {
   const state = store.state;
   const interviewing = runningTask('interview');
-  if (state.cloud) return html`<${Card} title="Tell your story in your chat"><${CopyRequest} text="@Plainhand help build my candidate understanding. Ask about my actual contributions and missing evidence." /></${Card}>`;
+  if (state.cloud) return html`<${Card} title="Tell your story with Claude"><p>Claude reads what you’ve saved, writes a short profile summary and asks about anything missing. You read and approve it below.</p>
+    <${ActionButton} class="primary" icon="brain" disabled=${!state.profile.resume || !!interviewing} onClick=${() => queueTask('interview')}>${interviewing ? 'Claude is working…' : 'Build my profile summary'}</${ActionButton}></${Card}>`;
   const blocked = (!state.provider && !state.cloud) || !state.profile.resume;
   const first = state.profile.name?.split(' ')[0] || 'You';
   const opening = { id: 'opening', role: 'assistant', text: 'What’s a project or experience you’re proud of, and what did you personally contribute? I’ll use your resume as a starting point, then we’ll build a fuller picture together.' };
@@ -98,9 +126,10 @@ function Interview() {
     ${!state.provider ? html`<${Notice} tone="info">First connect your AI account, then Plainhand can talk with you here. <a href="#connections">Connect it</a></${Notice}>`
       : !state.profile.resume ? html`<${Notice} tone="info">First save your basics and resume in step 1; Plainhand uses them to ask better questions.</${Notice}>`
       : html`<${MessageList} label="Profile interview" expandable limit=${12} messages=${state.conversation.length ? state.conversation : [opening]} streaming=${interviewing ? ' ' : null} authorFor=${m => m.role === 'user' ? first : 'Plainhand'} renderExtra=${m => !store.demo && m.role === 'user' && m.key ? html`<${StoryControls} message=${m} idPrefix="interview" />` : null} />`}
+    <${TaskFailureNotice} kinds=${['interview']} />
     <${Composer} draftKey="interview" label="Your message" placeholder="Tell me a little about it…" disabled=${blocked} busy=${!!interviewing}
-      hint="Shared with your selected agent · Enter to send"
-      onSend=${async text => { await api('conversation', { text }); toast('Your agent is connecting the dots…'); refresh(); }} />
+      hint="Shared with your AI · Enter to send"
+      onSend=${async text => { await api('conversation', { text }); toast('Plainhand is reading your answer…'); refresh(); }} />
   </${Card}>`;
 }
 
@@ -133,7 +162,7 @@ function StoryControls({ message, idPrefix = 'story' }) {
 
 export function RemoveStoryDialog({ storyKey }) {
   return html`<${Dialog} title="Delete this story?" size="sm" onClose=${closeDialog}>
-    <p>Your agent stops using it as evidence, and packets built on it have to be prepared again. Earlier backups keep old snapshots of your workspace.</p>
+    <p>Plainhand stops using it as evidence, and packets built on it have to be prepared again. Earlier backups keep old copies of your saved work.</p>
     <div class="dialog-actions"><${Button} class="ghost" data-autofocus onClick=${closeDialog}>Keep it</${Button}><${ActionButton} class="primary danger-fill" icon="trash" onClick=${async () => { await api('story/remove', { key: storyKey }); closeDialog(); toast('Story deleted.'); refresh(); }}>Delete story</${ActionButton}></div>
   </${Dialog}>`;
 }
@@ -173,7 +202,7 @@ function CurrentStory({ idPrefix = 'story', heading = true }) {
             ${store.demo ? null : html`<div class="story-actions"><${Button} class="link-button small" icon="edit" aria-label=${base ? 'Edit your story from step 1' : 'Write your story from step 1'} onClick=${() => { setText(base); setEditing(true); }}>${base ? 'Edit' : 'Write it'}</${Button}></div>`}`}
       </li>
       ${told.map(m => html`<li class="story-entry" key=${m.key}>
-        <div class="story-entry-head"><strong>${m.via === 'assistant' ? 'Saved by your agent, in your words' : m.via === 'profile' ? 'You added this' : 'You told Plainhand'}</strong>${m.at ? html`<time datetime=${m.at}>${m.editedAt ? 'edited ' + ago(m.editedAt) : ago(m.at)}</time>` : null}</div>
+        <div class="story-entry-head"><strong>${m.via === 'assistant' ? 'Saved by Plainhand, in your words' : m.via === 'profile' ? 'You added this' : 'You told Plainhand'}</strong>${m.at ? html`<time datetime=${m.at}>${m.editedAt ? 'edited ' + ago(m.editedAt) : ago(m.at)}</time>` : null}</div>
         <p class="story-text">${m.text}</p>
         ${store.demo ? null : html`<${StoryControls} message=${m} idPrefix=${idPrefix} />`}
       </li>`)}
@@ -246,7 +275,8 @@ function Understanding() {
   const interviewing = runningTask('interview');
   const blocked = (!state.provider && !state.cloud) || !state.profile.resume;
   const story = currentStory(state);
-  return html`<${Card} title="How your agent sees you" icon="spark" id="understanding-title" subtitle="You review this before it becomes trusted guidance." actions=${u?.approved ? html`<${Pill} tone="success" icon="check">Reviewed</${Pill}>` : u ? html`<${Pill} tone="warn">Awaiting your review</${Pill}>` : null}>
+  return html`<${Card} title="How Plainhand sees you" icon="spark" id="understanding-title" subtitle="You review this before it becomes trusted guidance." actions=${u?.approved ? html`<${Pill} tone="success" icon="check">Reviewed</${Pill}>` : u ? html`<${Pill} tone="warn">Awaiting your review</${Pill}>` : null}>
+    <${TaskFailureNotice} kinds=${['interview']} />
     ${u ? html`<div class="understanding">
         <p class="understanding-summary">${u.result.summary}</p>
         <h4>Strengths</h4><ul class="plain-list">${u.result.strengths.map((s, i) => html`<li key=${i}>${s}</li>`)}</ul>
@@ -294,7 +324,7 @@ function Conflicts() {
       <p><strong>${CONFLICT_KIND[item.kind] || 'Disagreement'}:</strong> ${item.topic}.</p>
       ${item.quotes.map((quote, i) => html`<blockquote key=${i} class="conflict-quote">
         <p>“${quote.quote}”</p>
-        <footer>${CONFLICT_SOURCE[quote.sourceId] || quote.sourceId}${(item.excluded || []).includes(quote.sourceId) ? html` · <span class="muted-text">not shared with your agent</span>` : null}</footer>
+        <footer>${CONFLICT_SOURCE[quote.sourceId] || quote.sourceId}${(item.excluded || []).includes(quote.sourceId) ? html` · <span class="muted-text">not shared with your AI</span>` : null}</footer>
         <${ActionButton} class="small" aria-label=${`Record that “${quote.quote.slice(0, 80)}” is right`} onClick=${() => record(item, quote.sourceId)}>This is right</${ActionButton}>
       </blockquote>`)}
       <div class="action-row"><${Button} class="link-button small" icon="edit" onClick=${() => edit(item)}>Edit a source</${Button}></div>
@@ -403,11 +433,11 @@ function Strength() {
     'Story depth': s.depth.level !== 'strong' ? html`<div class="gap-fix"><${AddStory} id="strength-story" label="Add a story or a result with a number" placeholder="What you did, how, and the result: cut month-end close from 6 days to 4; tutored 30 students a term…" /></div>` : null,
     'Role coverage': html`<${CoverageFix} coverage=${s.coverage} />`,
   };
-  return html`<${Card} title="Profile strength" icon="layers" id="strength-title" subtitle="How well your agent knows you, counted from what you’ve shared. Not a grade.">
+  return html`<${Card} title="Profile strength" icon="layers" id="strength-title" subtitle="How well Plainhand knows you, counted from what you’ve shared. Not a grade.">
     ${s.questions?.repeated ? html`<p class="muted-text">${s.questions.repeated} ${s.questions.repeated === 1 ? 'question was' : 'questions were'} asked again even though your sources already answered ${s.questions.repeated === 1 ? 'it' : 'them'}.</p>` : null}
     <ul class="strength-rows">${strengthRows(s).map(([name, level, detail]) => html`<li key=${name}><div class="strength-row-head"><div><strong>${name}</strong><span>${detail}</span></div><${Pill} tone=${LEVEL[level][0]}>${LEVEL[level][1]}</${Pill}></div>${fixes[name] || null}</li>`)}</ul>
     ${s.next.length ? html`<h4>What would help most</h4><ol class="plain-list strength-next">${s.next.map((n, i) => html`<li key=${i}>${n.text}</li>`)}</ol>
-      ${agentAvailable() ? html`<${ActionButton} class="ghost wide" icon="spark" onClick=${async () => { navigate('home'); await agentClient.send('Help me strengthen my profile'); }}>Work on this with your agent</${ActionButton}>` : null}`
+      ${agentAvailable() ? html`<${ActionButton} class="ghost wide" icon="spark" onClick=${async () => { navigate('home'); await agentClient.send('Help me strengthen my profile'); }}>Work on this with Plainhand</${ActionButton}>` : null}`
       : html`<p class="muted-text">Nothing stands out. Keep adding stories as you have new experiences.</p>`}
   </${Card}>`;
 }
@@ -480,6 +510,8 @@ function Format({ onSaved }) {
   const [draft, setDraft, clear] = useDraft('resume-format', null);
   const [preview, setPreview] = useState(null);
   const [sectionsInput, setSectionsInput] = useState(null);
+  // What the reader could not find in the PDF it just read (see formatNotes in resume-format.mjs).
+  const [notes, setNotes] = useState([]);
   const f = draft || saved || FORMAT_DEFAULT;
   const set = (path, value) => { const next = structuredClone(f); let o = next; const keys = path.split('.'); for (const k of keys.slice(0, -1)) o = o[k]; o[keys.at(-1)] = value; setDraft({ ...next, source: next.source === 'derived' ? 'edited' : next.source || 'edited' }); };
   const show = async format => { try { setPreview((await api('format/preview', { format })).image); } catch (error) { toast(error.message, true); } };
@@ -489,14 +521,21 @@ function Format({ onSaved }) {
     try {
       if (file.size > 5 * 1024 * 1024) throw new Error('Choose a PDF under 5 MB.');
       const content = await readFile(file);
-      const { format } = await api('format/derive', { content });
-      setSectionsInput(null); setDraft(format); toast('Read your format. Check it below, then save.'); show(format);
-    } catch (error) { toast(error.message, true); }
+      const { format, notes: found = [], columns = 1 } = await api('format/derive', { content });
+      setSectionsInput(null); setDraft(format); setNotes([...found, ...(columns > 1 && !found.length ? ['This resume has columns. I read them one after the other.'] : [])]);
+      toast(found.length ? 'I read your format, but not everything. See the note below, then check it before you save.' : 'Read your format. Check it below, then save.'); show(format);
+    } catch (error) {
+      // A format from an earlier file never stays on screen under an error about this one.
+      if (draft?.source === 'derived') { clear(); setPreview(null); }
+      setNotes([]); setSectionsInput(null);
+      toast(error.message, true);
+    }
   }
   const select = (label, path, options, value) => html`<div class="field"><label for=${'fmt-' + path}>${label}</label><select id=${'fmt-' + path} value=${String(value)} onChange=${e => set(path, options.find(o => String(o[0]) === e.currentTarget.value)[0])}>${options.map(([v, l]) => html`<option value=${String(v)}>${l}</option>`)}</select></div>`;
   const number = (label, path, value, step, min, max) => html`<div class="field"><label for=${'fmt-' + path}>${label}</label><input id=${'fmt-' + path} type="number" step=${step} min=${min} max=${max} value=${value} onInput=${e => set(path, Number(e.currentTarget.value))} /></div>`;
   return html`<${Card} title="Your resume format" icon="file" id="format-title" subtitle="Upload a PDF of your own resume and Plainhand matches its layout in every resume and cover letter: fonts, sizes, margins, headings, section order, dates and bullets. Only the format is kept, not the text." actions=${html`<${Pill} tone=${saved ? 'success' : 'neutral'}>${saved ? (saved.source === 'derived' ? 'From your resume' : 'Your format') : 'Default'}</${Pill}>`}>
     ${store.demo ? null : html`<label class="button"><${Icon} name="upload" /><span>Read format from my resume PDF</span><input type="file" accept="application/pdf,.pdf" class="visually-hidden" aria-label="Resume PDF to read the format from" onChange=${upload} /></label>`}
+    ${notes.length ? html`<${Notice} tone="warn" title="Check this before you save"><ul class="plain-list">${notes.map((note, i) => html`<li key=${i}>${note}</li>`)}</ul></${Notice}>` : null}
     <div class="format-grid">
       ${select('Page', 'page', [['letter', 'US Letter'], ['a4', 'A4']], f.page)}
       ${select('Font', 'font.family', [['serif', 'Serif (Times-like)'], ['sans', 'Sans (Arial-like)']], f.font.family)}
@@ -516,8 +555,8 @@ function Format({ onSaved }) {
     <div class="field full"><label for="fmt-sections">Section names, in order</label><input id="fmt-sections" value=${sectionsInput ?? f.sections.join(', ')} placeholder="Education, Experience, Projects, Skills" onInput=${e => { const raw = e.currentTarget.value; setSectionsInput(raw); set('sections', raw.split(',').map(s => s.trim()).filter(Boolean)); }} onBlur=${() => setSectionsInput(null)} /><small>Your drafts use these names and this order.</small></div>
     <div class="action-row">
       <${ActionButton} icon="search" onClick=${() => show(f)}>Preview</${ActionButton}>
-      ${store.demo ? null : html`<${ActionButton} class="primary" icon="check" disabled=${!draft} onClick=${async () => { await api('format/save', { format: { ...f, margins: { ...f.margins, right: f.margins.left } } }); setSectionsInput(null); clear(); toast('Format saved. New resumes and cover letters use it.'); await refresh(); onSaved?.(); }}>Save format</${ActionButton}>`}
-      ${saved && !store.demo ? html`<${ActionButton} class="ghost" onClick=${async () => { await api('format/save', { reset: true }); setSectionsInput(null); clear(); setPreview(null); refresh(); }}>Use the default</${ActionButton}>` : null}
+      ${store.demo ? null : html`<${ActionButton} class="primary" icon="check" disabled=${!draft} onClick=${async () => { await api('format/save', { format: { ...f, margins: { ...f.margins, right: f.margins.left } } }); setSectionsInput(null); setNotes([]); clear(); toast('Format saved. New resumes and cover letters use it.'); await refresh(); onSaved?.(); }}>Save format</${ActionButton}>`}
+      ${saved && !store.demo ? html`<${ActionButton} class="ghost" onClick=${async () => { await api('format/save', { reset: true }); setSectionsInput(null); setNotes([]); clear(); setPreview(null); refresh(); }}>Use the default</${ActionButton}>` : null}
     </div>
     ${preview ? html`<img class="format-preview" src=${preview} alt="Preview of a resume in this format" />` : null}
   </${Card}>`;
@@ -533,7 +572,7 @@ function Samples() {
     try { const saved = await api('samples/add', { title: value.title, text: value.text }); clear(); toast(saved?.message || 'Writing sample saved. Your next drafts will sound more like you.'); refresh(); }
     catch (error) { toast(error.message, true); }
   }
-  return html`<${Card} title="How you write" icon="quote" id="samples-title" subtitle="Paste a few things you wrote yourself: an email, a post, a past cover letter, a project write-up. Your agent matches the voice; it never takes facts from them.">
+  return html`<${Card} title="How you write" icon="quote" id="samples-title" subtitle="Paste a few things you wrote yourself: an email, a post, a past cover letter, a project write-up. Plainhand matches the voice; it never takes facts from them.">
     ${samples.length ? html`<ul class="plain-list sample-list">${samples.map(s => html`<li key=${s.id}><div><strong>${s.title || 'Writing sample'}</strong><span class="muted-text">${s.text.slice(0, 140)}${s.text.length > 140 ? '…' : ''}</span></div>${store.demo ? null : html`<${ActionButton} class="link-button small" onClick=${async () => { await api('samples/remove', { id: s.id }); refresh(); }}>Remove</${ActionButton}>`}</li>`)}</ul>` : null}
     ${store.demo || samples.length >= 10 ? null : html`<form class="sample-form" onSubmit=${add}>
       <${Field} form="sample" name="title" label="Title (optional)" value=${value.title} onInput=${v => setDraft({ ...value, title: v })} placeholder="Email to my project team" />
@@ -549,10 +588,10 @@ function Line() {
   if (!line) return null;
   const empty = !line.decisions && !line.statements.length;
   return html`<${Card} title="Where you draw the line" icon="shield" id="line-title" subtitle="How strongly you like your real experience worded, from underselling to stretching. Nothing without evidence is ever used.">
-    ${empty ? html`<p class="muted-text">As you choose wording on flagged claims in your applications, Plainhand learns where you draw the line. You can also just tell your agent, for example whether coordinating a team counts as leading it.</p>` : html`
+    ${empty ? html`<p class="muted-text">As you choose wording on flagged claims in your applications, Plainhand learns where you draw the line. You can also just tell Plainhand, for example whether coordinating a team counts as leading it.</p>` : html`
       ${line.summary.length ? html`<ul class="plain-list">${line.summary.map((s, i) => html`<li key=${i}>${s}</li>`)}</ul>` : html`<p class="muted-text">${line.decisions} ${line.decisions === 1 ? 'choice' : 'choices'} so far; a pattern shows after two of the same kind.</p>`}
       ${line.statements.length ? html`<h4>In your words</h4><ul class="plain-list line-statements">${line.statements.map((s, i) => html`<li key=${i}><span>“${s}”</span>${store.demo ? null : html`<${ActionButton} class="link-button small" onClick=${async () => { await api('line/remove', { index: i }); refresh(); }}>Remove</${ActionButton}>`}</li>`)}</ul>` : null}`}
-    ${agentAvailable() ? html`<${ActionButton} class="ghost wide" icon="spark" onClick=${async () => { navigate('home'); await agentClient.send('Help me decide how strongly my experience should be worded'); }}>Talk it through with your agent</${ActionButton}>` : null}
+    ${agentAvailable() ? html`<${ActionButton} class="ghost wide" icon="spark" onClick=${async () => { navigate('home'); await agentClient.send('Help me decide how strongly my experience should be worded'); }}>Talk it through with Plainhand</${ActionButton}>` : null}
   </${Card}>`;
 }
 

@@ -7,7 +7,8 @@ import { readFile } from 'node:fs/promises';
 import { canonicalValue } from './presubmit.mjs';
 import { pickComboboxOption } from './adapters/upstream/option-match.mjs';
 import { isResumeLabel } from './adapters/upstream/resume-label.mjs';
-import { setSubmissionGuard } from './browser-guard.mjs';
+import { setSubmissionGuard, notifyHeld } from './browser-guard.mjs';
+import { readSubmitSignals } from './post-submit.mjs';
 import { navigationSnapshot, executeNavigation } from './browser-driver.mjs';
 import { extractForm } from './adapters/upstream/extract.mjs';
 import { isSubmitControl } from './adapters/upstream/submit-guard.mjs';
@@ -270,6 +271,7 @@ export async function guardBrowser(context, root = null) {
       const transfer = await transfers.get(context).allow(req);
       if (transfer) return route.fallback(transfer);
       transfers.get(context).refused(req);
+      notifyHeld(req);
       return route.abort();
     }
     const portalHost = [...roots].some(host => url.hostname === host || url.hostname.endsWith('.' + host));
@@ -618,8 +620,27 @@ async function embedsApplication(page) {
 // linkUrl is the job's own link: a Greenhouse board link whose page is now the employer's
 // careers page for the same job (same gh_jid) that embeds the Greenhouse form is still the
 // application. Any other page outside the portal stops here.
-export async function browserObservation(page, fields = [], jobRoot = null, linkUrl = null) {
+// A page that shows the employer's confirmation (address, wording, application ID), seen
+// after the candidate pressed Submit. Only a suggestion: nothing is recorded until the
+// candidate says so. Null when the page still looks like an application.
+const onPortalUrl = (url, root) => { try { return ATS_HOSTS.has(new URL(url).hostname.toLowerCase()) || Boolean(root && portalFrame(url, root)); } catch { return false; } };
+export async function sentObservation(page, root, read = null, { attempted = false } = {}) {
+  read ||= await readSubmitSignals(page, url => onPortalUrl(url, root) || url === page.url(), { attempted }).catch(() => null);
+  const found = read?.confirmation;
+  const onPortal = url => onPortalUrl(url, root);
+  // An employer's own thank-you page, off the portal, needs both its address and its wording.
+  if (!found || (!onPortal(page.url()) && found.evidence.length < 2)) return null;
+  let where = '';
+  try { const url = new URL(read.url); where = url.origin + url.pathname; } catch {}
+  return {
+    state: 'submitted-detected',
+    message: 'This looks like the employer’s confirmation page, so the application was probably already sent. Please don’t apply again. If you sent it yourself, mark it as submitted.',
+    evidence: { lines: found.evidence, applicationId: found.applicationId, url: where },
+  };
+}
+export async function browserObservation(page, fields = [], jobRoot = null, linkUrl = null, { detectSent = false, attempted = false } = {}) {
   let root = jobRoot || (() => { try { return portalRoot(page.url()); } catch { return null; } })();
+  if (detectSent && !fields.length) { const sent = await sentObservation(page, root, null, { attempted }); if (sent) return sent; }
   const left = { state: 'unsupported', message: 'The application left the supported hiring portal.' };
   if (!root) return left;
   if (jobRoot && !portalFrame(page.url(), jobRoot)) {
@@ -669,7 +690,7 @@ export async function browserObservation(page, fields = [], jobRoot = null, link
   }
   if (!fields.length && finalReview) return { state: 'review', message: 'The form is at a review or submission step. Review it in the browser; submission is yours.' };
   if (!fields.length && (await navigationSnapshot(page, url => portalFrame(url, root))).controls.length) return { state: 'navigating', message: 'Application controls found. Autofill can navigate to the form.' };
-  return fields.length ? { state: 'ready', message: 'Application fields are ready.' } : { state: 'unsupported', message: 'No supported form fields were found. Open the original posting to continue manually.' };
+  return fields.length ? { state: 'ready', message: 'Application fields are ready.' } : { state: 'unsupported', message: 'No supported form fields were found on this page. If you already sent your application, don’t start another one. Otherwise open the original posting and apply by hand.' };
 }
 
 // Verification vendors with no local adapter. Detection only; the candidate clears them.
@@ -734,6 +755,13 @@ export async function solveTurnstile(page) {
   }
 }
 
+const now = () => new Date().toISOString();
+export const HANDED_OVER = 'You have the browser, so Plainhand won’t fill or click anything. Press “Let Plainhand hold the form again” first if you want more help filling.';
+const freshSignals = () => ({ confirmation: null, validation: null, submitting: false, attemptAt: 0, baseline: null, lastPost: null });
+// The window or its browser is gone: the person closed it, or it crashed.
+const closedSession = session => session.page.isClosed() || session.browser?.isConnected?.() === false;
+const withTimeout = (promise, ms) => Promise.race([promise, new Promise(resolve => setTimeout(() => resolve(null), ms).unref?.())]);
+
 export class ApplicationBrowser {
   constructor({ launch, storage, solver = storage && process.env.PLAINHAND_CAPTCHA_SOLVER !== 'off' ? new LocalAudioSolver({ root: storage.root }) : null } = {}) {
     this.sessions = new Map();
@@ -775,30 +803,156 @@ export class ApplicationBrowser {
       .filter(entry => entry.origin && entry.savedAt)
       .sort((a, b) => String(b.savedAt).localeCompare(String(a.savedAt)));
   }
-  async inspect(job) {
+  // rearm: false reads the page and nothing else. After "Take over the browser" the person
+  // is submitting; putting the guard back there would silently swallow their Submit click,
+  // so the guard returns only when they ask for Plainhand to fill again.
+  async inspect(job, { rearm = true } = {}) {
     const session = this.sessions.get(job.id);
-    if (!session || session.page.isClosed()) return this.open(job);
-    if (session.handedOff) { await guardBrowser(session.context, session.root); session.handedOff = false; }
+    if (!session || closedSession(session)) return this.open(job);
+    if (session.handedOff && (rearm || session.handoffKind === 'attention')) await this.rearm(session);
     await this.saveSession(session);
     session.fields = await fieldsOn(session.page);
-    session.observation = await browserObservation(session.page, session.fields, session.root, session.job.url);
+    session.observation = await browserObservation(session.page, session.fields, session.root, session.job.url, { detectSent: true, attempted: Boolean(session.signals?.attemptAt) });
+    this.noteSent(session, session.observation);
+    await this.settleHeld(session);
     return session.fields;
+  }
+  // Clicks Plainhand made itself (a Continue button) are not the person pressing Submit.
+  async settleHeld(session) { session.heldBaseline = await this.heldCount(session).catch(() => session.heldBaseline || 0); }
+  // Put the guard back: Plainhand is about to read, fill or navigate again.
+  async rearm(session) {
+    this.stopWatch(session);
+    await guardBrowser(session.context, session.root);
+    session.handedOff = false; session.handoffKind = null;
+    session.heldBaseline = await this.heldCount(session);
+  }
+  noteSent(session, observation) {
+    if (observation?.state !== 'submitted-detected') return;
+    const signals = session.signals ||= freshSignals();
+    signals.confirmation = { ...signals.confirmation, lines: observation.evidence.lines, applicationId: observation.evidence.applicationId, url: observation.evidence.url, firstSeenAt: signals.confirmation?.firstSeenAt || now(), current: true };
+  }
+  async heldCount(session) {
+    const read = await withTimeout(readSubmitSignals(session.page, url => portalFrame(url, session.root) || url === session.page.url()), 2500);
+    return read?.held || 0;
+  }
+  // What the Apply tab needs to say about the window: still guarded, handed to the person,
+  // closed, a blocked Submit click, a confirmation page, or an error after a submit.
+  async sessionInfo(id) {
+    const session = this.sessions.get(id);
+    if (!session) return { state: 'none' };
+    const signals = session.signals || freshSignals();
+    const confirmation = signals.confirmation ? { lines: signals.confirmation.lines || [], applicationId: signals.confirmation.applicationId || '', url: signals.confirmation.url || '', firstSeenAt: signals.confirmation.firstSeenAt, current: signals.confirmation.current !== false } : null;
+    // The moment Plainhand knows the employer accepted a submit, else the first look at the
+    // confirmation page. Which one it is, is said to the person and kept with the record.
+    const accepted = signals.lastPost && signals.lastPost.status < 400 ? signals.lastPost.at : 0;
+    const sent = Boolean(accepted || confirmation);
+    const detectedAt = confirmation ? (accepted ? new Date(accepted).toISOString() : confirmation.firstSeenAt) : null;
+    const base = { hostname: new URL(session.job.url).hostname, kind: session.handoffKind || null, confirmation: confirmation && { ...confirmation, detectedAt }, sent };
+    if (closedSession(session)) return { ...base, state: 'closed', closedAt: session.closedAt || null };
+    if (session.handedOff) return { ...base, state: 'handed-off', validation: signals.validation, submitting: Boolean(signals.submitting) };
+    const held = await this.heldCount(session).catch(() => 0);
+    return { ...base, state: 'open', blockedSubmit: held > (session.heldBaseline || 0) };
+  }
+  isHandedOver(id) { const session = this.sessions.get(id); return Boolean(session && !closedSession(session) && session.handedOff && session.handoffKind === 'submit'); }
+  // The person asks Plainhand to hold the form again (to fill more, or to be safe).
+  async hold(id) {
+    const session = this.sessions.get(id);
+    if (!session || closedSession(session)) throw new Error('The application window was closed, so there is nothing to hold. Press “Open & inspect application” to start again.');
+    if (session.handedOff) await this.rearm(session);
+    return this.sessionInfo(id);
+  }
+  // Resume inspection: look at the window that is open now. A closed or missing window is
+  // reported, never replaced by a fresh form: a new form could mean a second application.
+  async resume(job) {
+    const session = this.sessions.get(job.id);
+    if (!session || closedSession(session)) return null;
+    return this.inspect(job, { rearm: false });
+  }
+  closedObservation(info) {
+    return info.sent
+      ? { state: 'closed', sent: true, message: 'The application window was closed after the form sent your answers. If you submitted, press “I submitted this application” and don’t apply again. If you didn’t, press “Open & inspect application” to start again.' }
+      : { state: 'closed', message: 'The application window was closed before Plainhand saw anything sent. If you didn’t submit, press “Open & inspect application” to start again. Your reviewed answers are saved.' };
+  }
+  // After the person has the browser: watch the application page for what happens next.
+  // It only reads. Navigation, page changes and a timer all trigger a look, so a form that
+  // swaps in place (no new address) and a slow confirmation are both seen.
+  startWatch(session) {
+    this.stopWatch(session);
+    const { page } = session;
+    const signals = session.signals = freshSignals();
+    const inPortal = url => portalFrame(url, session.root);
+    const isPost = request => request.method() === 'POST' && inPortal(request.url());
+    const handlers = {
+      request: request => { if (isPost(request)) { signals.attemptAt = Date.now(); signals.submitting = true; } },
+      response: response => { if (isPost(response.request())) { signals.submitting = false; signals.lastPost = { status: response.status(), at: Date.now(), nav: response.request().isNavigationRequest() }; } },
+      requestfailed: request => { if (isPost(request)) signals.submitting = false; },
+      framenavigated: () => this.scan(session),
+      domcontentloaded: () => this.scan(session),
+    };
+    for (const [event, handler] of Object.entries(handlers)) page.on(event, handler);
+    const timer = setInterval(() => this.scan(session), 1000);
+    timer.unref?.();
+    session.watch = { timer, handlers, busy: false };
+    this.scan(session);
+  }
+  stopWatch(session) {
+    const watch = session?.watch;
+    if (!watch) return;
+    clearInterval(watch.timer);
+    for (const [event, handler] of Object.entries(watch.handlers)) session.page.off(event, handler);
+    session.watch = null;
+  }
+  async scan(session) {
+    const watch = session.watch;
+    if (!watch || watch.busy) return;
+    watch.busy = true;
+    try {
+      if (closedSession(session)) { this.stopWatch(session); return; }
+      const read = await withTimeout(readSubmitSignals(session.page, url => portalFrame(url, session.root) || url === session.page.url(), { attempted: Boolean(session.signals?.attemptAt) }), 3000);
+      if (!read || !session.watch) return;
+      const signals = session.signals;
+      // Messages already on the page when the person took over are not errors from a submit.
+      if (!signals.baseline) { signals.baseline = read.alerts; signals.baselineInvalid = read.invalid; }
+      if (read.attemptAt > signals.attemptAt) signals.attemptAt = read.attemptAt;
+      const sent = read.confirmation && await sentObservation(session.page, session.root, read);
+      if (sent) this.noteSent(session, sent);
+      else if (signals.confirmation) signals.confirmation.current = false;
+      const fresh = read.alerts.filter(text => !signals.baseline.includes(text));
+      const refused = signals.lastPost && signals.lastPost.status >= 400 && signals.lastPost.at >= signals.attemptAt - 1000;
+      const invalid = Math.max(0, read.invalid - (signals.baselineInvalid || 0));
+      if (!sent && signals.attemptAt && !signals.submitting && read.fieldCount && (fresh.length || invalid || (refused && signals.lastPost.nav))) {
+        signals.validation = { at: signals.validation?.at || now(), messages: fresh.length ? fresh : [invalid ? `${invalid} ${invalid === 1 ? 'answer needs' : 'answers need'} fixing` : `the site answered with error ${signals.lastPost.status}`] };
+      } else if (!signals.submitting) signals.validation = null;
+    } catch {} finally { watch.busy = false; }
   }
   async status(id) {
     const session = this.sessions.get(id);
-    if (!session || session.page.isClosed()) return { state: 'closed', message: 'Open the application to continue.' };
-    const observation = await browserObservation(session.page, await fieldsOn(session.page), session.root, session.job.url);
+    if (!session || closedSession(session)) return this.closedObservation(await this.sessionInfo(id));
+    // The employer's site is still answering the person's Submit: say so without reading a
+    // page that is in the middle of changing.
+    if (session.handedOff && session.handoffKind === 'submit' && session.signals?.submitting) return session.observation = this.handoverObservation(session, { state: 'ready' });
+    const observation = await browserObservation(session.page, await fieldsOn(session.page), session.root, session.job.url, { detectSent: true, attempted: Boolean(session.signals?.attemptAt) });
+    this.noteSent(session, observation);
     if (observation.state === 'login' && session.savedSession) {
       Object.assign(observation, {
         expiredSession: true,
         message: `Your saved session for ${new URL(session.job.url).hostname} has expired. Sign in again in the application browser; the refreshed session is saved for this portal.`,
       });
     }
-    return session.observation = { ...observation, ...(session.browser.liveUrl ? { liveUrl: session.browser.liveUrl, managed: true } : {}) };
+    // The person has the browser for their own submit: say so, and what Plainhand has seen.
+    const handed = session.handedOff && session.handoffKind === 'submit' ? this.handoverObservation(session, observation) : null;
+    return session.observation = { ...(handed || observation), ...(session.browser.liveUrl ? { liveUrl: session.browser.liveUrl, managed: true } : {}) };
+  }
+  handoverObservation(session, observation) {
+    const signals = session.signals || freshSignals();
+    if (observation.state === 'submitted-detected') return observation;
+    if (signals.submitting) return { state: 'sending', message: 'The employer’s site is still answering. Wait for its confirmation page. Don’t press Submit again.' };
+    if (signals.validation) return { state: 'submit-error', message: `The form wasn’t sent. It shows an error: ${signals.validation.messages.join('; ')}`, errors: signals.validation.messages };
+    return { state: 'handed-over', message: 'You have the browser, and Plainhand is not holding the form. Submit it there yourself. Then press “I submitted this application” here.' };
   }
   async resolveChallenge(job) {
     const session = this.sessions.get(job.id);
-    if (!session || session.handedOff) throw new Error('Inspect the application before resolving verification.');
+    if (!session || session.handedOff) throw new Error(HANDED_OVER);
     const current = await this.status(job.id);
     if (current.state !== 'challenge') return current;
     const hasTurnstile = session.page.frames().some(f => isTurnstileFrameUrl(f.url()));
@@ -849,7 +1003,7 @@ export class ApplicationBrowser {
   }
   async navigate(job, planner, { maxTurns = 5, requireTransition = false } = {}) {
     const session = this.sessions.get(job.id);
-    if (!session || session.handedOff) throw new Error('Inspect the application before navigating.');
+    if (!session || session.handedOff) throw new Error(HANDED_OVER);
     const trace = [];
     for (let turn = 0; turn < maxTurns; turn++) {
       const fields = await fieldsOn(session.page);
@@ -872,7 +1026,7 @@ export class ApplicationBrowser {
       const key = createHash('sha256').update(JSON.stringify([session.page.url(), snapshot.fingerprint, before])).digest('hex');
       if (trace.some(item => item.key === key)) return { state: 'paused', message: 'The page did not change after navigation. Your progress is preserved.', trace };
       const action = await planner({ controls: snapshot.controls, turn, previous: trace.map(({ action, result }) => ({ action, result })) });
-      if (action?.action === 'stop') return { state: 'paused', message: 'Your agent stopped navigation for review.', trace };
+      if (action?.action === 'stop') return { state: 'paused', message: 'Plainhand stopped to let you look at this page.', trace };
       const result = await executeNavigation(session.page, snapshot, action, url => portalFrame(url, session.root));
       trace.push({ key, action: { action: action?.action, label: snapshot.offered.get(action?.ref)?.label || '' }, result });
       session.navigationTrace = [...session.navigationTrace || [], ...trace.slice(-1)].slice(-30);
@@ -891,10 +1045,11 @@ export class ApplicationBrowser {
   }
   async attention(id) {
     const session = this.sessions.get(id);
-    if (!session || session.page.isClosed()) throw new Error('Open the application first.');
+    if (!session || closedSession(session)) throw new Error('Open the application first.');
     await setSubmissionGuard(session.context, false, [...ATS_HOSTS, session.root].filter(Boolean));
     await session.context.unroute('**/*');
-    session.handedOff = true;
+    session.handedOff = true; session.handoffKind = 'attention';
+    this.startWatch(session);
     // Explicit user action only; background runs never steal desktop focus.
     await session.page.bringToFront();
     await this.audit?.append({ action: 'handoff', reason: 'candidate takes the browser for sign-in or verification', jobId: id, artifact: new URL(session.job.url).hostname }).catch(() => {});
@@ -902,7 +1057,7 @@ export class ApplicationBrowser {
   }
   async advance(job) {
     const session = this.sessions.get(job.id);
-    if (!session || session.handedOff) throw new Error('Inspect the application before continuing.');
+    if (!session || session.handedOff) throw new Error(HANDED_OVER);
     const observation = await this.status(job.id);
     if (observation.state !== 'ready') return { advanced: false, ...observation };
     // Deliberately narrow: a submit-type button, ambiguous label or handler is never advanced.
@@ -923,6 +1078,7 @@ export class ApplicationBrowser {
     if (invalid) return { advanced: false, state: 'needs-answers', message: 'Complete required fields before continuing.' };
     await matches[0].button.click();
     await session.page.waitForLoadState('domcontentloaded');
+    await this.settleHeld(session);
     // Client-rendered steps can settle after the click completes.
     for (let attempt = 0; attempt < 10; attempt++) {
       if (before !== JSON.stringify((await fieldsOn(session.page)).map(f => [f.name, f.label, f.type]))) break;
@@ -936,7 +1092,7 @@ export class ApplicationBrowser {
     job = applicationTarget(job);
     let root = portalRoot(job.url);
     const existing = this.sessions.get(job.id);
-    if (existing && !existing.page.isClosed()) return this.inspect(job);
+    if (existing && !closedSession(existing)) return this.inspect(job);
     await this.close(job.id);
     let browser;
     try {
@@ -1010,17 +1166,19 @@ export class ApplicationBrowser {
       if (employerRoot && !await embedsAtsForm(page, job.url)) {
         throw new Error(`This posting moved to ${new URL(page.url()).hostname}, which does not show a Greenhouse application form for it. Open the original posting to continue manually.`);
       }
-      this.sessions.set(job.id, { browser, context, page, fields, job, root, observation, handedOff: false, savedSession: Boolean(saved) });
+      const session = { browser, context, page, fields, job, root, observation, handedOff: false, handoffKind: null, savedSession: Boolean(saved), signals: freshSignals(), heldBaseline: 0 };
+      page.on('close', () => { session.closedAt ||= now(); });
+      this.sessions.set(job.id, session);
       return fields;
     } catch (error) {
       await browser?.close();
-      if (/XServer|DISPLAY|headed browser|Executable doesn't exist/.test(error.message)) throw new Error('A local desktop and Playwright Chromium are required for form assistance. Run Plainhand on your computer, install Chromium, and retry.');
+      if (/XServer|DISPLAY|headed browser|Executable doesn't exist/.test(error.message)) throw new Error('Filling in a form needs Plainhand to run on your own computer with its browser installed. Open Plainhand on your computer, then try again. If it still fails, open Get help.');
       throw error;
     }
   }
   async fill(job, answers, pdfPath, coverPath = null) {
     const session = this.sessions.get(job.id);
-    if (!session || session.handedOff) throw new Error('Open and inspect the application again before filling.');
+    if (!session || session.handedOff) throw new Error(HANDED_OVER);
     const observation = await this.status(job.id);
     if (observation.state !== 'ready') throw new Error(observation.message);
     // Keys are positions among every control on the page, so a portal widget that adds
@@ -1226,18 +1384,21 @@ export class ApplicationBrowser {
       } catch {}
     }
     await this.saveSession(session);
+    await this.settleHeld(session);
     await this.audit?.append({ action: 'fill', reason: 'approved packet answers applied to the portal', jobId: job.id, artifact: pdfPath ? pdfPath.split('/').pop() : null, outcome: `${filled.length} filled, ${uploads.length} uploads, ${failed.length} failed` }).catch(() => {});
     return { filled, skipped, failed, uploads, formChanged, kept, misses, expected, readback, attachments, validation: validation.map(text => text.trim().slice(0, 500)).filter(Boolean).slice(0, 20), note: formChanged ? 'The portal changed its questions. Completed answers are preserved; inspect the new fields before continuing.' : 'No buttons were clicked. Attachment status distinguishes local file selection from a server-accepted transfer. Check sensitive fields and required questions in the browser.' };
   }
   async handoff(id) {
     const session = this.sessions.get(id);
-    if (!session || session.handedOff) throw new Error('No active application browser to hand over.');
+    if (!session || closedSession(session)) throw new Error('The application window was closed, so there is nothing to take over. Press “Open & inspect application” to start again.');
+    if (session.handedOff) throw new Error('You already have the browser. Submit the application there, then confirm it in Plainhand.');
     await setSubmissionGuard(session.context, false, [...ATS_HOSTS, session.root].filter(Boolean));
     await session.context.unroute('**/*');
-    session.handedOff = true;
+    session.handedOff = true; session.handoffKind = 'submit';
+    this.startWatch(session);
     await session.page.bringToFront();
   }
-  async close(id) { const session = this.sessions.get(id); if (session) { try { if (!session.page.isClosed()) await this.saveSession(session); } finally { await session.browser.close(); this.sessions.delete(id); } } }
+  async close(id) { const session = this.sessions.get(id); if (session) { this.stopWatch(session); try { if (!session.page.isClosed()) await this.saveSession(session); } finally { await session.browser.close(); this.sessions.delete(id); } } }
   async closeAll() {
     const results = await Promise.allSettled([...this.sessions.keys()].map(id => this.close(id)));
     const failed = results.filter(result => result.status === 'rejected');

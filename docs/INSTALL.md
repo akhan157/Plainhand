@@ -27,7 +27,30 @@ irm https://raw.githubusercontent.com/akhan157/Plainhand/main/install.ps1 | iex
 ```
 
 The first run installs dependencies and Chromium, creates a `plainhand`
-command, and starts Plainhand. Your workspace is kept in
+command, adds it to your shell's startup file (so a new Terminal window finds
+it), makes a shortcut, and starts Plainhand in the background. The output is
+a few plain lines; add `--verbose` (`sh -s -- --verbose` after the pipe) to see
+everything. It ends with one sentence: "Next time, open Plainhand by …".
+
+## Opening Plainhand again
+
+Plainhand is a program on your computer, so it has to be running to use it.
+
+- **Mac:** press Cmd+Space, type **Plainhand**, press Return. Or open Terminal
+  and type `plainhand`.
+- **Windows:** press the Windows key, type **Plainhand**, press Enter. Or open
+  Command Prompt and type `plainhand`.
+- **Linux:** search for **Plainhand** in your app menu, or type `plainhand` in a
+  terminal.
+
+The installed `plainhand` command keeps Plainhand running in the background, so
+closing the Terminal window does not stop it. `plainhand stop` stops it;
+`plainhand --foreground` keeps it in the window (closing the window then stops
+it). If your computer was off or asleep, or you restarted it, open Plainhand
+again as above: the page in your browser reconnects by itself. Your work is
+saved as you go.
+
+Your workspace is kept in
 `~/.plainhand/workspace` (`%USERPROFILE%\.plainhand\workspace` on Windows); the
 downloaded code stays separate. Use `plainhand --port 3211` if 3210 is busy,
 `plainhand --data-root /path/to/workspace` for another folder, or
@@ -93,10 +116,14 @@ npm run setup
 Setup checks Node.js, installs dependencies and the Chromium browser Plainhand
 uses for PDFs and form filling, and tells you about anything optional:
 
-- **PDF resume import** works out of the box: Plainhand reads PDFs with its
-  built-in reader. Poppler (`pdftotext`) is optional and used first when it is
-  installed (`brew install poppler` on macOS, `sudo apt install poppler-utils`
-  on Debian/Ubuntu). Scanned or password-protected PDFs need pasted text.
+- **Resume import** works out of the box: Plainhand reads PDFs (including
+  two-column ones) and Word `.docx` files with its built-in readers. Poppler
+  (`pdftotext`) is optional and used first for single-column PDFs when it is
+  installed and works (`brew install poppler` on macOS,
+  `sudo apt install poppler-utils` on Debian/Ubuntu); if it is missing or fails,
+  the built-in reader takes over. A scanned PDF or a photo (`.png`, `.jpg`) is
+  read by your connected Claude after you say yes; with another AI, open it in
+  Google Docs and download a PDF. Password-protected PDFs need an unlocked copy.
 - **Linux:** Chromium may need system libraries: `npx playwright install-deps chromium`.
 
 `npm run setup -- --check` reports without installing anything.
@@ -107,9 +134,8 @@ uses for PDFs and form filling, and tells you about anything optional:
 npm start
 ```
 
-Open **http://127.0.0.1:3210**. Use exactly that address; `localhost` is
-refused on purpose. Leave the terminal open while you use Plainhand. Stop it
-with Ctrl+C.
+Open **http://127.0.0.1:3210**. (Typing `localhost` sends you there.) Leave the
+terminal open while you use Plainhand. Stop it with Ctrl+C.
 
 ## 5. Connect an AI account
 
@@ -146,8 +172,9 @@ Full steps, including rollback: [UPDATING.md](UPDATING.md).
 | --- | --- |
 | `node: command not found` or version below 22 (manual checkout) | Install Node.js 22+ (step 1), then open a new terminal. The one-line installer doesn't need this. |
 | "Chromium not installed" | `npx playwright install chromium` |
-| The page says to use the 127.0.0.1 address | Open `http://127.0.0.1:3210`, not `localhost` |
-| Port 3210 in use | `npm start -- --port 3220`, then open that port |
-| "No AI account CLI found" | Install one from step 4, sign in, restart Plainhand |
+| You typed `localhost` | It sends you to the `127.0.0.1` address by itself |
+| Port 3210 in use | The installed `plainhand` command opens the copy that is already running, or picks the next free address by itself. For a checkout: `npm start -- --port 3220` |
+| "Claude is not set up on this computer yet" | Open Connections and press **Set up Claude**. Updating Plainhand keeps what it downloaded |
+| Something else went wrong | Press **Get help** in the top bar, then **Copy a problem report** and paste it into a [new problem report](https://github.com/akhan157/Plainhand/issues/new?template=bug_report.yml). It has no resume text, names, emails or phone numbers |
 | The application browser doesn't appear (Linux) | Plainhand needs a graphical desktop session |
 | A site asks you to sign in or solve a check | Use **Handle sign-in or verification** in the Apply tab, complete it, then **Resume inspection** |

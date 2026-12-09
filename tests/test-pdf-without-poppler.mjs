@@ -67,9 +67,17 @@ test('deriveFormat refuses a PDF with too little text without Poppler, and never
   await assert.rejects(deriveFormat(Buffer.from('not a pdf'), { runner: enoent }), error => !/Poppler/i.test(error.message) && /PDF/.test(error.message));
 });
 
-test('deriveFormat still reports a real pdftotext failure instead of silently switching engines', async () => {
-  const broken = async () => { throw Object.assign(new Error('pdftotext exited 1'), { code: 1 }); };
-  await assert.rejects(deriveFormat(await pdfOf(FORMATS.default), { runner: broken }), /exited 1/);
+// A Git for Windows pdftotext can be on PATH and still exit with code 99 on every PDF, which
+// used to surface as "The agent exited with code 99". Any pdftotext failure now switches to
+// the built-in reader; only a PDF that reader cannot read is reported.
+test('deriveFormat falls back to pdfjs when pdftotext fails, not only when it is missing', async () => {
+  const broken = async () => { throw Object.assign(new Error('The agent exited with code 99. Check its CLI in your terminal, then retry.'), { code: 99 }); };
+  const pdf = await pdfOf(FORMATS.default);
+  const viaPdfjs = await deriveFormat(pdf, { runner: broken });
+  assert.equal(viaPdfjs.source, 'derived');
+  assert.deepEqual(viaPdfjs, await deriveFormat(pdf, { runner: enoent }), 'a failing pdftotext reads exactly like a missing one');
+  // A PDF pdfjs cannot read either is reported in plain words, never as the tool's exit code.
+  await assert.rejects(deriveFormat(Buffer.from('%PDF-1.4 garbage'), { runner: broken }), error => !/code 99|agent|CLI/i.test(error.message));
 });
 
 test('extractPdfText falls back to pdfjs when pdftotext is missing, and the text keeps reading order', async () => {
@@ -86,14 +94,17 @@ test('extractPdfText falls back to pdfjs when pdftotext is missing, and the text
   assert.equal(check.state, 'passed', JSON.stringify(check.checks));
 });
 
-test('pdftotext is still the first choice when it runs', async () => {
+test('pdftotext is still the first choice when it runs, and any failure of it falls back to pdfjs', async () => {
   const calls = [];
   const runner = async (command, args) => { calls.push(command); return { stdout: 'text from poppler' }; };
   const pdfjs = async () => { throw new Error('pdfjs must not run'); };
   assert.deepEqual(await extractText(Buffer.from('%PDF-1.4'), { runner, pdfjs }), { text: 'text from poppler', engine: 'pdftotext' });
   assert.deepEqual(calls, ['pdftotext']);
-  // Any other pdftotext failure is reported, not retried with another engine.
-  await assert.rejects(extractText(Buffer.from('%PDF-1.4'), { runner: async () => { throw new Error('bad pdf'); }, pdfjs }), /bad pdf/);
+  // Any pdftotext failure, not only a missing one, hands over to the built-in reader.
+  const failing = async () => { throw Object.assign(new Error('The agent exited with code 99.'), { code: 99 }); };
+  assert.deepEqual(await extractText(Buffer.from('%PDF-1.4'), { runner: failing, pdfjs: async () => 'text from pdfjs' }), { text: 'text from pdfjs', engine: 'pdfjs' });
+  // And when the built-in reader fails too, its error (not pdftotext's exit code) is what is reported.
+  await assert.rejects(extractText(Buffer.from('%PDF-1.4'), { runner: failing, pdfjs: async () => { throw new PdfReadError('DAMAGED', 'This PDF is damaged or cannot be read.'); } }), /damaged/);
 });
 
 test('the install hint is the last resort: only when pdfjs itself cannot run', async () => {
@@ -151,7 +162,7 @@ test('resume upload works with no Poppler on PATH', async () => {
     // The "no readable text" check still applies.
     const blank = await upload('scan.pdf', await pdfOfHtml('<div></div>'));
     assert.equal(blank.status, 400);
-    assert.match(blank.body.error, /no readable text/i);
+    assert.match(blank.body.error, /scan or a photo/i);
     assert.doesNotMatch(blank.body.error, /Poppler/i);
     // A damaged PDF gives a plain error, not an install instruction.
     const damaged = await upload('resume.pdf', Buffer.from('%PDF-1.4 this is not really a pdf'));

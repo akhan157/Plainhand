@@ -354,7 +354,17 @@ test('the daily cron needs its secret', { skip }, async () => {
   assert.equal((await c.request('/api/cron/daily', { headers: { authorization: 'Bearer wrong' } })).status, 401);
   const ok = await c.request('/api/cron/daily', { headers: { authorization: 'Bearer cron-secret-value' } });
   assert.equal(ok.status, 200);
-  assert.deepEqual(await ok.json(), { ok: true, job: 'maintenance', dailyJobChecks: 'pending' });
+  assert.deepEqual(await ok.json(), { ok: true, job: 'maintenance', dailyJobChecks: 'pending', backupsConfirmed: false, scanSweep: { expired: 0, cleared: 0, purged: 0 } });
+});
+
+test('the beta backup notice stays on unless the owner confirms backups with an explicit yes', { skip }, async () => {
+  const stateOf = async extra => {
+    const a = await start(extra);
+    try { return await (await (await a.client().signIn()).api('state')).json(); } finally { await a.close(); }
+  };
+  assert.equal((await stateOf()).backupsConfirmed, false);
+  for (const value of ['true', '1', 'YES', '', 'no']) assert.equal((await stateOf({ env: { ...env, PLAINHAND_BACKUPS_CONFIRMED: value } })).backupsConfirmed, false, value);
+  assert.equal((await stateOf({ env: { ...env, PLAINHAND_BACKUPS_CONFIRMED: 'yes' } })).backupsConfirmed, true);
 });
 
 test('rate limits stop floods per user, per IP and per sign-in email', { skip }, async () => {

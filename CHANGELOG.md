@@ -2,6 +2,275 @@
 
 ## Unreleased
 
+### Fixes found by putting the novice-readiness changes together
+
+- **Adding a role no longer loses what you typed or swallows your Save click.** Two
+  quick changes (fast typing, autofill, a paste) could wipe the first field, and with
+  Company or Role empty, pressing Save started reading the link and greyed the button
+  under your click, so nothing was saved. Dialogs also no longer move the cursor out of
+  a field you already clicked. This was the intermittent "Evaluate fit" test failure;
+  the same fault showed up once on Windows in the clean-machine check.
+- **The website reads company and role from a Greenhouse, Lever or Ashby link,** as
+  the Add a job dialog says.
+- **Word resumes work on the website, and a scan or photo (up to 10 pages) can be read by
+  your own Claude there too.** Nothing is sent until you press "Read it with Claude".
+  Claude reads every page, one at a time, and cannot save until it has. The file is
+  deleted when the text comes back, when you cancel or start another file, or after an
+  hour if Claude never reads it (then deleted by the daily clean-up, normally within
+  25 hours of upload, whether or not you come back; later only if that job runs late). It is never in Plainhand's backups, and the page says how long the
+  website's database host keeps its own backups. Another tab, a newer file or a late
+  reply from Claude can never put the wrong text in your resume box. The text goes into
+  the resume box for you to check, and is saved only when you save. This needs the site
+  owner to apply the new database table and state the host's backup retention.
+- **"Connected" on the website means Claude, recently, with access.** Another chat app
+  is never shown as Claude, an old contact says when Claude was last heard from, and
+  access you removed says so. Workspace now has the **Connected apps** list that the
+  sign-in page mentions, with Disconnect.
+- **"Looks like it was sent" needs real evidence.** A job page whose address merely
+  contains a word like "success" is no longer offered as a confirmation; an address
+  alone counts only after Plainhand saw your own Submit go out.
+- **Hosted backups fail rather than save a partial copy.** If a database read rule
+  hides any rows from the backup login, the backup stops, uploads nothing and leaves
+  the last good backup as the latest. The rows counted are the rows in the file.
+- **A new graduate's resume format note** no longer warns that drafts may lose a work
+  history section they don't have.
+- The clean-machine check follows the installed command into the background, checks the
+  busy-port move to the next port, opening an already-running copy, and day two (a new
+  Terminal or Command Prompt finds `plainhand`; the shortcut exists). A new hosted
+  journey check runs the production site on Postgres with the real connector sign-in.
+
+### Clean-machine install and first-run check
+
+- **A new check installs Plainhand the way the README says on a clean Mac and a
+  clean Windows computer, then walks the first run.** It hides Node.js, runs
+  the one-line installer for the pull request's own commit, starts the app
+  through the installed `plainhand` command, and drives the browser as a
+  newcomer would: connect Claude, import a PDF resume and read its format,
+  answer an interview question, add a job, evaluate it, prepare and approve a
+  packet, then open the application form and fill it without sending it. It
+  also checks the update check, a second install keeping your workspace, and a
+  busy port 3210. Screenshots and the server log are kept as downloads. It runs
+  on pull requests that touch the installer, the launcher or the app's pages,
+  and weekly.
+- **The installers can install a specific commit or branch.** Set
+  `PLAINHAND_VERSION` to a full commit or `refs/heads/<branch>` to try
+  unreleased code. `latest`, `main` and release tags work as before.
+
+### After you take over the browser
+
+Found by auditing what Plainhand does after you submit an application yourself,
+on sandbox portals. Plainhand still never submits anything: the guard stays on
+until you press "Take over the browser", and nothing new can click, type or send
+once you have the browser.
+
+- **"I haven't submitted yet. Undo".** Pressed "I submitted this application" by
+  mistake? The Apply tab now has an undo that clears the submitted record,
+  returns the role to where it was and records the change in the status history.
+  The ten-minute Undo and the status menu (setting a role back to Apply) do the
+  same, so a role can no longer be "Apply" and locked as submitted at once.
+  Only you can do this; an agent cannot reopen an application you sent.
+- **Your own Submit click is no longer swallowed in silence.** If you press
+  Submit before "Take over the browser", the employer page shows a notice and the
+  Apply tab explains that Plainhand is holding the form and what to press.
+  "Resume inspection" after taking over now only looks at the page; it no longer
+  puts the guard back. Putting it back is its own button, "Let Plainhand hold the
+  form again".
+- **Plainhand notices what happened after you submit.** While you have the
+  browser it watches the application page (read only) and says "Looks like it
+  was sent. Mark as submitted?" when it sees a confirmation (the page address,
+  wording such as "Thank you for applying", a Lever application ID, or an Ashby
+  page that swaps in place). It says "The form wasn't sent. It shows an error: ..."
+  when the employer's site rejects a submit, and "still sending" while a slow
+  confirmation loads. It never records a submission; you confirm it.
+- **Resume inspection on a confirmation page no longer says to start again.** It
+  says the application was probably already sent and not to apply twice.
+- **A closed window is said to be closed.** Resume inspection and "Take over"
+  report it instead of opening a fresh, empty form that could lead to a second
+  application.
+- **The application window closes when you confirm,** instead of staying open,
+  signed in and unguarded.
+- **Forms embedded in an employer page** (a Greenhouse iframe) now follow the
+  handoff when they move to their next step. Before the handoff every frame
+  stays guarded.
+- **Plainer wording and no stale blocks.** The "Inspect the form again. Your
+  packet or browser session changed." message is replaced with what happened and
+  what to press. After you confirm, the Apply tab no longer shows "Before you
+  submit", "For you to answer" or the browser checkpoint. The submitted date says
+  whether it is when Plainhand saw the confirmation or the day you confirmed it.
+- `WORKFLOW.md` no longer promises a `data/follow-ups.md` entry at submit. The
+  app does not write one: follow-ups come from the Applied status and the
+  application's next action.
+
+### Plain failures and day two for people with nobody to ask
+
+Fixes from an unassisted-novice audit of the local app (findings F1–F5, F11, F12,
+F14–F21). Every failure now says what happened in plain words and what to do next.
+
+- **Reopening Plainhand (F1).** The installer adds the `plainhand` command to
+  your Terminal's startup file (macOS zsh/bash, Linux, and the Windows user
+  settings), checks that a new window finds it, makes a shortcut (an app in
+  `~/Applications` on a Mac, an app-menu entry on Linux, a Start menu entry on
+  Windows), and ends with one sentence: "Next time, open Plainhand by …". The
+  installed command now keeps Plainhand running in the background, so closing
+  Terminal no longer stops it; `plainhand stop` stops it and `plainhand
+  --foreground` keeps the old behavior. The browser's "Connection lost" message
+  says exactly how to start Plainhand again for your computer.
+- **AI failures read like English (F2, F4).** The Claude program's real error
+  text is mapped to plain messages with a next step: offline, not signed in,
+  free plan (Pro or Max needed), usage limit (with the reset time from Claude's
+  own text, for example "It resets at 7:50pm"), busy or overloaded (no longer
+  called a billing problem), too slow, and anything else. "Exit code 1" and
+  "Check its CLI in your terminal" are gone.
+- **A failed task shows up where you started it (F3).** A failed or stopped AI
+  task now shows its reason next to your message on Profile, on the role panel
+  and on the summary step, with **Try again** and **Dismiss**.
+- **Updating keeps Claude (F5).** Re-running the installer no longer deletes
+  the downloaded Claude program: it now lives with your files, and the
+  installer moves an older copy across. Connections, Home and the menu all
+  agree on whether your AI is usable: no more "In use" beside "Set up Claude".
+- **Sign-in (F11, F12).** A wrong pasted code now shows "That code didn't work"
+  within a minute instead of waiting ten. The setup guide is a real link. The
+  code box says when to use it. Pressing **Check and use** during a sign-in says
+  "Finish signing in first."
+- **Restarts and stopped tasks (F14–F16).** A tab left open while Plainhand
+  restarts shows one message and reloads itself when Plainhand is back, instead
+  of "session expired". A task cut off by closing Plainhand says "Stopped when
+  Plainhand closed. Try again." (not "Task canceled") and no longer promises to
+  continue from saved work, because a retry starts over.
+- **Offline setup (F17).** "Set up Claude" with no internet fails in seconds and
+  the message stays under the button, with a **Try again** button.
+- **Address and port (F18).** Starting Plainhand when it is already running opens
+  that copy. If another program has the address, Plainhand picks the next free
+  one. Typing `localhost` redirects to the right address, and a wrong page shows
+  a page, not raw text.
+- **Get help (F19).** A **Get help** button in the top bar and menu opens plain
+  fixes for the usual problems, a link to the GitHub issues page, and **Copy a
+  problem report** (versions, the connected AI, the last 20 task outcomes and
+  recent messages; no resume text, names, emails, phone numbers, job details,
+  links or passwords).
+- **Quieter install, plainer words (F20, F21).** The installers print a few lines
+  (add `--verbose` for everything), with no npm update notice, progress bars or
+  the word PATH. Screens drop CLI, connector, agent, MCP, PATH, port and
+  workspace words where a person has to read them; "Workspace" is now
+  "Settings" in the local menu.
+- **Test fix.** `tests/test-cloud-oauth.mjs` "Allow form is protected against
+  cross-site posts" failed about 1 run in 64 when the random token began with
+  the same letter the test used to forge a bad one.
+
+### Resume import and resume content, for people with nobody to ask
+
+- **Scanned and photographed resumes no longer dead-end.** A PDF with no text,
+  or a `.png` / `.jpg` picture of a resume, now offers **Read it with Claude**.
+  Plainhand says what it will do (send the file to your own Claude, about a
+  minute, a little of your plan), Claude copies the words out, and you check
+  and fix the text before anything is saved. Nothing is read until you say yes.
+  If Claude isn't your connected AI, the message says how to get a PDF from
+  Google Docs instead.
+- **Word files import.** `.docx` can be picked and is read on your computer.
+  `.doc`, `.pages`, `.rtf`, `.odt` and `.heic` get a plain "save it as PDF or
+  Word first" message that says how.
+- **The import message says what really happened.** It lists which contact
+  fields were filled and which you still need to type, and never says
+  "contact details filled in" when the name, phone or location are still empty.
+- **Non-US CVs and two-column PDFs are read properly.** International phone
+  numbers (`+91 98765 43210`), addresses such as "Bengaluru, Karnataka, India",
+  and a name under "Curriculum Vitae" are found. A two-column or sidebar PDF is
+  read one column at a time, so Experience stays together and a right-aligned
+  date sits on its job's line.
+- **Personal details stay out of your master resume.** Date of birth, marital
+  status, nationality, a photo box and a declaration are left out of the
+  imported text, and the message names each one.
+- **The resume format reader keeps every section.** It reads section names from
+  every page (a long CV no longer stops at page one) and from both columns.
+  If it can't find your work history, it says so and what to do, instead of
+  "Read your format". A failed read clears the previous file's values.
+- **A broken `pdftotext` no longer stops you.** On Windows, a Git for Windows
+  `pdftotext` can exit with code 99. Plainhand now falls back to its built-in
+  PDF reader whenever `pdftotext` fails, not only when it is missing.
+- **Your own preferences aren't "missing from your sources".** "I can travel up
+  to 25%" or "I like smaller companies" is no longer counted as a result the
+  master resume must repeat.
+- **Titles and dates survive.** When a CV lists two titles above one block of
+  bullets, the master resume and every packet keep both titles and both date
+  ranges. Role dates printed on the line above the title no longer get dropped
+  from long CVs.
+- **A new graduate's degree is never left out.** The completeness check knows
+  more degree forms (`B.B.A.`, `B.Tech`, `MEng`...), no longer lists a section
+  title such as "Activities and part-time work" as a missing line, restores a
+  missing degree with its school and date, and blocks approval while it is
+  missing. Dropped publications, patents and awards lines come back word for
+  word.
+- **The Apply screen speaks plainly.** Fields show their readable names ("Text-
+  message consent", not `smsConsent`), and a question about where you would
+  work is "About where you work", not "Personal or legal". Plainhand still
+  never answers it for you.
+- **Career gaps get asked about, kindly.** When your resume shows a gap of six
+  months or more, the first interview turn asks about the newest one: what was
+  noticed, that gaps are common, and that skipping is fine.
+
+### Connecting Claude to the hosted website in three steps
+
+- **One "Connect Claude" page.** Connections on the website is now three
+  numbered steps: copy Plainhand's link from a large box, add it in Claude
+  (Customize, Connectors, +, Add custom connector), then Connect and sign in.
+  The steps use the words on Claude's own screens. There's no plan question and
+  no provider menu; ChatGPT setup is still there, folded under "Using ChatGPT
+  instead?".
+- **It says "Connected" by itself.** The page changes the moment Claude first
+  contacts Plainhand, with no refresh and no test message to send. It also shows
+  when Claude has actually used Plainhand.
+- **One "Open in Claude" button per AI step.** Evaluate, prepare, revise, master
+  resume and profile summary now open Claude in a new tab with a short message
+  already typed ("Use Plainhand to draft my master resume."), and copy it in case
+  the box opens empty. Plainhand does the work through its tools, so nothing long
+  is pasted.
+- **The result shows up on its own.** The window waits, shows "Claude is working
+  on it", then "Done" with a button to the result. Nothing is copied back.
+- **Plain messages for each snag.** Free plan (one custom connector), Team or
+  Enterprise owner approval (with a message to send them), phone limits, a
+  connector that's added but switched off in the chat, "can't find Plainhand",
+  and signing in again. They open by themselves after a wait with no word from
+  Claude.
+- **Claude gets clearer instructions.** The connection's instructions now map
+  plain requests to the right task, tell Claude to find the role itself, to keep
+  going without asking about tools or IDs, and to finish with what's ready, that
+  nothing was sent, and where to approve it. Approvals and submissions still stay
+  with you.
+
+### Hosted backups you can switch on, and a restore that's proven
+
+- **Backup and restore are tested end to end.** A new CI job starts Postgres 17
+  and a local S3 store, loads fictional users, runs the real encrypted backup and
+  a restore into a fresh database, and checks every table and every user's
+  workspace is identical. It also checks that a backup is unreadable without the
+  key, that a changed, cut-short or half-uploaded file is refused with a plain
+  message and leaves the database empty, and that a failed backup never updates
+  the "last good backup" record. This replaces the old one-table smoke test.
+- **Two real bugs fixed along the way.** The backup and restore scripts did not
+  reliably connect with a database URL (the old test only used a plain database
+  name), and an interrupted backup could upload a cut-short file that looked
+  normal. Each backup
+  now writes a completion record (checksum, size, counts) and `latest.json`;
+  restore refuses anything without a matching record.
+- **Cloudflare R2, MinIO or any S3-compatible store.** Set
+  `PLAINHAND_BACKUP_S3_ENDPOINT` and an access key instead of an AWS role. AWS
+  role login still works, and the owner approval gate is unchanged.
+- **Restore one person without touching anyone else.**
+  `scripts/cloud/restore-user.mjs` shows what would change, then (with
+  confirmation) puts back one candidate's workspace files in one transaction.
+- **Read-only backup login.** `scripts/cloud/backup-role.sql` creates a login that
+  can read only the `plainhand` schema; the backup refuses to run rather than save
+  empty tables if the login can't see every table.
+- **Backup health check.** `scripts/cloud/backup-status.sh` reports when the last
+  good backup finished and fails if it is older than 30 hours.
+- **The beta note has an off switch that is only ever manual.** Setting
+  `PLAINHAND_BACKUPS_CONFIRMED=yes` on the server hides "The Plainhand website is
+  in beta". Nothing else hides it; it stays while backups are off.
+- **Owner runbook.** `docs/HOSTED-BACKUPS.md` lists every step, with the exact
+  GitHub variable and secret names, what Supabase's own backups cover by plan, and
+  the restore drill. Backups are still **off** in production until the owner
+  does those steps.
+
 ### Saying what Plainhand does today
 
 - **The website says it's a beta.** Home and Workspace on the hosted website

@@ -56,19 +56,22 @@ for (const entry of entries.filter(entry => entry.isDirectory())) {
   const nested = (await readdir(path.join(testsDir, entry.name), { recursive: true })).filter(name => /(^|[\\/])test-[^\\/]*\.mjs$|\.(test|spec)\.[cm]?js$/.test(name));
   if (nested.length) throw new Error(`Move tests out of tests/${entry.name} or register them in benchmark-suite.mjs: ${nested.join(', ')}`);
 }
-const optIn = files.filter(name => /^test-.*-live\.mjs$/.test(name) || name === 'test-plainhand-ats-observe.mjs');
+const optIn = files.filter(name => /^test-.*-live\.mjs$/.test(name) || name === 'test-plainhand-ats-observe.mjs' || name === 'test-cloud-backup-restore.mjs');
 const nodeFiles = files.filter(name => /^test-(?!all\.mjs$).*\.mjs$/.test(name) && !name.endsWith('.spec.mjs') && !optIn.includes(name));
 const cloudFiles = nodeFiles.filter(name => /^test-(cloud-|extension-|mobile-pwa\.mjs)/.test(name));
 const coreFiles = nodeFiles.filter(name => !cloudFiles.includes(name));
 const configs = {
   'playwright-onboarding.config.mjs': 'test-cloud-onboarding.spec.mjs',
+  'playwright-claude-handoff.config.mjs': 'test-cloud-claude-handoff.spec.mjs',
   'playwright-workspace-transfer.config.mjs': 'test-cloud-workspace-transfer.spec.mjs',
 };
 const specs = files.filter(name => name.endsWith('.spec.mjs'));
 if (specs.join() !== Object.values(configs).sort().join()) {
   throw new Error('Register each Playwright spec and its config in benchmark-suite.mjs.');
 }
-const support = ['cloud-test-db.mjs', 'extension-fixture.mjs', 'run-test-suite.mjs', 'test-all.mjs', ...Object.keys(configs)];
+// Run by .github/workflows/clean-machine-journey.yml against an installed copy, never in-process.
+// hosted-novice-journey.mjs is its own step in the cloud job of .github/workflows/test.yml.
+const support = ['clean-machine-journey.mjs', 'hosted-novice-journey.mjs', 'cloud-test-db.mjs', 'extension-fixture.mjs', 'run-test-suite.mjs', 'test-all.mjs', ...Object.keys(configs)];
 const unclassified = files.filter(name => /\.[cm]?js$/.test(name) && ![...nodeFiles, ...specs, ...optIn, ...support].includes(name));
 if (unclassified.length) throw new Error(`Classify these tests/ files in benchmark-suite.mjs: ${unclassified.join(', ')}`);
 const desktopFiles = (await readdir(path.join(root, 'desktop/tests'))).filter(name => name.endsWith('.test.cjs')).sort();
@@ -106,7 +109,8 @@ const inventory = {
     benchmarks: benchmarkOptIn,
     external: {
       ...(desktopSmoke ? {} : { 'desktop smoke': 'Launches the Electron app and needs the Electron binary plus a display: pass --desktop-smoke with the desktop or all lane (use xvfb-run -a when headless); CI desktop-check.yml runs it with xvfb.' }),
-      'hosted Docker render and backup smoke': 'Docker-based checks in the CI cloud job: render-smoke inside node:22-bookworm-slim and backup-smoke.sh in the Postgres container. The cloud lane runs the same trace and render smoke without Docker (cloud-trace).',
+      'hosted Docker render smoke': 'Docker-based check in the CI cloud job: render-smoke inside node:22-bookworm-slim. The cloud lane runs the same trace and render smoke without Docker (cloud-trace).',
+      'hosted backup → restore proof': 'tests/test-cloud-backup-restore.mjs needs Postgres, age, pg_dump 17 and an S3-compatible store (moto); CI job backup-restore runs it (npm run test:cloud:backup).',
     },
   },
 };

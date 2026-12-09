@@ -1,5 +1,5 @@
 // Jobs: discovery sources, the role list and the add-job / add-source / clear-roles dialogs.
-import { html, useEffect, useState, store, update, api, refresh, toast, openJob, openDialog, closeDialog, runningTask, queueTask, Icon, ago, hostOf, safeLink, useDraft, plural, SUBMITTED } from './core.mjs';
+import { html, useEffect, useState, useRef, store, update, api, refresh, toast, openJob, openDialog, closeDialog, runningTask, queueTask, Icon, ago, hostOf, safeLink, useDraft, plural, SUBMITTED } from './core.mjs';
 import { clearableRoles, discoverySources, roleProtection } from './role-cleanup.mjs';
 import { ActionButton, Button, IconButton, Card, PageHeading, Field, Dialog, Tabs, Empty, CompanyMark, Score, StagePill } from './components.mjs';
 import { TaskCard } from './conversation.mjs';
@@ -62,7 +62,7 @@ export function JobsPage() {
         <${Field} form="scan" name="scanLocation" label="Location contains" placeholder="Boston, remote…" value=${scan.location} onInput=${v => setScan({ ...scan, location: v })} />
         <${ActionButton} type="submit" class="primary" icon="refresh" disabled=${!state.sources.length || !!discovering} onClick=${() => queueTask('discover', null, { filter: scan.filter, location: scan.location })}>Check sources</${ActionButton}>
       </form>
-      <small class="hint">Text filters only. Your agent evaluates the deeper fit after you save or open a role.</small>
+      <small class="hint">Text filters only. Plainhand’s AI checks the deeper fit after you save or open a role.</small>
       ${lastCheck ? html`<div class="scan-result" aria-live="polite"><${TaskCard} task=${lastCheck} compact onCancel=${() => api('tasks/cancel', { id: lastCheck.id }).then(refresh)} onRetry=${() => queueTask('discover', null, { ...lastCheck.input, retryOf: lastCheck.id })} /></div>` : null}
     </${Card}>
     <${Card} title="Your roles" icon="briefcase" id="roles-title"
@@ -151,25 +151,40 @@ export function AddJobDialog({ prefill } = {}) {
       description: prefill.description || current.description,
     }));
   }, [prefill]);
-  const set = key => value => setJob({ ...job, [key]: value });
+  // Always from the latest form: quick typing, autofill or a paste can change two fields
+  // before the page redraws, and a stale copy would wipe the one typed first.
+  const latest = useRef(job);
+  latest.current = job;
+  const set = key => value => setJob(current => ({ ...current, [key]: value }));
   // With a Greenhouse, Lever or Ashby link, the company and role are read from the
   // posting itself. What the person already typed is never replaced.
-  async function readPosting() {
-    const link = (job.url || '').trim();
-    if (!link || (job.company.trim() && job.title.trim())) return;
+  const pending = useRef(null);
+  function readPosting() {
+    const link = (latest.current.url || '').trim();
+    if (!link || (latest.current.company.trim() && latest.current.title.trim())) return pending.current;
     setReading(true); setNote('');
-    try {
-      const found = await api('jobs/lookup', { url: withScheme(link) });
-      if (found.found) {
-        setJob(current => ({ ...current, company: current.company.trim() || found.company, title: current.title.trim() || found.title, location: current.location.trim() || found.location }));
-        setNote('Company and role filled in from the posting. Check them before you save.');
-      } else setNote('Plainhand could not read the company and role from this link. Type them in.');
-    } catch { setNote('Plainhand could not read the company and role from this link. Type them in.'); }
-    finally { setReading(false); }
+    const run = (async () => {
+      try {
+        const found = await api('jobs/lookup', { url: withScheme(link) });
+        if (found.found) {
+          const merge = current => ({ ...current, company: current.company.trim() || found.company, title: current.title.trim() || found.title, location: current.location.trim() || found.location });
+          latest.current = merge(latest.current);
+          setJob(merge);
+          setNote('Company and role filled in from the posting. Check them before you save.');
+        } else setNote('Plainhand could not read the company and role from this link. Type them in.');
+      } catch { setNote('Plainhand could not read the company and role from this link. Type them in.'); }
+      finally { setReading(false); if (pending.current === run) pending.current = null; }
+    })();
+    pending.current = run;
+    return run;
   }
+  // Save stays pressable while the link is read (pressing it is what leaves the link field,
+  // so disabling it then would swallow the click); saving waits for the reading to finish.
   async function submit(event) {
     event.preventDefault();
-    const result = await api('jobs', { ...job, url: withScheme(job.url) });
+    if (pending.current) await pending.current;
+    const current = latest.current;
+    const result = await api('jobs', { ...current, url: withScheme(current.url) });
     clear(); closeDialog(); await refresh(); openJob(result.id, 'fit');
     toast('Role saved. Evaluate it when you’re ready.');
   }
@@ -180,7 +195,7 @@ export function AddJobDialog({ prefill } = {}) {
       <${Field} form="job" name="title" label="Role" placeholder="Filled in from the link, or type it" value=${job.title} onInput=${set('title')} />
       <${Field} form="job" name="location" label="Location" placeholder="City, country or remote" full value=${job.location} onInput=${set('location')} />
       <${Field} form="job" name="description" label="Job description" area full placeholder="Paste the full description when the posting is behind a sign-in or a script-only page." value=${job.description} onInput=${set('description')} />
-      <div class="form-footer full"><small>Saving a role does not start an application.</small><button type="submit" class="button primary" disabled=${reading}>Save role<${Icon} name="arrow" /></button></div>
+      <div class="form-footer full"><small>Saving a role does not start an application.</small><button type="submit" class="button primary">${reading ? 'Reading the posting…' : 'Save role'}<${Icon} name="arrow" /></button></div>
     </form>
   </${Dialog}>`;
 }

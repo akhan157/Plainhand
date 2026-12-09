@@ -8,13 +8,30 @@ $HomeDir = if ($env:PLAINHAND_HOME) { $env:PLAINHAND_HOME } else { Join-Path $HO
 $BinDir = if ($env:PLAINHAND_BIN_DIR) { $env:PLAINHAND_BIN_DIR } else { Join-Path $HomeDir "bin" }
 $App = Join-Path $HomeDir "app"
 $Workspace = Join-Path $HomeDir "workspace"
-# latest (default) = newest GitHub release; main = development version; or a tag such as v1.1.2.
+# latest (default) = newest GitHub release; main = development version; a tag such as
+# v1.1.2; or, for testing, a full commit or refs/heads/<branch>.
 $Version = if ($env:PLAINHAND_VERSION) { $env:PLAINHAND_VERSION } else { "latest" }
 $NoStart = ($env:PLAINHAND_NO_START -eq "1") -or ($args -contains "--no-start")
+$Verbose = ($env:PLAINHAND_VERBOSE -eq "1") -or ($args -contains "--verbose")
+$NoShortcut = ($env:PLAINHAND_NO_SHORTCUT -eq "1") -or ($args -contains "--no-shortcut")
 
 function Fail($message) {
   Write-Host $message -ForegroundColor Red
   exit 1
+}
+
+# Run one step quietly. Its own output is kept and shown only when the step fails.
+function Invoke-Step($label, [scriptblock]$run) {
+  # Native programs write progress to stderr; that must not stop the installer.
+  $ErrorActionPreference = "Continue"
+  if ($Verbose) { & $run | Out-Host; return $LASTEXITCODE }
+  $captured = & $run 2>&1 | Out-String
+  if ($LASTEXITCODE -ne 0) {
+    Write-Host ""
+    Write-Host "$label did not finish. The last lines it printed:" -ForegroundColor Red
+    ($captured -split "`r?`n" | Select-Object -Last 15) | ForEach-Object { Write-Host $_ }
+  }
+  return $LASTEXITCODE
 }
 
 # Node.js: use the computer's own Node 22+ when it has one. Otherwise download the
@@ -32,7 +49,7 @@ if (-not (Test-Node)) {
   $arch = if ($env:PROCESSOR_ARCHITECTURE -eq "ARM64") { "arm64" } else { "x64" }
   $nodeSha = @{ x64 = "4a191082e9706866830379d577d2cc8a50c776fcd9436a8d061b063ed0d9a0e3"; arm64 = "c1856817f611738c77534efbff8a5a17990593eab24046bc8d2c23a77a160d13" }[$arch]
   $nodeName = "node-v$NodeVersion-win-$arch"
-  Write-Host "Downloading Node.js $NodeVersion for Plainhand (one time, about 35 MB)..."
+  Write-Host "Downloading what Plainhand runs on (one time, about 35 MB)..."
   $nodeTemp = Join-Path ([System.IO.Path]::GetTempPath()) ("plainhand-node-" + [guid]::NewGuid().ToString("N"))
   New-Item -ItemType Directory -Path $nodeTemp -Force | Out-Null
   try {
@@ -64,8 +81,13 @@ try {
     $Ref = "refs/tags/$Tag"; $Label = $Tag
   } elseif ($Version -match '^v[0-9]') {
     $Ref = "refs/tags/$Version"; $Label = $Version
+  } elseif ($Version -cmatch '^[0-9a-f]{40}$') {
+    # A full commit or a branch, so a pull request can install and test its own code.
+    $Ref = $Version; $Label = "commit $($Version.Substring(0, 7))"
+  } elseif ($Version -cmatch '^refs/heads/[A-Za-z0-9._/-]+$') {
+    $Ref = $Version; $Label = "branch $($Version.Substring(11))"
   } else {
-    throw "PLAINHAND_VERSION must be latest, main or a release tag such as v1.1.2."
+    throw "PLAINHAND_VERSION must be latest, main, a release tag such as v1.1.2, a full commit, or refs/heads/<branch>."
   }
   Write-Host "Downloading Plainhand $Label..."
   $zip = Join-Path $temp "plainhand.zip"
@@ -80,19 +102,28 @@ try {
   New-Item -ItemType Directory -Path $newApp -Force | Out-Null
   Copy-Item -Path (Join-Path $src.FullName "*") -Destination $newApp -Recurse -Force
 
-  Write-Host "Installing dependencies..."
+  Write-Host "Setting Plainhand up. This takes a minute or two..."
   Push-Location $newApp
   try {
     $npm = if (Get-Command npm.cmd -ErrorAction SilentlyContinue) { "npm.cmd" } else { "npm" }
-    & $npm ci --no-audit --no-fund --omit=dev
-    if ($LASTEXITCODE -ne 0) { throw "npm ci failed." }
-    Write-Host "Installing Chromium (first run only)..."
-    & node "node_modules\playwright\cli.js" install chromium
-    if ($LASTEXITCODE -ne 0) {
-      Write-Host "Chromium did not install. Plainhand can still run; PDFs and form assistance need it." -ForegroundColor Yellow
+    $code = Invoke-Step "Setting Plainhand up" { & $npm ci --no-audit --no-fund --omit=dev --no-update-notifier --loglevel=error --no-progress }
+    if ($code -ne 0) { throw "Plainhand could not be set up." }
+    Write-Host "Getting the browser Plainhand uses for PDFs (one time)..."
+    $code = Invoke-Step "Getting the browser" { & node "node_modules\playwright\cli.js" install chromium }
+    if ($code -ne 0) {
+      Write-Host "That did not finish. Plainhand still works; PDFs and form filling need it. You can try again later." -ForegroundColor Yellow
     }
   } finally {
     Pop-Location
+  }
+
+  # AI programs Plainhand downloaded used to sit inside the app folder, which is replaced
+  # whole on every update. They now live in the workspace; move an old one across first.
+  $oldConnectors = Join-Path $App "data\plainhand\connectors"
+  $newConnectors = Join-Path $Workspace "data\plainhand\connectors"
+  if ((Test-Path $oldConnectors) -and -not (Test-Path $newConnectors)) {
+    New-Item -ItemType Directory -Path (Join-Path $Workspace "data\plainhand") -Force | Out-Null
+    try { Move-Item -Path $oldConnectors -Destination $newConnectors } catch { }
   }
 
   if (Test-Path $App) {
@@ -107,6 +138,9 @@ try {
   $launcher = Join-Path $BinDir "plainhand.cmd"
   @"
 @echo off
+rem Runs in the background, so closing this window does not stop Plainhand.
+rem plainhand --foreground keeps it in the window instead; plainhand stop stops it.
+set "PLAINHAND_DEFAULT_BACKGROUND=1"
 if exist "$NodeDir\node.exe" set "PATH=$NodeDir;%PATH%"
 node "$App\bin\plainhand.mjs" --data-root "$Workspace" %*
 "@ | Set-Content -Path $launcher -Encoding ASCII
@@ -117,17 +151,37 @@ node "$App\bin\plainhand.mjs" --data-root "$Workspace" %*
     $nextPath = if ($userPath.Trim()) { "$userPath;$BinDir" } else { $BinDir }
     [Environment]::SetEnvironmentVariable("Path", $nextPath, "User")
     $env:Path = "$env:Path;$BinDir"
-    Write-Host "Added $BinDir to your user PATH. Open a new terminal to use 'plainhand' there." -ForegroundColor Yellow
+  }
+
+  # A Start menu shortcut: press the Windows key, type Plainhand, press Enter.
+  $shortcutMade = $false
+  if (-not $NoShortcut) {
+    try {
+      $programs = Join-Path ([Environment]::GetFolderPath("Programs")) "Plainhand.lnk"
+      $shell = New-Object -ComObject WScript.Shell
+      $link = $shell.CreateShortcut($programs)
+      $link.TargetPath = $launcher
+      $link.WorkingDirectory = $Workspace
+      $link.WindowStyle = 7
+      $link.Description = "Plainhand: your job applications, in your own words"
+      $link.Save()
+      $shortcutMade = $true
+    } catch { }
   }
 
   Write-Host ""
   Write-Host "Plainhand is installed."
-  Write-Host "  Workspace: $Workspace"
-  Write-Host "  Launcher:  $launcher"
-  if ($NoStart) {
-    Write-Host "Run: $launcher"
-    exit 0
+  if ($Verbose) {
+    Write-Host "  Your files: $Workspace"
+    Write-Host "  Launcher:   $launcher"
   }
+  if ($shortcutMade) {
+    Write-Host "Next time, open Plainhand by pressing the Windows key, typing Plainhand and pressing Enter, or by opening Command Prompt and typing plainhand."
+  } else {
+    Write-Host "Next time, open Plainhand by opening Command Prompt (a new window) and typing plainhand."
+  }
+  if ($NoStart) { exit 0 }
+  Write-Host ""
   & $launcher
 } finally {
   Remove-Item -Path $temp -Recurse -Force -ErrorAction SilentlyContinue

@@ -30,11 +30,13 @@ import { markStalePrep } from '../features/interview-prep.mjs';
 import { StorageError } from '../storage.mjs';
 import { newCodeVerifier } from './supabase-auth.mjs';
 import { importResume } from './resume-import.mjs';
+import { requestScan, scanSettings, createScanStore, ENDED } from './resume-scan.mjs';
 import { exportWorkspace } from '../workspace-import.mjs';
-import { readConnectionCheck } from './connection-check.mjs';
+import { readConnectionCheck, readConnection } from './connection-check.mjs';
 import { handleWorkspaceTransfer } from './workspace-transfer.mjs';
 import { renderCloudPacket, verifyCloudJob } from './runtime.mjs';
-import { discover } from '../jobs.mjs';
+import { discover, jobUrl } from '../jobs.mjs';
+import { lookupPosting } from '../posting-lookup.mjs';
 import { publicPage } from './public-pages.mjs';
 import { reportServerError } from './diagnostics.mjs';
 import { setupCoverage } from '../web/ui/connect-data.mjs';
@@ -178,6 +180,18 @@ export function createCloudApp(deps) {
     try { return (await deps.auth.providers()).google === true; } catch { return false; }
   };
   const { sql, env = {}, auth, accounts, sessions, oauth, handleMcp, handleExtensionApi, stepRunner, makeAgent, features = CLOUD_FEATURES } = deps;
+  // Scanned resumes waiting for the candidate's Claude (resume-scan.mjs). Off until the owner
+  // states the database host's backup retention (PLAINHAND_DATABASE_BACKUP_DAYS).
+  const scans = deps.scans || createScanStore({ sql, now: deps.now || (() => new Date()) });
+  const scanning = scanSettings(env);
+  // A scan step that fails is said plainly; a missing table (schema.sql not applied yet) reads as "not turned on".
+  const scanCall = async fn => {
+    try { return await fn(); }
+    catch (error) {
+      if (error?.code === '42P01') throw new HttpError(503, 'Reading a scan with Claude isn’t turned on for this website yet. Paste the text instead.');
+      throw error;
+    }
+  };
   const now = deps.now || (() => new Date());
   const limits = { ...DEFAULT_LIMITS, ...(deps.limits || {}) };
   if (!env.SITE_URL) throw new Error('SITE_URL is not set.');
@@ -289,7 +303,9 @@ export function createCloudApp(deps) {
     contexts.delete(userId);
   }
 
-  async function stateFor({ workspace, workflow, registry }) {
+  // Which connector clients still hold access, so a removed connection is not shown as live.
+  const grantsFor = async userId => { try { return oauth?.listGrants ? await oauth.listGrants(userId) : null; } catch { return null; } };
+  async function stateFor({ workspace, workflow, registry }, userId) {
     const state = await workspace.load();
     const context = await workspace.context(state);
     for (const job of state.jobs) job.stale = packetIsStale(job, context);
@@ -297,10 +313,14 @@ export function createCloudApp(deps) {
     for (const job of state.jobs) if (job.calibration) job.calibration = currentCalibration(state, job);
     return { ...state,
       cloud: true,
+      // Set by the owner (PLAINHAND_BACKUPS_CONFIRMED=yes) only after a backup and a restore drill succeeded.
+      backupsConfirmed: env.PLAINHAND_BACKUPS_CONFIRMED === 'yes',
+      scanReading: scanning,
       // Each story carries the key the edit and delete routes accept, including an
       // older message that has no id of its own.
       conversation: (state.conversation || []).map(message => ({ ...message, key: storyKey(message) })),
       connectionCheck: await readConnectionCheck(workspace),
+      connection: await readConnection(workspace, { grants: await grantsFor(userId) }),
       onboarding: JSON.parse(await workspace.read('data/plainhand/onboarding.json') || 'null'),
       answerBank: await new AnswerBank(workspace).load(),
       corrections: await new Corrections(workspace).list(),
@@ -326,7 +346,13 @@ export function createCloudApp(deps) {
     if (LOCAL_ONLY.has(p) || p.startsWith('/api/remote/') || p.startsWith('/api/browser/')) return json(res, 404, { error: 'This works only in the Plainhand desktop app.' });
     if (req.method === 'GET') {
       if (p === '/api/connection-check') return json(res, 200, await readConnectionCheck(workspace));
-      if (p === '/api/state') return json(res, 200, await stateFor(ctx));
+      // The Connect Claude page polls this: null until a chat app has contacted Plainhand.
+      if (p === '/api/connection') return json(res, 200, await readConnection(workspace, { grants: await grantsFor(account.userId) }));
+      if (p === '/api/state') return json(res, 200, await stateFor(ctx, account.userId));
+      // Connected apps: what each chat app is called (Claude and ChatGPT by their sign-in addresses, never their own name).
+      if (p === '/api/grants') return json(res, 200, ((await grantsFor(account.userId)) || []).map(grant => ({ grantId: grant.grantId, name: grant.kind === 'claude' ? 'Claude' : grant.kind === 'chatgpt' ? 'ChatGPT' : `Another app (calls itself “${String(grant.clientName || 'unnamed').slice(0, 60)}”)`, createdAt: grant.createdAt, lastUsedAt: grant.lastUsedAt })));
+      // A scanned resume waiting for the candidate's Claude, or the text it read (never the file).
+      if (p === '/api/resume/scan') return json(res, 200, await scanCall(() => scans.view(account.userId, url.searchParams.get('id'))));
       if (p === '/api/account') return json(res, 200, { email: account.email, createdAt: account.createdAt, usage: await workspace.storage.usage?.() });
       if (p === '/api/events') {
         // Compatibility for older clients. The hosted UI now polls /api/state while
@@ -374,13 +400,30 @@ export function createCloudApp(deps) {
       return json(res, 200, { ok: true, id });
     }
     if (p === '/api/onboarding') {
-      if (!['chatgpt', 'claude'].includes(input.provider) || !setupCoverage[input.provider].plans.includes(input.plan)) throw new HttpError(400, 'Choose an AI and a valid plan.');
-      await workspace.write('data/plainhand/onboarding.json', JSON.stringify({ provider: input.provider, plan: input.plan }));
+      // Claude's page does not ask for a plan; ChatGPT's setup still does.
+      const plan = input.provider === 'claude' && (input.plan === undefined || input.plan === '') ? '' : input.plan;
+      if (!['chatgpt', 'claude'].includes(input.provider) || (plan !== '' && !setupCoverage[input.provider].plans.includes(plan))) throw new HttpError(400, 'Choose an AI and a valid plan.');
+      await workspace.write('data/plainhand/onboarding.json', JSON.stringify({ provider: input.provider, plan }));
       return json(res, 200, { ok: true });
     }
     if (p === '/api/profile') { await workspace.saveProfile(input.profile || {}, input.revision); return json(res, 200, { ok: true }); }
     if (p === '/api/resume/import') {
       return json(res, 200, await importResume(input));
+    }
+    // The candidate said yes to having their own Claude read a scan or a photo.
+    if (p === '/api/resume/scan-request') return json(res, 200, await scanCall(() => requestScan(scans, account.userId, input, scanning)));
+    // Cancelling deletes the file at once. If the deletion itself fails the person is told,
+    // and the file is still there to cancel again (or it expires within the hour).
+    if (p === '/api/resume/scan-cancel') {
+      let outcome;
+      try { outcome = await scans.cancel(account.userId, cleanText(input.id, 100)); }
+      catch (error) { if (error?.code === '42P01') throw error; console.error('scan cancel failed', error?.message); return json(res, 503, { error: 'Plainhand could not delete the file just now. Press Cancel again in a moment. If it still fails, it can no longer be used after an hour, and Plainhand’s daily clean-up deletes it.', deleted: false }); }
+      return json(res, 200, outcome.ok ? { deleted: true, status: 'cancelled' } : { deleted: true, status: outcome.reason, message: ENDED[outcome.reason] || ENDED.unknown });
+    }
+    if (p === '/api/resume/scan-done') return json(res, 200, { ok: await scanCall(() => scans.consume(account.userId, cleanText(input.id, 100))) });
+    if (p === '/api/grants/revoke') {
+      if (!oauth?.revokeGrant || !(await oauth.revokeGrant(account.userId, cleanText(input.grantId, 100)))) throw new HttpError(404, 'That app is not connected.');
+      return json(res, 200, { ok: true });
     }
     if (p === '/api/conversation') {
       return json(res, 409, { error: 'Use your connected chat to build your story.', code: 'CHAT_REQUIRED' });
@@ -399,6 +442,13 @@ export function createCloudApp(deps) {
     if (p === '/api/understanding/feedback/remove') { await ui('understanding.removeFeedback', { id: input.id }); return json(res, 200, { ok: true }); }
     if (p === '/api/sources') { await ui('sources.add', { name: input.name, url: input.url }); return json(res, 200, { ok: true }); }
     if (p === '/api/sources/remove') { await ui('sources.remove', { sourceId: input.id }); return json(res, 200, { ok: true }); }
+    // Company, role and location from a Greenhouse, Lever or Ashby posting's public data
+    // (only those three fixed APIs are ever called). Nothing found is not an error.
+    if (p === '/api/jobs/lookup') {
+      let found = null;
+      try { found = await lookupPosting(jobUrl(cleanText(input.url, 2000))); } catch {}
+      return json(res, 200, { found: Boolean(found?.title), company: found?.company || '', title: found?.title || '', location: found?.location || '' });
+    }
     if (p === '/api/jobs') {
       const { id } = await ui('jobs.add', { company: input.company, title: input.title, url: input.url, description: input.description, location: input.location });
       return json(res, 201, { id });
@@ -475,7 +525,10 @@ export function createCloudApp(deps) {
       await sql`select 1`; // also keeps the Supabase project awake
       await sessions.purgeExpired?.();
       await limiter.purge();
-      return json(res, 200, { ok: true, job: 'maintenance', dailyJobChecks: 'pending' });
+      // Scanned resumes nobody came back for are deleted here even if no one uses the site.
+      let scanSweep;
+      try { scanSweep = await scans.sweep(); } catch (error) { scanSweep = { error: error?.message || 'failed' }; }
+      return json(res, scanSweep.error ? 500 : 200, { ok: !scanSweep.error, job: 'maintenance', dailyJobChecks: 'pending', backupsConfirmed: env.PLAINHAND_BACKUPS_CONFIRMED === 'yes', scanSweep });
     }
 
     const ip = clientIp(req);
@@ -487,7 +540,7 @@ export function createCloudApp(deps) {
       const grant = await bearerUser(req, res, 'mcp');
       if (!grant) return;
       const ctx = contextFor(grant.userId);
-      return handleMcp(req, res, { userId: grant.userId, grant, workspace: ctx.workspace, registry: ctx.registry, stepRunner: ctx.steps, siteUrl });
+      return handleMcp(req, res, { userId: grant.userId, grant, workspace: ctx.workspace, registry: ctx.registry, stepRunner: ctx.steps, siteUrl, scans });
     }
     if (p.startsWith('/api/extension/')) {
       if (!handleExtensionApi) return json(res, 404, { error: 'Not found.' });

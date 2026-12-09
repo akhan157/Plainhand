@@ -168,9 +168,9 @@ test('a process stop mid-queue marks running and queued work interrupted; retry 
     const interrupted = taskOf(state, taskA);
     const queuedInterrupted = taskOf(state, taskB);
     assert.equal(interrupted.status, 'interrupted', 'running work is never silently complete');
-    assert.match(interrupted.message, /restarted/);
+    assert.match(interrupted.message, /Stopped when Plainhand closed/);
     assert.equal(queuedInterrupted.status, 'interrupted', 'queued-but-unstarted work is clearly marked, not run after restart');
-    assert.match(queuedInterrupted.message, /before this task started/);
+    assert.match(queuedInterrupted.message, /Stopped when Plainhand closed/);
     assert.equal(jobOf(state, jobA).evaluation, undefined, 'no half-written evaluation is saved');
     assert.equal(jobOf(state, jobA).packet, undefined, 'no half-written packet is saved');
     assert.equal(jobOf(state, jobA).approvedHash ?? null, null);

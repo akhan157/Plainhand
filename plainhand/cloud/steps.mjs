@@ -294,7 +294,7 @@ export function createStepRunner({ workspace, makeWorkflow, now = () => Date.now
       const step = stepOf(record, calls.paused);
       const same = record.pending?.stepId === step.stepId;
       record.pending = { index: calls.paused.index, stepId: step.stepId, digest: calls.paused.digest, purpose: step.purpose, createdAt: same ? record.pending.createdAt : iso(), attempts: same ? record.pending.attempts : 0, lastError: same ? record.pending.lastError : null, ...(step.purpose === 'review' ? { binding: reviewBinding(calls.paused.data) } : {}) };
-      await saveRecord(record, () => setTask(record.taskId, 'running', `Waiting for your chat: ${LEADS[step.purpose].split('.')[0].toLowerCase()}.`));
+      await saveRecord(record, () => setTask(record.taskId, 'running', `Your AI chat is working: ${LEADS[step.purpose].split('.')[0].toLowerCase()}.`));
       return { status: 'step', taskId: record.taskId, step };
     }
     if (!task) return finish(record, 'failed', failed(record.taskId, 'This task no longer exists.'));
@@ -310,7 +310,7 @@ export function createStepRunner({ workspace, makeWorkflow, now = () => Date.now
       if (attempts >= MAX_STEP_ATTEMPTS) return finish(record, 'failed', failed(record.taskId, `Plainhand could not accept this step after ${attempts} tries: ${message} Nothing was saved from it; start the task again when ready.`));
       const step = stepOf(record, calls.last);
       record.pending = { ...record.pending, attempts, lastError: message };
-      await saveRecord(record, () => setTask(record.taskId, 'running', 'Waiting for your chat to fix a step.'));
+      await saveRecord(record, () => setTask(record.taskId, 'running', 'Your AI chat is fixing a step.'));
       return { status: 'step', taskId: record.taskId, step, error: `Plainhand could not accept that result: ${message} Fix exactly this and call submit_step again with the same stepId (${MAX_STEP_ATTEMPTS - attempts} ${MAX_STEP_ATTEMPTS - attempts === 1 ? 'try' : 'tries'} left).` };
     }
     return finish(record, 'failed', failed(record.taskId, message));

@@ -36,7 +36,10 @@ connector; it shows calls and token use under **AI usage**.
 on its own and finished ones fold away:
 
 1. **Your basics and resume:** name, contact details, location, target roles,
-   and your resume (upload a PDF or paste the text). Work authorization and
+   and your resume (upload a PDF, a Word `.docx` file or a photo of it, or paste
+   the text; a scan or photo is read by Claude after you say yes, and Plainhand
+   tells you which contact fields it filled and which you still need to type).
+   Work authorization and
    compensation are optional and only ever used where you say.
 2. **Your resume format** (optional): see section 3. You can skip it and come
    back later.
@@ -58,7 +61,9 @@ fonts and sizes, heading style and names, section order, where dates go and
 your bullet style, and shows a preview. Adjust anything that's off and press
 **Save format**. Every resume and cover letter is rendered in it from then on.
 Only the format is kept, not your resume's text. Use a text PDF exported from
-Word or Google Docs, not a scan.
+Word or Google Docs, not a scan. If Plainhand can't find a section (your work
+history, say) it tells you which one and why, so check the section names before
+you save.
 
 ## 4. Approve your master resume
 
@@ -138,7 +143,15 @@ In the **Apply** tab of an approved application:
    anything the page didn't keep. Answers you type can be saved for next time
    (you approve them under **Workspace**).
 5. **Take over the browser**, check everything on the page, and submit it
-   yourself. Back in Plainhand, press **I submitted this application**.
+   yourself. Until you take over, Plainhand holds the form shut, so a Submit
+   click does nothing (the page shows a notice saying so). After you take over,
+   Plainhand doesn't touch the form again unless you press **Let Plainhand hold
+   the form again**. It only watches the page: if the employer's site shows a
+   confirmation, Plainhand offers **Looks like it was sent. Mark as
+   submitted?**, and if the site rejects the form it says "The form wasn't sent"
+   with the error. Back in Plainhand, press **I submitted this application**.
+   That closes the application window. Pressed it by mistake? **I haven't
+   submitted yet. Undo** on the Apply tab puts the role back.
 
 **Applying by hand.** When Plainhand can't fill a site (a LinkedIn or Indeed
 posting without the employer's link, a form it can't open or fill, or the

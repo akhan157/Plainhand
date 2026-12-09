@@ -1,0 +1,97 @@
+name: Clean machine journey
+# Proves a non-technical person's install and first run on machines that never had
+# Node.js: the README's one-line installer (for this very commit), the installed
+# `plainhand` launcher, and the browser journey from Connections to a filled, unsent
+# application form. A stand-in `claude` command and local employer pages stand in for
+# the AI account and the employer; everything else is the real product.
+on:
+  pull_request:
+    paths:
+      - 'install.sh'
+      - 'install.ps1'
+      - 'bin/**'
+      - 'plainhand/web/**'
+      - 'plainhand-server.mjs'
+      - 'scripts/ci-clean-install.*'
+      - 'tests/clean-machine-journey.mjs'
+      - 'tests/helpers/journey-*.mjs'
+      - '.github/workflows/clean-machine-journey.yml'
+  workflow_dispatch:
+  schedule:
+    - cron: '23 5 * * 1'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: clean-machine-journey-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  journey:
+    name: journey (${{ matrix.name }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: macOS, os: macos-latest }
+          - { name: Windows, os: windows-latest }
+    env:
+      JOURNEY_OUT: output/clean-machine-journey
+      # One Chromium folder for the driver, the installer and the app, so it can be cached.
+      PLAYWRIGHT_BROWSERS_PATH: ${{ github.workspace }}/.ms-playwright
+    steps:
+      # The commit a pull request proposes, not the merge with main: the installer below
+      # downloads this same commit, so the test runs the code under review.
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      # Only the journey driver uses this Node.js. The installer and the app run with it hidden.
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci
+      - name: Cache Chromium
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ${{ github.workspace }}/.ms-playwright
+          key: playwright-chromium-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
+      - name: Install Chromium for the journey driver
+        run: npx playwright install chromium
+      # A Mac's Terminal opens zsh (the runner's own login shell is bash), so the installer
+      # and the day-two check use zsh's startup file, as on a person's Mac.
+      - name: Install Plainhand with the one-line installer (macOS)
+        if: runner.os == 'macOS'
+        env:
+          SHELL: /bin/zsh
+        run: sh scripts/ci-clean-install.sh "${{ github.event.pull_request.head.sha || github.sha }}"
+      - name: Install Plainhand with the one-line installer (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./scripts/ci-clean-install.ps1 "${{ github.event.pull_request.head.sha || github.sha }}"
+      - name: Journey through the installed launcher
+        run: node tests/clean-machine-journey.mjs journey
+      - name: Run the installer a second time (macOS)
+        if: runner.os == 'macOS'
+        env:
+          SHELL: /bin/zsh
+        run: sh scripts/ci-clean-install.sh "${{ github.event.pull_request.head.sha || github.sha }}"
+      - name: Run the installer a second time (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./scripts/ci-clean-install.ps1 "${{ github.event.pull_request.head.sha || github.sha }}"
+      - name: The workspace survived the second install
+        env:
+          SHELL: ${{ runner.os == 'macOS' && '/bin/zsh' || '' }}
+        run: node tests/clean-machine-journey.mjs after-reinstall
+      - name: Upload screenshots and logs
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: clean-machine-journey-${{ runner.os }}
+          path: output/clean-machine-journey
+          if-no-files-found: warn
+          retention-days: 14

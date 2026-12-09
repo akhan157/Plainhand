@@ -1,7 +1,7 @@
 import { CloudProgress, CloudChatCard } from './onboarding.mjs';
 // Home: a briefing computed from the workspace (no model call), the assistant
 // thread when the agent engine is available, and a compact list of roles.
-import { html, useState, store, api, refresh, toast, openJob, openDialog, navigate, queueTask, update, Icon, ago, Day, relativeDay, daysUntil, todayISO, plural, ACTIVE, SUBMITTED, TASK_TITLES } from './core.mjs';
+import { html, useState, store, api, refresh, toast, openJob, openDialog, navigate, queueTask, update, aiConnected, Icon, ago, Day, relativeDay, daysUntil, todayISO, plural, ACTIVE, SUBMITTED, TASK_TITLES } from './core.mjs';
 import { Button, ActionButton, PageHeading, Card, Pill, HostedBetaNotice } from './components.mjs';
 import { TaskCard } from './conversation.mjs';
 import { JobList } from './jobs.mjs';
@@ -47,8 +47,8 @@ export function briefing(state) {
     if (!['failed', 'interrupted'].includes(task.status)) continue;
     if (task.jobId && !jobs.has(task.jobId)) continue;
     const job = jobs.get(task.jobId);
-    items.push({ key: 't-' + task.id, rank: 1, tone: 'danger', icon: 'alert', title: `${TASK_TITLES[task.kind] || task.kind} ${task.status === 'interrupted' ? 'was interrupted' : 'did not finish'}${job ? ' · ' + job.company : ''}`,
-      meta: task.message, action: { label: 'Retry', icon: 'refresh', run: () => queueTask(task.kind, task.jobId, { ...task.input, retryOf: task.id }) },
+    items.push({ key: 't-' + task.id, rank: 1, tone: 'danger', icon: 'alert', title: `${TASK_TITLES[task.kind] || task.kind} ${task.status === 'interrupted' ? 'was stopped' : 'did not finish'}${job ? ' · ' + job.company : ''}`,
+      meta: task.message, action: { label: 'Try again', icon: 'refresh', run: () => queueTask(task.kind, task.jobId, { ...task.input, retryOf: task.id }) },
       secondary: job ? { label: 'Open role', run: () => openJob(job.id, task.kind === 'prepare' ? 'packet' : 'fit') } : null });
   }
   const today = todayISO();
@@ -82,7 +82,7 @@ export function briefing(state) {
   if (missing.length && state.profile.resume) items.push({ key: 'profile', rank: 4, tone: 'accent', icon: 'brain', title: 'Finish your profile', meta: `Still missing: ${missing.join(', ')}. You can tell Plainhand in conversation.`, action: { label: 'Open profile', run: () => navigate('profile') } });
   const proposed = (state.corrections || []).filter(c => c.status === 'proposed');
   if (proposed.length) items.push({ key: 'corrections', rank: 4, tone: 'accent', icon: 'edit', title: `${plural(proposed.length, 'correction')} awaiting your approval`, meta: proposed[0].question, action: { label: 'Review', run: () => navigate('workspace') } });
-  if (state.understanding && !state.understanding.approved) items.push({ key: 'understanding', rank: 4, tone: 'accent', icon: 'brain', title: 'Review how your agent sees you', meta: 'A new understanding is ready. Approve it only if it reflects you.', action: { label: 'Review', run: () => navigate('profile') } });
+  if (state.understanding && !state.understanding.approved) items.push({ key: 'understanding', rank: 4, tone: 'accent', icon: 'brain', title: 'Review how Plainhand sees you', meta: 'A new understanding is ready. Approve it only if it reflects you.', action: { label: 'Review', run: () => navigate('profile') } });
   // Items from feature modules (campaigns, follow-ups, insights), computed on the server.
   for (const [i, item] of (state.featureAttention || []).entries()) {
     const job = item.jobId ? jobs.get(item.jobId) : null;
@@ -121,7 +121,7 @@ const PROFILE_STEP_HELP = {
   standard: ['Approve your master resume', 'Everything you have done, in wording you approve. Each application picks from it.', 'Open profile'],
 };
 function SetupSteps({ state }) {
-  const list = setupChecklist(state, { skipFormat: skipFormatChoice() });
+  const list = setupChecklist(state, { skipFormat: skipFormatChoice(), aiUsable: aiConnected(state) });
   const own = {
     connect: { title: 'Connect your AI account', text: 'ChatGPT, Claude or a Google account. No AI yet? Connections shows what to get.', action: () => navigate('connections'), label: 'Connect' },
     job: { title: 'Add a role you like', text: 'Paste a job link, or follow a company’s job board.', action: () => openDialog({ type: 'add-job' }), label: 'Add a job' },
@@ -149,7 +149,7 @@ export function HomePage() {
   const first = state.profile.name?.trim().split(/\s+/)[0];
   const items = briefing(state);
   const running = state.tasks.filter(t => ACTIVE.includes(t.status));
-  const setupNeeded = setupChecklist(state, { skipFormat: skipFormatChoice() }).needed;
+  const setupNeeded = setupChecklist(state, { skipFormat: skipFormatChoice(), aiUsable: aiConnected(state) }).needed;
   const counts = {
     roles: state.jobs.length,
     selected: state.jobs.filter(j => j.selected && !SUBMITTED.includes(j.status)).length,
@@ -159,13 +159,13 @@ export function HomePage() {
   const date = new Date().toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric' });
   return html`
     <${PageHeading} eyebrow=${date} title=${first ? `Welcome back, ${first}.` : 'Your next chapter starts here.'}
-      subtitle=${items.length || running.length ? `${plural(items.length + running.length, 'thing')} ${items.length + running.length === 1 ? 'needs' : 'need'} your attention.` : first ? 'You’re all caught up. Nothing needs you right now.' : 'Set up your workspace, then Plainhand keeps track of what needs you.'}
+      subtitle=${items.length || running.length ? `${plural(items.length + running.length, 'thing')} ${items.length + running.length === 1 ? 'needs' : 'need'} your attention.` : first ? 'You’re all caught up. Nothing needs you right now.' : 'Set up Plainhand, then Plainhand keeps track of what needs you.'}
       actions=${html`<${Button} class="primary" icon="plus" onClick=${() => openDialog({ type: 'add-job' })}>Add a job</${Button}>`} />
-    ${state.jobs.length ? html`<ul class="summary-strip" aria-label="Workspace summary">
+    ${state.jobs.length ? html`<ul class="summary-strip" aria-label="Your summary">
       <li><strong>${counts.roles}</strong> ${counts.roles === 1 ? 'role' : 'roles'}</li><li><strong>${counts.selected}</strong> selected</li><li><strong>${counts.review}</strong> to review</li><li><strong>${counts.applied}</strong> submitted, confirmed by you</li></ul>` : null}
-    ${state.cloud ? html`<${HostedBetaNotice} /><${CloudProgress} />` : setupNeeded ? html`<${SetupSteps} state=${state} />` : null}
+    ${state.cloud ? html`<${HostedBetaNotice} confirmed=${state.backupsConfirmed === true} /><${CloudProgress} />` : setupNeeded ? html`<${SetupSteps} state=${state} />` : null}
     ${setupNeeded && !items.length && !running.length && !agentAvailable() ? null : html`<section class="card briefing" aria-labelledby="briefing-title">
-      <header class="card-head"><div class="card-title"><span class="card-icon"><span class="brand-mark small" aria-hidden="true">p</span></span><div><h2 id="briefing-title">Today’s briefing</h2><p>Computed from your workspace: follow-ups, tasks, reviews and interviews.</p></div></div></header>
+      <header class="card-head"><div class="card-title"><span class="card-icon"><span class="brand-mark small" aria-hidden="true">p</span></span><div><h2 id="briefing-title">Today’s briefing</h2><p>Worked out from your saved work: follow-ups, tasks, reviews and interviews.</p></div></div></header>
       ${running.map(task => html`<${TaskCard} key=${task.id} task=${task} onCancel=${async () => { await api('tasks/cancel', { id: task.id }); toast('Cancellation requested. Saved work is preserved.'); refresh(); }} />`)}
       ${items.length ? html`<ul class="brief-list">${(allItems ? items : items.slice(0, BRIEF_LIMIT)).map(item => html`<${BriefingItem} key=${item.key} item=${item} />`)}</ul>
         ${items.length > BRIEF_LIMIT ? html`<div class="list-more"><${Button} class="ghost small" icon=${allItems ? 'chevronDown' : 'plus'} aria-expanded=${allItems ? 'true' : 'false'} onClick=${() => setAllItems(!allItems)}>${allItems ? 'Show fewer' : `Show ${items.length - BRIEF_LIMIT} more`}</${Button}></div>` : null}`

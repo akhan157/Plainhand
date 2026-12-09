@@ -2,8 +2,6 @@ import { test, expect } from '@playwright/test';
 import AxeBuilder from '@axe-core/playwright';
 import { startBrowserCoverage, flushBrowserCoverage } from './helpers/browser-coverage.mjs';
 import { startHostedFixture, textPdf } from './helpers/hosted-onboarding.mjs';
-import { setupCoverage } from '../plainhand/web/ui/connect-data.mjs';
-import { CONNECTION_CHECK_PATH } from '../plainhand/cloud/connection-check.mjs';
 import { createPlainhand } from '../plainhand-server.mjs';
 import { fixtureProviders } from '../plainhand/test-fixtures.mjs';
 import { mkdtemp, rm } from 'node:fs/promises';
@@ -38,13 +36,12 @@ test('first run: PDF preview, explicit save, targets, AI plan, actionable route;
   await expect(page.getByRole('heading', { name: '2. Choose your target roles' })).toBeFocused();
   await page.getByLabel('Target roles', { exact: true }).fill('Mechanical engineer, Manufacturing engineer');
   await page.getByRole('button', { name: 'Save target roles' }).click();
-  await page.getByLabel('Your plan', { exact: true }).selectOption('Plus');
-  await page.getByRole('button', { name: 'Continue with this plan' }).click();
-  await expect(page.getByText('Packaged desktop installers (.dmg and .exe) aren', { exact: false })).toBeVisible();
-  expect(await page.getByRole('link', { name: /Download/ }).count()).toBe(0);
+  await expect(page.getByRole('heading', { name: '3. Connect Claude' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Copy link' })).toBeVisible();
+  await expect(page.getByText('Waiting for Claude…')).toBeVisible();
   await cleanAxe(page);
   await nav(page, 'Home').click();
-  await expect(page.getByText('3 of 4 steps complete', { exact: true })).toBeVisible();
+  await expect(page.getByText('2 of 3 steps complete', { exact: true })).toBeVisible();
   await page.waitForTimeout(5200); expect(events).toBe(0);
   expect((await app.workspaces.get('alice').load()).profile.roles).toContain('Mechanical engineer');
 });
@@ -71,7 +68,8 @@ test('cloud hides local features and offers copyable requests; export/delete/hel
   await expect(nav(page, 'Get started')).toBeVisible();
   for (const name of ['Campaigns', 'Insights', 'AI usage']) await expect(nav(page, name)).toHaveCount(0);
   await nav(page, 'Connections').click();
-  await expect(page.getByLabel('AI provider')).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Connect Claude', exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Copy link' })).toBeVisible();
   await expect(page.getByText('Checking your installed agents…')).toHaveCount(0);
   await nav(page, 'Workspace').click();
   await expect(page.getByRole('button', { name: 'Export workspace' })).toBeVisible();
@@ -85,9 +83,9 @@ test('cloud hides local features and offers copyable requests; export/delete/hel
   await page.getByLabel('Job posting URL', { exact: true }).fill('https://example.com/jobs/1');
   await page.getByRole('button', { name: 'Save role', exact: true }).click();
   await page.getByRole('button', { name: 'Evaluate fit', exact: true }).click();
-  await expect(page.getByRole('dialog', { name: 'Ask your connected chat' })).toBeVisible();
-  await expect(page.getByText(/@Plainhand Evaluate this job/)).toBeVisible();
-  await expect(page.getByText(/Plainhand job ID:/)).toBeVisible();
+  await expect(page.getByRole('dialog', { name: 'Connect Claude first' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Connect Claude' })).toBeVisible();
+  await expect(page.getByText(/@Plainhand/)).toHaveCount(0);
   expect((await app.workspaces.get('alice').load()).tasks.length).toBe(0);
   await page.keyboard.press('Escape'); await expect(page.getByRole('dialog')).toHaveCount(0);
   await page.getByRole('button', { name: 'Close panel' }).click();
@@ -99,52 +97,29 @@ test('cloud hides local features and offers copyable requests; export/delete/hel
   const help = JSON.parse(await app.workspaces.get('alice').read('data/plainhand/help/' + files[0]));
   expect(Object.keys(help).sort()).toEqual(['at', 'email', 'errorIds', 'id', 'message', 'screen', 'status']);
 });
-test('walkthrough keyboard focus, old/wrong/read-only marker isolation, successful live check and timeout', async ({ page, context }) => {
-  await context.grantPermissions(['clipboard-read', 'clipboard-write']);
-  await page.goto(app.base + '/#connections');
-  await page.getByLabel('AI provider').selectOption('claude');
-  await page.getByLabel('Your plan', { exact: true }).selectOption('Free');
-  await expect(page.getByText(/Claude Free allows one custom connector/)).toBeVisible();
-  await page.getByRole('button', { name: 'Continue with this plan' }).click();
-  await expect(page.getByRole('heading', { name: 'Open Customize', exact: true })).toBeFocused();
-  for (let i = 0; i < 9; i++) {
-    await expect(page.getByRole('heading', { name: setupCoverage.claude.steps[i].title, exact: true })).toBeFocused();
-    if (i === 4) {
-      await page.getByRole('button', { name: 'Copy Plainhand link', exact: true }).focus(); await page.keyboard.press('Enter');
-      await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(app.base + '/mcp');
-    }
-    await page.getByRole('button', { name: 'Next', exact: true }).focus(); await page.keyboard.press('Enter');
-  }
-  await expect(page.getByRole('heading', { name: 'Check your connection' })).toBeFocused();
-  await cleanAxe(page);
-  let checkRequests = 0; page.on('request', r => { if (r.url().endsWith('/api/connection-check')) checkRequests++; });
-  await page.evaluate(() => { Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'hidden' }); document.dispatchEvent(new Event('visibilitychange')); });
-  const beforeHidden = checkRequests;
-  await page.waitForTimeout(2200); expect(checkRequests).toBe(beforeHidden);
-  await page.evaluate(() => { Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' }); document.dispatchEvent(new Event('visibilitychange')); });
-  await expect.poll(() => checkRequests).toBeGreaterThan(beforeHidden);
-  const marker = { checkedAt: '2020-01-01T00:00:00Z', read: true, write: true, provider: 'claude', clientId: 'test' };
-  await app.workspaces.get('alice').write(CONNECTION_CHECK_PATH, JSON.stringify(marker));
-  await page.waitForTimeout(2200); await expect(page.getByText('Connected. Plainhand can read and save.', { exact: true })).toHaveCount(0);
-  await app.workspaces.get('alice').write(CONNECTION_CHECK_PATH, JSON.stringify({ ...marker, checkedAt: new Date().toISOString(), provider: 'chatgpt' }));
-  await page.waitForTimeout(2200); await expect(page.getByText('Connected. Plainhand can read and save.', { exact: true })).toHaveCount(0);
-  await app.workspaces.get('alice').write(CONNECTION_CHECK_PATH, JSON.stringify({ ...marker, checkedAt: new Date().toISOString(), write: false }));
-  await expect(page.getByText(/Plainhand can read, but its save test was refused/)).toBeVisible();
-  await page.getByRole('button', { name: 'Start a new check' }).click();
-  await page.waitForTimeout(20);
-  await app.workspaces.get('alice').write(CONNECTION_CHECK_PATH, JSON.stringify({ ...marker, checkedAt: new Date().toISOString() }));
-  await expect(page.getByText('Connected. Plainhand can read and save.', { exact: true })).toBeVisible();
-  await page.getByRole('button', { name: 'Change AI or plan' }).click();
-  await page.getByRole('button', { name: 'Continue with this plan' }).click();
-  for (let i = 0; i < 9; i++) await page.getByRole('button', { name: 'Next', exact: true }).click();
-  await page.clock.install(); await page.clock.fastForward(121000);
-  await expect(page.getByText('No successful read and save check arrived within two minutes.')).toBeVisible();
+test('the beta backup note shows until the owner confirms backups, then hides on Home and Workspace', async ({ page }) => {
+  const note = page.locator('.hosted-beta');
+  await page.goto(app.base);
+  await expect(note).toContainText("Automatic cloud backups aren't turned on yet");
+  await nav(page, 'Workspace').click();
+  await expect(note).toBeVisible();
+  app.env.PLAINHAND_BACKUPS_CONFIRMED = 'yes';
+  try {
+    await page.goto(app.base);
+    await expect(nav(page, 'Get started')).toBeVisible();
+    await expect(note).toHaveCount(0);
+    await nav(page, 'Workspace').click();
+    await expect(page.getByRole('button', { name: 'Export workspace' })).toBeVisible();
+    await expect(note).toHaveCount(0);
+  } finally { delete app.env.PLAINHAND_BACKUPS_CONFIRMED; }
 });
 test('phone guidance and work/school admin fallback remain honest', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto(app.base + '/#connections');
-  await expect(page.getByText(/Use a computer for initial connector setup/)).toBeVisible();
-  await page.getByLabel('AI provider').selectOption('chatgpt');
+  await expect(page.getByText(/Do the three steps on a computer/)).toBeVisible();
+  await page.getByText('Using Claude through work or school?', { exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Copy message', exact: true })).toBeVisible();
+  await page.getByText('Using ChatGPT instead?', { exact: true }).click();
   await page.getByLabel('Your plan', { exact: true }).selectOption('Work or school');
   await page.getByRole('button', { name: 'Continue with this plan' }).click();
   await page.getByText('I cannot find this option', { exact: true }).click();
@@ -161,12 +136,12 @@ test('local app keeps EventSource, local navigation and CLI connections', async 
     await expect(nav(page, 'Campaigns')).toBeVisible(); await expect(nav(page, 'Insights')).toBeVisible();
     await nav(page, 'Connections').click();
     await expect(page.getByRole('button', { name: 'Check and use', exact: true })).toBeVisible();
-    expect(events).toBeGreaterThan(0); await expect(page.getByText('Local workspace', { exact: true })).toBeVisible();
+    expect(events).toBeGreaterThan(0); await expect(page.getByText('On this computer', { exact: true })).toBeVisible();
     await page.route('**/api/update/check', async route => {
       expect(route.request().method()).toBe('GET');
       await route.fulfill({ json: { kind: 'checkout', version: '1.1.2', latest: 'v1.2.0', updateAvailable: true } });
     });
-    await nav(page, 'Workspace').click();
+    await nav(page, 'Settings').click();
     await page.getByRole('button', { name: 'Check local release' }).click();
     await expect(page.getByText('Plainhand 1.2.0 is available.')).toBeVisible();
     await expect(page.getByText('npm run update', { exact: true })).toBeVisible();
@@ -278,4 +253,49 @@ test('local startup announces an available release and Later only dismisses that
     await local.close();
     await rm(root, { recursive: true, force: true });
   }
+});
+// The intermittent "Evaluate fit" timeout: Add a job merged each keystroke into a stale copy
+// of the form, so a quick second field wiped the first; the empty field then made leaving
+// the link start a lookup that disabled Save under the person's click.
+test('Add a job keeps every field typed quickly, and Save pressed straight from the link saves once the posting is read', async ({ page }) => {
+  await page.route('**/api/jobs/lookup', async route => { await new Promise(resolve => setTimeout(resolve, 800)); await route.fulfill({ contentType: 'application/json', body: JSON.stringify({ found: true, company: 'Looked Up Co', title: 'Looked Up Role', location: 'Boston, MA' }) }); });
+  await page.goto(app.base + '/#jobs');
+  await page.getByRole('button', { name: 'Add a job', exact: true }).click();
+  // Two fields changed in the same moment (autofill, a paste, fast typing): both stay.
+  await page.evaluate(() => {
+    const field = label => [...document.querySelectorAll('label')].find(l => l.textContent.trim() === label).control;
+    for (const [label, value] of [['Company', 'Quick Co'], ['Role', 'Quick Engineer']]) { const input = field(label); input.value = value; input.dispatchEvent(new Event('input', { bubbles: true })); }
+  });
+  await expect(page.getByLabel('Company', { exact: true })).toHaveValue('Quick Co');
+  await expect(page.getByLabel('Role', { exact: true })).toHaveValue('Quick Engineer');
+  await page.getByLabel('Company', { exact: true }).fill('');
+  await page.getByLabel('Role', { exact: true }).fill('');
+  // Only the link, then Save at once: the press that leaves the link field is not swallowed.
+  await page.getByLabel('Job posting URL', { exact: true }).fill('https://boards.greenhouse.io/acme/jobs/1234');
+  await page.getByRole('button', { name: 'Save role', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Evaluate fit', exact: true })).toBeVisible({ timeout: 10000 });
+  const saved = (await app.workspaces.get('alice').load()).jobs;
+  expect(saved.map(job => [job.company, job.title])).toEqual([['Looked Up Co', 'Looked Up Role']]);
+});
+test('the hosted site reads company and role from a posting link too', async () => {
+  const response = await app.request('/api/jobs/lookup', { data: { url: 'https://example.com/jobs/1' } });
+  expect(response.status).toBe(200);
+  expect(await response.json()).toEqual({ found: false, company: '', title: '', location: '' });
+});
+// Second half of the same flake: the dialog focused its first field a moment after it
+// appeared, taking focus from a field the person had already clicked, so "Test Company"
+// was typed into the link box.
+test('a dialog never moves focus away from a field the person already chose', async ({ page }) => {
+  await page.goto(app.base + '/#jobs');
+  await page.getByRole('button', { name: 'Add a job', exact: true }).waitFor();
+  const kept = await page.evaluate(() => new Promise(resolve => {
+    // Focus Company the instant it exists, before the dialog's own effects run.
+    const observer = new MutationObserver(() => { const company = document.getElementById('job-company'); if (company) { observer.disconnect(); company.focus(); setTimeout(() => resolve(document.activeElement?.id), 300); } });
+    observer.observe(document.body, { childList: true, subtree: true });
+    [...document.querySelectorAll('button')].find(button => button.textContent.trim() === 'Add a job').click();
+  }));
+  expect(kept).toBe('job-company');
+  await page.keyboard.type('Typed Co');
+  await expect(page.getByLabel('Company', { exact: true })).toHaveValue('Typed Co');
+  await expect(page.getByLabel('Job posting URL', { exact: true })).toHaveValue('');
 });

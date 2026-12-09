@@ -5,6 +5,7 @@
 // RFC 9207 `iss` on every authorization response, rotating refresh tokens with reuse
 // detection, and RFC 7009 revocation. Tokens, codes and secrets are stored only as hashes
 // in plainhand.oauth_* (plainhand/cloud/schema.sql).
+import { clientKind } from './connection-check.mjs';
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { isIP } from 'node:net';
 import { lookup as dnsLookup } from 'node:dns/promises';
@@ -707,7 +708,8 @@ export function createOAuthServer({ sql, issuer, resource, sessionUser, now = ()
   async function verifyAccessToken(value) {
     if (typeof value !== 'string' || !value.startsWith('pha_') || value.length > 200) return null;
     const at = clock();
-    const [row] = await sql`select g.id, g.user_id, g.client_id, g.scope, t.resource from plainhand.oauth_tokens t join plainhand.oauth_grants g on g.id = t.grant_id
+    const [row] = await sql`select g.id, g.user_id, g.client_id, g.scope, t.resource, c.redirect_uris from plainhand.oauth_tokens t join plainhand.oauth_grants g on g.id = t.grant_id
+      left join plainhand.oauth_clients c on c.client_id = g.client_id
       where t.token_hash = ${sha256(value)} and t.kind = 'access' and t.expires_at > ${at} and g.revoked_at is null`;
     const tokenAudience = row ? canonicalResource(row.resource || resource) : null;
     const audience = tokenAudience === canonical ? 'mcp' : tokenAudience === extensionCanonical ? 'extension' : null;
@@ -718,7 +720,7 @@ export function createOAuthServer({ sql, issuer, resource, sessionUser, now = ()
     }
     const minuteAgo = new Date(at.getTime() - 60_000);
     await sql`update plainhand.oauth_grants set last_used_at = ${at} where id = ${row.id} and (last_used_at is null or last_used_at < ${minuteAgo})`;
-    return { userId: row.user_id, grantId: row.id, clientId: row.client_id, scope: row.scope, audience };
+    return { userId: row.user_id, grantId: row.id, clientId: row.client_id, clientKind: clientKind(row.redirect_uris), scope: row.scope, audience };
   }
 
   async function listGrants(userId) {
@@ -728,7 +730,7 @@ export function createOAuthServer({ sql, issuer, resource, sessionUser, now = ()
       where g.user_id = ${userId} and g.revoked_at is null order by g.created_at`;
     return rows.map(row => ({
       grantId: row.id, clientId: row.client_id, clientName: row.client_name || new URL(row.redirect_uris[0]).hostname,
-      scope: row.scope, createdAt: row.created_at, lastUsedAt: row.last_used_at,
+      scope: row.scope, createdAt: row.created_at, lastUsedAt: row.last_used_at, kind: clientKind(row.redirect_uris),
     }));
   }
 

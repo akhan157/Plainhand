@@ -257,7 +257,17 @@ integrations. Final submission always remains manual.
   Employer pages embedding Greenhouse still match by `gh_jid`.
 - Candidate submits. Draft-save state is operational only; it does not change
   canonical tracker status.
-- After submit: status → Applied, entry added to `data/follow-ups.md`
+- After submit: status → Applied. The Plainhand app writes no entry to
+  `data/follow-ups.md`; its follow-up list is computed from the Applied status
+  and the application record's next action. `data/follow-ups.md` is the history
+  of follow-ups actually sent, written by `followup` mode (and by CLI apply
+  mode in `modes/apply.md`).
+- The candidate confirms the submission in the app. Plainhand watches the page
+  only to suggest "Looks like it was sent. Mark as submitted?" and never records
+  a submission itself. The record keeps whether `submittedAt` is the time
+  Plainhand saw the confirmation (`submittedAtBasis: detected`) or the day the
+  candidate confirmed it (`confirmed`). "I haven't submitted yet" takes a
+  confirmation back and is kept in the status history.
 
 ### 6. FOLLOW UP — the loop closes
 - `followup` mode + `followup-cadence.mjs` schedule outreach; the

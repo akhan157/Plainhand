@@ -1,13 +1,16 @@
 import { html, useState, useEffect, useLayoutEffect, useRef, useDraft, store, api, refresh, navigate, closeDialog, toast } from './core.mjs';
 import { Button, ActionButton, Card, PageHeading, Notice, Dialog } from './components.mjs';
-import { setupCoverage, CHECK_REQUEST, EXAMPLE_REQUESTS, connectionResult } from './connect-data.mjs';
+import { HostedScanNotice, HOSTED_RESUME_PICKER } from './resume-scan.mjs';
+import { setupCoverage, CHECK_REQUEST, EXAMPLE_PROMPTS, connectionResult, hostedAiConnected } from './connect-data.mjs';
+import { ConnectClaude, HandoffDialog, PromptRow, usesChatGpt } from './claude-connect.mjs';
 import { fillEmptyContact } from './resume-contact.mjs';
 
 export function CopyRequest({ text, label = 'Copy request' }) {
   return html`<div class="code-box"><pre class="chat-request">${text}</pre><${ActionButton} class="small" onClick=${async () => { await navigator.clipboard.writeText(text); toast('Copied. Paste this in your connected chat.'); }}>${label}</${ActionButton}></div>`;
 }
-export function ChatRequestDialog({ text }) {
-  return html`<${Dialog} title="Ask your connected chat" onClose=${closeDialog}><p>This website saves and reviews your work. Run AI tasks in your connected ChatGPT or Claude chat.</p><${CopyRequest} text=${text} /><a class="button" href="#connections" onClick=${() => { closeDialog(); navigate('connections'); }}>Connect your AI</a></${Dialog}>`;
+export function ChatRequestDialog({ text, kind, jobId, input }) {
+  if (!usesChatGpt()) return html`<${HandoffDialog} kind=${kind || 'interview'} jobId=${jobId} input=${input} />`;
+  return html`<${Dialog} title="Ask your connected chat" onClose=${closeDialog}><p>This website saves and reviews your work. Run AI tasks in your connected ChatGPT chat.</p><${CopyRequest} text=${text} /><a class="button" href="#connections" onClick=${() => { closeDialog(); navigate('connections'); }}>Connect your AI</a></${Dialog}>`;
 }
 export function HelpPage() {
   const [message, setMessage] = useState(''), [sent, setSent] = useState(null);
@@ -19,18 +22,21 @@ export function HelpPage() {
 }
 export function CloudProgress() {
   const s = store.state;
-  const connected = !!s.onboarding?.provider && connectionResult(s.connectionCheck, 0, s.onboarding.provider) === 'connected';
-  const checks = [[!!s.profile.resume, 'Resume saved'], [!!s.profile.roles, 'Target roles saved'], [!!s.onboarding?.provider, 'AI and plan chosen'], [connected, 'Read and save connection checked']];
-  return html`<${Card} title="Get started" subtitle=${`${checks.filter(c => c[0]).length} of 4 steps complete`}>
+  const connected = hostedAiConnected(s, !!s.onboarding?.provider && connectionResult(s.connectionCheck, 0, s.onboarding.provider) === 'connected');
+  const checks = [[!!s.profile.resume, 'Resume saved'], [!!s.profile.roles, 'Target roles saved'], [connected, `${usesChatGpt() ? 'ChatGPT' : 'Claude'} connected`]];
+  return html`<${Card} title="Get started" subtitle=${`${checks.filter(c => c[0]).length} of ${checks.length} steps complete`}>
     <ul class="check-list">${checks.map(([ok, text]) => html`<li>${ok ? '✓' : '○'} ${text}</li>`)}</ul>
     <${Button} class="primary" onClick=${() => navigate('get-started')}>Continue setup</${Button}>
     <p>Online workspace: your candidate data is stored in Supabase on the server, rather than on this computer. Your connected AI receives the context used for its tasks.</p>
   </${Card}>`;
 }
 export function CloudChatCard() {
-  return html`<${Card} title="Use Plainhand in your chat"><p>${store.state.onboarding?.provider === 'claude' ? 'In Claude, Plainhand is available in chats after you connect it. Check that its tools are enabled.' : 'In ChatGPT, start requests with @Plainhand.'} You review and submit applications yourself.</p>
-    ${EXAMPLE_REQUESTS.map(text => html`<${CopyRequest} text=${(store.state.onboarding?.provider === 'claude' ? '' : '@Plainhand ') + text} />`)}
-    <${Button} onClick=${() => navigate('connections')}>Connect your AI</${Button}>
+  const chatgpt = usesChatGpt(), connected = hostedAiConnected(store.state);
+  return html`<${Card} title=${chatgpt ? 'Use Plainhand in your chat' : 'Use Plainhand in Claude'}>
+    ${chatgpt ? html`<p>In ChatGPT, start requests with @Plainhand. You review and submit applications yourself.</p>${['Is this job a good fit for me? <paste job link>', 'Write my application for <company and role>. Use only my saved evidence.', "What's due this week?"].map(text => html`<${CopyRequest} text=${'@Plainhand ' + text} />`)}`
+      : connected ? html`<p>Pick a message. Claude opens with it ready; press Enter and the result shows up here. You review and submit applications yourself.</p>${EXAMPLE_PROMPTS.map(prompt => html`<${PromptRow} key=${prompt} prompt=${prompt} />`)}`
+      : html`<p>Claude does the AI steps for you, using what you’ve saved here. Connect it once, about two minutes. You review and submit applications yourself.</p>`}
+    <${Button} class=${connected || chatgpt ? '' : 'primary'} onClick=${() => navigate('connections')}>${connected ? 'Connection help' : chatgpt ? 'Connect your AI' : 'Connect Claude'}</${Button}>
   </${Card}>`;
 }
 export function GetStartedPage() {
@@ -47,29 +53,35 @@ export function GetStartedPage() {
     catch (error) { toast(error.message, true); if (/workspace changed/i.test(error.message)) { await refresh(true); setDraft({ ...draft, revision: store.state.revision }); } }
     finally { setBusy(false); }
   };
+  const [scan, setScan] = useState(null);
+  const applyText = (text, scanned = false) => { setDraft(current => ({ ...current, values: { ...fillEmptyContact(current.values, text), resume: text } })); toast(scanned ? 'Claude copied your resume. Read it through, fix anything it got wrong, then choose Save resume.' : 'Preview ready. Review the text, then choose Save resume.'); };
   const upload = async e => {
     const file = e.currentTarget.files[0]; e.currentTarget.value = ''; if (!file) return;
-    setBusy(true);
+    setBusy(true); setScan(null);
     try {
       if (file.size > 2 * 1024 * 1024) throw new Error('Choose a resume under 2 MB.');
       const content = await new Promise((resolve, reject) => { const r = new FileReader(); r.onload = () => resolve(String(r.result).split(',')[1]); r.onerror = () => reject(new Error('Could not read this file. Paste the text instead.')); r.readAsDataURL(file); });
-      const result = await api('resume/import', { name: file.name, content }); setDraft(current => ({ ...current, values: { ...fillEmptyContact(current.values, result.text), resume: result.text } })); toast('Preview ready. Review the text, then choose Save resume.');
+      const result = await api('resume/import', { name: file.name, content });
+      // A photo or a scan: ask before anything goes to Claude.
+      if (result.scan) { setScan({ name: file.name, content, kind: result.scan }); return; }
+      applyText(result.text);
     } catch (error) { toast(error.message, true); } finally { setBusy(false); }
   };
   return html`<${PageHeading} title="Get started" subtitle="Your facts, your targets, your choice of AI." />
-    <${Card}><h2 ref=${heading} tabindex="-1">${['1. Review your resume', '2. Choose your target roles', '3. Connect your AI'][step]}</h2>
+    <${Card}><h2 ref=${heading} tabindex="-1">${['1. Review your resume', '2. Choose your target roles', '3. Connect Claude'][step]}</h2>
     ${step < 2 ? html`<form onSubmit=${save}>
       ${step === 0 ? html`<div class="field"><label for="start-name">Full name</label><input id="start-name" disabled=${busy} required autocomplete="name" value=${draft.values.name} onInput=${e => set('name', e.currentTarget.value)} /></div>
-      <div class="field"><label for="start-file">Upload a PDF, text or Markdown resume (2 MB, 20 pages maximum)</label><input id="start-file" type="file" accept=".pdf,.txt,.md" disabled=${busy} onChange=${upload} /></div>
+      <div class="field"><label for="start-file">Upload a PDF, Word (.docx), photo or text resume (2 MB, 20 pages maximum)</label><input id="start-file" type="file" accept=${HOSTED_RESUME_PICKER} disabled=${busy} onChange=${upload} /></div>
+      ${scan ? html`<${HostedScanNotice} scan=${scan} onClose=${() => setScan(null)} onText=${text => { setScan(null); applyText(text, true); }} />` : null}
       <div class="field"><label for="start-resume">Resume text — preview or paste</label><textarea id="start-resume" disabled=${busy} class="large" required maxlength="100000" value=${draft.values.resume} onInput=${e => set('resume', e.currentTarget.value)} /></div>
       <p>Check names, dates and layout. Importing does not save your profile. Only include facts you can support.</p>` : html`<div class="field"><label for="start-roles">Target roles</label><textarea id="start-roles" disabled=${busy} required value=${draft.values.roles} onInput=${e => set('roles', e.currentTarget.value)} /></div><p>Separate roles with commas or new lines. You can refine these later in your profile.</p>`}
       <div class="action-row">${step ? html`<${Button} disabled=${busy} onClick=${() => setStep(step - 1)}>Back</${Button}>` : null}<button class="button primary" type="submit" disabled=${busy}>${step === 0 ? 'Save resume' : 'Save target roles'}</button></div>
-    </form>` : html`<${ConnectWizard} /><${Button} onClick=${() => setStep(1)}>Back to target roles</${Button}>`}
+    </form>` : html`<${ConnectPane} /><${Button} onClick=${() => setStep(1)}>Back to target roles</${Button}>`}
     </${Card}>`;
 }
-export function ConnectWizard() {
+export function ConnectWizard({ provider: fixed = null } = {}) {
   const saved = store.state.onboarding || {};
-  const [provider, setProvider] = useState(saved.provider || 'chatgpt'), [plan, setPlan] = useState(saved.plan || '');
+  const [provider, setProvider] = useState(fixed || saved.provider || 'chatgpt'), [plan, setPlan] = useState(saved.provider === provider ? saved.plan || '' : '');
   const [screen, setScreen] = useState(-1), [started, setStarted] = useState(null), [status, setStatus] = useState('waiting'), [pollError, setPollError] = useState('');
   const heading = useRef();
   const data = setupCoverage[provider], personal = provider === 'chatgpt' && plan !== 'Work or school';
@@ -100,7 +112,7 @@ export function ConnectWizard() {
     <h2 ref=${heading} tabindex="-1">${screen < 0 ? 'Choose your AI and plan' : personal ? 'Use Plainhand on your computer' : check ? 'Check your connection' : step.title}</h2>
     <p class="muted-text">Availability depends on your plan and workspace permissions. The connection check confirms whether Plainhand can read and save.</p>
     ${phone ? html`<${Notice}>Use a computer for initial connector setup and browser extensions. Review, approve and track on this website from your phone — or add it to your iPhone or Android Home Screen as a web app (PWA) from Workspace. Claude mobile can use connected services; ChatGPT mobile availability depends on your account and is unverified here. Form filling needs a computer.</${Notice}>` : null}
-    ${screen < 0 ? html`<div class="field"><label for="connect-provider">AI provider</label><select id="connect-provider" value=${provider} onChange=${e => { setProvider(e.currentTarget.value); setPlan(''); }}><option value="chatgpt">ChatGPT</option><option value="claude">Claude</option></select></div>
+    ${screen < 0 ? html`${fixed ? null : html`<div class="field"><label for="connect-provider">AI provider</label><select id="connect-provider" value=${provider} onChange=${e => { setProvider(e.currentTarget.value); setPlan(''); }}><option value="chatgpt">ChatGPT</option><option value="claude">Claude</option></select></div>`}
       <div class="field"><label for="connect-plan">Your plan</label><select id="connect-plan" value=${plan} onChange=${e => setPlan(e.currentTarget.value)}><option value="">Choose your plan</option>${data.plans.map(p => html`<option value=${p}>${p}</option>`)}</select></div>
       <p>Find your plan in your AI account menu or settings. Free and Go ChatGPT availability is unconfirmed.</p>
       ${provider === 'claude' ? html`<p>Claude Free allows one custom connector. If you already use that allowance, decide whether to remove it before starting. Team and Enterprise need an owner to enable connectors.</p>` : null}
@@ -119,4 +131,6 @@ export function ConnectWizard() {
   </section>`;
 }
 
-export function ConnectPage() { return html`<${PageHeading} title="Connect your AI" subtitle="One step at a time." /><${Card}><${ConnectWizard} /></${Card}>`; }
+// Claude first. ChatGPT stays available, folded away, for people who use it instead.
+export function ConnectPane() { return html`<${ConnectClaude} chatgpt=${html`<${ConnectWizard} provider="chatgpt" />`} />`; }
+export function ConnectPage() { return html`<${PageHeading} title="Connect Claude" subtitle="Three steps, about two minutes, on a computer." /><${Card}><${ConnectPane} /></${Card}>`; }

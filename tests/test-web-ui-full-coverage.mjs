@@ -742,7 +742,7 @@ test('sample workspace: enter it, browse every sample role and tab, writes are r
     await page.goto(local.base);
     await page.getByRole('button', { name: 'Take a look around' }).click();
     await page.getByRole('heading', { name: 'Welcome back, Alex.' }).waitFor();
-    const banner = page.getByRole('note').filter({ hasText: 'Sample workspace.' });
+    const banner = page.getByRole('note').filter({ hasText: 'Example.' });
     await banner.waitFor();
     // Every sample role opens, with each tab.
     for (const title of ['Financial Analyst, Rotational Program', 'Data Analyst I', 'Business Analyst', 'Risk Analyst', 'Research Analyst']) {
@@ -772,7 +772,7 @@ test('sample workspace: enter it, browse every sample role and tab, writes are r
     await nav(page, 'Applications').click();
     await page.getByRole('heading', { name: 'Applications', exact: true }).first().waitFor();
     // Leave the sample: the live, empty workspace is back.
-    await banner.getByRole('button', { name: 'Back to my workspace' }).click();
+    await banner.getByRole('button', { name: 'Back to my own work' }).click();
     await page.getByRole('heading', { name: 'Your next chapter starts here.' }).waitFor();
     assert.equal(await banner.count(), 0);
     assert.equal((await local.app.workspace.load()).jobs.length, 0, 'nothing from the sample reached the workspace');
@@ -1079,7 +1079,7 @@ test('assistant conversation: proposals edited, saved, undone and declined; stre
     await say('What is the next step for Acme?');
     try {
       await requestStarted.promise;
-      await nav(page, 'Workspace').click();
+      await nav(page, 'Settings').click();
       await composer.waitFor({ state: 'detached' });
       await nav(page, 'Home').click();
       await composer.fill('Keep this new draft while the request is starting.');
@@ -1089,7 +1089,7 @@ test('assistant conversation: proposals edited, saved, undone and declined; stre
     const proposal = log.locator('.proposal').first();
     await proposal.getByText('Proposed change').waitFor();
     // Remount again to read the shared draft after the original send completes.
-    await nav(page, 'Workspace').click();
+    await nav(page, 'Settings').click();
     await nav(page, 'Home').click();
     assert.equal(await composer.inputValue(), 'Keep this new draft while the request is starting.');
     await proposal.getByRole('button', { name: /^Edit: / }).click();
@@ -1173,7 +1173,7 @@ test('assistant conversation: proposals edited, saved, undone and declined; stre
     assert.equal(ws.conversation.remaining(), 0, 'every scripted reply was used');
 
     // Clear the conversation (Workspace page).
-    await nav(page, 'Workspace').click();
+    await nav(page, 'Settings').click();
     await page.getByRole('button', { name: 'Clear conversation' }).click();
     const dialog = page.getByRole('dialog', { name: 'Clear the conversation?' });
     await dialog.getByRole('button', { name: 'Keep it' }).click();
@@ -1244,12 +1244,12 @@ test('installable app: install prompt accepted, dismissed or broken; installed e
     await toastSays(page, 'Installing Plainhand on your device…');
     await page.evaluate(() => window.dispatchEvent(new Event('appinstalled')));
     await toastSays(page, 'Plainhand was added to your home screen.');
-    await nav(page, 'Workspace').click();
+    await nav(page, 'Settings').click();
     await page.getByText('Installed as app').waitFor();
     // Standalone (opened from the home screen): a refresh button replaces pull-to-refresh.
     await page.evaluate(() => window.__pwa.standaloneOn());
-    await page.getByRole('button', { name: 'Refresh workspace' }).click();
-    await toastSays(page, 'Workspace refreshed.');
+    await page.getByRole('button', { name: 'Refresh' }).click();
+    await toastSays(page, 'Refreshed.');
     // The install card's choice is remembered.
     assert.equal(await page.evaluate(async () => { (await import('/ui/pwa.mjs')).dismissInstallPrompt(); return localStorage.getItem('plainhand.pwa.installDismissed'); }), '1');
     assert.deepEqual(external, []);
@@ -1409,7 +1409,9 @@ test('profile imports and reviews a resume, configures format and writing voice,
     const resume = page.getByLabel('Your resume', { exact: true });
     const replacement = candidate.resume + '\nBuilt a synthetic sensor fixture.';
     await page.locator('#resume-file').setInputFiles({ name: 'resume.md', mimeType: 'text/markdown', buffer: Buffer.from(replacement) });
-    await toastSays(page, 'Resume imported. Check the text, then save your profile.');
+    // The message names the contact field the file did not give (the fixture profile has no phone)
+    // instead of claiming everything was filled.
+    await toastSays(page, 'Resume imported. I could not find your phone number in the file. Please type it in above. Check everything, then save your profile.');
     assert.equal(await resume.inputValue(), replacement);
     assert.equal((await local.app.workspace.load()).profile.resume, candidate.resume);
     await page.getByRole('button', { name: 'Save my profile' }).click();
@@ -1477,7 +1479,7 @@ test('profile imports and reviews a resume, configures format and writing voice,
     await toastSays(page, 'Fixture account signed out.');
     assert.deepEqual(oauthCalls, ['signin', 'status', 'signout']);
 
-    await nav(page, 'Workspace').click();
+    await nav(page, 'Settings').click();
     await page.getByLabel('Order of experience on each tailored resume').selectOption('match');
     await page.waitForFunction(async () => (await import('/ui/core.mjs')).store.state.roleOrder === 'match');
     const location = page.getByRole('switch', { name: /^Location/ });
@@ -1486,7 +1488,7 @@ test('profile imports and reviews a resume, configures format and writing voice,
     await toastSays(page, 'No longer shared.');
     await locationRow.getByText('Not shared', { exact: true }).waitFor();
     await location.check();
-    await toastSays(page, 'Shared again with your agent.');
+    await toastSays(page, 'Shared again with your AI.');
     await locationRow.getByText('Shared', { exact: true }).waitFor();
     assert.equal(await page.getByRole('radio', { name: /^Prepare strong matches/ }).isDisabled(), true);
 
@@ -1498,7 +1500,7 @@ test('profile imports and reviews a resume, configures format and writing voice,
     const download = await downloadPromise;
     assert.equal(download.suggestedFilename(), 'plainhand-workspace.json');
     await upload.setInputFiles(await download.path());
-    const dialog = page.getByRole('dialog', { name: 'Import this workspace?' });
+    const dialog = page.getByRole('dialog', { name: 'Import these files?' });
     await dialog.waitFor();
     await dialog.getByRole('button', { name: 'Cancel' }).click();
     await dialog.waitFor({ state: 'detached' });

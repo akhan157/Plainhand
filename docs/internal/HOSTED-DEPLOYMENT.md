@@ -67,10 +67,39 @@ external tracking is active, regardless of a DSN. This does not configure Vercel
 own platform access logs: the owner must review their retention and access.
 
 The authenticated `/api/cron/daily` is **maintenance only**: `select 1`, expired
-session deletion and rate-limit cleanup. Its response explicitly says
+session deletion, rate-limit cleanup and the scanned-resume sweep (below; a failed
+sweep makes the job answer 500 with `scanSweep.error`, so the cron log shows it). Its response explicitly says
 `job: maintenance`, `dailyJobChecks: pending`. Daily discovery/evaluation/scanning
 is pending; no model use or background job discovery is claimed. Review whether
 the project permits cron invocation on the intended plan and set `CRON_SECRET`.
+
+## Scanned resumes read by the candidate's Claude
+
+`plainhand/cloud/resume-scan.mjs`. A photo or a no-text PDF (up to 10 pages; more is
+refused with what to do) is held in `plainhand.resume_scans`, one row per scan id,
+only after the candidate presses "Read it with Claude". Every write is conditional
+on that id still waiting and unexpired, so another tab, a cancel, a newer file or a
+late reply from Claude cannot overwrite anything. The file is deleted when the text
+comes back, on cancel, when a newer scan replaces it, and at expiry (1 hour); a
+database CHECK forbids an ended scan from holding its file. Expired files are
+deleted by a sweep on every scan request, connector call and status check, and by
+the daily cron (06:00 UTC), so a file nobody comes back for is deleted at the first
+sweep after its 1-hour expiry even with no traffic: with the cron on time, within 25
+hours of upload (a file added at 05:30 UTC expires at 06:30 and goes at 06:00 the next
+day, 24.5 hours later). A late or failed cron run delays deletion to the next run that
+succeeds, and the failed run answers 500 with `scanSweep.error`, so watch the cron log. Text is cleared an hour after it was sent; the status-only
+row goes after a day. The table is excluded from `scripts/cloud/backup.sh`.
+
+**Owner setup (needed before the feature works):**
+1. Apply `plainhand/cloud/schema.sql` to the production database again (idempotent;
+   it adds `plainhand.resume_scans`). Without the table, scan requests answer that
+   reading scans isn't turned on, and the daily cron reports the sweep failing.
+2. Set `PLAINHAND_DATABASE_BACKUP_DAYS` in Vercel to the number of days the database
+   host keeps its own backups of the database (Supabase Pro: 7 daily backups; Team
+   14; Enterprise 30; with point-in-time recovery, its window; `0` only if the
+   project has no backups). The consent text tells candidates this number. Unset or
+   not a number: the website does not offer to read scans and points to Google Docs.
+3. Re-run `scripts/cloud/backup-role.sql` (needed anyway for the backup counting).
 
 ## Reproducible local checks
 
@@ -105,7 +134,7 @@ bundler; its relative binary layout must survive. Node 22 clean-container cloud
 tests cover real PDF.js import and production HTTP/MCP composition as well.
 
 CI cloud tests run against a Postgres service, then tracing, isolated Linux
-render smoke, synthetic encrypted restore, onboarding/browser axe tests and
+render smoke, the separate `backup-restore` job (encrypted backup and restore), onboarding/browser axe tests and
 extension tests. Database skips must be reported as skips, never as passes.
 
 ## Encrypted backups and restoration
@@ -148,32 +177,23 @@ binaries or external exports. Owner must separately verify managed Auth recovery
 and the provider's backup/PITR policy. This is not a full Supabase project backup.
 Keep application secrets recoverable separately under owner control.
 
-Fully exercised local encryption/decryption/restore command (synthetic data):
+The exact owner steps (bucket and key, every GitHub name, the protected environment,
+first run, restore drill, per-person restore, switching the beta note off) are in
+[`docs/HOSTED-BACKUPS.md`](../HOSTED-BACKUPS.md). Besides AWS OIDC, the job accepts
+any S3-compatible store (for example Cloudflare R2) through the variable
+`PLAINHAND_BACKUP_S3_ENDPOINT` and the secrets `PLAINHAND_BACKUP_S3_ACCESS_KEY_ID` /
+`PLAINHAND_BACKUP_S3_SECRET_ACCESS_KEY`. The backup connection is the
+`plainhand_backup` role from `scripts/cloud/backup-role.sql`: it reads through one
+SELECT policy per table (Supabase does not let the project owner grant BYPASSRLS) and
+`backup.sh` refuses to run if any table is not readable. Each success writes a
+completion record next to the dump and `latest.json` (the health signal that
+`scripts/cloud/backup-status.sh` reads); `restore.sh` refuses any file without a
+matching record, any file `age` cannot authenticate end to end, and any non-empty
+destination, and applies the dump in one transaction.
 
-```bash
-docker exec plainhand-hosted-test apk add --no-cache age bash
-docker exec plainhand-hosted-test mkdir -p /app/scripts
-docker cp scripts/cloud plainhand-hosted-test:/app/scripts/
-docker exec -u postgres plainhand-hosted-test bash /app/scripts/cloud/backup-smoke.sh
-```
-
-To restore an approved encrypted copy, provision an **empty disposable** Postgres
-17 database first, then supply `RESTORE_DATABASE_URL`,
-`BACKUP_AGE_IDENTITY_FILE` and `RESTORE_DISPOSABLE_CONFIRMED=yes` through the
-operator's secure environment and run:
-
-```bash
-aws s3 cp "$APPROVED_ENCRYPTED_BACKUP_URI" - --only-show-errors | bash scripts/cloud/restore.sh
-```
-
-Verify row/file counts, bytes, isolation and the combined cloud suite against the
-restored disposable environment before any recovery cutover. Reconcile all
-account deletions since the backup before making it live, purge restored
-sessions/OAuth grants and require reconnect/sign-in. Rotate compromised secrets.
-Never overwrite production as an exploratory restore. Delete the disposable
-restore and local identity mount after the drill. Run a recovery drill after
-schema or Postgres major upgrades and at least monthly. The smoke script tests
-bytea restoration; managed Auth recovery remains an owner check.
+CI job `backup-restore` (`npm run test:cloud:backup`) runs the real scripts against
+Postgres 17 and a local S3-compatible server (moto) with fictional users. The dump is pg_dump 17 against Postgres
+17, the version of the Supabase project; re-run the drill after a major upgrade.
 
 ## Owner review and test deployment commands (not executed here)
 

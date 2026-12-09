@@ -243,7 +243,7 @@ test('Playwright mobile & PWA workflows: iPhone, Android, Share Target, install 
     });
     await tabbar.getByRole('button', { name: 'More sections' }).click();
     await page.getByRole('navigation', { name: 'Main navigation' }).getByRole('button', { name: 'Install app', exact: true }).waitFor();
-    await page.getByRole('navigation', { name: 'Main navigation' }).getByRole('link', { name: 'Workspace', exact: true }).click();
+    await page.getByRole('navigation', { name: 'Main navigation' }).getByRole('link', { name: 'Settings', exact: true }).click();
     await page.getByRole('heading', { name: 'Use on your phone (iPhone & Android)' }).waitFor();
     await page.getByRole('button', { name: 'Install Plainhand app', exact: true }).waitFor();
     await page.screenshot({ path: path.join(SHOTS, '01-android-workspace-light.png'), fullPage: false });

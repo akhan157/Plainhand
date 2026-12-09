@@ -3,10 +3,21 @@
 // Plainhand left it to them, or mismatched (the page did not keep the value, or the
 // attached resume is not the approved one). Nothing here clicks or submits.
 import { isSensitiveLabel } from './field-policy.mjs';
+import { readableFieldLabel } from './web/ui/field-label.mjs';
 import { documentChecks } from './ats-check.mjs';
 import { parseDates } from './evaluation/roles.mjs';
 
 const RESUME = '__resume__';
+
+// Why a sensitive question is left to the candidate. Consent, legal, demographic and pay questions are
+// personal or legal. A question that only asks where the candidate would work ("open to relocating to
+// NYC or SF?") is a choice about their own life, not a legal one: Plainhand still never answers it,
+// but it is not called legal.
+export function sensitiveKind(label) {
+  if (!isSensitiveLabel(label)) return null;
+  const text = String(label || '');
+  return /relocat/i.test(text) && !isSensitiveLabel(text.replace(/relocat\w*/gi, ' ')) ? 'location' : 'personal';
+}
 export const canonicalValue = value => String(value ?? '').trim().toLowerCase().replace(/\s+/g, ' ');
 const norm = canonicalValue;
 
@@ -45,7 +56,11 @@ export function employmentStatus(rows) {
 const CURRENT_EMPLOYER = /\bcurrent(?:ly)?\s+(?:company|employer|organi[sz]ation|workplace)\b|\bcurrent(?:ly)?\s+employed\s+(?:at|by)\b/i;
 
 function flagReason(field, question, employment) {
-  if (isSensitiveLabel(field.label)) return { reason: 'sensitive', text: 'Answer this yourself; Plainhand never does.' };
+  if (isSensitiveLabel(field.label)) {
+    // Where the candidate would work is their own call, not a legal or personal-record question.
+    if (sensitiveKind(field.label) === 'location') return { reason: 'location', text: 'Where you would work is your call. Answer this yourself; Plainhand never does.' };
+    return { reason: 'sensitive', text: 'Answer this yourself; Plainhand never does.' };
+  }
   if (indistinctChoices(field)) return { reason: 'choice', text: 'Choose one of these yourself; Plainhand can’t tell the options apart.' };
   // Between jobs, "Current company" has no answer to find: say so instead of "not in your profile".
   if (employment === 'between' && CURRENT_EMPLOYER.test(String(field.label ?? '')) && !['file', 'radio', 'checkbox'].includes(field.type))
@@ -70,7 +85,8 @@ export function presubmitCheck({ fields = [], answers = {}, questions = [], fill
   const actual = readback ?? fill?.readback;
   const items = fields.map(field => {
     const planned = answers[field.key];
-    const base = { key: field.key, label: field.label, required: Boolean(field.required), type: field.type };
+    // `label` is what the candidate reads; the page's own label (matched against fill results) stays in `fieldLabel`.
+    const base = { key: field.key, label: readableFieldLabel(field.label), fieldLabel: field.label, required: Boolean(field.required), type: field.type };
     const isFile = field.type === 'file';
     const observed = actual && Object.hasOwn(actual, field.key);
     const fileValue = observed && norm(actual[field.key]);

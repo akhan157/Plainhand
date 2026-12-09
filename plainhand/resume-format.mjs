@@ -5,10 +5,11 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { tmpdir } from 'node:os';
 import { runProcess } from './agents.mjs';
-import { pdfjsLayout } from './pdf-text.mjs';
+import { readPdfPages, pagesToLayout, pageColumns } from './pdf-text.mjs';
 import { parseDates, newestFirstOrder, isReversedRange } from './evaluation/roles.mjs';
 import { CLOSING } from './letter-checks.mjs';
 import { displayResume } from './web/ui/resume-layout.mjs';
+import { mergeDateLines } from './web/ui/resume-clean.mjs';
 
 export const DEFAULT_FORMAT = {
   source: 'default',
@@ -47,6 +48,11 @@ export function parseBboxLayout(xhtml) {
   return { width: page ? +page[1] : 612, height: page ? +page[2] : 792, lines: lines.sort((a, b) => a.yMin - b.yMin || a.xMin - b.xMin) };
 }
 
+// The same, for the pages after the first of a multi-page `pdftotext -bbox-layout` run.
+export function parseBboxPages(xhtml) {
+  return String(xhtml || '').split(/(?=<page width=)/).filter(part => part.startsWith('<page ')).map(parseBboxLayout);
+}
+
 // Line-box height to point size, calibrated on Chromium-rendered PDFs (test-resume-format.mjs).
 // It is only an estimate: a box's height depends on the font's own ascent and descent, so
 // PDFs from other tools (groff, LaTeX, Type 1 fonts) read a point or more off, and a bold
@@ -79,14 +85,36 @@ export function attachFontSizes(layout, runs) {
   return layout;
 }
 
+// Names of sections that are not resume sections: a sidebar's contact block is read by
+// the profile, never named in a draft.
+const NOT_A_SECTION = /^(?:contact(?: details| information| info)?|personal (?:details|information|data)|details|links|address|declaration)$/i;
+// A resume's work history, under whatever name it uses.
+export const WORK_SECTION = /experience|employment|work history|career|professional history|positions held/i;
+
+// Every heading among `lines`: a short line with no digits or end punctuation that is
+// capitals, a known section title, or set larger than the body text.
+function headingLines(lines, { base, ptOf, skip = [] }) {
+  return lines.filter(l => {
+    if (skip.includes(l)) return false;
+    const text = l.text.trim(), words = text.split(/\s+/);
+    if (words.length > 4 || /[.,;:]$/.test(text) || /\d/.test(text) || BULLETS.includes(words[0])) return false;
+    const caps = text === text.toUpperCase() && /[A-Z]{3}/.test(text);
+    const size = ptOf(l);
+    return caps || SECTION_TITLE.test(text) || (size != null && size >= base + 0.75);
+  });
+}
+
 export function formatFromLayout(layout, fontNames = []) {
   const { width, height, lines } = layout;
-  if (lines.length < 5) throw new Error('This PDF has too little text to read a format from. Use a text PDF of your resume (not a scan).');
+  if (lines.length < 5) throw new Error('This PDF has too little text to read a format from. It may be a scan or a photo. Use a PDF saved from Word or Google Docs, or set the format by hand below.');
   // The real size when the PDF says it on every line, otherwise the line-box estimate for all
   // lines, so the two scales are never mixed.
   const exact = lines.every(l => l.size > 0);
   const pt = l => exact ? l.size : l.height * PT;
+  // Later pages are read on the same scale: a line without a real size on an exact page is not sized.
+  const ptOf = l => exact ? (l.size > 0 ? l.size : null) : l.height * PT;
   const base = mode(lines.map(l => round(pt(l))));
+  const columned = layout.columns > 1;
   // The name is the largest of the first lines, but never a section heading: with the name
   // and contact details on one body-size line, a larger first heading ("EDUCATION") must not
   // be taken for the name (and so dropped from the sections).
@@ -94,21 +122,22 @@ export function formatFromLayout(layout, fontNames = []) {
   const top = lines.slice(0, firstSection > 0 ? firstSection : 3);
   const nameLine = top.reduce((a, b) => (pt(b) > pt(a) ? b : a));
   const center = l => Math.abs((l.xMin + l.xMax) / 2 - width / 2) < width * 0.04;
-  const contactLine = lines.find(l => l !== nameLine && l.yMin > nameLine.yMin && /@|\+?\d[\d\s().-]{7,}|linkedin|https?:/i.test(l.text));
+  const contactTest = /@|\+?\d[\d\s().-]{7,}|linkedin|https?:/i;
+  const contactLine = lines.find(l => l !== nameLine && l.yMin > nameLine.yMin && contactTest.test(l.text));
   const separator = contactLine ? (SEPARATORS.map(s => [s, contactLine.text.split(s).length - 1]).sort((a, b) => b[1] - a[1])[0]?.[1] ? SEPARATORS.map(s => [s, contactLine.text.split(s).length - 1]).sort((a, b) => b[1] - a[1])[0][0] : ' · ') : ' · ';
   const headerLine = contactLine || nameLine;
   // Tight single-spaced PDFs can overlap the contact line's descender box by <1pt with the
   // first section heading (e.g. EDUCATION); treat any distinct line below the header's
   // midline and within a small bbox tolerance of its bottom as body content.
-  const afterHeader = lines.filter(l => l !== nameLine && l !== headerLine
-    && l.yMin > headerLine.yMin + (headerLine.height || 0) * 0.4
-    && l.yMin >= headerLine.yMax - Math.min(2, (headerLine.height || 0) * 0.25));
-  const isHeading = l => {
-    const words = l.text.split(/\s+/);
-    if (words.length > 4 || /[.,;:]$/.test(l.text) || /\d/.test(l.text) || BULLETS.includes(words[0])) return false;
-    const caps = l.text === l.text.toUpperCase() && /[A-Z]{3}/.test(l.text);
-    return caps || pt(l) >= base + 0.75;
-  };
+  // A page with columns is already in reading order and its sidebar can hold the contact
+  // block beside a main column that starts higher: everything but the name and contact
+  // lines is body.
+  const afterHeader = columned
+    ? lines.filter(l => l !== nameLine && l !== headerLine && !(contactTest.test(l.text) && l.words.length <= 6 && l.col === headerLine.col))
+    : lines.filter(l => l !== nameLine && l !== headerLine
+      && l.yMin > headerLine.yMin + (headerLine.height || 0) * 0.4
+      && l.yMin >= headerLine.yMax - Math.min(2, (headerLine.height || 0) * 0.25));
+  const isHeading = l => headingLines([l], { base, ptOf: pt }).length > 0;
   const headings = afterHeader.filter(isHeading);
   const caseOf = t => t === t.toUpperCase() ? 'upper' : t.split(/\s+/).every(w => /^[A-Z&]/.test(w) || w.length <= 3) ? 'title' : 'as-is';
   const right = Math.max(...lines.map(l => l.xMax));
@@ -121,6 +150,18 @@ export function formatFromLayout(layout, fontNames = []) {
   const family = fontNames.find(Boolean) || '';
   const sizes = { letter: Math.abs(width - 612) < 8 && Math.abs(height - 792) < 8, a4: Math.abs(width - 595) < 8 && Math.abs(height - 842) < 8 };
   const inch = pt => Math.max(0.25, Math.min(1.5, round(pt / 72, 0.05)));
+  // Section names, in the order a person reads them: with columns the wider text column
+  // (the resume's body) comes before the sidebar; later pages follow the first.
+  let ordered = headings;
+  if (columned) {
+    const weight = new Map();
+    for (const l of afterHeader) if (l.col >= 0) weight.set(l.col, (weight.get(l.col) || 0) + l.text.length);
+    const main = [...weight].sort((a, b) => b[1] - a[1])[0]?.[0];
+    const rank = l => l.col === -1 ? 0 : l.col === main ? 1 : 2;
+    ordered = headings.map((l, i) => ({ l, i })).sort((a, b) => rank(a.l) - rank(b.l) || a.i - b.i).map(x => x.l);
+  }
+  const later = (layout.later || []).flatMap(page => headingLines(page.lines, { base, ptOf }));
+  const sections = [...new Set([...ordered, ...later].map(h => h.text.trim()).filter(text => !NOT_A_SECTION.test(text)))].slice(0, 16);
   return {
     source: 'derived',
     page: sizes.a4 ? 'a4' : 'letter',
@@ -131,40 +172,75 @@ export function formatFromLayout(layout, fontNames = []) {
     name: { size: round(pt(nameLine)), align: center(nameLine) ? 'center' : 'left' },
     contact: { separator, align: contactLine && center(contactLine) ? 'center' : 'left' },
     headings: { case: headings.length ? mode(headings.map(h => caseOf(h.text))) : 'upper', size: headings.length ? round(median(headings.map(h => pt(h)))) : base, rule: true },
-    sections: [...new Set(headings.map(h => h.text.trim()))].slice(0, 12),
+    sections,
     entry: { datesRight: dated.length ? rightDated.length >= dated.length / 2 : true, titleItalic: true },
     bullet: bullets.length ? mode(bullets) : '•',
   };
 }
 
-// Reads a format from the candidate's own resume PDF, locally. Poppler's tools are the
-// first choice; when pdftotext is not installed (ENOENT) the built-in pdfjs reader builds
-// the same layout, with the fonts' real sizes read straight from the PDF.
-export async function deriveFormat(pdf, { runner = runProcess } = {}) {
-  const dir = await mkdtemp(path.join(tmpdir(), 'plainhand-format-'));
-  try {
-    const file = path.join(dir, 'resume.pdf');
-    await writeFile(file, pdf, { mode: 0o600 });
-    let xhtml, fonts = '';
-    try { xhtml = (await runner('pdftotext', ['-bbox-layout', '-l', '1', file, '-'], { timeout: 15000 })).stdout; }
-    catch (error) {
-      if (error.code !== 'ENOENT') throw error;
-      let layout;
-      try { layout = await pdfjsLayout(pdf); }
-      catch (reason) { throw new Error(reason?.code === 'PDFJS_UNAVAILABLE' ? 'Plainhand could not start its PDF reader to read your resume format. Run npm install, or install Poppler (pdftotext).' : reason.message); }
-      return formatFromLayout(layout, [layout.fontNames.find(n => !/bold|italic|oblique|symbol/i.test(n)) || layout.fontNames[0]]);
-    }
-    try { fonts = (await runner('pdffonts', ['-l', '1', file], { timeout: 15000 })).stdout; } catch {}
-    // pdffonts: two header lines, then "name type encoding ..." rows; the most used is listed first often enough.
-    const names = fonts.split('\n').slice(2).map(l => l.trim().split(/\s+/)[0]).filter(Boolean);
-    const regular = names.find(n => !/bold|italic|oblique|symbol/i.test(n)) || names[0];
-    // Real font sizes, when Poppler's pdftohtml is present; the estimate stands in otherwise.
-    const layout = parseBboxLayout(xhtml);
-    let runs = [];
-    try { runs = parseTextSizes((await runner('pdftohtml', ['-xml', '-i', '-stdout', '-q', '-f', '1', '-l', '1', '-zoom', '4', file], { timeout: 15000 })).stdout, layout.height); } catch {}
-    return formatFromLayout(attachFontSizes(layout, runs), [regular]);
-  } finally { await rm(dir, { recursive: true, force: true }); }
+// What to tell the candidate after a format was read: plain notes about anything the
+// reader could not find, so "Read your format" is never said over a half-read page.
+export function formatNotes(format, layout = {}) {
+  const notes = [];
+  const sections = format?.sections || [];
+  if (!sections.length) notes.push('I could not find any section headings in this PDF, so no section names or order were read. Type them in below, or use the default.');
+  else if (!sections.some(name => WORK_SECTION.test(name))) {
+    const why = layout.columns > 1 ? 'The page has columns, and its work history heading was not readable as a heading' : layout.later?.length ? 'No heading for it was found on any page I read' : 'No heading for it was found on the first page';
+    notes.push(`I could not find your work history section (Experience, Employment or similar) in this PDF. ${why}. If your resume has one, add its name to the section list below, or your drafts may leave it out. If you haven’t had a job yet, that’s fine: leave the list as it is.`);
+  }
+  return notes;
 }
+
+// Reads a format from the candidate's own resume PDF, locally, and says what it could not
+// read. Poppler's tools are the first choice for a single-column PDF; the built-in pdfjs
+// reader builds the same layout (with the fonts' real sizes straight from the PDF) when
+// Poppler is not installed, when any Poppler tool fails (a Git for Windows pdftotext exits
+// with code 99, for one), and for a page with columns, which it reads one column at a
+// time. Section names come from every page up to twelve, not just the first.
+export async function deriveFormatReport(pdf, { runner = runProcess } = {}) {
+  const fromPdfjs = async pages => {
+    const layout = pagesToLayout(pages);
+    return { format: formatFromLayout(layout, [layout.fontNames.find(n => !/bold|italic|oblique|symbol/i.test(n)) || layout.fontNames[0]]), layout };
+  };
+  let pages = null, pdfjsError = null;
+  try { pages = await readPdfPages(pdf, { readLimit: 12 }); }
+  catch (error) { pdfjsError = error; }
+  let result = null;
+  // A page with columns is read by pdfjs: Poppler's boxes carry no reading order.
+  if (pages && pageColumns(pages) > 1) result = await fromPdfjs(pages);
+  if (!result) {
+    const dir = await mkdtemp(path.join(tmpdir(), 'plainhand-format-'));
+    try {
+      const file = path.join(dir, 'resume.pdf');
+      await writeFile(file, pdf, { mode: 0o600 });
+      try {
+        const xhtml = (await runner('pdftotext', ['-bbox-layout', '-l', '1', file, '-'], { timeout: 15000 })).stdout;
+        let fonts = '';
+        try { fonts = (await runner('pdffonts', ['-l', '1', file], { timeout: 15000 })).stdout; } catch {}
+        // pdffonts: two header lines, then "name type encoding ..." rows; the most used is listed first often enough.
+        const names = fonts.split('\n').slice(2).map(l => l.trim().split(/\s+/)[0]).filter(Boolean);
+        const regular = names.find(n => !/bold|italic|oblique|symbol/i.test(n)) || names[0];
+        // Real font sizes, when Poppler's pdftohtml is present; the estimate stands in otherwise.
+        const layout = parseBboxLayout(xhtml);
+        let runs = [];
+        try { runs = parseTextSizes((await runner('pdftohtml', ['-xml', '-i', '-stdout', '-q', '-f', '1', '-l', '1', '-zoom', '4', file], { timeout: 15000 })).stdout, layout.height); } catch {}
+        // The pages after the first only name the sections that start on them.
+        let later = [];
+        try { later = parseBboxPages((await runner('pdftotext', ['-bbox-layout', '-f', '2', '-l', '12', file, '-'], { timeout: 15000 })).stdout); } catch {}
+        const attached = attachFontSizes(layout, runs);
+        result = { format: formatFromLayout({ ...attached, columns: 1, later }, [regular]), layout: { ...attached, columns: 1, later } };
+      } catch (error) {
+        // pdftotext is missing, or fails on this computer: the built-in reader takes over,
+        // and only its own failure is reported.
+        if (error?.message?.startsWith('This PDF has too little text')) throw error;
+        if (!pages) throw new Error(pdfjsError?.code === 'PDFJS_UNAVAILABLE' ? 'Plainhand could not start its PDF reader to read your resume format. Run npm install, or install Poppler (pdftotext).' : pdfjsError?.message || 'This PDF could not be read.');
+        result = await fromPdfjs(pages);
+      }
+    } finally { await rm(dir, { recursive: true, force: true }); }
+  }
+  return { format: result.format, notes: formatNotes(result.format, result.layout), columns: result.layout.columns || 1 };
+}
+export async function deriveFormat(pdf, options = {}) { return (await deriveFormatReport(pdf, options)).format; }
 
 // Validates an edited format; anything unknown falls back to the default.
 export function cleanFormat(input = {}) {
@@ -515,7 +591,8 @@ function sourceRecords(sources) {
   for (const source of Array.isArray(sources) ? sources : [{ text: sources }]) {
     let record = null, dated = false, orgHeader = null;
     const start = lines => { record = lines; records.push(record); dated = false; };
-    for (const rawLine of String(source.text ?? '').split(/\r?\n|(?<!\b\p{Lu}\.)(?<=\.)\s+(?=\p{Lu})/u)) {
+    // A right-aligned date the PDF text put on the line above its title reads with that title.
+    for (const rawLine of mergeDateLines(String(source.text ?? '')).split(/\r?\n|(?<!\b\p{Lu}\.)(?<=\.)\s+(?=\p{Lu})/u)) {
       const line = rawLine.trim();
       if (!line) { record = null; orgHeader = null; continue; }
       if (SECTION_TITLE.test(line) || /^#{1,6}\s/.test(line)) { orgHeader = null; start([line]); continue; }
@@ -555,7 +632,7 @@ export function headingLinkedToEvidence(heading, quote, sourceText) {
   // Two dated role lines at one employer stacked above one block of bullets (a promotion,
   // or two titles held in a row) share that block: a line is linked to either title.
   let inRole = false, stacked = false;
-  for (const line of String(sourceText || '').split(/\r?\n/)) {
+  for (const line of mergeDateLines(String(sourceText || '')).split(/\r?\n/)) {
     const dated = /(?:\s[—–|]\s|,\s+)(?:[a-z]{3,9}\s+)?(?:19|20)\d{2}\b/i.test(line);
     if (namesRole(line) && includes(line, dates)) { inRole = true; stacked = true; }
     else if (!line.trim() || /^\s*#{1,6}\s/.test(line)) { inRole = false; stacked = false; }
@@ -570,7 +647,10 @@ export function headingLinkedToEvidence(heading, quote, sourceText) {
 }
 export function verifyHeadings(resume, sourceText) {
   const records = sourceRecords(sourceText);
-  const inRecord = (record, value) => { const need = headingWords(value); return Boolean(need) && record.some(line => line.includes(` ${need} `)); };
+  const inLine = (record, value) => { const need = headingWords(value); return Boolean(need) && record.some(line => line.includes(` ${need} `)); };
+  // Two titles held one after the other at one employer share a heading: "Title A / Title B" with
+  // "Range A; Range B". It is as true as its parts, so each part has to be in the same record.
+  const inRecord = (record, value) => inLine(record, value) || (/ \/ |;/.test(String(value)) && String(value).split(/\s+\/\s+|\s*;\s*/).filter(Boolean).length > 1 && String(value).split(/\s+\/\s+|\s*;\s*/).filter(Boolean).every(part => inLine(record, part)));
   let dropped = 0;
   for (const entry of resume) {
     const h = entry.heading;

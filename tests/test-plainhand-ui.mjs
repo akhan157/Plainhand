@@ -71,7 +71,7 @@ try {
   await page.emulateMedia({ colorScheme: 'dark' });
   await page.getByRole('button', { name: 'Switch to light mode', exact: true }).click();
   assert.equal(await page.locator('html').getAttribute('data-theme'), 'light', 'Explicit choice overrides system preference.');
-  await navLink(page, 'Workspace').click();
+  await navLink(page, 'Settings').click();
   await page.getByRole('heading', { name: 'Reusable answers', exact: true }).waitFor();
   await shot(page, '12-answer-needs-review.png');
   assert.equal(await page.getByText('Needs review', { exact: true }).count(), 1, 'a held answer says it needs review');
@@ -104,7 +104,7 @@ try {
   assert.equal(await page.getByRole('link', { name: 'Resume PDF' }).count(), 0, 'The sample workspace offers no real documents.');
   await shot(page, '03-packet-demo.png');
   await page.getByRole('button', { name: 'Close panel' }).click();
-  await page.getByRole('button', { name: 'Back to my workspace' }).click();
+  await page.getByRole('button', { name: 'Back to my own work' }).click();
   await navLink(page, 'Profile & brain').click();
   await page.getByRole('heading', { name: 'Profile & brain', exact: true }).waitFor();
   for (const [name, value] of Object.entries(candidate)) await page.locator(`#profile-form [name="${name}"]`).fill(value);
@@ -264,7 +264,20 @@ try {
   // Once submitted, browser assistance is replaced by a notice: no button can start a duplicate.
   await panel(page).getByText('Browser assistance is off for it', { exact: false }).waitFor();
   for (const name of ['Open & inspect application', 'Inspect form again', 'Autofill to final review', 'Resume inspection', 'Take over the browser', 'Handle sign-in or verification']) assert.equal(await panel(page).getByRole('button', { name, exact: true }).count(), 0, `${name} is gone after submission`);
+  // After confirming, the pre-submit blocks are gone and the way back is one plain button.
+  for (const heading of ['Before you submit', 'Last browser checkpoint', 'For you to answer']) assert.equal(await panel(page).getByText(heading, { exact: true }).count(), 0, `${heading} is hidden once submitted`);
+  await panel(page).getByRole('button', { name: 'I haven’t submitted yet. Undo', exact: true }).waitFor();
   await shot(page, '13c-apply-after-submission.png');
+  // Undo it, then confirm again so the rest of the walk-through is unchanged.
+  await panel(page).getByRole('button', { name: 'I haven’t submitted yet. Undo', exact: true }).click();
+  await page.getByRole('button', { name: 'Yes, I haven’t submitted yet' }).click();
+  await page.getByRole('status').filter({ hasText: 'Back to Apply.' }).waitFor();
+  await panel(page).getByRole('button', { name: 'Open & inspect application', exact: false }).first().waitFor();
+  assert.equal((await app.workspace.load()).jobs.find(j => j.title === 'Graduate Engineer').submittedAt, undefined, 'undo clears the submitted record');
+  await page.getByRole('button', { name: 'I submitted this application' }).click();
+  await page.getByRole('button', { name: 'Yes, I submitted it' }).click();
+  await page.getByRole('status').filter({ hasText: 'Application recorded.' }).waitFor();
+  await panel(page).getByText('Browser assistance is off for it', { exact: false }).waitFor();
   await page.getByRole('button', { name: 'Close panel' }).click();
   await navLink(page, 'Applications').click();
   await page.getByRole('heading', { name: 'Applications', exact: true }).waitFor();
@@ -430,7 +443,7 @@ try {
   await page.getByRole('heading', { name: 'Recorded usage', exact: true }).waitFor();
   await page.getByRole('heading', { name: 'By application', exact: true }).waitFor();
   assert.ok((await page.locator('.content').innerText()).includes('synthetic-test-model'));
-  assert.ok((await page.locator('.content').innerText()).includes('not a subscription charge'));
+  assert.ok((await page.locator('.content').innerText()).includes('not a charge'));
   await shot(page, '15-ai-usage.png');
   await page.setViewportSize({ width: 390, height: 844 });
   await page.getByRole('button', { name: 'Toggle navigation' }).click();

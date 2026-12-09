@@ -88,6 +88,14 @@ jobs:
         run: npm run benchmark:suite -- --lane cloud --require-database --coverage --min-line-coverage 52
         env:
           PLAINHAND_TEST_DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/postgres
+      # A first-time person on the hosted site, end to end, against the production handler and
+      # this Postgres: real connector OAuth, scan, Evaluate fit, Disconnect, sign-out. Claude and
+      # Supabase sign-in are simulated (see the file's header).
+      - name: Hosted novice journey
+        run: npm run test:hosted-journey
+        env:
+          PLAINHAND_TEST_DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/postgres
+          HOSTED_JOURNEY_OUT: output/verification-hosted-journey
       - uses: actions/upload-artifact@v4
         if: ${{ !cancelled() }}
         with:
@@ -95,9 +103,55 @@ jobs:
           path: output/verification-*
       - run: npm run build:cloud:trace
       - run: docker run --rm -e VERCEL=1 -v "$PWD/tmp/hosted-trace:/app:ro" -w /app node:22-bookworm-slim node scripts/cloud/render-smoke.mjs
-      - name: Exercise encrypted backup restore with synthetic Postgres data
+
+  # Proves backup → restore end to end with no cloud account: real Postgres 17, the real
+  # scripts/cloud/backup.sh and restore.sh, real age encryption and a local S3-compatible
+  # server (moto) standing in for S3 or R2. Fictional users only. See tests/test-cloud-backup-restore.mjs.
+  backup-restore:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      AWS_ACCESS_KEY_ID: test
+      AWS_SECRET_ACCESS_KEY: test
+      PLAINHAND_TEST_DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/postgres
+      PLAINHAND_TEST_S3_ENDPOINT: http://127.0.0.1:9000
+      PLAINHAND_REQUIRE_BACKUP_E2E: '1'
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci
+      # pg_dump must be at least the server's version (17), and the runner ships 16.
+      - name: Install PostgreSQL 17 client tools and age
         run: |
-          docker exec ${{ job.services.postgres.id }} apk add --no-cache age bash
-          docker exec ${{ job.services.postgres.id }} mkdir -p /app/scripts
-          docker cp scripts/cloud ${{ job.services.postgres.id }}:/app/scripts/
-          docker exec -u postgres ${{ job.services.postgres.id }} bash /app/scripts/cloud/backup-smoke.sh
+          sudo apt-get update
+          sudo apt-get install -y postgresql-common
+          sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
+          sudo apt-get install -y postgresql-client-17 age
+          echo /usr/lib/postgresql/17/bin >> "$GITHUB_PATH"
+      # moto's S3 server: a local S3-compatible store with real multipart uploads, no account needed.
+      - name: Start a local S3-compatible store
+        run: |
+          python3 -m venv "$RUNNER_TEMP/moto"
+          "$RUNNER_TEMP/moto/bin/pip" install --quiet 'moto[server]==5.2.7'
+          nohup "$RUNNER_TEMP/moto/bin/moto_server" -H 127.0.0.1 -p 9000 > "$RUNNER_TEMP/moto.log" 2>&1 &
+          for _ in $(seq 1 30); do curl -s -o /dev/null http://127.0.0.1:9000/moto-api/ && break; sleep 1; done
+          curl -s -o /dev/null -w 'moto status %{http_code}\n' http://127.0.0.1:9000/moto-api/
+      - name: Back up, restore and compare every user's workspace
+        run: npm run test:cloud:backup

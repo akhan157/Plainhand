@@ -91,6 +91,30 @@ create unique index if not exists oauth_grants_user_client_idx on plainhand.oaut
 -- A rotated refresh token is kept (marked used) until it expires so reuse can be detected.
 alter table plainhand.oauth_tokens add column if not exists used_at timestamptz;
 
+-- A scanned or photographed resume waiting for the candidate's own Claude to read it
+-- (plainhand/cloud/resume-scan.mjs). Kept out of Plainhand's backups
+-- (scripts/cloud/backup.sh, --exclude-table-data). The file exists only while the scan
+-- waits: every other status has no content, enforced here.
+create table if not exists plainhand.resume_scans (
+  id uuid primary key,
+  user_id uuid not null references plainhand.accounts (user_id) on delete cascade,
+  name text not null check (char_length(name) between 1 and 200),
+  kind text not null check (kind in ('pdf', 'png', 'jpg')),
+  pages integer not null check (pages between 1 and 10),
+  pages_served integer[] not null default '{}',
+  status text not null check (status in ('waiting', 'read', 'empty', 'replaced', 'cancelled', 'expired', 'done')),
+  content bytea check (content is null or octet_length(content) <= 2097152),
+  text text,
+  created_at timestamptz not null default now(),
+  expires_at timestamptz not null,
+  ended_at timestamptz,
+  constraint resume_scans_file_only_while_waiting check ((status = 'waiting') = (content is not null))
+);
+create index if not exists resume_scans_user_idx on plainhand.resume_scans (user_id, created_at desc);
+create index if not exists resume_scans_waiting_idx on plainhand.resume_scans (expires_at) where status = 'waiting';
+-- At most one scan waits per candidate: a newer one replaces it.
+create unique index if not exists resume_scans_one_waiting_idx on plainhand.resume_scans (user_id) where status = 'waiting';
+
 alter table plainhand.accounts enable row level security;
 alter table plainhand.workspace_files enable row level security;
 alter table plainhand.sessions enable row level security;
@@ -99,4 +123,5 @@ alter table plainhand.oauth_grants enable row level security;
 alter table plainhand.oauth_codes enable row level security;
 alter table plainhand.oauth_tokens enable row level security;
 alter table plainhand.rate_limits enable row level security;
+alter table plainhand.resume_scans enable row level security;
 revoke all on schema plainhand from public;

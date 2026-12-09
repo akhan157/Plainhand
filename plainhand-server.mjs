@@ -4,6 +4,8 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { randomUUID, randomBytes, timingSafeEqual } from 'node:crypto';
 import { readFile, rm } from 'node:fs/promises';
+import { readFileSync } from 'node:fs';
+import os from 'node:os';
 import { Workspace, digest, now, requireText, cleanText, syncTracker, hasEvidence, storyKey } from './plainhand/store.mjs';
 import { Workflow, assertPacketFresh, packetIdentity, packetIsStale, suggestFormAnswers } from './plainhand/workflow.mjs';
 import { AnswerBank } from './plainhand/answer-bank.mjs';
@@ -18,7 +20,11 @@ import { currentCalibration } from './plainhand/claim-calibration.mjs';
 import { candidateLine } from './plainhand/claim-line.mjs';
 import { employmentStatus, presubmitCheck, indistinctChoices } from './plainhand/presubmit.mjs';
 import { extractText as extractPdfBytes } from './plainhand/pdf-text.mjs';
-import { deriveFormat, cleanFormat, DEFAULT_FORMAT, renderResumeHtml } from './plainhand/resume-format.mjs';
+import { docxText, DocxError } from './plainhand/docx-text.mjs';
+import { classifyResumeFile, isPdfBytes, isPngBytes, isJpegBytes, SCAN_HELP } from './plainhand/resume-files.mjs';
+import { readScanWithClaude, canReadScans } from './plainhand/resume-scan.mjs';
+import { cleanImportedText } from './plainhand/web/ui/resume-clean.mjs';
+import { deriveFormatReport, cleanFormat, DEFAULT_FORMAT, renderResumeHtml } from './plainhand/resume-format.mjs';
 import { isSensitiveLabel } from './plainhand/field-policy.mjs';
 import { standardStatus, autonomyOf, roleOrderOf } from './plainhand/standard.mjs';
 import { AgentEngine } from './plainhand/agent.mjs';
@@ -34,6 +40,7 @@ import { configuredBrowserLaunch } from './plainhand/browser-backends.mjs';
 import { ApplicationBrowser, applicationTarget, isBoardUrl, jobUrl, populatedField, validFieldAnswer, plannedAnswer } from './plainhand/jobs.mjs';
 import { lookupPosting } from './plainhand/posting-lookup.mjs';
 import { versionedServiceWorker } from './plainhand/web-revision.mjs';
+import { buildProblemReport, serverLog, captureConsole } from './plainhand/support-report.mjs';
 import { remoteStatus, beginVercelLogin, cancelVercelLogin, publishDashboard, updateRemoteSettings, forgetRemote, rotateRemotePassword, startAutoPublish } from './plainhand/remote.mjs';
 
 const APP_ROOT = path.dirname(fileURLToPath(import.meta.url));
@@ -41,6 +48,11 @@ const WEB_ROOT = path.join(APP_ROOT, 'plainhand/web');
 const ASSET_TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.mjs': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.json': 'application/json', '.webmanifest': 'application/manifest+json', '.woff2': 'font/woff2', '.png': 'image/png' };
 let workerContent;
 const EVENT_HEARTBEAT_MS = 5000;
+const CODE_BAD = 'That code didn’t work. Press Sign in to get a new code, then paste the whole code.';
+// How long Claude gets to accept a pasted code before it is called wrong.
+const codeWaitMs = () => Number(process.env.PLAINHAND_CODE_WAIT_MS) || 60_000;
+const appVersion = () => { try { return readFileSync(path.join(APP_ROOT, 'VERSION'), 'utf8').trim().split(/\s+/)[0] || 'unknown'; } catch { return 'unknown'; } };
+const NOT_FOUND_PAGE = (port) => `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Plainhand</title><meta name="viewport" content="width=device-width,initial-scale=1"></head><body><h1>That page isn’t part of Plainhand</h1><p>Open Plainhand here: <a href="http://127.0.0.1:${port}/">http://127.0.0.1:${port}/</a></p></body></html>`;
 export const LOCAL_API_FILE = 'data/plainhand/local-api.json';
 // Static front-end files: anything under plainhand/web with a known type, no traversal or dotfiles.
 function assetFile(pathname) {
@@ -64,7 +76,7 @@ const FORMAT_SAMPLE = {
 };
 
 const autofillBudgetMs = () => Number(process.env.PLAINHAND_AUTOFILL_BUDGET_MS) || 150_000;
-export async function createPlainhand({ root = APP_ROOT, workflowOptions = {}, browser, providers = inspectProviders, features = FEATURES, startFeatures = true, chatgptOptions = {}, releaseNotices = false } = {}) {
+export async function createPlainhand({ root = APP_ROOT, workflowOptions = {}, browser, providers = inspectProviders, features = FEATURES, startFeatures = true, chatgptOptions = {}, releaseNotices = false, resumeScanner = readScanWithClaude } = {}) {
   const workspace = new Workspace(root);
   // A workspace written by an older Plainhand is migrated before anything reads it. The
   // state file is backed up first; a corrupt or newer-than-this-code state is refused.
@@ -85,9 +97,10 @@ export async function createPlainhand({ root = APP_ROOT, workflowOptions = {}, b
   const logins = new Map();
   const loginControllers = new Map();
   const loginInputs = new Map();
+  const loginTimers = new Map();
   for (const feature of features) for (const [kind, task] of Object.entries(feature.tasks || {})) workflow.registerTask(kind, task);
-  const registry = createRegistry({ workspace, workflow, features });
-  const ui = async (name, input) => (await registry.run(name, input, { actor: 'ui' })).result;
+  const registry = createRegistry({ workspace, workflow, features, onSubmitted: id => browser.close?.(id) });
+  const ui = async (name, input, whole = false) => { const run = await registry.run(name, input, { actor: 'ui' }); return whole ? run : run.result; };
   const streams = new Set();
   const broadcast = (event, data) => { for (const stream of streams) stream.send(event, data); };
   const agent = new AgentEngine({ workspace, workflow, registry, emit: broadcast });
@@ -152,7 +165,7 @@ export async function createPlainhand({ root = APP_ROOT, workflowOptions = {}, b
           if (planned) plan.answers[suggestion.key] = planned.slice(0, 15000);
         }
         plan.questions = result.questions.filter(q => unanswered.some(f => f.key === q.key) && typeof q.question === 'string').map(q => ({ key: q.key, question: q.question.slice(0, 2000) }));
-      } catch { plan.warning = 'Your agent could not finish the remaining answers. Common fields are ready; add your own answers below or retry inspection.'; }
+      } catch { plan.warning = 'The AI could not finish the remaining answers. The common fields are ready; add your own answers below or inspect the form again.'; }
     }
     plan.check = presubmitCheck({ fields: plan.fields, answers: plan.answers, questions: plan.questions || [], profile: state.profile, atsCheck: job.atsCheck, employment: employmentStatus(job.packet?.resume?.length ? job.packet.resume : state.standard?.draft?.resume) });
     appBrowserPlans.set(job.id, plan); return plan;
@@ -172,7 +185,13 @@ export async function createPlainhand({ root = APP_ROOT, workflowOptions = {}, b
     res.setHeader('Content-Security-Policy', "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; worker-src 'self'; manifest-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'");
     try {
       const host = req.headers.host;
-      if (!/^127\.0\.0\.1:\d+$/.test(host || '')) return json(res, 403, { error: 'Open Plainhand using its 127.0.0.1 address.' });
+      if (!/^127\.0\.0\.1:\d+$/.test(host || '')) {
+        // "localhost" is the address people type. Send them to the one Plainhand answers on;
+        // nothing is served under the name itself, so a rebinding page gains nothing.
+        const typed = /^localhost:(\d+)$/i.exec(host || '');
+        if (typed && ['GET', 'HEAD'].includes(req.method) && !String(req.url).startsWith('/api/')) { res.writeHead(307, { Location: `http://127.0.0.1:${typed[1]}${req.url}` }); return res.end(); }
+        return json(res, 403, { error: typed ? `Open Plainhand at http://127.0.0.1:${typed[1]} instead.` : 'Open Plainhand using its 127.0.0.1 address.' });
+      }
       const url = new URL(req.url, `http://${host}`);
       if (req.headers.origin && req.headers.origin !== `http://${host}`) return json(res, 403, { error: 'Cross-origin requests are not permitted.' });
       if (['cross-site', 'same-site'].includes(req.headers['sec-fetch-site'])) return json(res, 403, { error: 'Open Plainhand directly in your browser.' });
@@ -207,6 +226,11 @@ export async function createPlainhand({ root = APP_ROOT, workflowOptions = {}, b
         }
         if (url.pathname === '/api/mcp/undo') return json(res, 200, await registry.undo(cleanText(input.undoToken, 100), { actor: 'mcp' }));
         return json(res, 404, { error: 'Not found.' });
+      }
+      // A person who types a wrong address gets a page, not a line of code.
+      if (req.method === 'GET' && !url.pathname.startsWith('/api/')) {
+        res.writeHead(404, { 'Content-Type': 'text/html; charset=utf-8' });
+        return res.end(NOT_FOUND_PAGE(new URL(`http://${host}`).port));
       }
       const supplied = Buffer.from(req.headers['x-plainhand-token'] || url.searchParams.get('token') || '');
       if (supplied.length !== token.length || !timingSafeEqual(supplied, Buffer.from(token))) return json(res, 403, { error: 'Your session expired. Reload Plainhand.' });
@@ -255,6 +279,17 @@ export async function createPlainhand({ root = APP_ROOT, workflowOptions = {}, b
         req.on('close', () => { stop(); clearInterval(heartbeat); streams.delete(stream); });
         return;
       }
+      if (req.method === 'GET' && url.pathname === '/api/support/report') {
+        // The problem report: versions, the connected AI, recent task outcomes and server
+        // lines, with personal details removed (plainhand/support-report.mjs).
+        const state = await workspace.load();
+        const ai = state.provider ? providerById(state.provider) : null;
+        let aiVersion = null;
+        if (ai && !ai.builtIn) {
+          try { const cmd = providerCommand(ai); aiVersion = (await runProcess(cmd.command, [...cmd.prefix, '--version'], { timeout: 6000, shell: cmd.shell, label: ai.name })).stdout.trim().split('\n')[0].slice(0, 60); } catch { aiVersion = 'could not be read'; }
+        }
+        return json(res, 200, { report: buildProblemReport({ state, version: appVersion(), ai: ai ? ai.name : null, aiVersion, platform: process.platform, osRelease: os.release() }) });
+      }
       if (req.method === 'GET' && url.pathname === '/api/agent/history') return json(res, 200, await agent.history({ limit: Number(url.searchParams.get('limit')) || 50 }));
       if (req.method === 'GET' && url.pathname === '/api/remote/status') return json(res, 200, await remoteStatus(workspace, { refresh: true }));
       if (req.method === 'GET' && url.pathname === '/api/providers') {
@@ -296,17 +331,47 @@ export async function createPlainhand({ root = APP_ROOT, workflowOptions = {}, b
         await workspace.saveProfile(input.profile, input.revision);
         return json(res, 200, { ok: true });
       }
-      if (url.pathname === '/api/resume/import') {
+      if (url.pathname === '/api/resume/import' || url.pathname === '/api/resume/scan') {
         const name = requireText(input.name, 'filename', 200);
-        if (!/\.(pdf|txt|md)$/i.test(name)) throw new Error('Import a PDF, Markdown, or plain text resume.');
+        const file = classifyResumeFile(name);
         const buffer = Buffer.from(requireText(input.content, 'file data', 7000000), 'base64');
         if (buffer.length > 5 * 1024 * 1024) throw new Error('Resume files must be under 5 MB.');
-        if (!name.toLowerCase().endsWith('.pdf')) return json(res, 200, { text: buffer.toString('utf8').slice(0, 100000) });
-        if (!buffer.subarray(0, 5).equals(Buffer.from('%PDF-'))) throw new Error('This file is not a PDF.');
-        // Poppler's pdftotext when installed, the built-in pdfjs reader otherwise.
-        const { text } = await extractPdfBytes(buffer, { layout: true, maxPages: 20 });
-        if (text.trim().length < 30) throw new Error('This PDF has no readable text. Paste the resume text instead.');
-        return json(res, 200, { text: text.slice(0, 100000) });
+        // Whether this file has to be read by looking at it (a photo, or a PDF with no text).
+        const scanKind = kind => {
+          if (!canReadScans(state.provider)) throw new Error(state.provider ? SCAN_HELP.otherAi : SCAN_HELP.noClaude);
+          return json(res, 200, { text: '', scan: kind });
+        };
+        const state = await workspace.load();
+        const done = (text, extra = {}) => { const cleaned = cleanImportedText(String(text).slice(0, 100000)); return json(res, 200, { text: cleaned.text, omitted: cleaned.omitted, ...extra }); };
+        if (url.pathname === '/api/resume/scan') {
+          // The scan step: Claude reads a photo or a no-text PDF and the text comes back to be checked.
+          if (!['pdf', 'image'].includes(file.kind)) throw new Error('Only a PDF or a picture needs reading this way.');
+          if (file.kind === 'pdf' ? !isPdfBytes(buffer) : !(file.type === 'png' ? isPngBytes(buffer) : isJpegBytes(buffer))) throw new Error(file.kind === 'pdf' ? 'This file is not a PDF.' : `This file is not a ${file.type === 'png' ? 'PNG' : 'JPEG'} picture.`);
+          if (!canReadScans(state.provider)) throw new Error(state.provider ? SCAN_HELP.otherAi : SCAN_HELP.noClaude);
+          const { text } = await workflow.usage.track((provider, instruction, data, options) => resumeScanner(options.file.bytes, { kind: options.file.kind, onUsage: options.onUsage }), 'claude', 'resume-scan', {}, { file: { bytes: buffer, kind: file.kind === 'pdf' ? 'pdf' : file.type }, usageContext: { purpose: 'resume-scan' } });
+          return done(text, { scanned: true });
+        }
+        if (file.kind === 'text') return done(buffer.toString('utf8'));
+        if (file.kind === 'docx') {
+          try { return done(await docxText(buffer)); }
+          catch (error) { if (error instanceof DocxError) throw new Error(error.message); throw error; }
+        }
+        if (file.kind === 'image') {
+          if (!(file.type === 'png' ? isPngBytes(buffer) : isJpegBytes(buffer))) throw new Error(`This file is not a ${file.type === 'png' ? 'PNG' : 'JPEG'} picture. Save it as a .png or .jpg, then import that.`);
+          return scanKind('image');
+        }
+        if (!isPdfBytes(buffer)) throw new Error('This file is not a PDF.');
+        // Poppler's pdftotext when it works, the built-in pdfjs reader otherwise (and for pages with columns).
+        let extracted;
+        try { extracted = await extractPdfBytes(buffer, { layout: true, columns: true, maxPages: 20 }); }
+        catch (error) {
+          if (error?.code === 'TOO_MANY_PAGES') throw new Error('This PDF has more than 20 pages. Import a shorter version of your resume, or paste the text of the parts you want.');
+          if (error?.name === 'PdfReadError') throw error;
+          throw new Error('Plainhand could not read this PDF. Paste your resume text instead, or save the file as a new PDF and try again.');
+        }
+        const { text, columns } = extracted;
+        if (text.trim().length < 30) return scanKind('pdf');
+        return done(text, { columns: columns || 1 });
       }
       if (url.pathname === '/api/provider') {
         const p = providerById(input.id);
@@ -335,15 +400,18 @@ export async function createPlainhand({ root = APP_ROOT, workflowOptions = {}, b
         const login = { id: randomUUID(), provider: p.id, status: 'running', url: null, message: 'Opening the account sign-in. If no browser opens, use the link below.' };
         logins.set(login.id, login);
         const controller = new AbortController(); loginControllers.set(login.id, controller);
+        const failLogin = message => { if (login.status !== 'running') return; login.status = 'failed'; login.message = message; controller.abort(); };
         const cmd = providerCommand(p);
         // Claude can show a code in the browser instead of returning to this computer;
         // the page then sends that code to the waiting sign-in through stdin.
         runProcess(cmd.command, [...cmd.prefix, ...(p.id === 'codex' ? ['login'] : ['auth', 'login'])], { timeout: 600000, signal: controller.signal, shell: cmd.shell, keepStdin: p.id === 'claude', onSpawn: child => loginInputs.set(login.id, child.stdin), onOutput: chunk => {
           if (p.id === 'claude' && /paste code/i.test(chunk)) login.acceptsCode = true;
+          // After a code was pasted, Claude saying anything like "invalid" means it was wrong.
+          if (login.codeSent && /invalid|incorrect|expired|not valid|try again|failed|error/i.test(chunk)) failLogin(CODE_BAD);
           for (const match of chunk.matchAll(/https:\/\/[^\s<>"'\x1b]+/g)) {
             try { const target = new URL(match[0]); if (['auth.openai.com', 'chatgpt.com', 'claude.ai', 'console.anthropic.com', 'platform.claude.com'].includes(target.hostname)) login.url = target.href; } catch {}
           }
-        } }).then(() => { login.status = 'complete'; login.message = 'Sign-in completed. Test the connection to confirm access.'; }).catch(() => { if (login.status === 'canceled') return; login.status = 'failed'; login.message = 'Sign-in did not finish. Try again, or follow the official setup guide.'; }).finally(() => { loginControllers.delete(login.id); loginInputs.get(login.id)?.end(); loginInputs.delete(login.id); });
+        } }).then(() => { login.status = 'complete'; login.message = 'Sign-in completed. Test the connection to confirm access.'; }).catch(() => { if (login.status === 'canceled' || login.status === 'failed') return; login.status = 'failed'; login.message = login.codeSent ? CODE_BAD : 'Sign-in did not finish. Press Sign in to try again.'; }).finally(() => { loginControllers.delete(login.id); clearTimeout(loginTimers.get(login.id)); loginTimers.delete(login.id); loginInputs.get(login.id)?.end(); loginInputs.delete(login.id); });
         return json(res, 202, login);
       }
       if (url.pathname === '/api/provider/login/cancel') {
@@ -358,11 +426,16 @@ export async function createPlainhand({ root = APP_ROOT, workflowOptions = {}, b
         const code = cleanText(input.code || '').trim();
         if (!/^[\w.#~+/=-]{8,4096}$/.test(code)) throw new Error('Paste the whole code that Claude showed you.');
         stdin.write(code + '\n');
+        login.codeSent = true;
         login.message = 'Code sent. Waiting for Claude to finish signing in…';
+        // A wrong code used to leave this message on screen for the whole ten-minute limit.
+        clearTimeout(loginTimers.get(login.id));
+        loginTimers.set(login.id, setTimeout(() => { if (login.status === 'running') { login.status = 'failed'; login.message = CODE_BAD; loginControllers.get(login.id)?.abort(); } }, codeWaitMs()));
         return json(res, 200, { ok: true });
       }
       if (url.pathname === '/api/provider/test') {
         const p = providerById(input.id);
+        if ([...logins.values()].some(l => l.provider === p.id && l.status === 'running')) throw new Error(`Finish signing in first. Complete the sign-in in your browser (or paste the code ${p.name} shows you), then press Check and use again.`);
         const result = await workflow.agent(p.id, 'Return {"ok":true}. This is a connection test; no candidate data is included.', {}, { usageContext: { purpose: 'connection-test' } });
         if (result.ok !== true) throw new Error('The provider did not return a successful connection test.');
         await workspace.mutate(state => { state.provider = p.id; state.connectionChecks ||= {}; state.connectionChecks[p.id] = { verifiedAt: now() }; state.events.unshift({ at: now(), text: `${p.name} connection tested successfully.` }); });
@@ -431,10 +504,20 @@ export async function createPlainhand({ root = APP_ROOT, workflowOptions = {}, b
         const context = Object.fromEntries(['description', 'roleAnswers', 'overrideReason'].filter(key => typeof input[key] === 'string').map(key => [key, input[key]]));
         if (Object.keys(context).length) await ui('jobs.setContext', { jobId, ...context });
         if (typeof input.selected === 'boolean') await ui('jobs.select', { jobId, selected: input.selected });
-        if (input.status) await ui(input.status === 'Applied' ? 'jobs.confirmSubmitted' : 'jobs.setStatus', input.status === 'Applied' ? { jobId } : { jobId, status: input.status });
+        let undoToken = null;
+        if (input.status === 'Applied') {
+          // What Plainhand saw in the application window, read here from its own session (never
+          // taken from the request): the confirmation time and application ID, when it saw them.
+          const seen = (await browser.sessionInfo?.(jobId).catch(() => null))?.confirmation;
+          const detected = seen?.detectedAt ? { detectedAt: seen.detectedAt, ...(seen.applicationId ? { applicationId: seen.applicationId } : {}), ...(seen.lines?.length ? { evidence: seen.lines } : {}) } : {};
+          ({ undoToken } = await ui('jobs.confirmSubmitted', { jobId, ...detected }, true));
+        } else if (input.status) await ui('jobs.setStatus', { jobId, status: input.status });
         if (!Object.keys(context).length && typeof input.selected !== 'boolean' && !input.status) await ui('jobs.get', { jobId });
-        return json(res, 200, { ok: true });
+        return json(res, 200, { ok: true, ...(undoToken ? { undoToken } : {}) });
       }
+      if (url.pathname === '/api/jobs/unsubmit') { await ui('jobs.unconfirmSubmitted', { jobId: input.id }); return json(res, 200, { ok: true }); }
+      // What the application window is doing, for the Apply tab. Read only.
+      if (url.pathname === '/api/apply/status') return json(res, 200, (await browser.sessionInfo?.(String(input.id || '')).catch(() => null)) || { state: 'none' });
       if (url.pathname.startsWith('/api/jobs/record/')) {
         const action = url.pathname.slice('/api/jobs/record/'.length), jobId = input.id;
         // The route's job id always wins; unknown nested fields are ignored as before.
@@ -487,7 +570,7 @@ export async function createPlainhand({ root = APP_ROOT, workflowOptions = {}, b
         // Reads layout from the candidate's own resume PDF; nothing is saved until they choose to.
         const pdf = Buffer.from(String(input.content || ''), 'base64');
         if (pdf.length < 100 || pdf.length > 5 * 1024 * 1024 || pdf.subarray(0, 5).toString() !== '%PDF-') throw new Error('Choose a PDF of your resume under 5 MB.');
-        return json(res, 200, { format: await deriveFormat(pdf) });
+        return json(res, 200, await deriveFormatReport(pdf));
       }
       if (url.pathname === '/api/format/save') return json(res, 200, await ui('format.save', input.reset ? { reset: true } : { format: input.format }));
       if (url.pathname === '/api/format/preview') {
@@ -542,6 +625,24 @@ export async function createPlainhand({ root = APP_ROOT, workflowOptions = {}, b
           applicationTarget(job);
           if (job.verification?.state !== 'active') throw new Error('This posting is not verified active. Re-evaluate it or apply manually.');
           if (url.pathname === '/api/browser/attention') return browser.attention(job.id);
+          // The person has the browser to submit. Plainhand does not touch the form again, and
+          // does not put its guard back on its own: that would swallow their Submit click.
+          if (['/api/browser/open', '/api/browser/autofill'].includes(url.pathname) && browser.isHandedOver?.(job.id) && input.rearm !== true) {
+            return { id: job.id, fields: [], answers: {}, observation: await browser.status(job.id) };
+          }
+          if (url.pathname === '/api/browser/hold') {
+            await browser.hold(job.id); appBrowserPlans.delete(job.id);
+            return formPlan(state, job, await browser.inspect(job));
+          }
+          if (url.pathname === '/api/browser/resume' && browser.resume) {
+            if (browser.isHandedOver(job.id)) return { id: job.id, fields: [], answers: {}, observation: await browser.status(job.id) };
+            const fields = await browser.resume(job);
+            if (fields === null) {
+              const info = await browser.sessionInfo(job.id);
+              return { id: job.id, fields: [], answers: {}, observation: info.state === 'closed' ? browser.closedObservation(info) : { state: 'closed', message: 'No application window is open. Press “Open & inspect application” to start one.' } };
+            }
+            return formPlan(state, job, fields);
+          }
           if (url.pathname === '/api/browser/autofill') {
             if (digest(await workspace.readBinary(job.pdf)) !== job.pdfHash) throw new Error('The resume file changed. Regenerate and review the packet.');
             const steps = [], navigation = job.browserCheckpoint?.packetHash === job.approvedHash ? [...job.browserCheckpoint.navigation || []].slice(-30) : [];
@@ -616,7 +717,9 @@ export async function createPlainhand({ root = APP_ROOT, workflowOptions = {}, b
             return formPlan(state, job, fields);
           }
           const plan = appBrowserPlans.get(job.id);
-          if (!plan || plan.approval !== job.approvedHash) throw new Error('Inspect the form again. Your packet or browser session changed.');
+          const windowInfo = await browser.sessionInfo?.(job.id);
+          if (windowInfo?.state === 'closed') throw new Error(`The application window was closed. ${windowInfo.confirmation ? 'Plainhand saw signs that it was sent: if you submitted it, press “I submitted this application”. Otherwise ' : 'If you submitted it, press “I submitted this application”. Otherwise '}press “Open & inspect application” to start again.`);
+          if (!plan || plan.approval !== job.approvedHash) throw new Error('Plainhand lost track of this form (the application window or your packet changed). Press “Open & inspect application” to read it again. Your approved packet and answers are kept.');
           if (url.pathname === '/api/browser/fill') {
             if (digest(await workspace.readBinary(job.pdf)) !== job.pdfHash) throw new Error('The resume file changed. Regenerate and review the packet.');
             if (!input.answers || typeof input.answers !== 'object' || Array.isArray(input.answers)) throw new Error('Review the form answers first.');
@@ -637,23 +740,28 @@ export async function createPlainhand({ root = APP_ROOT, workflowOptions = {}, b
         return json(res, 200, result);
       }
       return json(res, 404, { error: 'Not found.' });
-    } catch (error) { return json(res, 400, { error: error.message, ...(error.code ? { code: error.code } : {}), ...(error.panel ? { panel: error.panel } : {}), ...(error.undoConsumed ? { undoConsumed: true } : {}) }); }
+    } catch (error) { serverLog.add(`${req.method} ${String(req.url).split('?')[0]} failed: ${error.message}`); return json(res, 400, { error: error.message, ...(error.code ? { code: error.code } : {}), ...(error.panel ? { panel: error.panel } : {}), ...(error.undoConsumed ? { undoConsumed: true } : {}) }); }
   });
   server.requestTimeout = 240000;
   // Tell a local MCP bridge where this server is. Owner-only, removed on shutdown.
   server.on('listening', () => { workspace.write(LOCAL_API_FILE, JSON.stringify({ port: server.address().port, mcpToken, pid: process.pid, startedAt: now() }) + '\n').catch(() => {}); });
   server.headersTimeout = 15000;
   const close = async () => {
-    workflow.stop();
+    const stopped = workflow.stop();
     agent.turn?.controller.abort();
     cancelVercelLogin();
     for (const controller of loginControllers.values()) controller.abort();
+    // The aborted task writes "stopped when Plainhand closed" before the app goes away.
+    await Promise.race([stopped, new Promise(resolve => setTimeout(resolve, 8000))]);
     chatgpt.close();
     for (const stop of stops.splice(0)) await stop?.().catch?.(() => {});
     for (const stream of streams) stream.end();
     await rm(path.join(workspace.root, LOCAL_API_FILE), { force: true }).catch(() => {});
     await browser.closeAll();
-    await new Promise(resolve => server.close(resolve));
+    // A tab reconnects its live stream the moment it is dropped; never wait for it.
+    const closed = new Promise(resolve => server.close(resolve));
+    server.closeAllConnections?.();
+    await closed;
   };
   // Background feature work (e.g. scheduled scans) starts once the app is assembled.
   if (startFeatures) {
@@ -665,12 +773,21 @@ export async function createPlainhand({ root = APP_ROOT, workflowOptions = {}, b
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  captureConsole();
   const portIndex = process.argv.indexOf('--port');
   const rootIndex = process.argv.indexOf('--data-root');
   const port = portIndex >= 0 ? Number(process.argv[portIndex + 1]) : Number(process.env.PLAINHAND_PORT || 3210);
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('Choose a port between 1 and 65535.');
-  const app = await createPlainhand({ root: rootIndex >= 0 ? path.resolve(process.argv[rootIndex + 1]) : APP_ROOT, releaseNotices: true });
-  app.server.on('error', error => { console.error(`Plainhand could not start: ${error.message}`); process.exit(1); });
+  const dataRoot = rootIndex >= 0 ? path.resolve(process.argv[rootIndex + 1]) : APP_ROOT;
+  // Downloaded AI programs live with the person's workspace, which updates never replace.
+  process.env.PLAINHAND_CONNECTORS ||= path.join(dataRoot, 'data', 'plainhand', 'connectors');
+  const app = await createPlainhand({ root: dataRoot, releaseNotices: true });
+  app.server.on('error', error => {
+    console.error(error.code === 'EADDRINUSE'
+      ? `Plainhand could not start because something is already using this address. Plainhand may already be running: open http://127.0.0.1:${port} in your browser. Otherwise start it on another address with --port ${port + 1}.`
+      : `Plainhand could not start: ${error.message}`);
+    process.exit(1);
+  });
   app.server.listen(port, '127.0.0.1', () => console.log(`\n  Plainhand is ready → http://127.0.0.1:${port}\n  Workspace files are saved locally. Ctrl+C to stop.\n`));
   for (const signal of ['SIGINT', 'SIGTERM']) process.on(signal, async () => { await app.close(); process.exit(0); });
 }

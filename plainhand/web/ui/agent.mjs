@@ -223,7 +223,7 @@ export function AssistantThread({ compact }) {
   const notes = Object.entries(thread.notes).filter(([turnId]) => !thread.messages.some(m => m.turnId === turnId && m.role === 'assistant'));
   const ideas = suggestions(state);
   const fill = text => { setDraft(text); queueMicrotask(() => { const el = document.getElementById('composer-assistant'); el?.focus(); el?.setSelectionRange?.(text.length, text.length); }); };
-  const empty = html`<div class="thread-empty"><p><strong>Ask Plainhand about your search.</strong> It reads your workspace, answers from it, and proposes changes for you to confirm. It never approves a packet, submits an application or marks one applied.</p></div>`;
+  const empty = html`<div class="thread-empty"><p><strong>Ask Plainhand about your search.</strong> It reads your saved work, answers from it, and proposes changes for you to confirm. It never approves a packet, submits an application or marks one applied.</p></div>`;
   return html`<section class=${'card assistant' + (compact ? ' compact' : '')} aria-labelledby="assistant-title">
     <header class="card-head"><div class="card-title"><span class="card-icon"><span class="brand-mark small" aria-hidden="true">p</span></span><div><h2 id="assistant-title">Ask Plainhand</h2><p>Changes come back as proposals. Nothing is saved, approved or submitted without you.</p></div></div>
       ${thread.messages.length ? html`<div class="card-actions"><span class="thread-meta">${thread.messages.filter(m => !m.local).length} messages</span></div>` : null}</header>

@@ -131,3 +131,22 @@ with zero skips. The five hosted browser/axe tests also passed. An SDK integrati
 test checks that the real connection tool record is accepted by the wizard
 validator, while an old record is rejected. A successful connection check does
 not assert a vendor identity or real-account plan coverage.
+
+## Claude handoff (2026-12-08)
+
+- `data/plainhand/connection-seen.json`: `{firstSeenAt, lastSeenAt, firstToolAt,
+  lastToolAt, clientId}`. Producer: the hosted MCP endpoint only
+  (`recordConnectionSeen` in `plainhand/cloud/connection-check.mjs`), on the first
+  authenticated `tools/list` and on every `tools/call`; rewritten at most every five
+  minutes. Consumers: `GET /api/connection`, `state.connection`, the Connect Claude
+  page, the handoff dialog, Home progress. It stores no workspace content and the
+  website cannot write it. An older passing `connection-check.json` still reads as
+  connected. A workspace import does not reset it: the OAuth grant belongs to the
+  account, not the workspace.
+- `POST /api/onboarding` accepts `{provider: 'claude'}` with no plan.
+- Website AI buttons still return `409 CHAT_REQUIRED` from `/api/tasks`,
+  `/api/conversation` and `tasks.*` actions. The client opens the handoff dialog
+  (`plainhand/web/ui/claude-connect.mjs`) instead of enqueueing; the dialog watches
+  `state.tasks` (refreshing every three seconds) for the task Claude starts.
+- Prefill uses `https://claude.ai/new?q=`, which fills the message box but is not in
+  Anthropic's documentation. The button also copies the message.

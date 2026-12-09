@@ -1,11 +1,12 @@
 // Connections (AI providers, sample workspace) and Workspace settings
 // (appearance, files, boundaries, answer bank, corrections, audit, export).
-import { html, useEffect, useState, store, api, refresh, toast, loadProviders, navigate, openDialog, closeDialog, Icon, ago, safeLink, providerNames, providerSymbol, useTheme } from './core.mjs';
+import { html, useEffect, useState, store, api, refresh, toast, loadProviders, navigate, openDialog, closeDialog, Icon, ago, safeLink, providerNames, providerSymbol, useTheme, aiConnected } from './core.mjs';
 import { ActionButton, Button, IconButton, LinkButton, Card, PageHeading, Notice, HostedBetaNotice, Pill, Empty, Dialog, Spinner } from './components.mjs';
 import { startDemo } from './home.mjs';
 import { agentClient } from './agent.mjs';
 import { localReleaseCommand } from './local-release.mjs';
 import { applyUpdate, checkForWebUpdate, MobileAppCard, usePwa } from './pwa.mjs';
+import { ConnectedApps } from './claude-connect.mjs';
 
 async function copy(text) {
   try {
@@ -78,7 +79,7 @@ function SignInCode({ login }) {
     catch (error) { toast(error.message, true); }
   };
   return html`<form class="signin-code" onSubmit=${send}>
-    <label for=${'signin-code-' + login.id}>Did Claude show you a code instead? Paste it here.</label>
+    <label for=${'signin-code-' + login.id}>Only if Claude’s page showed you a code to copy: paste it here. If it didn’t, leave this empty.</label>
     <div class="code-box"><input id=${'signin-code-' + login.id} autocomplete="off" spellcheck="false" value=${code} onInput=${e => setCode(e.currentTarget.value)} /><button class="button small" type="submit" disabled=${!code.trim()}>Send code</button></div>
   </form>`;
 }
@@ -93,40 +94,56 @@ function ProviderCard({ p }) {
   // Until sign-in is done, Sign in is the next step; Check stays available but secondary.
   const signInFirst = p.installed && !signedIn && p.auth !== 'unverified';
   const [setupBusy, setSetupBusy] = useState(false);
+  // Errors stay on the card until the next try; a toast alone disappears while the person is reading.
+  const [setupError, setSetupError] = useState(null), [testError, setTestError] = useState(null);
+  // "In use" only when the program is really there: the choice alone can outlive it.
+  const inUse = selected && p.installed;
   const installCommand = !p.installable && /^npm |^brew |^curl /.test(p.install) ? p.install : null;
   const setup = async () => {
-    setSetupBusy(true);
+    setSetupBusy(true); setSetupError(null);
     try {
       await api('provider/setup', { id: p.id });
       await loadProviders();
       toast(`${providerNames[p.id]} is ready. Now sign in to your account.`);
       refresh();
-    } catch (error) { toast(error.message, true); }
+    } catch (error) { setSetupError(error.message); toast(error.message, true); }
     finally { setSetupBusy(false); }
   };
-  const test = async () => { toast(`Checking ${providerNames[p.id]}… this takes a few seconds.`); await api('provider/test', { id: p.id }); await loadProviders(); toast(`${providerNames[p.id]} works. Plainhand will use it. Next: build your profile.`); refresh(); };
+  const test = async () => {
+    setTestError(null);
+    try {
+      // A sign-in that is still open must be finished first; checking now only fails.
+      if (login) throw new Error(`Finish signing in first. Complete the sign-in in your browser${p.id === 'claude' ? ' (or paste the code Claude shows you)' : ''}, then press Check and use again.`);
+      toast(`Checking ${providerNames[p.id]}… this takes a few seconds.`);
+      await api('provider/test', { id: p.id });
+      await loadProviders();
+      toast(`${providerNames[p.id]} works. Plainhand will use it. Next: build your profile.`);
+      refresh();
+    } catch (error) { setTestError(error.message); throw error; }
+  };
   const step = (n, done, title, body) => html`<li class=${'conn-step' + (done ? ' done' : '')}><span class="step-number">${done ? html`<${Icon} name="check" />` : n}</span><div><strong>${title}</strong>${body}</div></li>`;
-  return html`<section class=${'provider' + (selected ? ' selected' : '')} aria-labelledby=${'provider-' + p.id}>
-    <header><span class="provider-logo" aria-hidden="true">${providerSymbol(p.id)}</span><div><h2 id=${'provider-' + p.id}>${p.name}</h2><small>Uses ${ACCOUNT[p.id] || 'your account'}</small></div>${selected ? html`<${Pill} tone="success" icon="check">In use</${Pill}>` : null}</header>
+  return html`<section class=${'provider' + (inUse ? ' selected' : '')} aria-labelledby=${'provider-' + p.id}>
+    <header><span class="provider-logo" aria-hidden="true">${providerSymbol(p.id)}</span><div><h2 id=${'provider-' + p.id}>${p.name}</h2><small>Uses ${ACCOUNT[p.id] || 'your account'}</small></div>${inUse ? html`<${Pill} tone="success" icon="check">In use</${Pill}>` : selected ? html`<${Pill} tone="warn" icon="alert">Needs setting up</${Pill}>` : null}</header>
     <ol class="conn-steps">
       ${step(1, p.installed, 'Set up', p.installed
         ? html`<p class="muted-text">Ready on this computer.</p>`
         : p.installable
-          ? html`<p class="muted-text">Plainhand downloads ${p.name} for you, once. No terminal needed.</p><${ActionButton} class="small" icon="download" disabled=${setupBusy} onClick=${setup}>${setupBusy ? html`<${Spinner} />Setting up…` : `Set up ${p.name}`}</${ActionButton}>`
+          ? html`<p class="muted-text">Plainhand downloads ${p.name} for you, once. No Terminal needed.</p>${setupBusy ? html`<p class="muted-text">This can take a minute or two. Keep this page open.</p>` : null}${setupError ? html`<${Notice} tone="danger" title=${`${p.name} is not set up yet`}>${setupError}</${Notice}>` : null}<${ActionButton} class="small" icon="download" disabled=${setupBusy} onClick=${setup}>${setupBusy ? html`<${Spinner} />Setting up…` : setupError ? `Try again: set up ${p.name}` : `Set up ${p.name}`}</${ActionButton}>`
           : installCommand
-            ? html`<p class="muted-text">Run this once in a terminal, then press Recheck at the top.</p><div class="code-box"><code>${installCommand}</code><${IconButton} icon="copy" label=${'Copy the ' + p.name + ' install command'} onClick=${() => copy(installCommand)} /></div>`
+            ? html`<p class="muted-text">Type this once in Terminal (the app where you type commands), then press Recheck at the top.</p><div class="code-box"><code>${installCommand}</code><${IconButton} icon="copy" label=${'Copy the ' + p.name + ' install command'} onClick=${() => copy(installCommand)} /></div>`
             : html`<p class="muted-text">Install it from the official guide, then press Recheck at the top.</p><${LinkButton} class="small" href=${safeLink(p.docs)} external>Open the install guide</${LinkButton}>`)}
       ${step(2, p.installed && signedIn, 'Sign in', !p.installed
         ? html`<p class="muted-text">Set it up first.</p>`
         : signedIn ? html`<p class="muted-text">Signed in.</p>` : html`
         <p class="muted-text">Opens ${p.name}’s own sign-in in your browser. Plainhand never sees your password.</p>
         ${login ? html`<${Notice} tone="info">${login.message}${login.url ? html` <a href=${safeLink(login.url)} target="_blank" rel="noreferrer">Continue sign-in</a>` : null}</${Notice}>` : null}
-        ${!login && lastLogin?.status === 'failed' ? html`<${Notice} tone="warn">${lastLogin.message} ${p.id === 'claude' ? 'Using a free Claude account? Claude needs Pro or Max to work with Plainhand.' : ''}</${Notice}>` : null}
+        ${!login && lastLogin?.status === 'failed' ? html`<${Notice} tone="warn">${lastLogin.message} ${p.id === 'claude' ? 'Using a free Claude account? Claude needs Pro or Max to work with Plainhand.' : ''} <a href=${safeLink(p.docs)} target="_blank" rel="noreferrer">Open ${p.name}’s setup guide</a></${Notice}>` : null}
         ${login && p.id === 'claude' ? html`<${SignInCode} login=${login} />` : null}
         ${login ? html`<${ActionButton} class="small ghost" onClick=${async () => { await api('provider/login/cancel', { id: login.id }); toast('Sign-in canceled. You can start it again.'); refresh(); }}>Cancel sign-in</${ActionButton}>` : null}
         <${ActionButton} class=${signInFirst && !login ? 'small primary' : 'small'} icon=${login ? undefined : 'external'} disabled=${!!login} onClick=${async () => { const r = await api('provider/login', { id: p.id }); if (r.manual) openDialog({ type: 'antigravity' }); else { toast('Finish signing in in the browser, then check it works.'); refresh(); } }}>${login ? html`<${Spinner} />Signing in…` : p.id === 'antigravity' ? 'How to sign in' : 'Sign in'}</${ActionButton}>`)}
-      ${step(3, selected && !!p.lastVerifiedAt, 'Check it works', !p.installed ? html`<p class="muted-text">After setup and sign-in.</p>` : html`
+      ${step(3, inUse && !!p.lastVerifiedAt, 'Check it works', !p.installed ? html`<p class="muted-text">After setup and sign-in.</p>` : html`
         <p class="muted-text">Sends one tiny test request (none of your data) and sets ${p.name} as the AI Plainhand uses.</p>
+        ${testError ? html`<${Notice} tone="warn">${testError}</${Notice}>` : null}
         <${ActionButton} class=${selected || signInFirst ? 'small' : 'small primary'} icon="plug" onClick=${test}>${selected && p.lastVerifiedAt ? 'Check again' : 'Check and use'}</${ActionButton}>`)}
     </ol>
   </section>`;
@@ -137,7 +154,7 @@ function ProviderCard({ p }) {
 const AI_CHOICES = [
   { id: 'chatgpt', title: 'ChatGPT Plus or Pro', text: 'Sign in with your ChatGPT account. Nothing to install.' },
   { id: 'claude', title: 'Claude Pro or Max', text: 'Plainhand installs Claude for you, then you sign in.' },
-  { id: 'antigravity', title: 'A Google account (Antigravity)', text: 'Needs Google’s Antigravity app installed once from a terminal.' },
+  { id: 'antigravity', title: 'A Google account (Antigravity)', text: 'Needs Google’s Antigravity app installed once, using Terminal (the app where you type commands).' },
   { id: 'none', title: 'None of these yet', text: 'See which one to get and what each needs.' },
 ];
 const CHOICE_KEY = 'plainhand.aiChoice';
@@ -152,7 +169,7 @@ function NoAiYet() {
     <ul class="no-ai-list">
       <li><strong>ChatGPT Plus</strong><span>The easiest to set up: one sign-in in your browser, nothing to install. If you are choosing only for Plainhand, start here.</span><a href="https://chatgpt.com/pricing" target="_blank" rel="noreferrer">ChatGPT plans</a></li>
       <li><strong>Claude Pro</strong><span>Very good at careful writing. Plainhand downloads Claude for you with one button, then you sign in in your browser.</span><a href="https://claude.com/pricing" target="_blank" rel="noreferrer">Claude plans</a></li>
-      <li><strong>Antigravity, with a Google account</strong><span>Google’s agent app. It must be installed once from a terminal before Plainhand can use it, so it has the most steps.</span><a href="https://www.antigravity.google/docs/install?tab=cli" target="_blank" rel="noreferrer">Antigravity setup</a></li>
+      <li><strong>Antigravity, with a Google account</strong><span>Google’s AI app. It has to be installed once by typing a command in Terminal (the app where you type commands) before Plainhand can use it, so it has the most steps.</span><a href="https://www.antigravity.google/docs/install?tab=cli" target="_blank" rel="noreferrer">Antigravity setup</a></li>
     </ul>
     <p class="muted-text">A free ChatGPT or Claude account is not enough. After you subscribe, come back here, choose it above and follow the steps. Prices and limits are set by each company; check their page before you pay.</p>
   </section>`;
@@ -182,18 +199,19 @@ export function ConnectionsPage() {
           <span class="provider-logo small" aria-hidden="true">${c.id === 'none' ? '?' : providerSymbol(c.id)}</span>
           <span><strong>${c.title}</strong><small>${c.text}</small></span></label>`)}
       </fieldset>
-      ${state.provider ? html`<${Notice} tone="success" title="Next: build your profile">${providerNames[state.provider] || 'Your AI'} is connected. Add your resume and tell Plainhand about your work so it can write for you.<div class="action-row"><${Button} class="primary small" iconEnd="arrow" onClick=${() => navigate('profile')}>Go to Profile</${Button}></div></${Notice}>` : null}
+      ${aiConnected(state, providers) ? html`<${Notice} tone="success" title="Next: build your profile">${providerNames[state.provider] || 'Your AI'} is connected. Add your resume and tell Plainhand about your work so it can write for you.<div class="action-row"><${Button} class="primary small" iconEnd="arrow" onClick=${() => navigate('profile')}>Go to Profile</${Button}></div></${Notice}>`
+        : state.provider ? html`<${Notice} tone="warn" title=${`${providerNames[state.provider] || 'Your AI'} needs to be set up again`}>${providerNames[state.provider] || 'Your AI'} is chosen, but it is not on this computer any more. Follow the steps below to set it up again. Your work is safe.</${Notice}>` : null}
       <div class="provider-grid single">
         ${current === 'none' ? html`<${NoAiYet} />` : current ? card(shown) : html`<p class="muted-text">Choose one above to see its steps. Not sure? Choose None of these yet.</p>`}
       </div>
       ${current === 'chatgpt' && codex ? html`<details class="other-ways"><summary>${other === 'codex' ? 'Already use the Codex app for ChatGPT?' : 'Sign in with ChatGPT directly instead'}</summary><p class="muted-text">${other === 'codex' ? 'You can connect through Codex instead of signing in above.' : 'You can sign in with ChatGPT in your browser instead of using Codex.'} Both use the same ChatGPT plan; pick one.</p><div class="provider-grid single">${card(other)}</div></details>` : null}`}
     <div class="two-col">
       <${Card} title="One portable understanding of you" icon="layers" id="portable-title">
-        <p class="muted-text">Switching agents keeps your profile, evidence, applications and history. Context is assembled from your saved sources for each task. Plainhand never silently falls back to another provider.</p>
+        <p class="muted-text">Switching to another AI keeps your profile, evidence, applications and history. Context is assembled from your saved sources for each task. Plainhand never silently falls back to another provider.</p>
         <ul class="tag-list"><li>Local memory</li><li>Explicit provider choice</li><li>Recoverable tasks</li><li>Candidate review</li></ul>
       </${Card}>
-      <${Card} title="Sample workspace" icon="spark" id="sample-title">
-        <p class="muted-text">Explore Plainhand with a fictional candidate and fictional roles. Nothing is sent, saved or submitted while the sample is open. No AI account needed.</p>
+      <${Card} title="Take a look around" icon="spark" id="sample-title">
+        <p class="muted-text">Look around Plainhand with a made-up candidate and fictional roles. Nothing is sent, saved or submitted while the sample is open. No AI account needed.</p>
         ${store.demo ? html`<${Pill} tone="warn">The sample is open now</${Pill}>` : html`<${Button} iconEnd="arrow" onClick=${startDemo}>Take a look around</${Button}>`}
       </${Card}>
     </div>`;
@@ -210,15 +228,15 @@ export function ClearConversationDialog() {
 // workspace is backed up by the server before anything is replaced.
 export function ImportDialog({ data, preview }) {
   const when = preview.exportedAt ? new Date(preview.exportedAt).toLocaleDateString() : 'an unknown date';
-  return html`<${Dialog} title="Import this workspace?" size="sm" onClose=${closeDialog}>
-    <p>This replaces the workspace here with the export from ${when}${preview.name ? ` for ${preview.name}` : ''}. Your current workspace is backed up first.</p>
+  return html`<${Dialog} title="Import these files?" size="sm" onClose=${closeDialog}>
+    <p>This replaces what is saved here with the export from ${when}${preview.name ? ` for ${preview.name}` : ''}. What is saved here now is backed up first.</p>
     <ul class="check-list"><li><${Icon} name="briefcase" />${preview.jobs} role${preview.jobs === 1 ? '' : 's'}, ${preview.applied} submitted</li>
       <li><${Icon} name="layers" />${preview.interview} profile interview message${preview.interview === 1 ? '' : 's'}</li>
       ${preview.assistant ? html`<li><${Icon} name="layers" />${preview.assistant} assistant chat message${preview.assistant === 1 ? '' : 's'}</li>` : null}
       <li><${Icon} name="search" />${preview.sources} job source${preview.sources === 1 ? '' : 's'}</li></ul>
     ${preview.approvalsReset ? html`<${Notice} tone="warn">${preview.approvalsReset} packet approval${preview.approvalsReset === 1 ? ' is' : 's are'} reset: the PDFs are not part of an export, so review and regenerate packets before using them.</${Notice}>` : null}
     <p class="muted-text">Browser sign-ins and saved portal sessions do not move between computers.</p>${store.state.cloud ? html`<${Notice} tone="warn">Packet approvals, pending proposals, browser checkpoints and AI connection checks reset. Sign in to AI separately. Nothing is executed or submitted.</${Notice}>` : null}
-    <div class="dialog-actions"><${Button} class="ghost" data-autofocus onClick=${closeDialog}>Cancel</${Button}><${ActionButton} class="primary" icon="upload" onClick=${async () => { const r = await api(store.state.cloud ? 'workspace/import' : 'import', { data, confirm: true, ...(store.state.cloud ? { previewId: preview.previewId, digest: preview.digest, revision: preview.revision } : {}) }); closeDialog(); toast(`Workspace imported: ${r.jobs} role${r.jobs === 1 ? '' : 's'}. A backup of the previous workspace is in data/plainhand/backups.`); refresh(); }}>Replace and import</${ActionButton}></div>
+    <div class="dialog-actions"><${Button} class="ghost" data-autofocus onClick=${closeDialog}>Cancel</${Button}><${ActionButton} class="primary" icon="upload" onClick=${async () => { const r = await api(store.state.cloud ? 'workspace/import' : 'import', { data, confirm: true, ...(store.state.cloud ? { previewId: preview.previewId, digest: preview.digest, revision: preview.revision } : {}) }); closeDialog(); toast(`Workspace imported: ${r.jobs} role${r.jobs === 1 ? '' : 's'}. A backup of what was here before is in the Plainhand folder, under data/plainhand/backups.`); refresh(); }}>Replace and import</${ActionButton}></div>
   </${Dialog}>`;
 }
 
@@ -238,7 +256,7 @@ async function chooseImport(event) {
 
 export function AntigravityDialog() {
   return html`<${Dialog} title="Connect Antigravity" onClose=${closeDialog}>
-    <p>Run this command in your terminal once. Antigravity opens Google sign-in and keeps the account credentials in its own secure storage.</p>
+    <p>Type this command in Terminal (the app where you type commands), once. Antigravity opens Google sign-in and keeps the account credentials in its own secure storage.</p>
     <div class="code-box"><code>agy</code><${Button} class="small" icon="copy" onClick=${() => copy('agy')}>Copy</${Button}></div>
     <p>After signing in, come back and press Check and use. No API key is needed.</p>
     <div class="dialog-actions"><${LinkButton} href="https://www.antigravity.google/docs/install?tab=cli" external>Official setup guide</${LinkButton}><${Button} class="primary" onClick=${closeDialog}>Done</${Button}></div>
@@ -257,11 +275,11 @@ function SharingCard() {
   const toggle = async (kind, id, on) => {
     try {
       await api('action', { name: on ? 'context.include' : 'context.exclude', input: { [kind]: [id] } });
-      toast(on ? 'Shared again with your agent. Re-evaluate before preparing new packets.' : 'No longer shared. Approvals were cleared; prepare packets again when ready.');
+      toast(on ? 'Shared again with your AI. Re-evaluate before preparing new packets.' : 'No longer shared. Approvals were cleared; prepare packets again when ready.');
       await load(); refresh();
     } catch (e) { toast(e.message, true); }
   };
-  if (store.demo) return html`<p class="muted-text">The sample workspace shares nothing.</p>`;
+  if (store.demo) return html`<p class="muted-text">The example shares nothing.</p>`;
   if (error) return html`<${Notice} tone="danger">${error}</${Notice}>`;
   if (!view) return html`<p class="muted-text"><${Spinner} /> Loading…</p>`;
   const row = (kind, id, label, included, detail, disabled = false) => html`<li key=${kind + id} class="share-row">
@@ -271,7 +289,7 @@ function SharingCard() {
     <h3 class="sub-heading">Sources</h3>
     <ul class="share-list">${view.sources.map(s => row('sources', s.id, s.label, s.included, s.excludable ? `${s.characters.toLocaleString()} characters` : 'Always shared; exclude individual fields below', !s.excludable))}</ul>
     <h3 class="sub-heading">Profile fields</h3>
-    <ul class="share-list">${view.fields.map(f => row('fields', f.name, FIELD_LABELS[f.name] || f.name, f.included, f.neverShared ? 'Never shared with your agent; used only in your documents and forms' : f.present ? (f.included ? 'Shared' : 'Not shared') : 'Empty in your profile', f.neverShared))}</ul>
+    <ul class="share-list">${view.fields.map(f => row('fields', f.name, FIELD_LABELS[f.name] || f.name, f.included, f.neverShared ? 'Never shared with your AI; used only in your documents and forms' : f.present ? (f.included ? 'Shared' : 'Not shared') : 'Empty in your profile', f.neverShared))}</ul>
   </div>`;
 }
 
@@ -320,7 +338,7 @@ function DataPanel() {
 }
 
 async function exportWorkspace() {
-  if (store.demo) throw new Error('Leave the sample workspace to export your real data.');
+  if (store.demo) throw new Error('Leave the example to export your real data.');
   const data = await api('export');
   const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
   const href = URL.createObjectURL(blob), link = document.createElement('a');
@@ -373,7 +391,7 @@ function RemoteCard() {
         <${ActionButton} class="primary" icon="plug" disabled=${busy !== null || login?.status === 'running'} onClick=${connect}>Connect with Vercel</${ActionButton}>
         <${Button} icon="refresh" disabled=${busy !== null} onClick=${check}>I have signed in</${Button}>
       </div>
-      <details class="remote-advanced"><summary>Having trouble connecting?</summary><div class="disclosure-body"><p class="muted-text">Open a terminal in the Plainhand folder and run <code>npx vercel login</code>. Finish in the browser, then press “I have signed in”.</p></div></details>`
+      <details class="remote-advanced"><summary>Having trouble connecting?</summary><div class="disclosure-body"><p class="muted-text">Open Terminal (the app where you type commands) in the Plainhand folder and type <code>npx vercel login</code>. Finish in the browser, then press “I have signed in”.</p></div></details>`
     : html`
       <div class="action-row"><${Pill} tone="success" icon="checkCircle">Signed in to Vercel as ${remote.user}</${Pill}><${Button} class="ghost small" icon="refresh" disabled=${busy !== null} onClick=${check}>Check again</${Button}></div>
       ${remote.url ? html`
@@ -449,7 +467,7 @@ function UpdatesCard({ cloud, desktop }) {
         ${result?.version ? html`<p>Running version ${result.version}</p>` : null}
         ${cloud && updateReady ? html`<p>A new web version is ready.</p>` : result ? html`<p>${result.message}</p>` : null}
       </div>
-      ${result?.updateAvailable ? html`<p>Finish your work, then run <code>${localReleaseCommand(result.kind)}</code> in your terminal and restart Plainhand.</p>` : null}
+      ${result?.updateAvailable ? html`<p>Finish your work, then open Terminal (the app where you type commands), type <code>${localReleaseCommand(result.kind)}</code> and press Return. Then restart Plainhand: type <code>plainhand stop</code>, then <code>plainhand</code>.</p>` : null}
     `}
   </${Card}>`;
 }
@@ -457,9 +475,9 @@ function UpdatesCard({ cloud, desktop }) {
 export function WorkspacePage() {
   const state = store.state;
   const theme = useTheme();
-  if (state.cloud) return html`<${PageHeading} title="Online workspace" subtitle="Your candidate data is stored in Supabase on the server, rather than on this computer. Your connected AI receives context for the tasks you request." /><${Card} title="Your account and data"><${HostedBetaNotice} onWorkspace=${true} /><p>To move to the local app on your computer, export your workspace here and import it there. The local app installs with one command and brings its own Node.js (<a href="https://github.com/akhan157/Plainhand#quick-start" target="_blank" rel="noreferrer">install steps on GitHub</a>). Packaged desktop installers (.dmg and .exe) aren't released yet.</p><div class="action-row"><${ActionButton} icon="download" onClick=${exportWorkspace}>Export workspace</${ActionButton}><label class="button"><${Icon} name="upload" /><span>Upload a workspace export</span><input type="file" accept="application/json,.json" class="visually-hidden" aria-label="Upload a workspace export" onChange=${chooseImport} /></label><a class="button" href="/account/delete">Delete my account</a><a class="button" href="#help">Get help</a></div></${Card}><${UpdatesCard} cloud=${true} /><${MobileAppCard} cloud=${true} /><${DataPanel} />`;
+  if (state.cloud) return html`<${PageHeading} title="Online workspace" subtitle="Your candidate data is stored in Supabase on the server, rather than on this computer. Your connected AI receives context for the tasks you request." /><${Card} title="Your account and data"><${HostedBetaNotice} onWorkspace=${true} confirmed=${state.backupsConfirmed === true} /><p>To move to the local app on your computer, export your workspace here and import it there. The local app installs with one command and brings its own Node.js (<a href="https://github.com/akhan157/Plainhand#quick-start" target="_blank" rel="noreferrer">install steps on GitHub</a>). Packaged desktop installers (.dmg and .exe) aren't released yet.</p><div class="action-row"><${ActionButton} icon="download" onClick=${exportWorkspace}>Export workspace</${ActionButton}><label class="button"><${Icon} name="upload" /><span>Upload a workspace export</span><input type="file" accept="application/json,.json" class="visually-hidden" aria-label="Upload a workspace export" onChange=${chooseImport} /></label><a class="button" href="/account/delete">Delete my account</a><a class="button" href="#help">Get help</a></div></${Card}><${ConnectedApps} /><${UpdatesCard} cloud=${true} /><${MobileAppCard} cloud=${true} /><${DataPanel} />`;
   return html`
-    <${PageHeading} title="Workspace" subtitle="Your data is inspectable, portable and kept separate from the application code." />
+    <${PageHeading} title="Settings and files" subtitle="Your data is saved on this computer, you can look at it, and you can move it to another computer." />
     <${Card} title="Appearance" icon=${theme.resolved === 'dark' ? 'moon' : 'sun'} id="appearance-title" subtitle="Your choice is saved in this browser and shared between its tabs.">
       <div class="field appearance"><label for="theme-preference">Color theme</label>
         <select id="theme-preference" value=${theme.preference} onChange=${e => window.plainhandTheme.set(e.currentTarget.value)}>${[['system', 'Follow system'], ['light', 'Light'], ['dark', 'Dark']].map(([v, l]) => html`<option value=${v}>${l}</option>`)}</select>
@@ -473,10 +491,10 @@ export function WorkspacePage() {
     <div class="two-col">
       <${Card} title="Your files & context" icon="file" id="files-title">
         <p class="muted-text">Identity and targets are saved to <code>config/profile.yml</code>. Your resume stays in <code>cv.md</code>, and existing structured resume sources are respected. Conversation, voice, task history and application checkpoints live in <code>data/plainhand/workspace.json</code>.</p>
-        <h3 class="sub-heading" id="sharing-title">What your agent sees</h3>
-        <p class="muted-text">Each task sends these to ${state.provider ? providerNames[state.provider] || 'your provider' : 'your provider'}. Turn off anything you would rather keep private. Your agent can suggest turning things off, but only you can turn them back on.</p>
+        <h3 class="sub-heading" id="sharing-title">What your AI sees</h3>
+        <p class="muted-text">Each task sends these to ${state.provider ? providerNames[state.provider] || 'your provider' : 'your provider'}. Turn off anything you would rather keep private. Plainhand can suggest turning things off, but only you can turn them back on.</p>
         <${SharingCard} />
-        <${Notice} tone="warn">Changing what is shared clears packet approvals, so every packet matches what your agent actually saw.</${Notice}>
+        <${Notice} tone="warn">Changing what is shared clears packet approvals, so every set of application documents matches what your AI actually saw.</${Notice}>
         <div class="action-row"><${ActionButton} class="primary" icon="download" onClick=${exportWorkspace}>Export workspace</${ActionButton}>
           <label class=${'button' + (store.demo ? ' disabled' : '')}><${Icon} name="upload" /><span>Import a workspace</span><input type="file" accept="application/json,.json" class="visually-hidden" disabled=${store.demo} aria-label="Import a workspace export" onChange=${chooseImport} /></label>
           <${Button} icon="brain" onClick=${() => navigate('profile')}>Edit my profile</${Button}></div>

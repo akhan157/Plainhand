@@ -200,12 +200,12 @@ try {
   await strength.getByRole('textbox', { name: 'Company (optional)' }).fill('Test Company');
   await strength.getByRole('textbox', { name: 'Role (optional)' }).fill('Graduate Engineer');
   await strength.getByRole('button', { name: 'Add and evaluate' }).click();
-  await toast(page, 'Queued.');
+  await toast(page, 'Started.');
   await settle();
   await strength.getByText(/1 of 3 evaluated roles needed/).waitFor();
   await strength.getByRole('combobox', { name: 'Or evaluate a job you saved' }).selectOption({ label: 'Saved Co — Test Engineer' });
   await strength.getByRole('button', { name: 'Evaluate this role' }).click();
-  await toast(page, 'Queued.');
+  await toast(page, 'Started.');
   await settle();
   await strength.getByText(/2 of 3 evaluated roles needed/).waitFor();
   await strength.getByRole('textbox', { name: 'Job posting link' }).fill('https://jobs.lever.co/test/101');
@@ -226,7 +226,7 @@ try {
   // ── Step 4 again: answer what is still to learn, rebuild, approve ─────────
   await openStep(page, /Check how Plainhand sees you/);
   await page.getByRole('button', { name: 'Build understanding' }).click();
-  await toast(page, 'Queued.');
+  await toast(page, 'Started.');
   await settle();
   await understanding.getByRole('textbox', { name: 'Testing outcomes need more detail.' }).fill('The load tests found a weak weld; the fix passed every later test.');
   await understanding.getByRole('button', { name: 'Save answers and rebuild' }).click();
@@ -240,7 +240,7 @@ try {
   failReview = true;
   await openStep(page, /Approve your master resume/);
   await page.getByRole('button', { name: 'Write my master resume' }).click();
-  await toast(page, 'Queued.');
+  await toast(page, 'Started.');
   await settle();
   const master = page.locator('section[aria-labelledby="standard-title"]');
   await master.getByText('The fact check flagged your new draft').waitFor();
@@ -273,7 +273,7 @@ try {
   const panel = page.locator('aside.context');
   await panel.getByRole('button', { name: 'Choose this role' }).click();
   await panel.getByRole('button', { name: 'Prepare application', exact: true }).click();
-  await toast(page, 'Queued.');
+  await toast(page, 'Started.');
   await settle();
   await panel.getByRole('tab', { name: 'Packet', exact: true }).click();
   await panel.getByText('Plainhand could not finish this packet', { exact: false }).waitFor();
