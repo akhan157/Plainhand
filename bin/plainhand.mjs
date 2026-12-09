@@ -219,6 +219,7 @@ if (!(await isFree(port))) {
 }
 
 const serverArgs = [path.join(APP_ROOT, 'plainhand-server.mjs'), '--port', String(chosenPort), '--data-root', dataRoot];
+const serverCwd = checkout ? APP_ROOT : dataRoot;
 
 // The installed command sets PLAINHAND_DEFAULT_BACKGROUND, so typing plainhand leaves it
 // running when the window closes; --foreground keeps it in the window.
@@ -228,7 +229,7 @@ if ((flags.has('--background') || process.env.PLAINHAND_DEFAULT_BACKGROUND === '
   mkdirSync(path.dirname(LOG_FILE), { recursive: true });
   try { if (statSync(LOG_FILE).size > 1_000_000) writeFileSync(LOG_FILE, ''); } catch { /* no log yet */ }
   const log = openSync(LOG_FILE, 'a');
-  const background = spawn(process.execPath, serverArgs, { cwd: APP_ROOT, stdio: ['ignore', log, log], detached: true, windowsHide: true, env: childEnv });
+  const background = spawn(process.execPath, serverArgs, { cwd: serverCwd, stdio: ['ignore', log, log], detached: true, windowsHide: true, env: childEnv });
   closeSync(log);
   let exited = null;
   background.on('exit', code => { exited = code ?? 1; });
@@ -250,7 +251,7 @@ if ((flags.has('--background') || process.env.PLAINHAND_DEFAULT_BACKGROUND === '
   process.exit(0);
 }
 
-const child = spawn(process.execPath, serverArgs, { cwd: APP_ROOT, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, env: childEnv });
+const child = spawn(process.execPath, serverArgs, { cwd: serverCwd, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, env: childEnv });
 
 let opened = false;
 child.stdout.on('data', chunk => {

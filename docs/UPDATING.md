@@ -9,11 +9,20 @@ AI sign-in on your computer. You do not set Plainhand up again.
 | Where you use Plainhand | How updates arrive |
 | --- | --- |
 | Hosted web app and installed iPhone or Android PWA | Deployments are served by the hosted site. Open **Workspace → Web app updates → Check web version** for a manual check, then use **Reload** when a new version is ready. Each open tab can reload when you are ready. |
-| Local browser app | The app checks for a release when it opens and shows the update command if one is available. Choose **Later** to dismiss the notice for that tab session. You can also check from **Workspace → Local app updates**. An AI agent session (Claude Code, Codex, Gemini, OpenCode) in a local checkout also checks at startup and offers to run the update. |
+| Local browser app | The app checks for a release when it opens and offers a one-click **Update & restart** button if one is available (or choose **Later** to dismiss the notice for that tab session). You can also check and update from **Settings → Local app updates**. Plainhand downloads the release, updates your saved data, restarts itself, and reloads your browser tab automatically. An AI agent session (Claude Code, Codex, Gemini, OpenCode) in a local checkout also checks at startup and offers to run the update. |
 | Windows desktop installer and Linux AppImage | Open **Help → Check for updates**. The updater asks before downloading, then asks before restarting to install. Windows updates require published signed installers. |
 | Native Android app | Open **Workspace → Android app updates → Check for updates**. Open the GitHub release to download the APK and confirm the install in Android. Release APKs must use the same signing key. A debug APK needs to be replaced separately. |
 | Read-only remote dashboard | The dashboard offers **Reload dashboard** after its web interface changes. **Refresh** fetches the current tracker data. |
 | Chrome or Edge extension | The browser manages updates for a store-installed extension. For an unpacked copy, replace the extension files with the new build and click **Reload** on the browser's Extensions page. |
+
+## Updating inside Plainhand (one click)
+
+When a newer release is available, press **Update & restart** in the banner at
+the top of Plainhand (or open **Settings → Local app updates**, press
+**Check local release**, then **Update & restart**). Plainhand installs the
+release, migrates your workspace if needed, restarts itself on the same address,
+and reloads the page automatically. If a task, sign-in or application browser
+window is open, Plainhand asks you to finish or close it first.
 
 ## Local update command
 

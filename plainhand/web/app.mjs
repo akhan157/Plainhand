@@ -216,13 +216,13 @@ function App() {
     <a class="skip-link" href="#main">Skip to content</a>
     <${Header} />
     ${pwa.updateReady ? html`<div class="update-banner" role="status"><${Icon} name="refresh" /><span>A new version of Plainhand is ready.</span><button type="button" class="button small primary" onClick=${applyUpdate}>Reload</button></div>` : null}
-    ${store.state.releaseNotices && !store.state.cloud && !store.state.desktop && !store.demo ? html`<${LocalReleaseNotice} />` : null}
+    ${!store.state.cloud && !store.state.desktop && !store.demo ? html`<${LocalReleaseNotice} checkOnMount=${Boolean(store.state.releaseNotices)} />` : null}
     ${store.demo ? html`<div class="demo-banner" role="note"><${Icon} name="spark" /><span><strong>Example.</strong> Made-up candidate and roles · nothing here is saved or sent.</span><button type="button" class="button small" onClick=${exitDemo}>Back to my own work</button></div>` : null}
     <div class="frame">
       <${Nav} />
       ${store.navOpen ? html`<div class="scrim nav-scrim" onClick=${() => update({ navOpen: false })}></div>` : null}
       <main id="main" class="content" tabindex="-1">
-        ${store.offline ? html`<div class="offline-banner" role="alert"><${Icon} name="alert" /><span>${store.state.cloud ? (store.offlineReason === 'expired' ? 'Your session expired. Reload Plainhand to continue.' : 'Connection lost. Check your internet connection and reload if needed.') : stoppedMessage()}</span></div>` : null}
+        ${store.offline && !store.restarting ? html`<div class="offline-banner" role="alert"><${Icon} name="alert" /><span>${store.state.cloud ? (store.offlineReason === 'expired' ? 'Your session expired. Reload Plainhand to continue.' : 'Connection lost. Check your internet connection and reload if needed.') : stoppedMessage()}</span></div>` : null}
         <${Page} key=${store.view} />
       </main>
       <${ContextPanel} docked=${docked} />
