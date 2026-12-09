@@ -186,7 +186,7 @@ export function formatNotes(format, layout = {}) {
   if (!sections.length) notes.push('I could not find any section headings in this PDF, so no section names or order were read. Type them in below, or use the default.');
   else if (!sections.some(name => WORK_SECTION.test(name))) {
     const why = layout.columns > 1 ? 'The page has columns, and its work history heading was not readable as a heading' : layout.later?.length ? 'No heading for it was found on any page I read' : 'No heading for it was found on the first page';
-    notes.push(`I could not find your work history section (Experience, Employment or similar) in this PDF. ${why}. Add its name to the section list below, or your drafts may leave it out.`);
+    notes.push(`I could not find your work history section (Experience, Employment or similar) in this PDF. ${why}. If your resume has one, add its name to the section list below, or your drafts may leave it out. If you haven’t had a job yet, that’s fine: leave the list as it is.`);
   }
   return notes;
 }

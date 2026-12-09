@@ -177,7 +177,8 @@ async function main() {
 async function journey() {
   // Port 3210 taken by another program: Plainhand moves to the next free port and says
   // so, and the other program keeps its port.
-  const squatter = net.createServer(socket => socket.end('not plainhand\n'));
+  // It reads (and ignores) what it is sent, so it notices when the other side hangs up and can close.
+  const squatter = net.createServer(socket => { socket.on('error', () => {}); socket.resume(); socket.end('not plainhand\n'); });
   await listenOn(squatter, PORT);
   try {
     const busy = startLauncher(['--no-open'], cleanEnv());
@@ -252,7 +253,10 @@ async function journey() {
     await toast(page, 'Profile saved.');
     await openStep(page, /^\d Your resume format/);
     await page.getByLabel('Resume PDF to read the format from').setInputFiles({ name: 'my-resume.pdf', mimeType: 'application/pdf', buffer: pdf });
-    await toast(page, 'Read your format.');
+    // A new graduate's resume (Projects, Education) has no work history heading: the reader
+    // says so, and says that is fine for someone who hasn't had a job yet.
+    await toast(page, 'I read your format, but not everything.');
+    await page.getByText(/If you haven’t had a job yet, that’s fine/).waitFor();
     await page.getByRole('button', { name: 'Save format', exact: true }).click();
     await toast(page, 'Format saved.');
     await shot(page, 'profile-format-saved');
