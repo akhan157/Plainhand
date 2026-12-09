@@ -150,6 +150,13 @@ Plainhand never reads your credentials; the provider signs in on its own.
 
 ## Updating
 
+When a newer release is available, press **Update & restart** in the banner at
+the top of Plainhand (or in **Settings → Local app updates**). Plainhand
+installs the release, keeps your saved work, restarts itself, and reloads the
+page automatically.
+
+From a terminal, you can also run:
+
 ```bash
 plainhand update
 ```

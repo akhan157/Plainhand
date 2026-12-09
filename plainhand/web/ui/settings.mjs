@@ -4,7 +4,7 @@ import { html, useEffect, useState, store, api, refresh, toast, loadProviders, n
 import { ActionButton, Button, IconButton, LinkButton, Card, PageHeading, Notice, HostedBetaNotice, Pill, Empty, Dialog, Spinner } from './components.mjs';
 import { startDemo } from './home.mjs';
 import { agentClient } from './agent.mjs';
-import { localReleaseCommand } from './local-release.mjs';
+import { checkLocalRelease, localReleaseCommand, startLocalUpdate, useLocalRelease } from './local-release.mjs';
 import { applyUpdate, checkForWebUpdate, MobileAppCard, usePwa } from './pwa.mjs';
 import { ConnectedApps } from './claude-connect.mjs';
 import { ExtensionCard } from './extension-card.mjs';
@@ -438,37 +438,55 @@ function AutonomyCard() {
 
 function UpdatesCard({ cloud, desktop }) {
   const { updateReady } = usePwa();
-  const [checking, setChecking] = useState(false);
-  const [result, setResult] = useState(null);
+  const [cloudChecking, setCloudChecking] = useState(false);
+  const [cloudResult, setCloudResult] = useState(null);
+  const local = useLocalRelease();
+  const busy = local.starting || local.job.state === 'updating' || local.job.state === 'restarting' || local.reconnecting;
   const check = async () => {
-    setChecking(true);
-    setResult(null);
-    try {
-      if (cloud) {
+    if (cloud) {
+      setCloudChecking(true);
+      setCloudResult(null);
+      try {
         const checked = await checkForWebUpdate();
-        setResult({ message: checked ? 'Checked for a new web version.' : 'Reload this page to get the latest web version.' });
-      } else {
-        const info = await api('update/check');
-        setResult({
-          ...info,
-          message: !info.latest ? 'Could not check for a release. Try again when you are online.'
-            : info.updateAvailable ? `Plainhand ${info.latest.replace(/^v/, '')} is available.` : 'You have the latest local release.',
-        });
-      }
-    } catch {
-      setResult({ message: 'Could not check for updates. Try again later.' });
-    } finally { setChecking(false); }
+        setCloudResult({ message: checked ? 'Checked for a new web version.' : 'Reload this page to get the latest web version.' });
+      } catch {
+        setCloudResult({ message: 'Could not check for updates. Try again later.' });
+      } finally { setCloudChecking(false); }
+      return;
+    }
+    await checkLocalRelease({ force: true });
   };
+  const localMessage = local.checkError
+    || (local.checked && local.release
+      ? (!local.release.latest ? 'Could not check for a release. Try again when you are online.'
+        : local.release.updateAvailable ? `Plainhand ${local.release.latest.replace(/^v/, '')} is available.`
+        : 'You have the latest local release.')
+      : '');
+  const versionLabel = (local.job.version || local.job.targetVersion || local.release?.latest || '').replace(/^v/, '');
   return html`<${Card} title=${cloud ? 'Web app updates' : 'Local app updates'} icon="refresh">
-    ${desktop ? html`<p>In the desktop app, open <strong>Help → Check for updates</strong>.</p>` : html`
-      ${cloud ? html`<p>Plainhand updates online. Reload when a new web version is ready.</p>` : null}
-      <div class="action-row"><${Button} disabled=${checking} onClick=${check}>${checking ? 'Checking…' : cloud ? 'Check web version' : 'Check local release'}</${Button}>
-        ${cloud && updateReady ? html`<${Button} onClick=${applyUpdate}>Reload web app</${Button}>` : null}</div>
+    ${desktop ? html`<p>In the desktop app, open <strong>Help → Check for updates</strong>.</p>` : cloud ? html`
+      <p>Plainhand updates online. Reload when a new web version is ready.</p>
+      <div class="action-row"><${Button} disabled=${cloudChecking} onClick=${check}>${cloudChecking ? 'Checking…' : 'Check web version'}</${Button}>
+        ${updateReady ? html`<${Button} onClick=${applyUpdate}>Reload web app</${Button}>` : null}</div>
       <div role="status">
-        ${result?.version ? html`<p>Running version ${result.version}</p>` : null}
-        ${cloud && updateReady ? html`<p>A new web version is ready.</p>` : result ? html`<p>${result.message}</p>` : null}
+        ${updateReady ? html`<p>A new web version is ready.</p>` : cloudResult ? html`<p>${cloudResult.message}</p>` : null}
       </div>
-      ${result?.updateAvailable ? html`<p>Finish your work, then open Terminal (the app where you type commands), type <code>${localReleaseCommand(result.kind)}</code> and press Return. Then restart Plainhand: type <code>plainhand stop</code>, then <code>plainhand</code>.</p>` : null}
+    ` : html`
+      <div class="action-row">
+        <${Button} disabled=${local.checking || busy} onClick=${check}>${local.checking ? 'Checking…' : 'Check local release'}</${Button}>
+        ${local.release?.updateAvailable && !busy ? html`<${Button} class="primary" icon="refresh" disabled=${store.demo} onClick=${startLocalUpdate}>Update & restart</${Button}>` : null}
+      </div>
+      <div role="status">
+        ${local.release?.version ? html`<p>Running version ${local.release.version}</p>` : null}
+        ${local.reconnecting || local.job.state === 'restarting'
+          ? html`<p class="loading-row"><${Spinner} />${local.restartTimedOut ? 'Plainhand is taking longer than expected to restart. Your saved work is safe; open Plainhand again if needed.' : `Restarting Plainhand${versionLabel ? ` (${versionLabel})` : ''}… This page will reload by itself.`}</p>`
+          : local.job.state === 'updating'
+            ? html`<p class="loading-row"><${Spinner} />${local.job.step || 'Downloading and installing the new release…'} Keep this page open.</p>`
+            : localMessage ? html`<p>${localMessage}</p>` : null}
+      </div>
+      ${local.busyError ? html`<${Notice} tone="warn">${local.busyError}</${Notice}>` : null}
+      ${local.job.state === 'failed' ? html`<${Notice} tone="warn" title="Update did not finish">${local.job.error}</${Notice}>` : null}
+      ${local.release?.updateAvailable ? html`<p class="muted-text">Updates Plainhand and restarts it automatically. Your saved work and AI sign-ins are kept. Or run <code>${localReleaseCommand(local.release.kind)}</code> in Terminal.</p>` : null}
     `}
   </${Card}>`;
 }

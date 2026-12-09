@@ -4,7 +4,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { randomUUID, randomBytes, timingSafeEqual } from 'node:crypto';
 import { readFile, rm } from 'node:fs/promises';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import os from 'node:os';
 import { Workspace, digest, now, requireText, cleanText, syncTracker, hasEvidence, storyKey } from './plainhand/store.mjs';
 import { Workflow, assertPacketFresh, packetIdentity, packetIsStale, suggestFormAnswers } from './plainhand/workflow.mjs';
@@ -43,6 +43,7 @@ import { versionedServiceWorker } from './plainhand/web-revision.mjs';
 import { buildProblemReport, serverLog, captureConsole } from './plainhand/support-report.mjs';
 import { createLocalExtension } from './plainhand/local-extension.mjs';
 import { remoteStatus, beginVercelLogin, cancelVercelLogin, publishDashboard, updateRemoteSettings, forgetRemote, rotateRemotePassword, startAutoPublish } from './plainhand/remote.mjs';
+import { createLocalUpdater } from './plainhand/local-update.mjs';
 
 const APP_ROOT = path.dirname(fileURLToPath(import.meta.url));
 const WEB_ROOT = path.join(APP_ROOT, 'plainhand/web');
@@ -77,7 +78,7 @@ const FORMAT_SAMPLE = {
 };
 
 const autofillBudgetMs = () => Number(process.env.PLAINHAND_AUTOFILL_BUDGET_MS) || 150_000;
-export async function createPlainhand({ root = APP_ROOT, workflowOptions = {}, browser, providers = inspectProviders, features = FEATURES, startFeatures = true, chatgptOptions = {}, releaseNotices = false, resumeScanner = readScanWithClaude } = {}) {
+export async function createPlainhand({ root = APP_ROOT, workflowOptions = {}, browser, providers = inspectProviders, features = FEATURES, startFeatures = true, chatgptOptions = {}, releaseNotices = false, resumeScanner = readScanWithClaude, localUpdateOptions = {} } = {}) {
   const workspace = new Workspace(root);
   // A workspace written by an older Plainhand is migrated before anything reads it. The
   // state file is backed up first; a corrupt or newer-than-this-code state is refused.
@@ -110,17 +111,32 @@ export async function createPlainhand({ root = APP_ROOT, workflowOptions = {}, b
   // The browser extension's routes and its one-click pairing (plainhand/local-extension.mjs).
   const localExtension = createLocalExtension({ workspace, registry, sessionToken: token, version: appVersion(), webRoot: WEB_ROOT });
   let providerCache = null;
-  let releaseCheck;
-  let releaseCheckedAt = 0;
-  function checkLocalRelease() {
-    if (!releaseCheck || Date.now() - releaseCheckedAt >= 60_000) {
-      releaseCheckedAt = Date.now();
-      releaseCheck = runProcess(process.execPath, [path.join(APP_ROOT, 'lib/plainhand-update.mjs'), 'check', '--json'], {
-        cwd: APP_ROOT, timeout: 20_000, maxOutput: 4096, env: { ...process.env, PLAINHAND_APP_ROOT: APP_ROOT },
-      }).then(({ stdout }) => JSON.parse(stdout)).catch(() => ({ latest: null }));
+  let server;
+  async function updateBusyReason() {
+    const state = await workspace.load();
+    if (state.tasks.some(t => ['queued', 'running'].includes(t.status))) {
+      return 'A task is still running. Wait for it to finish or cancel it in Activity, then try Update & restart again.';
     }
-    return releaseCheck;
+    if (agent.turn) {
+      return 'Plainhand is still answering in chat. Wait for it to finish, then try Update & restart again.';
+    }
+    if ([...logins.values()].some(l => l.status === 'running') || (await chatgpt.status().catch(() => null))?.status === 'waiting') {
+      return 'Finish or cancel your AI sign-in first, then try Update & restart again.';
+    }
+    if (browser?.sessions instanceof Map && [...browser.sessions.values()].some(s => s && !s.page?.isClosed?.())) {
+      return 'An application browser window is still open. Finish submitting or close it first, then try Update & restart again.';
+    }
+    return null;
   }
+  const localUpdater = createLocalUpdater({
+    appRoot: APP_ROOT,
+    dataRoot: workspace.root,
+    getPort: () => server?.address?.()?.port,
+    isBusy: updateBusyReason,
+    emit: broadcast,
+    log: message => serverLog.add(message),
+    ...localUpdateOptions,
+  });
   function json(res, status, data) { res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' }); res.end(JSON.stringify(data)); }
   async function body(req) {
     let text = '';
@@ -180,7 +196,7 @@ export async function createPlainhand({ root = APP_ROOT, workflowOptions = {}, b
     const { expected, readback, attachments, ...result } = fill;
     return { result, check };
   }
-  const server = http.createServer(async (req, res) => {
+  server = http.createServer(async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('X-Frame-Options', 'DENY');
@@ -225,6 +241,10 @@ export async function createPlainhand({ root = APP_ROOT, workflowOptions = {}, b
         if (req.method === 'GET' && url.pathname === '/api/mcp/actions') return json(res, 200, { actions: registry.list({ tiers: ['read', 'write', 'candidate'] }) });
         if (req.method !== 'POST' || !/^application\/json\b/.test(req.headers['content-type'] || '')) return json(res, 415, { error: 'Send application/json.' });
         const input = await body(req);
+      if (url.pathname === '/api/update/apply' && !process.env.PLAINHAND_RUNTIME) {
+        const { status } = await localUpdater.start();
+        return json(res, 202, status);
+      }
         if (url.pathname === '/api/mcp/action') {
           const { result, undoToken, taintSources } = await registry.run(cleanText(input.name, 100), input.input ?? {}, { actor: 'mcp', reason: cleanText(input.reason, 200) || null });
           return json(res, 200, { ok: true, result, undoToken, taintSources });
@@ -240,7 +260,11 @@ export async function createPlainhand({ root = APP_ROOT, workflowOptions = {}, b
       const supplied = Buffer.from(req.headers['x-plainhand-token'] || url.searchParams.get('token') || '');
       if (supplied.length !== token.length || !timingSafeEqual(supplied, Buffer.from(token))) return json(res, 403, { error: 'Your session expired. Reload Plainhand.' });
       if (req.method === 'GET' && url.pathname === '/api/update/check' && !process.env.PLAINHAND_RUNTIME) {
-        return json(res, 200, await checkLocalRelease());
+        const force = url.searchParams.get('force') === '1' || req.headers['x-plainhand-check-force'] === '1';
+        return json(res, 200, await localUpdater.check({ force }));
+      }
+      if (req.method === 'GET' && url.pathname === '/api/update/status' && !process.env.PLAINHAND_RUNTIME) {
+        return json(res, 200, localUpdater.status());
       }
       if (req.method === 'GET' && url.pathname === '/api/state') {
         const state = await workspace.load();
@@ -332,6 +356,10 @@ export async function createPlainhand({ root = APP_ROOT, workflowOptions = {}, b
       if (req.method !== 'POST') return json(res, 404, { error: 'Not found.' });
       if (!/^application\/json\b/.test(req.headers['content-type'] || '')) return json(res, 415, { error: 'Send application/json.' });
       const input = await body(req);
+      if (url.pathname === '/api/update/apply' && !process.env.PLAINHAND_RUNTIME) {
+        const { status } = await localUpdater.start();
+        return json(res, 202, status);
+      }
       if (url.pathname === '/api/profile') {
         await workspace.saveProfile(input.profile, input.revision);
         return json(res, 200, { ok: true });
@@ -745,13 +773,14 @@ export async function createPlainhand({ root = APP_ROOT, workflowOptions = {}, b
         return json(res, 200, result);
       }
       return json(res, 404, { error: 'Not found.' });
-    } catch (error) { serverLog.add(`${req.method} ${String(req.url).split('?')[0]} failed: ${error.message}`); return json(res, 400, { error: error.message, ...(error.code ? { code: error.code } : {}), ...(error.panel ? { panel: error.panel } : {}), ...(error.undoConsumed ? { undoConsumed: true } : {}) }); }
+    } catch (error) { serverLog.add(`${req.method} ${String(req.url).split('?')[0]} failed: ${error.message}`); const status = Number.isInteger(error.statusCode) ? error.statusCode : 400; return json(res, status, { error: error.message, ...(error.code ? { code: error.code } : {}), ...(error.panel ? { panel: error.panel } : {}), ...(error.undoConsumed ? { undoConsumed: true } : {}) }); }
   });
   server.requestTimeout = 240000;
   // Tell a local MCP bridge where this server is. Owner-only, removed on shutdown.
   server.on('listening', () => { workspace.write(LOCAL_API_FILE, JSON.stringify({ port: server.address().port, mcpToken, pid: process.pid, startedAt: now() }) + '\n').catch(() => {}); });
   server.headersTimeout = 15000;
-  const close = async () => {
+  let closing = null;
+  const close = () => (closing ||= (async () => {
     const stopped = workflow.stop();
     agent.turn?.controller.abort();
     cancelVercelLogin();
@@ -767,14 +796,14 @@ export async function createPlainhand({ root = APP_ROOT, workflowOptions = {}, b
     const closed = new Promise(resolve => server.close(resolve));
     server.closeAllConnections?.();
     await closed;
-  };
+  })());
   // Background feature work (e.g. scheduled scans) starts once the app is assembled.
   if (startFeatures) {
     for (const feature of features) { const stop = await feature.start?.({ workspace, workflow, registry, emit: broadcast }); if (stop) stops.push(stop); }
     const stopRemote = await startAutoPublish({ workspace, emit: broadcast });
     if (stopRemote) stops.push(stopRemote);
   }
-  return { server, workspace, workflow, registry, agent, token, close, chatgpt };
+  return { server, workspace, workflow, registry, agent, token, close, chatgpt, localUpdater };
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
@@ -784,9 +813,25 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   const port = portIndex >= 0 ? Number(process.argv[portIndex + 1]) : Number(process.env.PLAINHAND_PORT || 3210);
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('Choose a port between 1 and 65535.');
   const dataRoot = rootIndex >= 0 ? path.resolve(process.argv[rootIndex + 1]) : APP_ROOT;
+  // In installer mode, keep cwd out of the replaceable app directory (matters on Windows).
+  if (!existsSync(path.join(APP_ROOT, '.git')) && dataRoot !== APP_ROOT && process.cwd() === APP_ROOT) {
+    try { process.chdir(dataRoot); } catch { /* ignore if dataRoot does not exist yet */ }
+  }
   // Downloaded AI programs live with the person's workspace, which updates never replace.
   process.env.PLAINHAND_CONNECTORS ||= path.join(dataRoot, 'data', 'plainhand', 'connectors');
-  const app = await createPlainhand({ root: dataRoot, releaseNotices: true });
+  let app;
+  app = await createPlainhand({
+    root: dataRoot,
+    releaseNotices: true,
+    localUpdateOptions: {
+      onRestart: async result => {
+        const version = result?.version ? ` ${result.version}` : '';
+        console.log(`\n  Plainhand updated to${version} and is restarting on http://127.0.0.1:${port}.\n`);
+        await app.close();
+        process.exit(0);
+      },
+    },
+  });
   app.server.on('error', error => {
     console.error(error.code === 'EADDRINUSE'
       ? `Plainhand could not start because something is already using this address. Plainhand may already be running: open http://127.0.0.1:${port} in your browser. Otherwise start it on another address with --port ${port + 1}.`
