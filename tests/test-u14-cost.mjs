@@ -355,13 +355,13 @@ test('a JSON reply wrapped in prose or a fenced block is still read; prose alone
   const envelope = result => JSON.stringify({ type: 'result', result });
   assert.deepEqual(parseAgentJson(envelope('Here is the reply:\n```json\n{"say":"Hi {there}","actions":[]}\n```\nThanks.')), { say: 'Hi {there}', actions: [] });
   assert.deepEqual(parseAgentJson(envelope('{"a":1}')), { a: 1 });
-  assert.throws(() => parseAgentJson(envelope('no json here')), /unreadable result/);
+  assert.throws(() => parseAgentJson(envelope('no json here')), /could not be read/);
 });
 
 test('review fdff850: the output cap is 2 MB unless the caller asks for more, whatever onOutput is', async () => {
   const { runProcess } = await import('../plainhand/agents.mjs');
   const big = ['-c', "head -c 2100000 /dev/zero | tr '\\0' 'a'"];
-  await assert.rejects(runProcess('sh', big, { onOutput: () => {} }), /exceeded the limit/);
+  await assert.rejects(runProcess('sh', big, { onOutput: () => {} }), /too long to read/);
   const out = await runProcess('sh', big, { onOutput: () => {}, maxOutput: 8000000 });
   assert.equal(String(out.stdout ?? out).length >= 2100000, true);
 });

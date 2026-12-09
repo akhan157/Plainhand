@@ -282,7 +282,7 @@ test('without a ready profile the scan still saves roles and explains the skippe
     await h.runNow(campaign.id);
     const run = await h.lastRun(campaign.id);
     assert.equal(run.surfaced.length, 1);
-    assert.match(run.notes[0], /Automatic evaluation skipped: Connect and select an agent first/);
+    assert.match(run.notes[0], /Automatic evaluation skipped: Connect an AI first/);
     const runs = JSON.parse(await h.app.workspace.read('data/plainhand/campaign-runs.json'));
     assert.deepEqual(runs.evaluations[campaign.id], {}, 'a skipped evaluation does not use the daily limit');
   } finally { await h.close(); }

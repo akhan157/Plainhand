@@ -37,6 +37,7 @@ const SCREEN_BY_FILE = {
   'settings.mjs': 'Workspace and Connections',
   'connect-data.mjs': 'Connections',
   'onboarding.mjs': 'Get started, Help and dialogs',
+  'support.mjs': 'Get help',
   'conversation.mjs': 'conversation panel and task cards',
   'followups.mjs': 'application Record tab (follow-ups)',
   'inbox.mjs': 'Applications (emails)',

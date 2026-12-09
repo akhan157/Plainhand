@@ -263,10 +263,10 @@ test('interrupted tasks recover visibly; cancellation prevents late model result
 test('CLI parsing, provider restrictions, prompt transport and process cancellation', async () => {
   assert.deepEqual(parseAgentJson('{"result":"```json\\n{\\"ok\\":true}\\n```"}'), { ok: true });
   assert.deepEqual(parseAgentJson('{"structured_output":{"ok":true}}'), { ok: true });
-  assert.throws(() => parseAgentJson('{"is_error":true}'), /did not finish/);
-  assert.throws(() => parseAgentJson('not json'), /unreadable/);
+  assert.throws(() => parseAgentJson('{"is_error":true}'), /Something went wrong/);
+  assert.throws(() => parseAgentJson('not json'), /could not be read/);
   assert.deepEqual(parseAntigravityStream('{"event":"init"}\n{"event":"result","result":{"status":"SUCCESS","response":"{\\"ok\\":true}"}}\n'), { ok: true });
-  assert.throws(() => parseAntigravityStream('{"event":"result","result":{"status":"ERROR","response":""}}'), /did not finish/);
+  assert.throws(() => parseAntigravityStream('{"event":"result","result":{"status":"ERROR","response":""}}'), /Something went wrong/);
   for (const id of ['codex', 'claude', 'antigravity']) {
     const value = await executeAgent(id, 'Return ok', { private: 'candidate evidence' }, { runner: async (cmd, args, opts) => {
       assert.ok(opts.input.includes('candidate evidence'));
@@ -589,11 +589,11 @@ test('explicit task retries are linked and counted separately from normal agent 
 
 // ── CLI subprocess parsing and cleanup (plainhand/agents.mjs) ─────────────────
 test('a truncated reply never yields its complete inner object', () => {
-  assert.throws(() => parseAgentJson('{"result": {"passed": true, "issues": []}'), /unreadable result/);
-  assert.throws(() => parseAgentJson('Here you go: {"review": {"passed": true}, "issues": ['), /unreadable result/);
+  assert.throws(() => parseAgentJson('{"result": {"passed": true, "issues": []}'), /could not be read/);
+  assert.throws(() => parseAgentJson('Here you go: {"review": {"passed": true}, "issues": ['), /could not be read/);
   assert.deepEqual(parseAgentJson('Sure. {"passed": true, "issues": ["a } brace"]} Done.'), { passed: true, issues: ['a } brace'] });
   assert.deepEqual(parseAgentJson('{not json} then {"ok": true}'), { ok: true }, 'a later top-level object still parses');
-  assert.throws(() => parseAgentJson('{not json {"ok": true}}'), /unreadable result/, 'an object inside a non-JSON span is never tried on its own');
+  assert.throws(() => parseAgentJson('{not json {"ok": true}}'), /could not be read/, 'an object inside a non-JSON span is never tried on its own');
 });
 
 test('runProcess decodes split UTF-8 per stream and keeps stderr out of the stdout consumer', async () => {
@@ -620,7 +620,7 @@ test('a canceled or timed-out agent that ignores SIGTERM is killed after the gra
       onSpawn: spawned => { child = spawned; },
       onOutput: () => { if (mode === 'cancel') controller.abort(); },
     });
-    await assert.rejects(run, mode === 'timeout' ? /timed out/ : /Task canceled/);
+    await assert.rejects(run, mode === 'timeout' ? /took too long/ : /Task canceled/);
     const exit = await new Promise(resolve => {
       if (child.exitCode !== null || child.signalCode) return resolve(child.signalCode);
       const timer = setTimeout(() => resolve('still running'), 5000);

@@ -5,7 +5,7 @@ import { CopyRequest } from './onboarding.mjs';
 // through the explicit confirmation dialog; browser actions only after approval.
 import { html, useEffect, useState, store, api, refresh, toast, token, setJobTab, closePanel, openDialog, closeDialog, runningTask, queueTask, Icon, ago, Day, safeLink, useDraft, SUBMITTED, STATUSES, ACTIVE, queues, openJob } from './core.mjs';
 import { ActionButton, Button, IconButton, LinkButton, Notice, Empty, Field, Tabs, Disclosure, Pill, Score, StagePill, Dialog, clipWords } from './components.mjs';
-import { TaskCard } from './conversation.mjs';
+import { TaskCard, TaskFailureNotice } from './conversation.mjs';
 import { FollowUps } from './followups.mjs';
 import { InterviewPrep } from './interview-prep.mjs';
 import { RequestBox } from './profile.mjs';
@@ -43,6 +43,7 @@ export function JobPanel({ job, tab, headingRef }) {
       <div class="panel-meta">${job.location ? html`<span><${Icon} name="pin" />${job.location}</span>` : null}<a href=${safeLink(job.url)} target="_blank" rel="noreferrer">Original posting<${Icon} name="external" /></a>${job.evaluation ? html`<${Score} value=${job.evaluation.score} />` : null}</div>
       <ol class="stepper" aria-label="Application progress">${steps.map(([label, done], i) => html`<li class=${done ? 'done' : i === current ? 'current' : ''} aria-current=${i === current ? 'step' : undefined}><span class="step-dot" aria-hidden="true">${done ? html`<${Icon} name="check" />` : null}</span><span class="step-label">${label}</span></li>`)}</ol>
       <p class="stepper-caption">${submitted ? 'Submitted · confirmed by you' : `Step ${current + 1} of ${steps.length} · next: ${steps[current][0]}`}</p>
+      <${TaskFailureNotice} kinds=${['evaluate', 'prepare', 'revise']} jobId=${job.id} />
       ${task ? html`<${TaskCard} task=${task} compact onCancel=${async () => { await api('tasks/cancel', { id: task.id }); toast('Cancellation requested. Saved work is preserved.'); refresh(); }} />` : null}
       <${Tabs} label="Role sections" idPrefix="job-tab" value=${tab} onChange=${setJobTab} tabs=${tabs} />
     </header>
@@ -117,11 +118,11 @@ function FitTab({ job }) {
       <${Section} title="Why it fits" id="fit-evidence">${evaluation.matches.map((m, i) => html`<${Evidence} key=${i} text=${m.text} evidence=${m.evidence} />`)}</${Section}>
       <${Section} title="Gaps & uncertainties" id="fit-gaps">${evaluation.gaps.length ? html`<ul class="plain-list">${evaluation.gaps.map((g, i) => html`<li key=${i}>${g}</li>`)}</ul>` : html`<p class="muted-text">No specific gaps recorded. The score is a recommendation, not a hiring prediction.</p>`}</${Section}>
       ${evaluation.questions.length ? html`<${Section} title="Questions for you" id="fit-questions"><ul class="plain-list">${evaluation.questions.map((q, i) => html`<li key=${i}>${q}</li>`)}</ul></${Section}>` : null}
-    ` : html`<${Section} title="Let’s look beyond the job title." id="fit-intro"><p class="muted-text">Your agent compares this role with your actual experience, projects and preferences. It shows supporting evidence and asks about meaningful gaps.</p></${Section}>`}
+    ` : html`<${Section} title="Let’s look beyond the job title." id="fit-intro"><p class="muted-text">Plainhand compares this role with your actual experience, projects and preferences. It shows supporting evidence and asks about meaningful gaps.</p></${Section}>`}
     <${Section} title="Job description & your context" id="fit-context">
       <form class="form-grid" onSubmit=${e => saveContext(e).catch(error => toast(error.message, true))}>
         <${Field} form=${'ctx-' + job.id} name="description" label="Posting text" area large full placeholder="Paste the full job description if the live page cannot be read." value=${draft.description} onInput=${set('description')} />
-        <${Field} form=${'ctx-' + job.id} name="roleAnswers" label="Your answers or corrections for this role" area full placeholder="Add only facts you want your agent to use." hint="Saved answers are evidence for this role only. Prepare the application again to use them." value=${draft.roleAnswers} onInput=${set('roleAnswers')} />
+        <${Field} form=${'ctx-' + job.id} name="roleAnswers" label="Your answers or corrections for this role" area full placeholder="Add only facts you want Plainhand to use." hint="Saved answers are evidence for this role only. Prepare the application again to use them." value=${draft.roleAnswers} onInput=${set('roleAnswers')} />
         ${evaluation?.score < 4 ? html`<${Field} form=${'ctx-' + job.id} name="overrideReason" label="Why pursue this role despite the fit score?" full placeholder="A specific reason for your decision" value=${draft.overrideReason} onInput=${set('overrideReason')} />` : null}
         <div class="form-footer full"><small>${dirty ? 'Unsaved changes · ' : ''}New posting text needs a fresh evaluation; new answers need a fresh packet.</small><button type="submit" class="button">Save context</button></div>
       </form>
@@ -240,7 +241,7 @@ function PacketTab({ job }) {
   useEffect(() => setReviewed(false), [identity]);
   if (!packet) return html`
     <${ReviewFailure} job=${job} preparing=${preparing} />
-    <${Empty} icon="file" title="An application grounded in your story.">Evaluate this role and choose it. Your agent then writes a tailored resume, cover letter and answers, each traced to your evidence.</${Empty}>
+    <${Empty} icon="file" title="An application grounded in your story.">Evaluate this role and choose it. Plainhand then writes a tailored resume, cover letter and answers, each traced to your evidence.</${Empty}>
     <div class="center-row"><${ActionButton} class="primary" icon="file" disabled=${!job.selected || !job.evaluation || !!preparing} onClick=${() => queueTask('prepare', job.id)}>Prepare application</${ActionButton}></div>`;
   const fresh = !job.stale && !packet.questions.length;
   return html`
@@ -249,7 +250,7 @@ function PacketTab({ job }) {
     ${job.stale ? html`<${Notice} tone="danger" title="This packet is out of date">Your profile or the job context changed. Re-evaluate and prepare again before using it.</${Notice}>`
       : job.factCheckOverride?.factCheckOverridden ? html`<${OverrideBadge} override=${job.factCheckOverride} what="packet" />`
       : html`<${Notice} tone="success">Source references and a separate factual review passed. Read the actual wording and documents before approving.</${Notice}>`}
-    ${packet.questions.length ? html`<${Notice} tone="warn" title="Your agent needs a few answers before approval"><ul class="plain-list">${packet.questions.map((q, i) => html`<li key=${i}>${q}</li>`)}</ul><${Button} class="small" iconEnd="arrow" onClick=${() => setJobTab('fit')}>Add answers in role context</${Button}></${Notice}>` : null}
+    ${packet.questions.length ? html`<${Notice} tone="warn" title="Plainhand needs a few answers before you approve"><ul class="plain-list">${packet.questions.map((q, i) => html`<li key=${i}>${q}</li>`)}</ul><${Button} class="small" iconEnd="arrow" onClick=${() => setJobTab('fit')}>Add answers in role context</${Button}></${Notice}>` : null}
     ${packet.suggestions?.length ? html`<${Section} title="Optional ways to strengthen this application" id="pk-suggest"><ul class="plain-list">${packet.suggestions.map((s, i) => html`<li key=${i}>${s}</li>`)}</ul></${Section}>` : null}
     ${job.fromStandard ? html`<p class="from-standard"><${Icon} name="layers" />${job.fromStandard.total ? `Uses ${job.fromStandard.total - job.fromStandard.removed} of the ${job.fromStandard.total} lines in your master resume` : 'From your master resume'}${[[job.fromStandard.changed, 'reworded for this job'], [job.fromStandard.added, 'added from your other sources']].filter(([n]) => n).map(([n, w]) => ` · ${n} ${w}`).join('')}</p>` : null}
     ${job.autoSelectedAt ? html`<${Notice} tone="info" title="Prepared on its own">Plainhand prepared this strong match from your master resume. Nothing has been sent; review it like any other.</${Notice}>` : null}
@@ -367,7 +368,7 @@ function PresubmitCheck({ check, preview }) {
     ${mismatch.length ? html`<h4>Check these on the page</h4><ul class="plain-list check-list-items">${mismatch.map(i => html`<li key=${i.key}><strong>${i.label}</strong><span class="muted-text">${i.text}</span></li>`)}</ul>` : null}
     ${need.length ? html`<h4>For you to answer</h4><ul class="plain-list check-list-items">${need.map(i => html`<li key=${i.key}><strong title=${i.label}>${clipWords(i.label)}</strong>${i.required ? html` <small class="req-tag">Required</small>` : null}<span class="muted-text">${CHECK_REASONS[i.reason] || ''}${i.text ? ` · ${i.text}` : ''}</span></li>`)}</ul>` : null}
     ${filled.length ? html`<details class="cal-within"><summary>${filled.length} filled by Plainhand</summary><ul class="plain-list check-list-items">${filled.map(i => html`<li key=${i.key}><strong title=${i.label}>${clipWords(i.label)}</strong><span class="muted-text">from ${i.source}</span></li>`)}</ul></details>` : null}
-    <p class="muted-text">${preview ? 'Nothing is entered until you fill the form. ' : ''}Answers you type here can be saved for next time; you approve them in Workspace first.</p>
+    <p class="muted-text">${preview ? 'Nothing is entered until you fill the form. ' : ''}Answers you type here can be saved for next time; you approve them in Settings first.</p>
   </${Section}>`;
 }
 
@@ -406,11 +407,11 @@ function ApplyTab({ job }) {
   const filledOnce = Boolean(plan?.filled) || (plan?.steps || []).some(step => step.filled?.length);
   const reviewForm = plan?.fields?.length ? html`<form class="answers-form" onSubmit=${async e => { e.preventDefault(); try { const r = await api('browser/fill', { id: job.id, answers: plan.answers }); setPlan({ ...plan, filled: true, filledAt: Date.now() });
           const missed = (r.misses || []).filter(item => item.why !== 'kept').length;
-          toast(`${r.filled.length} fields filled.${missed ? ` ${missed} planned ${missed === 1 ? 'answer' : 'answers'} did not go in; the list is below.` : ''}${r.offered ? ` ${r.offered} of your answers can be saved for next time; approve them in Workspace.` : ''} Review the rest in the application browser.`); refresh(); } catch (error) { toast(error.message, true); } }}>
+          toast(`${r.filled.length} fields filled.${missed ? ` ${missed} planned ${missed === 1 ? 'answer' : 'answers'} did not go in; the list is below.` : ''}${r.offered ? ` ${r.offered} of your answers can be saved for next time; approve them in Settings.` : ''} Review the rest in the application browser.`); refresh(); } catch (error) { toast(error.message, true); } }}>
       <h3>Review the form answers</h3>
       <p class="muted-text">Only the fields below are filled. Leave anything you’re unsure about blank. Checkboxes, demographic choices and legal attestations stay with you in the application browser.</p>
       ${plan.warning ? html`<${Notice} tone="warn">${plan.warning}</${Notice}>` : null}
-      ${plan.questions?.length ? html`<${Notice} tone="warn" title="Your agent needs your input">${plan.questions.map(q => q.question).join(' ')}</${Notice}>` : null}
+      ${plan.questions?.length ? html`<${Notice} tone="warn" title="Plainhand needs your input">${plan.questions.map(q => q.question).join(' ')}</${Notice}>` : null}
       <div class="form-grid">${plan.fields.map(f => {
         const id = 'answer-' + f.key.replace(/[^\w-]/g, '_');
         const text = f.sectionContext ? `${f.sectionContext.label} ${f.sectionContext.index + 1}/${f.sectionContext.count} — ${f.label}` : f.label;
@@ -443,7 +444,7 @@ function ApplyTab({ job }) {
       <div class="action-row">${observation.liveUrl ? html`<${LinkButton} href=${safeLink(observation.liveUrl)} external>View application browser</${LinkButton}>` : null}
       ${!submitted && ['challenge', 'login', 'paused'].includes(observation.state) ? html`<${ActionButton} onClick=${async () => { const r = await api('browser/attention', { id: job.id }); toast(r.message); }}>Handle sign-in or verification</${ActionButton}>` : null}</div>
     </div>` : null}
-    ${plan?.navigation?.length ? html`<p class="muted-text">Your agent took ${plan.navigation.length} navigation ${plan.navigation.length === 1 ? 'step' : 'steps'}.</p>` : null}
+    ${plan?.navigation?.length ? html`<p class="muted-text">Plainhand took ${plan.navigation.length} navigation ${plan.navigation.length === 1 ? 'step' : 'steps'}.</p>` : null}
     ${n ? html`<p class="progress-note"><${Icon} name="check" /><span>${n} form ${n === 1 ? 'step' : 'steps'} processed in this run.</span></p>` : null}
     ${reviewForm && !submitted ? (filledOnce
       ? html`<details class="cal-within" key=${'reviewed-' + (plan.filledAt || '') + '-' + (plan.steps?.length || 0) + '-' + (plan.steps?.at(-1)?.at || '')}><summary>The answers you reviewed before filling (open to change them and fill again)</summary>${reviewForm}</details>`
@@ -553,7 +554,7 @@ function RecordTab({ job }) {
           <${Field} form=${'contact-' + job.id} name="contactPhone" label="Phone" placeholder="Optional" value=${contact.phone} onInput=${v => setContact({ ...contact, phone: v })} />
           <${Field} form=${'contact-' + job.id} name="contactLinkedin" label="Profile link" type="url" placeholder="https://…" value=${contact.linkedin} onInput=${v => setContact({ ...contact, linkedin: v })} />
           <${Field} form=${'contact-' + job.id} name="contactNotes" label="Notes" full placeholder="How you met, what they said" value=${contact.notes} onInput=${v => setContact({ ...contact, notes: v })} />
-          <div class="form-footer full"><small>Contacts stay in this workspace and are never sent to your AI provider.</small><button type="submit" class="button primary small">Save contact</button></div>
+          <div class="form-footer full"><small>Contacts stay on this computer and are never sent to your AI.</small><button type="submit" class="button primary small">Save contact</button></div>
         </form>
       </${Disclosure}>
     </${Section}>

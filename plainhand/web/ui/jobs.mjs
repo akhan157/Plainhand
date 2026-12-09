@@ -62,7 +62,7 @@ export function JobsPage() {
         <${Field} form="scan" name="scanLocation" label="Location contains" placeholder="Boston, remote…" value=${scan.location} onInput=${v => setScan({ ...scan, location: v })} />
         <${ActionButton} type="submit" class="primary" icon="refresh" disabled=${!state.sources.length || !!discovering} onClick=${() => queueTask('discover', null, { filter: scan.filter, location: scan.location })}>Check sources</${ActionButton}>
       </form>
-      <small class="hint">Text filters only. Your agent evaluates the deeper fit after you save or open a role.</small>
+      <small class="hint">Text filters only. Plainhand’s AI checks the deeper fit after you save or open a role.</small>
       ${lastCheck ? html`<div class="scan-result" aria-live="polite"><${TaskCard} task=${lastCheck} compact onCancel=${() => api('tasks/cancel', { id: lastCheck.id }).then(refresh)} onRetry=${() => queueTask('discover', null, { ...lastCheck.input, retryOf: lastCheck.id })} /></div>` : null}
     </${Card}>
     <${Card} title="Your roles" icon="briefcase" id="roles-title"

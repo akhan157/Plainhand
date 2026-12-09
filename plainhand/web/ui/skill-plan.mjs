@@ -56,7 +56,7 @@ export function SkillGaps() {
           <td data-label="Chosen" class="num">${g.chosen}</td><td data-label="Applied" class="num">${g.applied}</td>
         </tr>`)}</tbody></table></div>
       ${failed ? html`<${Notice} tone="danger" title="The last attempt did not finish">${failed.message}</${Notice}>` : null}
-      ${running ? html`<div class="fu-running" role="status"><${Spinner} /><div><strong>Planning</strong><p>${running.message || 'Waiting for the agent'}</p></div></div>`
+      ${running ? html`<div class="fu-running" role="status"><${Spinner} /><div><strong>Planning</strong><p>${running.message || 'Waiting to start'}</p></div></div>`
         : html`<div class="action-row"><${ActionButton} class="primary small" icon="spark" disabled=${!selected.size} onClick=${build}>${data.plan ? 'Rebuild plan' : 'Build a learning plan'} for ${plural(selected.size, 'gap')}</${ActionButton}></div>`}`}
     ${data.plan ? html`<${Plan} data=${data} />` : null}
   </${Card}>`;

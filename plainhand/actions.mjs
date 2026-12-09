@@ -319,7 +319,7 @@ export function createRegistry({ workspace, workflow, usage = workflow?.usage, f
       return { result: { removed: true } };
     } });
 
-  define({ name: 'context.get', tier: 'read', title: 'What your agent sees', description: 'Which sources and profile fields are sent to the AI provider with each task, their sizes, and which the candidate has excluded.', input: {},
+  define({ name: 'context.get', tier: 'read', title: 'What your AI sees', description: 'Which sources and profile fields are sent to the AI provider with each task, their sizes, and which the candidate has excluded.', input: {},
     run: async () => {
       const state = await workspace.load();
       const prefs = state.contextPrefs || {}, excluded = new Set(prefs.excludedSources || []), excludedFields = new Set(prefs.excludedFields || []);
@@ -349,8 +349,8 @@ export function createRegistry({ workspace, workflow, usage = workflow?.usage, f
     if (unknownField) throw new ActionError('invalid_input', `"${unknownField}" is not an excludable profile field.`);
     return { sources, fields };
   };
-  define({ name: 'context.exclude', tier: 'write', title: 'Stop sharing with your agent', description: `Exclude context sources (${Object.keys(SOURCE_LABELS).filter(id => id !== 'profile').join(', ')}) or profile fields (${EXCLUDABLE_FIELDS.join(', ')}) from what the AI provider receives. Clears packet approvals, since packets must be rebuilt from the new context.`, input: { sources: 'string[]?', fields: 'string[]?' },
-    summarize: input => `Stop sharing ${[...(input.sources || []).map(id => SOURCE_LABELS[id] || id), ...(input.fields || [])].join(', ')} with your agent`,
+  define({ name: 'context.exclude', tier: 'write', title: 'Stop sharing with your AI', description: `Exclude context sources (${Object.keys(SOURCE_LABELS).filter(id => id !== 'profile').join(', ')}) or profile fields (${EXCLUDABLE_FIELDS.join(', ')}) from what the AI provider receives. Clears packet approvals, since packets must be rebuilt from the new context.`, input: { sources: 'string[]?', fields: 'string[]?' },
+    summarize: input => `Stop sharing ${[...(input.sources || []).map(id => SOURCE_LABELS[id] || id), ...(input.fields || [])].join(', ')} with your AI`,
     run: async (ctx, input) => {
       const requested = validExclusion(input), version = randomUUID();
       let changed = false;
@@ -365,7 +365,7 @@ export function createRegistry({ workspace, workflow, usage = workflow?.usage, f
       })) : null;
       return { result: { excluded: requested }, undo };
     } });
-  define({ name: 'context.include', tier: 'candidate', title: 'Share again with your agent', description: 'Send previously excluded sources or fields to the AI provider again. Only the candidate can widen what is shared.', input: { sources: 'string[]?', fields: 'string[]?' }, panel: () => ({ type: 'workspace' }),
+  define({ name: 'context.include', tier: 'candidate', title: 'Share again with your AI', description: 'Send previously excluded sources or fields to the AI provider again. Only the candidate can widen what is shared.', input: { sources: 'string[]?', fields: 'string[]?' }, panel: () => ({ type: 'workspace' }),
     run: async (ctx, input) => {
       const requested = validExclusion(input);
       await workspace.mutate(state => updateExclusions(state, requested, (entries, versions, key, name) => {

@@ -32,7 +32,7 @@ const today = () => new Date().toISOString().slice(0, 10);
 const label = job => `${job.company} — ${job.title}`;
 
 export const followupsOf = job => (Array.isArray(job?.followups) ? job.followups : []);
-const invalid = () => new Error('The agent returned an invalid follow-up. Retry.');
+const invalid = () => new Error('Plainhand could not read the AI’s follow-up. Press Try again.');
 
 function message(value) {
   if (!value || typeof value !== 'object' || typeof value.subject !== 'string' || typeof value.body !== 'string' || !Array.isArray(value.claims) || value.claims.length > 30) throw invalid();

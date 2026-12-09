@@ -71,7 +71,7 @@ try {
   await page.emulateMedia({ colorScheme: 'dark' });
   await page.getByRole('button', { name: 'Switch to light mode', exact: true }).click();
   assert.equal(await page.locator('html').getAttribute('data-theme'), 'light', 'Explicit choice overrides system preference.');
-  await navLink(page, 'Workspace').click();
+  await navLink(page, 'Settings').click();
   await page.getByRole('heading', { name: 'Reusable answers', exact: true }).waitFor();
   await shot(page, '12-answer-needs-review.png');
   assert.equal(await page.getByText('Needs review', { exact: true }).count(), 1, 'a held answer says it needs review');
@@ -104,7 +104,7 @@ try {
   assert.equal(await page.getByRole('link', { name: 'Resume PDF' }).count(), 0, 'The sample workspace offers no real documents.');
   await shot(page, '03-packet-demo.png');
   await page.getByRole('button', { name: 'Close panel' }).click();
-  await page.getByRole('button', { name: 'Back to my workspace' }).click();
+  await page.getByRole('button', { name: 'Back to my own work' }).click();
   await navLink(page, 'Profile & brain').click();
   await page.getByRole('heading', { name: 'Profile & brain', exact: true }).waitFor();
   for (const [name, value] of Object.entries(candidate)) await page.locator(`#profile-form [name="${name}"]`).fill(value);
@@ -430,7 +430,7 @@ try {
   await page.getByRole('heading', { name: 'Recorded usage', exact: true }).waitFor();
   await page.getByRole('heading', { name: 'By application', exact: true }).waitFor();
   assert.ok((await page.locator('.content').innerText()).includes('synthetic-test-model'));
-  assert.ok((await page.locator('.content').innerText()).includes('not a subscription charge'));
+  assert.ok((await page.locator('.content').innerText()).includes('not a charge'));
   await shot(page, '15-ai-usage.png');
   await page.setViewportSize({ width: 390, height: 844 });
   await page.getByRole('button', { name: 'Toggle navigation' }).click();

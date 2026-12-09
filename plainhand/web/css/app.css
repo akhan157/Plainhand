@@ -1208,3 +1208,12 @@ tbody tr:last-child th[scope="row"] { border-bottom: 0; }
 .job-remove { flex-shrink: 0; }
 .job-remove-spacer { width: 36px; flex-shrink: 0; }
 @media (max-width: 719px) { .job-remove-spacer { display: none; } }
+
+/* Get help (local app) and failed-task notices */
+.help-topics details { border-top: 1px solid var(--border); padding: var(--sp-2) 0; }
+.help-topics details:first-child { border-top: 0; }
+.help-topics summary { cursor: pointer; font-weight: 600; padding: var(--sp-1) 0; }
+.help-topics details p { margin: var(--sp-1) 0 var(--sp-2); max-width: 70ch; }
+.help-steps { margin: 0 0 var(--sp-3); padding-left: var(--sp-5); }
+.report-text { width: 100%; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 0.85rem; }
+.task-failure { margin: var(--sp-3) 0; }

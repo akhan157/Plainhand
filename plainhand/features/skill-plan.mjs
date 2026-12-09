@@ -70,7 +70,7 @@ export function attention(state) {
   return [{ kind: 'insights-skill-plan', text: `Skill gaps: ${evaluatedJobs(state).length} roles evaluated. See which gaps keep coming up and build a learning plan.` }];
 }
 
-const invalid = () => new Error('The agent returned an invalid learning plan. Retry.');
+const invalid = () => new Error('Plainhand could not read the AI’s learning plan. Press Try again.');
 const text = (value, max) => { if (typeof value !== 'string' || !value.trim() || value.length > max) throw invalid(); return value.trim(); };
 const evidenceOf = value => (Array.isArray(value) ? value : []).slice(0, 8).map(e => ({ sourceId: String(e?.sourceId || ''), quote: String(e?.quote || '') }));
 const clean = (value, max) => providerDescription(String(value || '')).slice(0, max);

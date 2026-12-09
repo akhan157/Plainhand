@@ -1,6 +1,6 @@
 // Plainhand browser app entry. Preact + htm from ./vendor, no build step.
 // Layout: header (status region) · navigation · centre column · context panel.
-import { html, render, useEffect, useLayoutEffect, useRef, store, update, useStore, useMedia, useTheme, refresh, connectEvents, loadProviders, navigate, viewFromHash, panelAfterNavigation, openDialog, closePanel, closeDialog, VIEWS, Icon, initials, providerNames, providerSymbol, ACTIVE, api, toast } from './ui/core.mjs';
+import { stoppedMessage, aiConnected, viewLabel, html, render, useEffect, useLayoutEffect, useRef, store, update, useStore, useMedia, useTheme, refresh, connectEvents, loadProviders, navigate, viewFromHash, panelAfterNavigation, openDialog, closePanel, closeDialog, VIEWS, Icon, initials, providerNames, providerSymbol, ACTIVE, api, toast } from './ui/core.mjs';
 import { Button, IconButton, Meter, trapTab } from './ui/components.mjs';
 import { GetStartedPage, ConnectPage, HelpPage, ChatRequestDialog } from './ui/onboarding.mjs';
 import { HomePage } from './ui/home.mjs';
@@ -15,6 +15,7 @@ import { syncWithState } from './ui/agent.mjs';
 import { JobPanel, ConfirmSubmissionDialog } from './ui/jobpanel.mjs';
 import { TaskCard } from './ui/conversation.mjs';
 import { InsightsPage } from './ui/insights.mjs';
+import { SupportPage } from './ui/support.mjs';
 import { initPwa, usePwa, promptInstall, applyUpdate, IosInstallDialog, extractLaunchAction } from './ui/pwa.mjs';
 
 const PAGES = { 'get-started': GetStartedPage, help: HelpPage, home: HomePage, jobs: JobsPage, campaigns: CampaignsPage, applications: ApplicationsPage, insights: InsightsPage, profile: ProfilePage, activity: ActivityPage, usage: UsagePage, connections: ConnectionsPage, workspace: WorkspacePage };
@@ -37,8 +38,8 @@ function Header() {
     </div>
     <div class=${'toast-region' + (t ? ' has-toast' : '') + (t?.error ? ' is-error' : '')} role="status" aria-live="polite">${t ? html`<span class="toast" key=${t.id}><${Icon} name=${t.error ? 'alert' : 'checkCircle'} /><span>${t.text}</span><button type="button" class="toast-close" aria-label="Dismiss message" onClick=${() => update({ toast: null })}><${Icon} name="close" /></button></span>` : null}</div>
     <div class="topbar-end">
-      ${state?.cloud ? html`<a class="button small" href="#help" onClick=${() => { store.helpScreen = store.view; }}>Get help</a>` : null}<span class="local-label"><span class=${state?.cloud ? 'status-dot tone-info' : 'status-dot tone-success'} aria-hidden="true"></span>${state?.cloud ? 'Online workspace' : 'Local workspace'}</span>
-      ${pwa.installed ? html`<button type="button" class="icon-button theme-toggle" aria-label="Refresh workspace" title="Refresh workspace" onClick=${() => { refresh(true); toast('Workspace refreshed.'); }}><${Icon} name="refresh" /></button>` : null}
+      ${state ? html`<a class="button small" href="#help" onClick=${() => { store.helpScreen = store.view; }}>Get help</a>` : null}<span class="local-label"><span class=${state?.cloud ? 'status-dot tone-info' : 'status-dot tone-success'} aria-hidden="true"></span>${state?.cloud ? 'Online workspace' : 'On this computer'}</span>
+      ${pwa.installed ? html`<button type="button" class="icon-button theme-toggle" aria-label="Refresh" title="Refresh" onClick=${() => { refresh(true); toast('Refreshed.'); }}><${Icon} name="refresh" /></button>` : null}
       <button type="button" class="icon-button theme-toggle" aria-label=${`Switch to ${next} mode`} title=${`Switch to ${next} mode`} onClick=${() => window.plainhandTheme.set(next)}><${Icon} name=${theme.resolved === 'dark' ? 'sun' : 'moon'} /></button>
       <span class="avatar" aria-hidden="true">${initials(state?.profile.name)}</span>
     </div>
@@ -71,14 +72,14 @@ function Nav() {
   const running = state.tasks.filter(t => ACTIVE.includes(t.status)).length;
   const showInstall = !pwa.installed && (pwa.canInstall || pwa.platform.ios);
   const item = ([key, icon]) => html`<li key=${key}><a href=${'#' + key} class=${'nav-item' + (store.view === key ? ' active' : '')} aria-current=${store.view === key ? 'page' : undefined} onClick=${e => { e.preventDefault(); if (key === 'help') store.helpScreen = store.view; navigate(key); }}>
-    <${Icon} name=${icon} /><span class="nav-label">${VIEWS[key]}</span>
+    <${Icon} name=${icon} /><span class="nav-label">${viewLabel(key, state.cloud)}</span>
     ${key === 'applications' && due ? html`<span class="nav-badge tone-danger" aria-label=${`${due} due`}>${due}</span>` : key === 'applications' && selected ? html`<span class="nav-badge">${selected}</span>` : null}
     ${key === 'activity' && running ? html`<span class="nav-badge tone-info pulse" aria-label=${`${running} running`}>${running}</span>` : null}
-    ${key === 'connections' && !state.cloud && state.provider ? html`<span class="status-dot tone-success" aria-label="Connected"></span>` : null}
+    ${key === 'connections' && !state.cloud && aiConnected(state) ? html`<span class="status-dot tone-success" aria-label="Connected"></span>` : null}
   </a></li>`;
   return html`<nav id="sidenav" class=${'sidenav' + (store.navOpen ? ' open' : '')} aria-label="Main navigation">
     <ul class="nav-list">${NAV.filter(([key]) => !state.cloud || !['campaigns', 'insights', 'usage'].includes(key)).map(item)}</ul>
-    <ul class="nav-list nav-bottom">${(state.cloud ? [['get-started', 'spark'], ...NAV_BOTTOM, ['help', 'info']] : NAV_BOTTOM).map(item)}
+    <ul class="nav-list nav-bottom">${(state.cloud ? [['get-started', 'spark'], ...NAV_BOTTOM, ['help', 'info']] : [...NAV_BOTTOM, ['help', 'info']]).map(item)}
       ${showInstall ? html`<li key="install-app"><button type="button" class="nav-item nav-install-btn" onClick=${() => { update({ navOpen: false }); promptInstall(); }}><${Icon} name="smartphone" /><span class="nav-label">${pwa.platform.ios ? 'Add to Home Screen' : 'Install app'}</span></button></li>` : null}
     </ul>
     <div class="nav-user"><span class="avatar" aria-hidden="true">${initials(state.profile.name)}</span><div><strong>${state.profile.name || 'Your workspace'}</strong><small>${state.profile.graduation || 'Your next chapter'}</small></div></div>
@@ -93,15 +94,15 @@ function DefaultContext() {
   const done = checks.filter(c => c[0]).length;
   const running = state.tasks.filter(t => ACTIVE.includes(t.status));
   return html`<div class="context-default">
-    <div class="context-label">Workspace context</div>
+    <div class="context-label">What’s happening</div>
     ${running.length ? html`<section class="ctx-card"><h2>Running now</h2>${running.map(t => html`<${TaskCard} key=${t.id} task=${t} compact onCancel=${async () => { await api('tasks/cancel', { id: t.id }); toast('Cancellation requested. Saved work is preserved.'); refresh(); }} />`)}</section>` : null}
-    ${store.view === 'profile' ? null : html`<section class="ctx-card"><div class="ctx-head"><h2>Your candidate brain</h2><span>${done}/${checks.length}</span></div><${Meter} value=${done} max=${checks.length} label="Candidate brain progress" />
+    ${store.view === 'profile' ? null : html`<section class="ctx-card"><div class="ctx-head"><h2>Your profile</h2><span>${done}/${checks.length}</span></div><${Meter} value=${done} max=${checks.length} label="Candidate brain progress" />
       <ul class="check-list compact">${checks.map(([ok, text]) => html`<li class=${ok ? 'done' : ''}><${Icon} name=${ok ? 'checkCircle' : 'circle'} />${text}</li>`)}</ul>
       <${Button} class="small wide" iconEnd="arrow" onClick=${() => navigate('profile')}>${done ? 'Keep building your profile' : 'Start your profile'}</${Button}></section>`}
     <section class="ctx-card"><div class="ctx-head"><h2>Your AI</h2></div>
       <div class="agent-mini"><span class="provider-logo small" aria-hidden="true">${providerSymbol(state.provider)}</span><div><strong>${state.provider ? providerNames[state.provider] : 'No AI connected yet'}</strong><small>${state.provider === 'chatgpt' ? 'Selected · uses your ChatGPT plan' : state.provider ? 'Selected · uses your own account' : 'ChatGPT, Claude or a Google account'}</small></div></div>
       <${Button} class="small wide ghost" iconEnd="arrow" onClick=${() => navigate('connections')}>${state.provider ? 'Manage connection' : 'Connect an AI'}</${Button}></section>
-    <p class="ctx-tip"><${Icon} name="shield" /><span>Your story stays yours. Personal files live on this computer; your selected agent receives context only when you run a task. Open a role to see its evaluation, packet and record here.</span></p>
+    <p class="ctx-tip"><${Icon} name="shield" /><span>Your story stays yours. Personal files live on this computer; your AI receives only what a task needs, and only when you run a task. Open a role to see its evaluation, packet and record here.</span></p>
   </div>`;
 }
 
@@ -122,7 +123,7 @@ function ContextPanel({ docked }) {
     const { focus, state } = store;
     if (focus && state && !state.jobs.some(j => j.id === focus.id)) closePanel();
   });
-  if (!job) return docked ? html`<aside class="context" aria-label="Workspace context"><div class="context-scroll">${html`<${DefaultContext} />`}</div></aside>` : null;
+  if (!job) return docked ? html`<aside class="context" aria-label="What’s happening"><div class="context-scroll">${html`<${DefaultContext} />`}</div></aside>` : null;
   const content = html`<div class="context-scroll" ref=${ref}><${JobPanel} key=${job.id} job=${job} tab=${store.focus.tab} headingRef=${headingRef} /></div>`;
   if (docked) return html`<aside class="context has-focus" aria-label=${`${job.title} at ${job.company}`}>${content}</aside>`;
   return html`<div class="layer sheet-layer"><div class="scrim" onClick=${closePanel}></div><aside class="context sheet" role="dialog" aria-modal="true" aria-label=${`${job.title} at ${job.company}`} onKeyDown=${e => trapTab(e, e.currentTarget)}><div class="sheet-handle" aria-hidden="true" onPointerDown=${dragToDismiss}></div>${content}</aside></div>`;
@@ -207,20 +208,20 @@ function App() {
   }, [!!store.state]);
   const lock = !docked && !!store.focus || !!store.dialog || store.navOpen;
   useEffect(() => { document.body.classList.toggle('scroll-lock', lock); }, [lock]);
-  if (!store.state) return html`<${Boot} message=${store.offline ? store.offlineReason === 'expired' ? 'Your session expired. Reload Plainhand.' : 'Plainhand is offline. Start the local server and reload this page.' : 'Opening your workspace…'} />`;
-  const cloudHidden = store.state.cloud ? ['campaigns', 'insights', 'usage'].includes(store.view) : ['get-started', 'help'].includes(store.view);
-  const Page = store.state.cloud && store.view === 'connections' ? ConnectPage : cloudHidden ? HomePage : PAGES[store.view] || HomePage;
+  if (!store.state) return html`<${Boot} message=${store.offline ? stoppedMessage() : 'Opening Plainhand…'} />`;
+  const cloudHidden = store.state.cloud ? ['campaigns', 'insights', 'usage'].includes(store.view) : ['get-started'].includes(store.view);
+  const Page = store.state.cloud && store.view === 'connections' ? ConnectPage : cloudHidden ? HomePage : !store.state.cloud && store.view === 'help' ? SupportPage : PAGES[store.view] || HomePage;
   return html`<div class=${'app' + (docked ? ' docked' : '') + (store.focus ? ' has-focus' : '') + (pwa.installed ? ' standalone' : '')}>
     <a class="skip-link" href="#main">Skip to content</a>
     <${Header} />
     ${pwa.updateReady ? html`<div class="update-banner" role="status"><${Icon} name="refresh" /><span>A new version of Plainhand is ready.</span><button type="button" class="button small primary" onClick=${applyUpdate}>Reload</button></div>` : null}
     ${store.state.releaseNotices && !store.state.cloud && !store.state.desktop && !store.demo ? html`<${LocalReleaseNotice} />` : null}
-    ${store.demo ? html`<div class="demo-banner" role="note"><${Icon} name="spark" /><span><strong>Sample workspace.</strong> Fictional candidate and roles · no live actions.</span><button type="button" class="button small" onClick=${exitDemo}>Back to my workspace</button></div>` : null}
+    ${store.demo ? html`<div class="demo-banner" role="note"><${Icon} name="spark" /><span><strong>Example.</strong> Made-up candidate and roles · nothing here is saved or sent.</span><button type="button" class="button small" onClick=${exitDemo}>Back to my own work</button></div>` : null}
     <div class="frame">
       <${Nav} />
       ${store.navOpen ? html`<div class="scrim nav-scrim" onClick=${() => update({ navOpen: false })}></div>` : null}
       <main id="main" class="content" tabindex="-1">
-        ${store.offline ? html`<div class="offline-banner" role="alert"><${Icon} name="alert" /><span>${store.offlineReason === 'expired' ? 'Your session expired. Reload Plainhand to continue.' : store.state.cloud ? 'Connection lost. Check your internet connection and reload if needed.' : 'Connection lost. Your saved files are safe. Check that Plainhand is still running on this computer.'}</span></div>` : null}
+        ${store.offline ? html`<div class="offline-banner" role="alert"><${Icon} name="alert" /><span>${store.state.cloud ? (store.offlineReason === 'expired' ? 'Your session expired. Reload Plainhand to continue.' : 'Connection lost. Check your internet connection and reload if needed.') : stoppedMessage()}</span></div>` : null}
         <${Page} key=${store.view} />
       </main>
       <${ContextPanel} docked=${docked} />

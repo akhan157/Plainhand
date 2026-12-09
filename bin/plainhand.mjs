@@ -4,8 +4,9 @@
 // a git checkout), installs Chromium once when needed, starts the local server
 // and opens the browser. No clone, no npm setup, no terminal beyond this.
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, readFileSync } from 'node:fs';
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { mkdir } from 'node:fs/promises';
+import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -14,12 +15,15 @@ const APP_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..'
 const argv = process.argv.slice(2);
 // Update commands run in a separate process so they can replace the launcher.
 const COMMANDS = { update: 'apply', rollback: 'rollback', 'update-check': 'check', migrate: 'migrate', status: 'status' };
+// Handled here: stop a copy that was started with --background.
+const LOCAL_COMMANDS = new Set(['stop']);
 const VALUE_OPTIONS = new Set(['--port', '--data-root', '--version']);
 const flags = new Set();
 const updaterArgs = [];
 let portValue = process.env.PLAINHAND_PORT || '3210';
 let explicitRoot;
 let command;
+let localCommand;
 
 for (let index = 0; index < argv.length; index++) {
   const item = argv[index];
@@ -42,8 +46,12 @@ for (let index = 0; index < argv.length; index++) {
     if (option === '--port') portValue = value;
     updaterArgs.push(item);
     if (separateValue) updaterArgs.push(value);
-  } else if (!command && Object.hasOwn(COMMANDS, item)) {
+  } else if (item === '--background' || item === '--foreground') {
+    flags.add(item);
+  } else if (!command && !localCommand && Object.hasOwn(COMMANDS, item)) {
     command = COMMANDS[item];
+  } else if (!command && !localCommand && LOCAL_COMMANDS.has(item)) {
+    localCommand = item;
   } else {
     flags.add(item);
     updaterArgs.push(item);
@@ -53,6 +61,10 @@ for (let index = 0; index < argv.length; index++) {
 const port = Number(portValue);
 const checkout = existsSync(path.join(APP_ROOT, '.git'));
 const dataRoot = path.resolve(explicitRoot || (checkout ? APP_ROOT : path.join(os.homedir(), '.plainhand')));
+// Downloaded AI programs live in the workspace, which an update never replaces.
+const childEnv = { ...process.env, PLAINHAND_CONNECTORS: process.env.PLAINHAND_CONNECTORS || path.join(dataRoot, 'data', 'plainhand', 'connectors') };
+const LOCAL_API = path.join(dataRoot, 'data', 'plainhand', 'local-api.json');
+const LOG_FILE = path.join(dataRoot, 'data', 'plainhand', 'server.log');
 
 // "plainhand --version" (or -v) prints the installed version. With update or rollback,
 // --version names the release to move to instead, so it only prints without a command.
@@ -72,7 +84,9 @@ Install:
   curl -fsSL https://raw.githubusercontent.com/akhan157/Plainhand/main/install.sh | sh
 
 Usage:
-  plainhand
+  plainhand                 Start Plainhand and open it in your browser
+  plainhand --background    Start it without keeping this window busy; you can close the window
+  plainhand stop            Stop a copy that is running in the background
   plainhand --port 3211
   plainhand --data-root /path/to/workspace
   plainhand --check
@@ -85,6 +99,8 @@ Options:
   --port <number>     Port to use (default 3210)
   --data-root <dir>   Workspace folder (default: this checkout, or ~/.plainhand)
   --no-open           Do not open the browser
+  --background        Run in the background (closing the window does not stop Plainhand)
+  --foreground        Keep Plainhand in this window instead (the installed command runs in the background)
   --check             Check Node, Chromium and the workspace, then exit
   --version, -v       Print the installed version and exit
   --version <tag>     For update and rollback: the release tag or ref to use
@@ -107,7 +123,7 @@ if (!Number.isInteger(port) || port < 1 || port > 65535) {
 if (command) {
   const result = spawnSync(process.execPath, [
     path.join(APP_ROOT, 'lib', 'plainhand-update.mjs'), command, '--data-root', dataRoot, ...updaterArgs,
-  ], { cwd: APP_ROOT, stdio: 'inherit' });
+  ], { cwd: APP_ROOT, stdio: 'inherit', env: childEnv });
   process.exit(result.status ?? 1);
 }
 
@@ -146,32 +162,108 @@ if (!hasChromium) {
   }
 }
 
-const child = spawn(process.execPath, [
-  path.join(APP_ROOT, 'plainhand-server.mjs'),
-  '--port', String(port),
-  '--data-root', dataRoot,
-], { cwd: APP_ROOT, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
-
-let opened = false;
+// ── Is something already on this port? ─────────────────────────────────────────
+// Plainhand itself (open it instead of starting a second copy), another program (pick
+// the next free port), or nothing.
+async function isPlainhand(portNumber) {
+  try {
+    const response = await fetch(`http://127.0.0.1:${portNumber}/`, { signal: AbortSignal.timeout(1500) });
+    return /plainhand-session/.test(await response.text());
+  } catch { return false; }
+}
+function isFree(portNumber) {
+  return new Promise(resolve => {
+    const probe = net.createServer();
+    probe.once('error', () => resolve(false));
+    probe.listen(portNumber, '127.0.0.1', () => probe.close(() => resolve(true)));
+  });
+}
 const openBrowser = url => {
-  if (flags.has('--no-open') || opened) return;
-  opened = true;
+  if (flags.has('--no-open')) return;
   try {
     if (process.platform === 'darwin') spawn('open', [url], { detached: true, stdio: 'ignore' }).unref();
     else if (process.platform === 'win32') spawn('cmd', ['/c', 'start', '', url], { detached: true, stdio: 'ignore', windowsHide: true }).unref();
     else spawn('xdg-open', [url], { detached: true, stdio: 'ignore' }).unref();
-  } catch { /* the printed URL is enough */ }
+  } catch { /* the printed address is enough */ }
 };
 
+if (localCommand === 'stop') {
+  let info = null;
+  try { info = JSON.parse(readFileSync(LOCAL_API, 'utf8')); } catch { /* not running */ }
+  if (!info?.pid || !(await isPlainhand(info.port))) {
+    console.log('Plainhand is not running in the background.');
+    process.exit(0);
+  }
+  try { process.kill(info.pid, 'SIGTERM'); console.log('Plainhand stopped. Your work is saved.'); }
+  catch { console.log('Plainhand is not running in the background.'); }
+  process.exit(0);
+}
+
+let chosenPort = port;
+if (await isPlainhand(port)) {
+  const url = `http://127.0.0.1:${port}`;
+  console.log(`Plainhand is already running. Opening it: ${url}`);
+  openBrowser(url);
+  process.exit(0);
+}
+if (!(await isFree(port))) {
+  chosenPort = 0;
+  for (let next = port + 1; next <= Math.min(port + 20, 65535); next++) {
+    if (await isFree(next)) { chosenPort = next; break; }
+  }
+  if (!chosenPort) {
+    console.error(`Another program is using Plainhand's address (port ${port}) and no nearby one is free. Close other programs, or start Plainhand with: plainhand --port 4000`);
+    process.exit(1);
+  }
+  console.log(`Another program is using port ${port}, so Plainhand will use ${chosenPort} instead.`);
+}
+
+const serverArgs = [path.join(APP_ROOT, 'plainhand-server.mjs'), '--port', String(chosenPort), '--data-root', dataRoot];
+
+// The installed command sets PLAINHAND_DEFAULT_BACKGROUND, so typing plainhand leaves it
+// running when the window closes; --foreground keeps it in the window.
+if ((flags.has('--background') || process.env.PLAINHAND_DEFAULT_BACKGROUND === '1') && !flags.has('--foreground')) {
+  // Detached from this window: closing the Terminal does not stop Plainhand. Its output
+  // goes to a log file; the address is opened once the server answers.
+  mkdirSync(path.dirname(LOG_FILE), { recursive: true });
+  try { if (statSync(LOG_FILE).size > 1_000_000) writeFileSync(LOG_FILE, ''); } catch { /* no log yet */ }
+  const log = openSync(LOG_FILE, 'a');
+  const background = spawn(process.execPath, serverArgs, { cwd: APP_ROOT, stdio: ['ignore', log, log], detached: true, windowsHide: true, env: childEnv });
+  closeSync(log);
+  let exited = null;
+  background.on('exit', code => { exited = code ?? 1; });
+  background.on('error', error => { exited = 1; console.error(`Plainhand could not start: ${error.message}`); });
+  for (let waited = 0; waited < 45000 && exited === null; waited += 250) {
+    if (await isPlainhand(chosenPort)) break;
+    await new Promise(resolve => setTimeout(resolve, 250));
+  }
+  if (exited !== null || !(await isPlainhand(chosenPort))) {
+    console.error('Plainhand did not start. Its notes are in this file, which you can send when asking for help:');
+    console.error(`  ${LOG_FILE}`);
+    process.exit(1);
+  }
+  background.unref();
+  const url = `http://127.0.0.1:${chosenPort}`;
+  console.log(`Plainhand is running in the background: ${url}`);
+  console.log('You can close this window. To stop Plainhand later, type: plainhand stop');
+  openBrowser(url);
+  process.exit(0);
+}
+
+const child = spawn(process.execPath, serverArgs, { cwd: APP_ROOT, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, env: childEnv });
+
+let opened = false;
 child.stdout.on('data', chunk => {
   process.stdout.write(chunk);
   const match = String(chunk).match(/Plainhand is ready → (http:\/\/127\.0\.0\.1:\d+)/);
-  if (match) openBrowser(match[1]);
+  if (match && !opened) {
+    opened = true;
+    console.log('Keep this window open while you use Plainhand: closing it stops Plainhand. (Your work is saved.)');
+    console.log('To use Plainhand without this window, press Ctrl+C and run: plainhand --background');
+    openBrowser(match[1]);
+  }
 });
-child.stderr.on('data', chunk => {
-  process.stderr.write(chunk);
-  if (/EADDRINUSE/.test(String(chunk))) console.error(`Port ${port} is already in use. Try --port ${port + 1}.`);
-});
+child.stderr.on('data', chunk => process.stderr.write(chunk));
 child.on('error', error => {
   console.error(`Plainhand could not start: ${error.message}`);
   process.exit(1);

@@ -103,12 +103,12 @@ export function profileStrength(state) {
   const { foundation: f, depth: d, coverage: c, review: r } = result;
   if (memory.conflicts.open) next.push({ kind: 'conflict', text: `${memory.conflicts.open} ${memory.conflicts.open === 1 ? 'fact disagrees' : 'facts disagree'} between your sources. Edit the source or record which is right.` });
   if (f.missing.length) next.push({ kind: 'foundation', text: `Add ${f.missing.slice(0, 2).join(' and ')}.` });
-  if (d.statements < 3) next.push({ kind: 'depth', text: 'Tell your agent about a project or job you’re proud of: what you did, how, and what came of it.' });
+  if (d.statements < 3) next.push({ kind: 'depth', text: 'Tell Plainhand about a project or job you’re proud of: what you did, how, and what came of it.' });
   else if (d.withNumbers < Math.min(3, d.statements)) next.push({ kind: 'depth', text: 'Add results with numbers to your stories (size, time saved, people, budget, scores).' });
   else if (d.level === 'thin') next.push({ kind: 'depth', text: 'Go deeper on one story: the problem, what you personally did, and the outcome.' });
-  for (const gap of c.recurringGaps.slice(0, 2)) next.push({ kind: 'coverage', fromModel: true, text: `${gap.roles} roles flagged: ${gap.text}. If you have related experience, tell your agent about it.` });
+  for (const gap of c.recurringGaps.slice(0, 2)) next.push({ kind: 'coverage', fromModel: true, text: `${gap.roles} roles flagged: ${gap.text}. If you have related experience, tell Plainhand about it.` });
   if (c.level !== 'not-enough-data' && c.storyEvidenceShare !== null && c.storyEvidenceShare < 0.2 && d.statements >= 3) next.push({ kind: 'coverage', text: 'Evaluations rarely cite your stories; rebuild your understanding so they are used.' });
-  if (r.status === 'needs-review') next.push({ kind: 'review', text: 'Review how your agent sees you and approve it only if it reflects you.' });
+  if (r.status === 'needs-review') next.push({ kind: 'review', text: 'Review how Plainhand sees you and approve it only if it reflects you.' });
   else if (r.firstQuestion) next.push({ kind: 'review', fromModel: true, text: `Open question: ${r.firstQuestion}` });
   const levels = Object.values(result).map(x => x.level);
   return { ...result, conflicts: memory.conflicts, questions: memory.questions, summary: { strong: levels.filter(l => l === 'strong').length, good: levels.filter(l => l === 'good').length, thin: levels.filter(l => l === 'thin').length, notEnoughData: levels.filter(l => l === 'not-enough-data').length }, next: next.slice(0, 4) };

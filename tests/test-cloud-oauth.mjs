@@ -471,7 +471,11 @@ test('the Allow form is protected against cross-site posts', { skip }, async () 
   const csrf = /name="csrf" value="([^"]+)"/.exec(page.body)[1];
   const post = (headers, form) => call({ method: 'POST', url: '/oauth/authorize', headers: { 'x-test-user': user, ...headers }, form: { ...q, decision: 'allow', ...form } });
   assert.equal((await post({}, { csrf })).status, 403, 'no cookie');
-  assert.equal((await post({ cookie: `${COOKIE}=${csrf}` }, { csrf: 'x' + csrf.slice(1) })).status, 403, 'mismatched token');
+  // Change the first character to one it is not: a fixed 'x' left the token unchanged
+  // whenever a random token happened to start with 'x' (about 1 run in 64).
+  const mismatched = (csrf[0] === 'x' ? 'y' : 'x') + csrf.slice(1);
+  assert.notEqual(mismatched, csrf);
+  assert.equal((await post({ cookie: `${COOKIE}=${csrf}` }, { csrf: mismatched })).status, 403, 'mismatched token');
   assert.equal((await post({ cookie: `${COOKIE}=${csrf}`, origin: 'https://evil.example' }, { csrf })).status, 403, 'foreign origin');
   const signedOut = await call({ method: 'POST', url: '/oauth/authorize', headers: { cookie: `${COOKIE}=${csrf}`, origin: ISSUER }, form: { ...q, csrf, decision: 'allow' } });
   assert.equal(signedOut.status, 302); assert.match(signedOut.headers.location, /^\/signin\?next=/);

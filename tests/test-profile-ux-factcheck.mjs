@@ -97,7 +97,7 @@ test('feedback without an AI account is still saved, and the response says why n
     const saved = await h.request('understanding/feedback', { text: 'Leave out the robotics club.' });
     assert.equal(saved.status, 200);
     assert.equal(saved.data.taskId, null);
-    assert.match(saved.data.message, /agent/i);
+    assert.match(saved.data.message, /Connect an AI first/);
     assert.equal((await h.app.workspace.load()).understandingFeedback.length, 1);
   } finally { await h.close(); }
 });
