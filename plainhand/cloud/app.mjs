@@ -336,6 +336,8 @@ export function createCloudApp(deps) {
       // The Connect Claude page polls this: null until a chat app has contacted Plainhand.
       if (p === '/api/connection') return json(res, 200, await readConnection(workspace, { grants: await grantsFor(account.userId) }));
       if (p === '/api/state') return json(res, 200, await stateFor(ctx, account.userId));
+      // Connected apps: what each chat app is called (Claude and ChatGPT by their sign-in addresses, never their own name).
+      if (p === '/api/grants') return json(res, 200, ((await grantsFor(account.userId)) || []).map(grant => ({ grantId: grant.grantId, name: grant.kind === 'claude' ? 'Claude' : grant.kind === 'chatgpt' ? 'ChatGPT' : `Another app (calls itself “${String(grant.clientName || 'unnamed').slice(0, 60)}”)`, createdAt: grant.createdAt, lastUsedAt: grant.lastUsedAt })));
       // A scanned resume waiting for the candidate's Claude, or the text it read (never the file).
       if (p === '/api/resume/scan') return json(res, 200, scanStatus(await readPendingScan(workspace)));
       if (p === '/api/account') return json(res, 200, { email: account.email, createdAt: account.createdAt, usage: await workspace.storage.usage?.() });
@@ -397,6 +399,10 @@ export function createCloudApp(deps) {
     }
     // The candidate said yes to having their own Claude read a scan or a photo.
     if (p === '/api/resume/scan-request') return json(res, 200, await requestScan(workspace, input));
+    if (p === '/api/grants/revoke') {
+      if (!oauth?.revokeGrant || !(await oauth.revokeGrant(account.userId, cleanText(input.grantId, 100)))) throw new HttpError(404, 'That app is not connected.');
+      return json(res, 200, { ok: true });
+    }
     if (p === '/api/resume/scan-clear') { await clearScan(workspace); return json(res, 200, { ok: true }); }
     if (p === '/api/conversation') {
       return json(res, 409, { error: 'Use your connected chat to build your story.', code: 'CHAT_REQUIRED' });

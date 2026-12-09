@@ -88,6 +88,14 @@ jobs:
         run: npm run benchmark:suite -- --lane cloud --require-database --coverage --min-line-coverage 52
         env:
           PLAINHAND_TEST_DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/postgres
+      # A first-time person on the hosted site, end to end, against the production handler and
+      # this Postgres: real connector OAuth, scan, Evaluate fit, Disconnect, sign-out. Claude and
+      # Supabase sign-in are simulated (see the file's header).
+      - name: Hosted novice journey
+        run: npm run test:hosted-journey
+        env:
+          PLAINHAND_TEST_DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/postgres
+          HOSTED_JOURNEY_OUT: output/verification-hosted-journey
       - uses: actions/upload-artifact@v4
         if: ${{ !cancelled() }}
         with:

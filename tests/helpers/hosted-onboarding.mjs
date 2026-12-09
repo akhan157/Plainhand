@@ -24,7 +24,8 @@ export async function startHostedFixture({ transfer = false } = {}) {
   handler = createCloudApp({ env, sql: async () => [{ count: 1 }],
     accounts: { get: async id => workspaces.has(id) ? { userId: id, email: id + '@example.test' } : null, workspaceFor: id => workspaces.get(id) },
     sessions: { resolve: async cookie => workspaces.has(cookie) ? { userId: cookie } : null }, auth: {},
-    oauth: { handle: async () => false, verifyAccessToken: async () => null, listGrants: async () => grants.value },
+    oauth: { handle: async () => false, verifyAccessToken: async () => null, listGrants: async () => grants.value,
+      revokeGrant: async (userId, grantId) => { const before = grants.value?.length || 0; grants.value = (grants.value || []).filter(grant => grant.grantId !== grantId); return grants.value.length < before; } },
   });
   const token = id => createHmac('sha256', env.SESSION_SECRET).update('csrf:' + id).digest('base64url');
   const request = (path, { user = 'alice', data, method = data === undefined ? 'GET' : 'POST', csrf = token(user) } = {}) => fetch(base + path, { method, headers: { cookie: `${SESSION_COOKIE}=${user}`, 'x-plainhand-token': csrf, origin: env.SITE_URL, 'content-type': 'application/json' }, ...(data === undefined ? {} : { body: JSON.stringify(data) }) });

@@ -77,6 +77,8 @@ export function PromptRow({ prompt }) {
 }
 
 const days = n => `${n} day${n === 1 ? '' : 's'}`;
+// A task's own short message ("Finished") followed by another sentence needs its full stop.
+const sentence = text => { const t = String(text).trim(); return /[.!?]$/.test(t) ? t : t + '.'; };
 // Green only for a recent contact from Claude itself that still has access. Another app,
 // a removed connection and an old contact each say so in words.
 function ConnectionStatus({ summary }) {
@@ -157,7 +159,7 @@ export function HandoffDialog({ kind, jobId = null, input = {} }) {
         <p class="muted-text">Press Enter in Claude to send it. If the box opens empty, paste with Ctrl+V (⌘V on a Mac): the message is already copied.</p>
         <div role="status" aria-live="polite" class="handoff-status">
           ${working ? html`<div class="connect-waiting"><${Spinner} /><span><strong>Claude is working on it.</strong> ${task.message || ''} You can close this window; progress stays under Running now.</span></div>`
-            : done ? html`<${Notice} tone="success" title="Done"><span>${task.message || 'Claude finished.'} Nothing was sent anywhere.</span><br /><${Button} class="primary small" onClick=${() => { closeDialog(); result.go(); }}>${result.label}</${Button}></${Notice}>`
+            : done ? html`<${Notice} tone="success" title="Done"><span>${sentence(task.message || 'Claude finished')} Nothing was sent anywhere.</span><br /><${Button} class="primary small" onClick=${() => { closeDialog(); result.go(); }}>${result.label}</${Button}></${Notice}>`
             : failed ? html`<${Notice} tone="danger" title="That didn’t finish"><span>${task.message || 'The task stopped.'} Open Claude again to retry; saved work is kept.</span></${Notice}>`
             : sent ? html`<div class="connect-waiting"><${Spinner} /><span><strong>Waiting for Claude to start…</strong> This updates by itself.</span></div>` : null}
           ${waited && !task ? html`<${Notice} tone="warn" title="Claude hasn’t contacted Plainhand yet"><ol>
@@ -172,4 +174,21 @@ export function HandoffDialog({ kind, jobId = null, input = {} }) {
 // A button that starts one step: on a hosted workspace it opens the handoff.
 export function HandoffButton({ kind, jobId = null, children, class: className = 'primary', input = {} }) {
   return html`<${Button} class=${className} onClick=${() => queueTask(kind, jobId, input)}>${children}</${Button}>`;
+}
+
+// Hosted: the chat apps that can use this workspace, each with Disconnect. The sign-in page
+// Claude and ChatGPT show ("You can disconnect it any time from Connected apps") points here.
+export function ConnectedApps() {
+  const [apps, setApps] = useState(null), [error, setError] = useState('');
+  const load = () => api('grants').then(setApps).catch(err => setError(err.message));
+  useEffect(() => { load(); }, []);
+  const disconnect = async app => {
+    try { await api('grants/revoke', { grantId: app.grantId }); toast(`${app.name} can no longer use your workspace. Your saved work is kept.`); await load(); refresh(); }
+    catch (err) { toast(err.message, true); }
+  };
+  return html`<section class="card" aria-labelledby="connected-apps-title"><h2 id="connected-apps-title">Connected apps</h2>
+    <p>Chat apps you allowed to use your Plainhand workspace. Disconnecting stops them at once; nothing you saved is deleted.</p>
+    ${error ? html`<p role="alert">${error}</p>` : apps === null ? html`<p class="muted-text">Loading…</p>` : !apps.length ? html`<p class="muted-text">None yet. <a href="#connections">Connect Claude</a>.</p>`
+      : html`<ul class="plain-list">${apps.map(app => html`<li key=${app.grantId} class="prompt-row"><span class="prompt-text"><strong>${app.name}</strong><br /><small class="muted-text">Allowed ${new Date(app.createdAt).toLocaleDateString()}${app.lastUsedAt ? ` · last used ${new Date(app.lastUsedAt).toLocaleDateString()}` : ''}</small></span><${Button} class="small" onClick=${() => disconnect(app)}>Disconnect</${Button}></li>`)}</ul>`}
+  </section>`;
 }

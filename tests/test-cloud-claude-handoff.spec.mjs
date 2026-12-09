@@ -275,3 +275,22 @@ test('a Word resume is read on the hosted site too', async ({ page }) => {
   await page.locator('#resume-file').setInputFiles({ name: 'resume.docx', mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', buffer: makeDocx(['Riley Example', ['Analyst, Example Labs', '2021 – Present'], 'Built reports for the finance team.']) });
   await expect(page.locator('#profile-resume')).toHaveValue(/Analyst, Example Labs/);
 });
+
+test('Workspace lists connected apps by what they are, and Disconnect really disconnects Claude', async ({ page }) => {
+  const client = await claude.connect();
+  await claude.call(client, 'plainhand_workspace_digest');
+  app.grants.value = [
+    { grantId: '11111111-1111-4111-8111-111111111111', kind: 'claude', clientName: 'Claude', createdAt: '2026-12-01T10:00:00Z', lastUsedAt: new Date().toISOString() },
+    { grantId: '22222222-2222-4222-8222-222222222222', kind: 'other', clientName: 'Claude', createdAt: '2026-12-02T10:00:00Z', lastUsedAt: null },
+  ];
+  await page.goto(app.base + '/#workspace');
+  const card = page.getByRole('region', { name: 'Connected apps' });
+  await expect(card.getByText('Claude', { exact: true })).toBeVisible();
+  // An app that names itself Claude but is not Claude is labelled for what it is.
+  await expect(card.getByText('Another app (calls itself “Claude”)')).toBeVisible();
+  await cleanAxe(page, '#connected-apps-title');
+  await card.locator('li', { hasText: /^Claude/ }).getByRole('button', { name: 'Disconnect' }).click();
+  await expect(card.getByText('Claude', { exact: true })).toHaveCount(0);
+  await page.goto(app.base + '/#connections');
+  await expect(page.getByText('Claude isn’t connected any more')).toBeVisible();
+});
