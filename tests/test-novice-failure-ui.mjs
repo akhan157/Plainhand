@@ -84,6 +84,12 @@ try {
   failWith = null;
   await notice.getByRole('button', { name: 'Try again' }).click();
   await page.waitForFunction(() => !document.querySelector('.task-failure'));
+  // Wait for the retried interview task to finish before setting failWith and queuing another.
+  for (let i = 0; i < 100; i++) {
+    const s = await app.workspace.load();
+    if (!s.tasks.some(t => t.kind === 'interview' && ['queued', 'running'].includes(t.status))) break;
+    await new Promise(r => setTimeout(r, 50));
+  }
   assert.ok(agentCalls > before, 'Try again ran the task');
   // A failure that cannot be fixed by waiting comes back with its new reason, then can be dismissed.
   failWith = exitReason('API Error: 529 overloaded_error', 1, 'Claude');
