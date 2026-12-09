@@ -161,12 +161,12 @@ test('local app keeps EventSource, local navigation and CLI connections', async 
     await expect(nav(page, 'Campaigns')).toBeVisible(); await expect(nav(page, 'Insights')).toBeVisible();
     await nav(page, 'Connections').click();
     await expect(page.getByRole('button', { name: 'Check and use', exact: true })).toBeVisible();
-    expect(events).toBeGreaterThan(0); await expect(page.getByText('Local workspace', { exact: true })).toBeVisible();
+    expect(events).toBeGreaterThan(0); await expect(page.getByText('On this computer', { exact: true })).toBeVisible();
     await page.route('**/api/update/check', async route => {
       expect(route.request().method()).toBe('GET');
       await route.fulfill({ json: { kind: 'checkout', version: '1.1.2', latest: 'v1.2.0', updateAvailable: true } });
     });
-    await nav(page, 'Workspace').click();
+    await nav(page, 'Settings').click();
     await page.getByRole('button', { name: 'Check local release' }).click();
     await expect(page.getByText('Plainhand 1.2.0 is available.')).toBeVisible();
     await expect(page.getByText('npm run update', { exact: true })).toBeVisible();

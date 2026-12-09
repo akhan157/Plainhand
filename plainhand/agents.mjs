@@ -19,10 +19,18 @@ export const PROVIDERS = [
   { id: 'antigravity', name: 'Antigravity', engine: 'Antigravity CLI', command: 'agy', bin: null, package: null, login: 'agy', install: 'Install the official Antigravity CLI from the setup guide.', docs: 'https://www.antigravity.google/docs/install?tab=cli', description: 'Use your Google account through the agy agent.' },
 ];
 
+// Where downloaded AI programs live. The launcher points this at the person's own
+// workspace folder, which an update never replaces; a checkout keeps it beside the code.
+// (The app folder is swapped whole on every update, which used to delete them.)
+export function connectorsRoot(env = process.env) {
+  return env.PLAINHAND_CONNECTORS ? path.resolve(env.PLAINHAND_CONNECTORS) : path.join(APP_ROOT, 'data', 'plainhand', 'connectors');
+}
+
 function localProviderCommand(provider) {
   if (!provider.bin) return null;
   const name = process.platform === 'win32' ? `${provider.bin}.cmd` : provider.bin;
   const candidates = [
+    path.join(connectorsRoot(), provider.id, 'node_modules', '.bin', name),
     path.join(APP_ROOT, 'data', 'plainhand', 'connectors', provider.id, 'node_modules', '.bin', name),
     path.join(APP_ROOT, 'node_modules', '.bin', name),
   ];
@@ -36,31 +44,41 @@ export function providerCommand(provider) {
     : { command: provider.command, prefix: [], shell: process.platform === 'win32' };
 }
 
+// Is the package registry reachable? npm retries a dead connection for over a minute, so
+// the person would watch a spinner that long before learning they are offline.
+export async function registryReachable(env = process.env, timeout = 6000) {
+  const registry = env.npm_config_registry || env.NPM_CONFIG_REGISTRY || 'https://registry.npmjs.org/';
+  try { await fetch(registry, { method: 'HEAD', signal: AbortSignal.timeout(timeout) }); return true; } catch { return false; }
+}
+
+export const OFFLINE_SETUP = name => `Plainhand could not reach the internet, so it can't download ${name}. Connect to the internet, then press Set up ${name} again.`;
+
 export async function installProvider(provider, { onOutput } = {}) {
   if (localProviderCommand(provider)) return providerCommand(provider);
-  if (!provider.package) throw new Error(`${provider.name} has to be installed from its official setup guide first.`);
+  if (!provider.package) throw new Error(`${provider.name} has to be installed from its own setup guide first. Use the guide link on the Connections page.`);
   // An existing global installation is enough; do not download a second copy.
   try {
     await runProcess(provider.command, ['--help'], { timeout: 8000, shell: process.platform === 'win32' });
     return providerCommand(provider);
   } catch {}
 
+  if (!(await registryReachable())) throw new Error(OFFLINE_SETUP(provider.name));
   const npm = process.platform === 'win32' ? 'npm.cmd' : 'npm';
   // Keep connectors out of the app's dependency tree so installing one cannot
   // upgrade Playwright or any other pinned dependency underneath it.
-  const connectorDir = path.join(APP_ROOT, 'data', 'plainhand', 'connectors', provider.id);
+  const connectorDir = path.join(connectorsRoot(), provider.id);
   const manifest = path.join(connectorDir, 'package.json');
   await mkdir(connectorDir, { recursive: true });
   if (!existsSync(manifest)) await writeFile(manifest, JSON.stringify({ private: true, dependencies: { [provider.package]: 'latest' } }, null, 2) + '\n');
   try {
-    await runProcess(npm, ['install', '--no-audit', '--no-fund', '--no-package-lock'], {
+    await runProcess(npm, ['install', '--no-audit', '--no-fund', '--no-package-lock', '--no-update-notifier', '--fetch-retries=1', '--fetch-timeout=60000'], {
       cwd: connectorDir,
       timeout: 10 * 60 * 1000,
       shell: process.platform === 'win32',
       onOutput, onStderr: onOutput,
     });
   } catch {
-    throw new Error(`Could not download ${provider.name}. Check your internet connection and try again.`);
+    throw new Error(`Could not download ${provider.name}. Check your internet connection, then press Set up ${provider.name} again.`);
   }
   // Some npm configurations skip a package's postinstall; run the connector's
   // own installer when it exists, then check that the command actually starts.
@@ -70,11 +88,11 @@ export async function installProvider(provider, { onOutput } = {}) {
     await runProcess(process.execPath, [installer], { cwd: APP_ROOT, timeout: 5 * 60 * 1000 }).catch(() => {});
   }
   const command = localProviderCommand(provider);
-  if (!command) throw new Error(`${provider.name} downloaded but its command was not found. Try again, or use the official setup guide.`);
+  if (!command) throw new Error(`${provider.name} downloaded but did not finish installing. Press Set up ${provider.name} again.`);
   try {
     await runProcess(command, ['--version'], { timeout: 30000, shell: process.platform === 'win32' });
   } catch {
-    throw new Error(`${provider.name} installed but did not start. Try again, or use the official setup guide.`);
+    throw new Error(`${provider.name} was downloaded but would not start. Press Set up ${provider.name} again. If it keeps happening, open Get help.`);
   }
   return providerCommand(provider);
 }
@@ -90,11 +108,45 @@ export function providerById(id) {
 // another auth source" takes precedence), and a rate limit must not read as a
 // sign-in problem.
 const NOTICE_LINES = /^.*(?:connectors are disabled|takes precedence over your claude\.ai login).*$/gim;
-export function exitReason(output, code) {
+
+// The reset time inside a usage-limit message ("You've hit your 5-hour limit · resets
+// 7:50pm (America/New_York)"), as a short phrase to read aloud: "at 7:50pm", "Dec 9, 6pm".
+export function limitResetTime(text) {
+  const match = /\bresets?\s+(?:at\s+)?([^"\n\\·|]{2,40})/i.exec(String(text || ''));
+  if (!match) return null;
+  // The time zone in brackets is the CLI's; the person reads it on their own clock.
+  const when = match[1].replace(/\s*\(.*$/, '').replace(/[\s.,;:]+$/, '').trim();
+  if (!/\d/.test(when) || when.length > 30) return null;
+  return /^\d{1,2}(?::\d{2})?\s*[ap]m$/i.test(when) || /^\d{1,2}:\d{2}$/.test(when) ? `at ${when}` : when;
+}
+
+// A plain sentence and a next step for every way an AI program can fail. Nothing here
+// shows an exit code, "CLI" or "terminal": the person has nobody to ask what those mean.
+// `name` is the AI they connected ("Claude", "ChatGPT"); `code` is only for the fallback's
+// debugging value and is deliberately never shown.
+export function exitReason(output, code, name) {
   const text = String(output || '').replace(NOTICE_LINES, '');
-  if (/quota|rate.?limit|usage.?limit|limit (?:reached|exceeded)|too many requests|\b429\b|overloaded|\b529\b|(?:out of|insufficient|no) credits?|credits? (?:exhausted|used up|depleted)|credit balance|billing/i.test(text)) return 'Your provider reported a usage or billing limit. Check your account before retrying.';
-  if (/not (?:logged|signed) in|please (?:log|sign) ?in|(?:log|sign) ?in (?:required|again)|authenticat\w* (?:failed|error|required)|invalid (?:api key|credentials?|token)|unauthori[sz]ed|\b401\b(?!\s*\(?k)|credentials? (?:expired|missing|not found)|session expired/i.test(text)) return 'This AI is not signed in. Open Connections, press Sign in and finish in your browser, then check again.';
-  return `The agent exited with code ${code}. Check its CLI in your terminal, then retry.`;
+  const who = name || 'your AI', Who = name || 'Your AI';
+  // A busy or throttled service is not the person's account and not a billing problem.
+  if (/\b529\b|overloaded/i.test(text)) return `${Who} is busy right now. Your work is saved. Try again in a few minutes.`;
+  // Plan problems first: "does not have access to Claude Code. Please run /login" would
+  // otherwise read as a plain sign-in problem and send a free-plan user in a circle.
+  if (/(?:does not|doesn.t|do not|don.t) have access to claude code|(?:requires?|needs?) (?:a )?(?:claude )?(?:pro|max|paid|subscription)|(?:pro|max) (?:plan|subscription) (?:is )?required|upgrade (?:to|your plan)|free (?:plan|tier|account)|subscription (?:required|inactive|expired)|plan does not include|not (?:available|included) (?:on|in|with) your plan/i.test(text)) {
+    return who === 'Claude'
+      ? `Your Claude plan can't run Plainhand. Plainhand needs Claude Pro or Max. Check your plan at claude.ai/settings, then try again.`
+      : `${name ? `Your ${name}` : 'Your AI'} plan can't run this. Check that your account has an active paid plan, then try again.`;
+  }
+  // A limit that resets: say when, so the person knows to wait rather than retry.
+  if (/usage.?limit|hit your (?:[\w-]+ )?limit|limit (?:reached|exceeded)|reached your (?:[\w-]+ )?limit|quota/i.test(text)) {
+    const when = limitResetTime(text);
+    return `You've reached ${name ? `${name}'s` : 'your AI plan\'s'} usage limit.${when ? ` It resets ${when}.` : ''} Plainhand will keep your work; try again ${when ? 'then' : 'in a little while'}.`;
+  }
+  if (/rate.?limit|too many requests|\b429\b/i.test(text)) return `${Who} is asking Plainhand to slow down. Your work is saved. Try again in a few minutes.`;
+  if (/(?:out of|insufficient|no) credits?|credits? (?:exhausted|used up|depleted)|credit balance|billing/i.test(text)) return `${name ? `Your ${name}` : 'Your AI'} account has no credit left. Check your account on ${name ? `${name}'s` : 'its'} website, then try again.`;
+  if (/not (?:logged|signed) in|please (?:log|sign) ?in|(?:log|sign) ?in (?:required|again)|authenticat\w* (?:failed|error|required)|invalid (?:api key|credentials?|token)|unauthori[sz]ed|\b401\b(?!\s*\(?k)|credentials? (?:expired|missing|not found)|session expired|oauth token (?:has )?expired/i.test(text)) return `You're not signed in to ${who}. Open Connections, press Sign in (step 2), finish in your browser, then try again.`;
+  if (/request timed out|timed out|etimedout|timeout/i.test(text)) return `${Who} took too long to answer. Try again in a few minutes. Your work is saved.`;
+  if (/connectionrefused|econnrefused|econnreset|enotfound|eai_again|ehostunreach|enetunreach|unable to connect|fetch failed|network (?:error|is unreachable)|getaddrinfo|socket hang up|could not resolve|no (?:internet|network)|offline/i.test(text)) return `Plainhand could not reach ${who}. Check your internet connection, then press Try again.`;
+  return `Something went wrong while talking to ${who}. Press Try again. If it happens again, open Get help and copy a problem report.`;
 }
 
 // A streamed agent reply carries every partial-message delta, so it is several times
@@ -120,7 +172,7 @@ export function windowsShellCommand(command, args = []) {
   };
   return [command, ...args].map(quote).join(' ');
 }
-export function runProcess(command, args, { input = '', cwd, signal, timeout = 180000, env = process.env, onOutput, onStderr = onOutput, shell = false, maxOutput = 2000000, killGrace = KILL_GRACE_MS, onSpawn, keepStdin = false } = {}) {
+export function runProcess(command, args, { input = '', cwd, signal, timeout = 180000, env = process.env, onOutput, onStderr = onOutput, shell = false, maxOutput = 2000000, killGrace = KILL_GRACE_MS, onSpawn, keepStdin = false, label } = {}) {
   return new Promise((resolve, reject) => {
     const viaCmd = shell && process.platform === 'win32';
     const child = spawn(viaCmd ? windowsShellCommand(command, args) : command, viaCmd ? [] : args, { cwd, env, shell, stdio: ['pipe', 'pipe', 'pipe'], detached: process.platform !== 'win32', windowsHide: true });
@@ -140,7 +192,7 @@ export function runProcess(command, args, { input = '', cwd, signal, timeout = 1
       }
     };
     child.on('exit', () => { exited = true; });
-    const timer = setTimeout(() => { kill(); finish(new Error('The agent timed out. Your work is saved; retry when it is available.')); }, timeout);
+    const timer = setTimeout(() => { kill(); finish(new Error(`${label || 'Your AI'} took too long to answer. Your work is saved. Try again in a few minutes.`)); }, timeout);
     const aborted = () => { kill(); finish(new Error('Task canceled.')); };
     function finish(error, value) {
       if (finished) return;
@@ -148,11 +200,12 @@ export function runProcess(command, args, { input = '', cwd, signal, timeout = 1
       if (error) { Object.defineProperty(error, 'agentOutput', { value: stdout }); reject(error); }
       else resolve(value);
     }
-    child.on('error', error => finish(error));
+    // A program that is not there (never installed, or removed) is a setup problem, not a crash.
+    child.on('error', error => finish(error?.code === 'ENOENT' && label ? Object.assign(new Error(`${label} is not set up on this computer yet. Open Connections and set it up first.`), { code: 'ENOENT' }) : error));
     child.stdout.on('data', chunk => {
       const text = typeof chunk === 'string' ? chunk : outDecoder.write(chunk);
       stdout += text; if (text) onOutput?.(text);
-      if (stdout.length > maxOutput) { kill(); finish(new Error('Agent output exceeded the limit.')); }
+      if (stdout.length > maxOutput) { kill(); finish(new Error(`${label ? `${label}'s` : 'The AI’s'} answer was too long to read. Try again.`)); }
     });
     child.stderr.on('data', chunk => {
       const text = typeof chunk === 'string' ? chunk : errDecoder.write(chunk);
@@ -168,7 +221,7 @@ export function runProcess(command, args, { input = '', cwd, signal, timeout = 1
       if (restOut) { stdout += restOut; onOutput?.(restOut); }
       if (restErr) { stderr = (stderr + restErr).slice(-8000); onStderr?.(restErr); }
       if (code !== 0) {
-        const reason = exitReason(stderr + stdout, code);
+        const reason = exitReason(stderr + stdout, code, label);
         finish(new Error(reason));
       } else finish(null, { stdout, stderr, code });
     });
@@ -200,16 +253,20 @@ export async function inspectProviders() {
   }));
 }
 
-export function parseAgentJson(text) {
+export function parseAgentJson(text, name) {
   let raw = text.trim();
+  let failure = null;
   try {
     const envelope = JSON.parse(raw);
-    if (envelope.is_error || ['ERROR', 'CANCELED', 'INTERRUPTED', 'INVALID', 'WAITING', 'RUNNING'].includes(envelope.status)) throw new Error('Agent did not finish successfully.');
-    if (envelope.structured_output) return envelope.structured_output;
-    if (typeof envelope.result === 'string') raw = envelope.result;
+    // A CLI can exit normally and still say the call failed (a usage limit arrives this
+    // way): the envelope's own words are classified like any other failure.
+    if (envelope.is_error || ['ERROR', 'CANCELED', 'INTERRUPTED', 'INVALID', 'WAITING', 'RUNNING'].includes(envelope.status)) failure = new Error(exitReason(raw, 1, name));
+    else if (envelope.structured_output) return envelope.structured_output;
+    else if (typeof envelope.result === 'string') raw = envelope.result;
     else if (typeof envelope.response === 'string') raw = envelope.response;
     else return envelope;
-  } catch (error) { if (error.message === 'Agent did not finish successfully.') throw error; }
+  } catch { /* not an envelope: the text itself is the reply */ }
+  if (failure) throw failure;
   raw = raw.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '');
   try { return JSON.parse(raw); } catch {}
   // A model sometimes wraps the object in a sentence or a fenced block mid-reply.
@@ -217,7 +274,7 @@ export function parseAgentJson(text) {
   // so a brace inside a quoted value never ends it early.
   const embedded = firstJsonObject(raw);
   if (embedded !== undefined) return embedded;
-  throw new Error('The agent returned an unreadable result. Retry; no profile facts or approvals were changed.');
+  throw new Error(`${name || 'The AI'}'s answer could not be read. Try again; nothing in your profile or approvals was changed.`);
 }
 // Only top-level objects are candidates: a "{" inside an earlier object (closed or not)
 // is never tried on its own, so a truncated reply such as `{"a": {"b": 1}` yields
@@ -244,13 +301,13 @@ function firstJsonObject(text) {
   return undefined;
 }
 
-export function parseAntigravityStream(text) {
+export function parseAntigravityStream(text, name) {
   const results = [];
   for (const line of text.trim().split('\n')) {
     try { const event = JSON.parse(line); if (event.event === 'result' && event.result) results.push(event.result); } catch {}
   }
-  if (results.length) return parseAgentJson(JSON.stringify(results.at(-1)));
-  return parseAgentJson(text);
+  if (results.length) return parseAgentJson(JSON.stringify(results.at(-1)), name);
+  return parseAgentJson(text, name);
 }
 
 // The decoded value of the top-level "say" string in a partial JSON reply, as far as it
@@ -407,12 +464,12 @@ export async function executeAgent(id, instruction, data, { signal, runner = run
     if (id === 'antigravity') args = ['--input-format', 'stream-json', '--output-format', 'stream-json', '--mode', 'plan', '--sandbox', '--print-timeout', `${Math.ceil(timeout / 1000)}s`];
     const input = id === 'antigravity' ? JSON.stringify({ event: 'user', message: { content: prompt } }) + '\n' : prompt;
     const cmd = providerCommand(p);
-    const result = await runner(cmd.command, [...cmd.prefix, ...args], { input, cwd, signal, timeout, env, shell: cmd.shell, ...(streaming ? { onOutput: claudeStream(onText), onStderr: null, maxOutput: STREAM_OUTPUT_LIMIT } : {}) });
+    const result = await runner(cmd.command, [...cmd.prefix, ...args], { input, cwd, signal, timeout, env, shell: cmd.shell, label: p.name, ...(streaming ? { onOutput: claudeStream(onText), onStderr: null, maxOutput: STREAM_OUTPUT_LIMIT } : {}) });
     telemetry = result.stdout;
     let output = id === 'codex' ? await readFile(path.join(cwd, 'result.json'), 'utf8').catch(() => result.stdout) : result.stdout;
     // A stream ends with the same result envelope the json format returns.
-    if (streaming) { const envelope = output.split('\n').flatMap(line => { try { return [JSON.parse(line)]; } catch { return []; } }).findLast(event => event?.type === 'result'); if (!envelope) throw new Error('The agent stream ended without a result. Retry.'); output = JSON.stringify(envelope); }
-    return id === 'antigravity' ? parseAntigravityStream(output) : parseAgentJson(output);
+    if (streaming) { const envelope = output.split('\n').flatMap(line => { try { return [JSON.parse(line)]; } catch { return []; } }).findLast(event => event?.type === 'result'); if (!envelope) throw new Error('The answer stopped before it finished. Try again.'); output = JSON.stringify(envelope); }
+    return id === 'antigravity' ? parseAntigravityStream(output, p.name) : parseAgentJson(output, p.name);
   } catch (error) { telemetry ||= error.agentOutput || ''; throw error; }
   finally {
     try { await onUsage?.(agentUsage(id, telemetry)); } catch { /* metering never replaces the outcome */ }

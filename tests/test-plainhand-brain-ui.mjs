@@ -30,7 +30,7 @@ try {
     page.on('pageerror', error => errors.push(error.message));
     page.on('console', message => { if (message.type() === 'error') errors.push(message.text()); });
     await page.goto(base + '/#settings');
-    await page.getByRole('heading', { name: 'What your agent sees' }).waitFor();
+    await page.getByRole('heading', { name: 'What your AI sees' }).waitFor();
     const profileSwitch = page.getByRole('switch', { name: /Profile details/ });
     assert.equal(await profileSwitch.isDisabled(), true, 'profile details are always shared');
     const tag = `${scheme}-${viewport.width}`;
@@ -86,7 +86,7 @@ try {
       const file = path.join(shots, 'export.json');
       await (await import('node:fs/promises')).writeFile(file, JSON.stringify(exported));
       await page.getByLabel('Import a workspace export').setInputFiles(file);
-      await page.getByRole('heading', { name: 'Import this workspace?' }).waitFor();
+      await page.getByRole('heading', { name: 'Import these files?' }).waitFor();
       await page.getByText('1 packet approval is reset', { exact: false }).waitFor();
       await page.waitForTimeout(500); // let the dialog finish fading in
       await page.screenshot({ path: path.join(shots, 'import-dialog.png') });
@@ -96,7 +96,7 @@ try {
       assert.deepEqual(imported.map(j => [j.company, j.approvedHash]), [['Imported Co', null]]);
       await rm(file, { force: true });
     }
-    await page.getByRole('heading', { name: 'What your agent sees' }).scrollIntoViewIfNeeded();
+    await page.getByRole('heading', { name: 'What your AI sees' }).scrollIntoViewIfNeeded();
     await page.screenshot({ path: path.join(shots, `brain-${tag}.png`), fullPage: true });
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1), `no horizontal scroll (${tag})`);
     await context.close();

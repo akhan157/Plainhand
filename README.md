@@ -59,14 +59,28 @@ On Windows, open **PowerShell** (press the Windows key, type PowerShell, press E
 irm https://raw.githubusercontent.com/akhan157/Plainhand/main/install.ps1 | iex
 ```
 
-The first run installs Chromium and opens Plainhand. Your workspace is kept in
-`~/.plainhand/workspace` (`%USERPROFILE%\.plainhand\workspace` with PowerShell),
-separate from the downloaded code. The installer creates a `plainhand` command
-(macOS/Linux: `~/.local/bin`; Windows: `%USERPROFILE%\.plainhand\bin`, added to
-your user PATH). Run `plainhand --port 3211` if 3210 is busy,
-`plainhand --data-root /path/to/workspace` for another folder, or
-`plainhand --check` to see what is installed without starting. Step-by-step help
-is in [docs/INSTALL.md](docs/INSTALL.md).
+The first run installs Chromium and opens Plainhand in your browser. The
+installer ends with one sentence telling you how to open it next time. Your
+files are kept in `~/.plainhand/workspace` (`%USERPROFILE%\.plainhand\workspace`
+with PowerShell), separate from the downloaded code.
+
+**Next time.** Open Plainhand from the shortcut the installer made: press
+Cmd+Space and type Plainhand on a Mac, search for Plainhand in your app menu on
+Linux, or press the Windows key and type Plainhand on Windows. Or open a new
+Terminal window and type `plainhand`. Plainhand keeps running in the background,
+so closing the Terminal window does not stop it; type `plainhand stop` to stop
+it. If it is already running, opening it again just brings up your browser
+tab. If something goes wrong, the **Get help** button in the top bar has fixes
+and a "Copy a problem report" button.
+
+The installer creates the `plainhand` command in `~/.local/bin` (Windows:
+`%USERPROFILE%\.plainhand\bin`) and adds it to your shell's startup file (user
+settings on Windows) so a new Terminal window finds it. Run
+`plainhand --port 3211` to choose another address, `plainhand --foreground` to
+keep it in the window instead, `plainhand --data-root /path/to/workspace` for
+another folder, or `plainhand --check` to see what is installed without
+starting. Add `--verbose` to the install command to see every step's output.
+Step-by-step help is in [docs/INSTALL.md](docs/INSTALL.md).
 
 Packaged desktop installers (`.dmg`, `.exe`) are not released yet; the one-line
 installer above is the supported way to install.

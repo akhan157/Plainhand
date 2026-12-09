@@ -33,7 +33,7 @@ import { relevantMissingExperience, experienceRetryFeedback, experienceSuggestio
 export const slug = value => value.normalize('NFKD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'candidate';
 export const escapeHtml = value => String(value ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const list = (value, label, limit = 40) => {
-  if (!Array.isArray(value) || value.length > limit) throw new Error(`The agent returned invalid ${label}. Retry the task.`);
+  if (!Array.isArray(value) || value.length > limit) throw new Error(`Plainhand could not read the AI’s ${label}. Press Try again.`);
   return value;
 };
 // The master resume has no length limit: "nothing is left out for space". There is
@@ -397,7 +397,7 @@ export const displayScore = raw => {
 };
 
 function ready(state, fallbackProvider = null) {
-  if (!state.provider && !fallbackProvider) throw new Error('Connect and select an agent first.');
+  if (!state.provider && !fallbackProvider) throw new Error('Connect an AI first: open Connections and follow its steps.');
   if (!state.profile.name || !state.profile.resume || !state.profile.roles || !state.profile.location) throw new Error('Save your name, resume, target roles, and location in My profile first.');
 }
 // The fields a task actually changed on its copy of a job. Committing only these keeps
@@ -489,7 +489,7 @@ export async function renderPacket(workspace, state, job, packet, { renderDocume
       await page.setContent(letter);
       await workspace.write(letterBase + '.pdf', await page.pdf({ printBackground: true, preferCSSPageSize: true }));
     }
-  } catch (error) { if (renderDocuments) throw error; throw new Error('PDF generation needs Chromium. Run npx playwright install chromium, then retry. Your profile and job are saved.'); }
+  } catch (error) { if (renderDocuments) throw error; throw new Error('Plainhand could not make the PDF because its PDF browser is missing. Close Plainhand, open it again with the command plainhand, and press Try again. If it still fails, open Get help. Your profile and job are saved.'); }
   finally { await browser?.close(); }
   await workspace.write(answersBase + '.md', `# ${job.company} — ${job.title}\n\n${packet.answers.map(a => `## ${a.question}\n\n${a.answer}\n\nSources: ${a.evidence.map(e => e.sourceId).join(', ')}`).join('\n\n')}\n`);
   const baseMetadata = { candidate: slug(state.profile.name), company: job.company, company_slug: slug(job.company), role: job.title, role_slug: slug(job.title), artifact_date: artifactDate, generated_at: now(), source_baseline: await workspace.read('data/resume-source.yml') ? 'data/resume-source.yml' : 'cv.md', job_source: job.url, job_source_type: 'url', report_path: job.reportPath, report_id: path.basename(job.reportPath, '.md'), jd_fingerprint: digest(job.description), generator: 'plainhand/workflow.mjs', generator_version: '1', status: 'ready' };
@@ -502,6 +502,10 @@ export async function renderPacket(workspace, state, job, packet, { renderDocume
 // Thrown by a deferred agent (plainhand/cloud/steps.mjs) to stop a run at a model call
 // that a chat app has not answered yet. The run then records nothing: no failure, no commit.
 export class TaskPaused extends Error {}
+
+// A task that was running or waiting when Plainhand closed. Retrying starts it again from
+// the beginning (nothing is resumed mid-way), so the wording promises nothing more.
+export const STOPPED_MESSAGE = 'Stopped when Plainhand closed. Try again.';
 
 export class Workflow {
   // defaultProvider: the provider id used when the candidate has not selected one (the
@@ -522,13 +526,16 @@ export class Workflow {
   }
   async recover() {
     await this.usage.recover();
-    await this.workspace.mutate(state => { for (const task of state.tasks) if (['queued', 'running'].includes(task.status)) { task.message = task.status === 'queued' ? 'Plainhand restarted before this task started. Start it again.' : 'Plainhand restarted. Retry this task to continue from saved work.'; task.status = 'interrupted'; task.finishedAt = now(); } });
+    await this.workspace.mutate(state => { for (const task of state.tasks) if (['queued', 'running'].includes(task.status)) { task.message = STOPPED_MESSAGE; task.status = 'interrupted'; task.finishedAt = now(); } });
   }
   // Closing the app stops the queue: the running call is aborted, and queued work is
   // left for the next start to mark interrupted instead of running after shutdown.
+  // Resolves once the aborted task has recorded that it was interrupted, so closing the
+  // app does not exit before that note is written.
   stop() {
     this.stopped = true;
     for (const controller of this.controllers.values()) controller.abort();
+    return this.queue.catch(() => {});
   }
   async enqueue(kind, jobId, input = {}) {
     const id = randomUUID();
@@ -542,7 +549,7 @@ export class Workflow {
         const old = state.tasks.find(t => t.id === input.retryOf);
         if (!old || old.kind !== kind || (old.jobId || null) !== (jobId || null) || !['failed', 'interrupted', 'canceled'].includes(old.status)) throw new Error('Only a matching failed, interrupted or canceled task can be retried.');
       }
-      state.tasks.unshift({ id, kind, jobId, input, retryOf: input.retryOf || null, status: 'queued', message: 'Waiting for the agent', createdAt: now() });
+      state.tasks.unshift({ id, kind, jobId, input, retryOf: input.retryOf || null, status: 'queued', message: 'Waiting to start', createdAt: now() });
       // Retain history while bounding the size of a workspace.
       state.tasks = state.tasks.slice(0, 150);
     });
@@ -683,7 +690,7 @@ export class Workflow {
         const cacheKey = cache.key({ provider, instruction: EVALUATE_INSTRUCTION, data: { contextHash: context.hash, job: { url: job.url, company: job.company, title: job.title, description: providerDescription(job.description || ''), ...(job.roleAnswers ? { answers: job.roleAnswers } : {}) } } });
         const cached = await cache.get(cacheKey);
         const result = cached || await run(EVALUATE_INSTRUCTION, evaluationData);
-        if (!Number.isFinite(result.score) || result.score < 0 || result.score > 5 || !['Apply', 'Investigate', 'Skip'].includes(result.recommendation)) throw new Error('The agent returned an invalid evaluation. Retry.');
+        if (!Number.isFinite(result.score) || result.score < 0 || result.score > 5 || !['Apply', 'Investigate', 'Skip'].includes(result.recommendation)) throw new Error('Plainhand could not read the AI’s evaluation. Press Try again.');
         requireText(result.summary, 'evaluation summary');
         for (const key of ['gaps', 'questions', 'legitimacyNotes']) result[key] = strings(result[key], key);
         list(result.matches, 'matches');
@@ -1179,9 +1186,15 @@ export class Workflow {
       await this.workspace.mutate(latest => { const t = latest.tasks.find(t => t.id === id); if (t.status !== 'canceled') Object.assign(t, { status: 'complete', message: finished, finishedAt: now() }); });
     } catch (error) {
       if (error instanceof TaskPaused) return;
+      // Closing Plainhand aborts the running call. That is an interruption, not a failure
+      // and not something the person canceled. A cancel they asked for says so plainly.
+      const aborted = controller.signal.aborted && error?.message === 'Task canceled.';
+      const outcome = aborted && this.stopped ? { status: 'interrupted', message: STOPPED_MESSAGE }
+        : aborted ? { status: 'canceled', message: 'Canceled. Saved work is preserved.' }
+          : { status: 'failed', message: error.message };
       await this.workspace.mutate(latest => {
         const t = latest.tasks.find(t => t.id === id);
-        if (t && t.status !== 'canceled') Object.assign(t, { status: 'failed', message: error.message, finishedAt: now(), ...(context ? {} : { retryable: true }) });
+        if (t && t.status !== 'canceled') Object.assign(t, { ...outcome, finishedAt: now(), ...(context || outcome.status !== 'failed' ? {} : { retryable: true }) });
         // A failed preparation keeps its call log too: the attempt ordinals are the
         // evidence for why a live run spent a second draft cycle.
         const current = job ? latest.jobs.find(j => j.id === job.id) : null;

@@ -1026,7 +1026,7 @@ export class ApplicationBrowser {
       const key = createHash('sha256').update(JSON.stringify([session.page.url(), snapshot.fingerprint, before])).digest('hex');
       if (trace.some(item => item.key === key)) return { state: 'paused', message: 'The page did not change after navigation. Your progress is preserved.', trace };
       const action = await planner({ controls: snapshot.controls, turn, previous: trace.map(({ action, result }) => ({ action, result })) });
-      if (action?.action === 'stop') return { state: 'paused', message: 'Your agent stopped navigation for review.', trace };
+      if (action?.action === 'stop') return { state: 'paused', message: 'Plainhand stopped to let you look at this page.', trace };
       const result = await executeNavigation(session.page, snapshot, action, url => portalFrame(url, session.root));
       trace.push({ key, action: { action: action?.action, label: snapshot.offered.get(action?.ref)?.label || '' }, result });
       session.navigationTrace = [...session.navigationTrace || [], ...trace.slice(-1)].slice(-30);
@@ -1172,7 +1172,7 @@ export class ApplicationBrowser {
       return fields;
     } catch (error) {
       await browser?.close();
-      if (/XServer|DISPLAY|headed browser|Executable doesn't exist/.test(error.message)) throw new Error('A local desktop and Playwright Chromium are required for form assistance. Run Plainhand on your computer, install Chromium, and retry.');
+      if (/XServer|DISPLAY|headed browser|Executable doesn't exist/.test(error.message)) throw new Error('Filling in a form needs Plainhand to run on your own computer with its browser installed. Open Plainhand on your computer, then try again. If it still fails, open Get help.');
       throw error;
     }
   }

@@ -423,8 +423,8 @@ test('E2E 0b: adding a writing sample says what it reset instead of clearing it 
 
 test('review 6650e7b: "credits exhausted" reads as a usage limit', async () => {
   const { exitReason } = await import('../plainhand/agents.mjs');
-  assert.match(exitReason('Error: credits exhausted for this account', 1), /usage or billing limit/);
-  assert.doesNotMatch(exitReason('Accredited by ABET; 401(k) match', 1), /usage or billing limit|sign/i);
+  assert.match(exitReason('Error: credits exhausted for this account', 1), /no credit left/);
+  assert.doesNotMatch(exitReason('Accredited by ABET; 401(k) match', 1), /credit left|usage limit|not signed in/i);
 });
 
 test('auto-prepare compares the unrounded score and refuses explicit hard blockers', async () => {

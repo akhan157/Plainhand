@@ -43,7 +43,7 @@ export function markStalePrep(job) { for (const pack of Object.values(prepOf(job
 const label = job => `${job.company} — ${job.title}`;
 const day = (date = new Date()) => `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
 const daysBetween = (from, to) => Math.round((Date.parse(to + 'T00:00:00Z') - Date.parse(from + 'T00:00:00Z')) / 86400000);
-const invalid = () => new Error('The agent returned an invalid interview prep pack. Retry.');
+const invalid = () => new Error('Plainhand could not read the AI’s interview practice. Press Try again.');
 const text = (value, max) => { if (typeof value !== 'string' || !value.trim() || value.length > max) throw invalid(); return value.trim(); };
 // An explanation the model may leave out (null or empty): kept when it is a usable string,
 // dropped otherwise. A pack is never thrown away over a missing "why".
@@ -187,7 +187,7 @@ async function practiceHandler({ task, state, job, context, run, check, assertJo
   });
   check();
   const verdicts = ['strong', 'okay', 'needs-work'];
-  if (!verdicts.includes(result?.verdict) || !Array.isArray(result.supported) || !Array.isArray(result.unsupported)) throw new Error('The agent returned invalid practice feedback. Retry.');
+  if (!verdicts.includes(result?.verdict) || !Array.isArray(result.supported) || !Array.isArray(result.unsupported)) throw new Error('Plainhand could not read the AI’s practice feedback. Press Try again.');
   const supported = [], unsupported = result.unsupported.slice(0, 20).map(u => ({ claim: text(u?.claim, 600), why: note(u?.why, 600) || 'Plainhand could not find this in your sources.' }));
   for (const s of result.supported.slice(0, 20)) {
     const item = { claim: text(s?.claim, 600), evidence: evidenceOf(s?.evidence) };

@@ -316,7 +316,7 @@ function propose(item, job) {
 
 // ── provider help ──────────────────────────────────────────────────────────
 
-const invalid = () => new Error('The agent returned invalid email proposals. Retry.');
+const invalid = () => new Error('Plainhand could not read the AI’s answer about this email. Press Try again.');
 export function parseProposals(value, item) {
   if (!value || typeof value !== 'object' || !Array.isArray(value.proposals) || value.proposals.length > 10) throw invalid();
   const haystack = `${item.subject}\n${item.excerpt}`;

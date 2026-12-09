@@ -55,7 +55,9 @@ export function profileProgress(state, { skipFormat = false } = {}) {
 // role come before and after them and are counted on their own.
 export function setupChecklist(state, options = {}) {
   const profile = profileProgress(state, options);
-  const connect = { key: 'connect', done: Boolean(state?.provider) };
+  // aiUsable is false when the chosen AI's program is gone from this computer: the step is
+  // then open again, from the same answer the Connections page gives.
+  const connect = { key: 'connect', done: Boolean(state?.provider) && options.aiUsable !== false };
   const job = { key: 'job', done: (state?.jobs || []).length > 0 };
   const around = [connect, job];
   return {

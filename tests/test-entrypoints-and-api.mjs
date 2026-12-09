@@ -314,8 +314,10 @@ test('launcher: starts the server, opens the browser once on Linux and shuts dow
   }
 });
 
-test('launcher: a busy port and a failed Chromium setup are both explained', async () => {
-  const blocker = net.createServer();
+test('launcher: a busy port moves to a free one, and a failed Chromium setup is explained', async () => {
+  // The launcher now asks whatever holds the port whether it is Plainhand; close those
+  // probe connections at once so the blocker can shut down afterwards.
+  const blocker = net.createServer(socket => socket.destroy());
   const port = await listenOnLoopback(blocker);
   try {
     const browsers = path.join(temp, 'empty-browsers');
@@ -324,13 +326,19 @@ test('launcher: a busy port and a failed Chromium setup are both explained', asy
       PLAYWRIGHT_BROWSERS_PATH: browsers,
     });
     try {
-      const result = await launcher.exitWithin(30_000);
+      // Another program holds the port: the launcher explains it and moves to a free one
+      // instead of stopping (a novice cannot be expected to pick a port).
+      const deadline = Date.now() + 30_000;
+      while (Date.now() < deadline && !/Plainhand will use \d+ instead/.test(launcher.state.stdout) && launcher.state.result === null) await delay(100);
       const { stdout, stderr } = launcher.state;
-      assert.deepEqual(result, { code: 1, signal: null }, stdout + stderr);
+      assert.equal(launcher.state.result, null, stdout + stderr);
       assert.match(stdout, /Setting up Chromium once for PDFs and form assistance/);
       assert.match(stderr, /Chromium did not install\. Plainhand can still run/);
       assert.match(stderr, /npx playwright install chromium/);
-      assert.ok(lines(stderr).includes(`Port ${port} is already in use. Try --port ${port + 1}.`));
+      const moved = /Another program is using port (\d+), so Plainhand will use (\d+) instead\./.exec(stdout);
+      assert.ok(moved, stdout);
+      assert.equal(Number(moved[1]), port);
+      assert.notEqual(Number(moved[2]), port);
       assert.deepEqual(readdirSync(browsers).filter((name) => name.startsWith('chromium')), [], 'nothing was downloaded');
     } finally {
       await launcher.stop();

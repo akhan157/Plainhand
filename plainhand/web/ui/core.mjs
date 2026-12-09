@@ -104,7 +104,7 @@ export function toast(text, error = false) {
 // ---------------------------------------------------------------------------
 // API
 // ---------------------------------------------------------------------------
-export const DEMO_WRITE = 'This is a sample workspace. Leave the demo to connect your agent and use your own profile.';
+export const DEMO_WRITE = 'This is a sample workspace. Leave the demo to connect your AI and use your own profile.';
 export async function api(path, data) {
   if (store.demo && data !== undefined) throw new Error(DEMO_WRITE);
   if (store.state?.cloud && data !== undefined && (path === 'tasks' || path === 'conversation')) {
@@ -145,6 +145,42 @@ export async function downloadFile(path, filename) {
   setTimeout(() => URL.revokeObjectURL(href), 1000);
 }
 
+// What to do when the page can no longer reach Plainhand. One message for every way it
+// can happen (closed, computer slept, restarted): the person's next step is the same.
+export function howToStart() {
+  const ua = typeof navigator === 'undefined' ? '' : `${navigator.userAgent || ''} ${navigator.platform || ''}`;
+  if (/Win/i.test(ua) && !/Darwin/i.test(ua)) return 'Open Plainhand from the Start menu, or open Command Prompt, type plainhand and press Enter.';
+  if (/Mac/i.test(ua)) return 'Open Plainhand from your Applications folder, or open Terminal, type plainhand and press Return.';
+  return 'Open Plainhand from your app menu, or open a terminal, type plainhand and press Enter.';
+}
+export const stoppedMessage = () => `Plainhand has stopped, so this page can’t update. Your saved work is safe. ${howToStart()} This page reconnects by itself once Plainhand is running.`;
+
+// While the server is away, ask for the front page every few seconds. A restarted server
+// has a new session key, so the page reloads itself once it answers instead of showing
+// "session expired" on the first click.
+let watching = null;
+function watchForServer() {
+  if (watching || typeof fetch === 'undefined' || store.state?.cloud) return;
+  watching = setInterval(async () => {
+    try {
+      const response = await fetch('/', { cache: 'no-store' });
+      if (!response.ok || !/plainhand-session/.test(await response.text())) return;
+      clearInterval(watching); watching = null;
+      reloadOnce();
+    } catch { /* still away */ }
+  }, 3000);
+}
+function reloadOnce() {
+  // A reload that does not cure it must not loop.
+  try {
+    const last = Number(sessionStorage.getItem('plainhand:reloaded') || 0);
+    if (Date.now() - last < 15000) return false;
+    sessionStorage.setItem('plainhand:reloaded', String(Date.now()));
+  } catch { /* storage blocked: reload once anyway */ }
+  location.reload();
+  return true;
+}
+
 let lastText = null, seq = 0, applied = 0;
 export async function refresh(force = false) {
   if (force) lastText = null;
@@ -153,12 +189,13 @@ export async function refresh(force = false) {
     const response = await fetch('/api/state', { headers: { 'X-Plainhand-Token': token } });
     const text = await response.text();
     if (!response.ok) {
-      let message = 'Plainhand could not read your workspace.';
+      let message = 'Plainhand could not read your saved work.';
       try { message = JSON.parse(text).error || message; } catch {}
       throw Object.assign(new Error(message), { status: response.status });
     }
     if (mine < applied) return;
     applied = mine;
+    if (watching) { clearInterval(watching); watching = null; }
     const wasOffline = store.offline;
     if (text === lastText && !wasOffline) return;
     lastText = text;
@@ -192,6 +229,9 @@ export async function refresh(force = false) {
     update({ state: next, focus, offline: false, offlineReason: '' });
   } catch (error) {
     if (!store.offline) update({ offline: true, offlineReason: error.status === 403 ? 'expired' : 'offline' });
+    // The server answered but does not know this page's key: it was restarted. Reload now.
+    if (error.status === 403 && !store.state?.cloud) reloadOnce();
+    watchForServer();
   }
 }
 
@@ -251,6 +291,8 @@ export const VIEWS = {
   activity: 'Activity', usage: 'AI usage', connections: 'Connections', workspace: 'Workspace',
   insights: 'Insights', 'get-started': 'Get started', help: 'Get help',
 };
+// The word on the menu. The local app says "Settings": "workspace" means nothing to the people it is for.
+export const viewLabel = (key, cloud) => !cloud && key === 'workspace' ? 'Settings' : VIEWS[key];
 const ALIASES = { overview: 'home', discover: 'jobs', settings: 'workspace' };
 export function viewFromHash(hash = location.hash) {
   const key = hash.replace(/^#\/?/, '');
@@ -299,7 +341,7 @@ export function runningTask(kind, jobId = null) {
 export async function queueTask(kind, jobId = null, input = {}) {
   const result = await api('tasks', { kind, jobId, ...input });
   if (result?.chatRequired) return;
-  toast('Queued. Your agent’s progress appears here and in Activity.');
+  toast('Started. You can follow it in Activity.');
   await refresh();
 }
 export const TASK_TITLES = { interview: 'Build candidate understanding', evaluate: 'Evaluate opportunity', prepare: 'Prepare application', discover: 'Discover opportunities', 'campaign-scan': 'Scan campaigns', standard: 'Write your master resume', revise: 'Revise application' };
@@ -313,7 +355,7 @@ const TASK_STEPS = {
 };
 export function taskProgress(task) {
   const steps = TASK_STEPS[task.kind] || [];
-  if (task.status === 'queued') return { step: 0, total: steps.length || 1, label: 'Waiting for the agent' };
+  if (task.status === 'queued') return { step: 0, total: steps.length || 1, label: 'Waiting to start' };
   let index = steps.indexOf(task.message);
   if (index < 0 && task.kind === 'discover' && /^Checking /.test(task.message)) index = 0;
   return index < 0 ? { step: null, total: steps.length, label: task.message } : { step: index + 1, total: steps.length, label: task.message };
@@ -322,6 +364,14 @@ export function taskProgress(task) {
 // ---------------------------------------------------------------------------
 // Formatting
 // ---------------------------------------------------------------------------
+// One answer to "is the chosen AI really usable on this computer?" for every screen that
+// says "connected" or "in use": the saved choice alone is not enough when the program
+// itself is gone (an update used to delete it).
+export function aiConnected(state = store.state, providers = store.providers) {
+  if (!state?.provider) return false;
+  const found = providers?.find(item => item.id === state.provider);
+  return found ? Boolean(found.builtIn || found.installed) : true;
+}
 export const providerNames = { chatgpt: 'ChatGPT', codex: 'ChatGPT (Codex)', claude: 'Claude', antigravity: 'Antigravity' };
 export const providerSymbol = id => id === 'codex' || id === 'chatgpt' ? '◎' : id === 'claude' ? '✳' : '△';
 export const initials = value => (value || 'You').split(/\s+/).filter(Boolean).slice(0, 2).map(s => s[0]).join('').toUpperCase();

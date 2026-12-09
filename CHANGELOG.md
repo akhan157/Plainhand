@@ -64,6 +64,62 @@ once you have the browser.
   app does not write one: follow-ups come from the Applied status and the
   application's next action.
 
+### Plain failures and day two for people with nobody to ask
+
+Fixes from an unassisted-novice audit of the local app (findings F1–F5, F11, F12,
+F14–F21). Every failure now says what happened in plain words and what to do next.
+
+- **Reopening Plainhand (F1).** The installer adds the `plainhand` command to
+  your Terminal's startup file (macOS zsh/bash, Linux, and the Windows user
+  settings), checks that a new window finds it, makes a shortcut (an app in
+  `~/Applications` on a Mac, an app-menu entry on Linux, a Start menu entry on
+  Windows), and ends with one sentence: "Next time, open Plainhand by …". The
+  installed command now keeps Plainhand running in the background, so closing
+  Terminal no longer stops it; `plainhand stop` stops it and `plainhand
+  --foreground` keeps the old behavior. The browser's "Connection lost" message
+  says exactly how to start Plainhand again for your computer.
+- **AI failures read like English (F2, F4).** The Claude program's real error
+  text is mapped to plain messages with a next step: offline, not signed in,
+  free plan (Pro or Max needed), usage limit (with the reset time from Claude's
+  own text, for example "It resets at 7:50pm"), busy or overloaded (no longer
+  called a billing problem), too slow, and anything else. "Exit code 1" and
+  "Check its CLI in your terminal" are gone.
+- **A failed task shows up where you started it (F3).** A failed or stopped AI
+  task now shows its reason next to your message on Profile, on the role panel
+  and on the summary step, with **Try again** and **Dismiss**.
+- **Updating keeps Claude (F5).** Re-running the installer no longer deletes
+  the downloaded Claude program: it now lives with your files, and the
+  installer moves an older copy across. Connections, Home and the menu all
+  agree on whether your AI is usable: no more "In use" beside "Set up Claude".
+- **Sign-in (F11, F12).** A wrong pasted code now shows "That code didn't work"
+  within a minute instead of waiting ten. The setup guide is a real link. The
+  code box says when to use it. Pressing **Check and use** during a sign-in says
+  "Finish signing in first."
+- **Restarts and stopped tasks (F14–F16).** A tab left open while Plainhand
+  restarts shows one message and reloads itself when Plainhand is back, instead
+  of "session expired". A task cut off by closing Plainhand says "Stopped when
+  Plainhand closed. Try again." (not "Task canceled") and no longer promises to
+  continue from saved work, because a retry starts over.
+- **Offline setup (F17).** "Set up Claude" with no internet fails in seconds and
+  the message stays under the button, with a **Try again** button.
+- **Address and port (F18).** Starting Plainhand when it is already running opens
+  that copy. If another program has the address, Plainhand picks the next free
+  one. Typing `localhost` redirects to the right address, and a wrong page shows
+  a page, not raw text.
+- **Get help (F19).** A **Get help** button in the top bar and menu opens plain
+  fixes for the usual problems, a link to the GitHub issues page, and **Copy a
+  problem report** (versions, the connected AI, the last 20 task outcomes and
+  recent messages; no resume text, names, emails, phone numbers, job details,
+  links or passwords).
+- **Quieter install, plainer words (F20, F21).** The installers print a few lines
+  (add `--verbose` for everything), with no npm update notice, progress bars or
+  the word PATH. Screens drop CLI, connector, agent, MCP, PATH, port and
+  workspace words where a person has to read them; "Workspace" is now
+  "Settings" in the local menu.
+- **Test fix.** `tests/test-cloud-oauth.mjs` "Allow form is protected against
+  cross-site posts" failed about 1 run in 64 when the random token began with
+  the same letter the test used to forge a bad one.
+
 ### Saying what Plainhand does today
 
 - **The website says it's a beta.** Home and Workspace on the hosted website

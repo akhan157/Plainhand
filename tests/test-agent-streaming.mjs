@@ -65,7 +65,7 @@ test('without onText the Claude call keeps the single json format; other provide
 
 test('a stream without a result envelope fails clearly', async () => {
   const broken = JSON.stringify({ type: 'stream_event', event: { type: 'content_block_delta', delta: { type: 'text_delta', text: '{"say":"half' } } }) + '\n';
-  await assert.rejects(executeAgent('claude', 'x', {}, { runner: fakeRunner(broken, {}), onText: () => {} }), /ended without a result/);
+  await assert.rejects(executeAgent('claude', 'x', {}, { runner: fakeRunner(broken, {}), onText: () => {} }), /stopped before it finished/);
 });
 
 test('the agent engine forwards streamed text as agent.delta events before the final message', async () => {

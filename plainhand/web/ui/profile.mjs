@@ -3,7 +3,7 @@
 import { html, useState, store, api, refresh, toast, navigate, queueTask, runningTask, Icon, useDraft, openDialog, closeDialog, ago } from './core.mjs';
 import { ActionButton, Button, Card, PageHeading, Field, Notice, Pill, Meter, Dialog } from './components.mjs';
 import { CopyRequest } from './onboarding.mjs';
-import { MessageList, Composer } from './conversation.mjs';
+import { MessageList, Composer, TaskFailureNotice } from './conversation.mjs';
 import { agentAvailable, agentClient } from './agent.mjs';
 import { fillEmptyContact } from './resume-contact.mjs';
 import { profileProgress, progressChecks, STORIES_NEEDED, skipFormatChoice, skipFormatNow, currentStory } from './profile-progress.mjs';
@@ -30,8 +30,8 @@ const FIELDS = [
   ['links', 'Portfolio & professional links', 'LinkedIn, GitHub, portfolio…', { full: true }],
 ];
 const STORY = [
-  ['story', 'The story your resume doesn’t tell', 'Projects you cared about, team contributions, obstacles, work outside school…', 'Real examples help your agent find the right story for each application.'],
-  ['voice', 'How you sound', 'Paste a short piece of your writing. Add preferences such as direct, warm, concise…', 'Your agent matches this voice in cover letters and answers.'],
+  ['story', 'The story your resume doesn’t tell', 'Projects you cared about, team contributions, obstacles, work outside school…', 'Real examples help Plainhand find the right story for each application.'],
+  ['voice', 'How you sound', 'Paste a short piece of your writing. Add preferences such as direct, warm, concise…', 'Plainhand matches this voice in cover letters and answers.'],
   ['constraints', 'What matters to you', 'Industries, locations, deal-breakers, things to avoid…', ''],
 ];
 
@@ -48,7 +48,7 @@ function Foundation() {
     event.preventDefault();
     try {
       await api('profile', { profile: values, revision: draft?.revision ?? state.revision });
-      clear(); toast('Profile saved. Your agent has a stronger foundation.'); refresh();
+      clear(); toast('Profile saved. Plainhand has more to work with.'); refresh();
     } catch (error) {
       if (/workspace changed/i.test(error.message)) { await refresh(); setDraft({ revision: store.state.revision, values }); }
       toast(error.message, true);
@@ -71,7 +71,7 @@ function Foundation() {
       toast(added.length ? 'Resume imported and contact details filled in. Check them, then save your profile.' : 'Resume imported. Check the text, then save your profile.');
     } catch (error) { toast(error.message, true); }
   }
-  return html`<${Card} title="Your foundation" icon="file" id="foundation-title" subtitle="A starting point. Your agent asks about the rest." actions=${state.profile.resume ? html`<${Pill} tone="success" icon="lock">${state.cloud ? 'Saved online' : 'Saved on this computer'}</${Pill}>` : null}>
+  return html`<${Card} title="Your foundation" icon="file" id="foundation-title" subtitle="A starting point. Plainhand asks about the rest." actions=${state.profile.resume ? html`<${Pill} tone="success" icon="lock">${state.cloud ? 'Saved online' : 'Saved on this computer'}</${Pill}>` : null}>
     <form id="profile-form" class="form-grid" onSubmit=${save}>
       ${FIELDS.map(([name, label, placeholder, opts]) => html`<${Field} key=${name} form="profile" name=${name} label=${label} placeholder=${placeholder} value=${values[name] || ''} onInput=${set(name)} ...${opts} />`)}
       <div class="field full">
@@ -98,9 +98,10 @@ function Interview() {
     ${!state.provider ? html`<${Notice} tone="info">First connect your AI account, then Plainhand can talk with you here. <a href="#connections">Connect it</a></${Notice}>`
       : !state.profile.resume ? html`<${Notice} tone="info">First save your basics and resume in step 1; Plainhand uses them to ask better questions.</${Notice}>`
       : html`<${MessageList} label="Profile interview" expandable limit=${12} messages=${state.conversation.length ? state.conversation : [opening]} streaming=${interviewing ? ' ' : null} authorFor=${m => m.role === 'user' ? first : 'Plainhand'} renderExtra=${m => !store.demo && m.role === 'user' && m.key ? html`<${StoryControls} message=${m} idPrefix="interview" />` : null} />`}
+    <${TaskFailureNotice} kinds=${['interview']} />
     <${Composer} draftKey="interview" label="Your message" placeholder="Tell me a little about it…" disabled=${blocked} busy=${!!interviewing}
-      hint="Shared with your selected agent · Enter to send"
-      onSend=${async text => { await api('conversation', { text }); toast('Your agent is connecting the dots…'); refresh(); }} />
+      hint="Shared with your AI · Enter to send"
+      onSend=${async text => { await api('conversation', { text }); toast('Plainhand is reading your answer…'); refresh(); }} />
   </${Card}>`;
 }
 
@@ -133,7 +134,7 @@ function StoryControls({ message, idPrefix = 'story' }) {
 
 export function RemoveStoryDialog({ storyKey }) {
   return html`<${Dialog} title="Delete this story?" size="sm" onClose=${closeDialog}>
-    <p>Your agent stops using it as evidence, and packets built on it have to be prepared again. Earlier backups keep old snapshots of your workspace.</p>
+    <p>Plainhand stops using it as evidence, and packets built on it have to be prepared again. Earlier backups keep old copies of your saved work.</p>
     <div class="dialog-actions"><${Button} class="ghost" data-autofocus onClick=${closeDialog}>Keep it</${Button}><${ActionButton} class="primary danger-fill" icon="trash" onClick=${async () => { await api('story/remove', { key: storyKey }); closeDialog(); toast('Story deleted.'); refresh(); }}>Delete story</${ActionButton}></div>
   </${Dialog}>`;
 }
@@ -173,7 +174,7 @@ function CurrentStory({ idPrefix = 'story', heading = true }) {
             ${store.demo ? null : html`<div class="story-actions"><${Button} class="link-button small" icon="edit" aria-label=${base ? 'Edit your story from step 1' : 'Write your story from step 1'} onClick=${() => { setText(base); setEditing(true); }}>${base ? 'Edit' : 'Write it'}</${Button}></div>`}`}
       </li>
       ${told.map(m => html`<li class="story-entry" key=${m.key}>
-        <div class="story-entry-head"><strong>${m.via === 'assistant' ? 'Saved by your agent, in your words' : m.via === 'profile' ? 'You added this' : 'You told Plainhand'}</strong>${m.at ? html`<time datetime=${m.at}>${m.editedAt ? 'edited ' + ago(m.editedAt) : ago(m.at)}</time>` : null}</div>
+        <div class="story-entry-head"><strong>${m.via === 'assistant' ? 'Saved by Plainhand, in your words' : m.via === 'profile' ? 'You added this' : 'You told Plainhand'}</strong>${m.at ? html`<time datetime=${m.at}>${m.editedAt ? 'edited ' + ago(m.editedAt) : ago(m.at)}</time>` : null}</div>
         <p class="story-text">${m.text}</p>
         ${store.demo ? null : html`<${StoryControls} message=${m} idPrefix=${idPrefix} />`}
       </li>`)}
@@ -246,7 +247,8 @@ function Understanding() {
   const interviewing = runningTask('interview');
   const blocked = (!state.provider && !state.cloud) || !state.profile.resume;
   const story = currentStory(state);
-  return html`<${Card} title="How your agent sees you" icon="spark" id="understanding-title" subtitle="You review this before it becomes trusted guidance." actions=${u?.approved ? html`<${Pill} tone="success" icon="check">Reviewed</${Pill}>` : u ? html`<${Pill} tone="warn">Awaiting your review</${Pill}>` : null}>
+  return html`<${Card} title="How Plainhand sees you" icon="spark" id="understanding-title" subtitle="You review this before it becomes trusted guidance." actions=${u?.approved ? html`<${Pill} tone="success" icon="check">Reviewed</${Pill}>` : u ? html`<${Pill} tone="warn">Awaiting your review</${Pill}>` : null}>
+    <${TaskFailureNotice} kinds=${['interview']} />
     ${u ? html`<div class="understanding">
         <p class="understanding-summary">${u.result.summary}</p>
         <h4>Strengths</h4><ul class="plain-list">${u.result.strengths.map((s, i) => html`<li key=${i}>${s}</li>`)}</ul>
@@ -294,7 +296,7 @@ function Conflicts() {
       <p><strong>${CONFLICT_KIND[item.kind] || 'Disagreement'}:</strong> ${item.topic}.</p>
       ${item.quotes.map((quote, i) => html`<blockquote key=${i} class="conflict-quote">
         <p>“${quote.quote}”</p>
-        <footer>${CONFLICT_SOURCE[quote.sourceId] || quote.sourceId}${(item.excluded || []).includes(quote.sourceId) ? html` · <span class="muted-text">not shared with your agent</span>` : null}</footer>
+        <footer>${CONFLICT_SOURCE[quote.sourceId] || quote.sourceId}${(item.excluded || []).includes(quote.sourceId) ? html` · <span class="muted-text">not shared with your AI</span>` : null}</footer>
         <${ActionButton} class="small" aria-label=${`Record that “${quote.quote.slice(0, 80)}” is right`} onClick=${() => record(item, quote.sourceId)}>This is right</${ActionButton}>
       </blockquote>`)}
       <div class="action-row"><${Button} class="link-button small" icon="edit" onClick=${() => edit(item)}>Edit a source</${Button}></div>
@@ -403,11 +405,11 @@ function Strength() {
     'Story depth': s.depth.level !== 'strong' ? html`<div class="gap-fix"><${AddStory} id="strength-story" label="Add a story or a result with a number" placeholder="What you did, how, and the result: cut month-end close from 6 days to 4; tutored 30 students a term…" /></div>` : null,
     'Role coverage': html`<${CoverageFix} coverage=${s.coverage} />`,
   };
-  return html`<${Card} title="Profile strength" icon="layers" id="strength-title" subtitle="How well your agent knows you, counted from what you’ve shared. Not a grade.">
+  return html`<${Card} title="Profile strength" icon="layers" id="strength-title" subtitle="How well Plainhand knows you, counted from what you’ve shared. Not a grade.">
     ${s.questions?.repeated ? html`<p class="muted-text">${s.questions.repeated} ${s.questions.repeated === 1 ? 'question was' : 'questions were'} asked again even though your sources already answered ${s.questions.repeated === 1 ? 'it' : 'them'}.</p>` : null}
     <ul class="strength-rows">${strengthRows(s).map(([name, level, detail]) => html`<li key=${name}><div class="strength-row-head"><div><strong>${name}</strong><span>${detail}</span></div><${Pill} tone=${LEVEL[level][0]}>${LEVEL[level][1]}</${Pill}></div>${fixes[name] || null}</li>`)}</ul>
     ${s.next.length ? html`<h4>What would help most</h4><ol class="plain-list strength-next">${s.next.map((n, i) => html`<li key=${i}>${n.text}</li>`)}</ol>
-      ${agentAvailable() ? html`<${ActionButton} class="ghost wide" icon="spark" onClick=${async () => { navigate('home'); await agentClient.send('Help me strengthen my profile'); }}>Work on this with your agent</${ActionButton}>` : null}`
+      ${agentAvailable() ? html`<${ActionButton} class="ghost wide" icon="spark" onClick=${async () => { navigate('home'); await agentClient.send('Help me strengthen my profile'); }}>Work on this with Plainhand</${ActionButton}>` : null}`
       : html`<p class="muted-text">Nothing stands out. Keep adding stories as you have new experiences.</p>`}
   </${Card}>`;
 }
@@ -533,7 +535,7 @@ function Samples() {
     try { const saved = await api('samples/add', { title: value.title, text: value.text }); clear(); toast(saved?.message || 'Writing sample saved. Your next drafts will sound more like you.'); refresh(); }
     catch (error) { toast(error.message, true); }
   }
-  return html`<${Card} title="How you write" icon="quote" id="samples-title" subtitle="Paste a few things you wrote yourself: an email, a post, a past cover letter, a project write-up. Your agent matches the voice; it never takes facts from them.">
+  return html`<${Card} title="How you write" icon="quote" id="samples-title" subtitle="Paste a few things you wrote yourself: an email, a post, a past cover letter, a project write-up. Plainhand matches the voice; it never takes facts from them.">
     ${samples.length ? html`<ul class="plain-list sample-list">${samples.map(s => html`<li key=${s.id}><div><strong>${s.title || 'Writing sample'}</strong><span class="muted-text">${s.text.slice(0, 140)}${s.text.length > 140 ? '…' : ''}</span></div>${store.demo ? null : html`<${ActionButton} class="link-button small" onClick=${async () => { await api('samples/remove', { id: s.id }); refresh(); }}>Remove</${ActionButton}>`}</li>`)}</ul>` : null}
     ${store.demo || samples.length >= 10 ? null : html`<form class="sample-form" onSubmit=${add}>
       <${Field} form="sample" name="title" label="Title (optional)" value=${value.title} onInput=${v => setDraft({ ...value, title: v })} placeholder="Email to my project team" />
@@ -549,10 +551,10 @@ function Line() {
   if (!line) return null;
   const empty = !line.decisions && !line.statements.length;
   return html`<${Card} title="Where you draw the line" icon="shield" id="line-title" subtitle="How strongly you like your real experience worded, from underselling to stretching. Nothing without evidence is ever used.">
-    ${empty ? html`<p class="muted-text">As you choose wording on flagged claims in your applications, Plainhand learns where you draw the line. You can also just tell your agent, for example whether coordinating a team counts as leading it.</p>` : html`
+    ${empty ? html`<p class="muted-text">As you choose wording on flagged claims in your applications, Plainhand learns where you draw the line. You can also just tell Plainhand, for example whether coordinating a team counts as leading it.</p>` : html`
       ${line.summary.length ? html`<ul class="plain-list">${line.summary.map((s, i) => html`<li key=${i}>${s}</li>`)}</ul>` : html`<p class="muted-text">${line.decisions} ${line.decisions === 1 ? 'choice' : 'choices'} so far; a pattern shows after two of the same kind.</p>`}
       ${line.statements.length ? html`<h4>In your words</h4><ul class="plain-list line-statements">${line.statements.map((s, i) => html`<li key=${i}><span>“${s}”</span>${store.demo ? null : html`<${ActionButton} class="link-button small" onClick=${async () => { await api('line/remove', { index: i }); refresh(); }}>Remove</${ActionButton}>`}</li>`)}</ul>` : null}`}
-    ${agentAvailable() ? html`<${ActionButton} class="ghost wide" icon="spark" onClick=${async () => { navigate('home'); await agentClient.send('Help me decide how strongly my experience should be worded'); }}>Talk it through with your agent</${ActionButton}>` : null}
+    ${agentAvailable() ? html`<${ActionButton} class="ghost wide" icon="spark" onClick=${async () => { navigate('home'); await agentClient.send('Help me decide how strongly my experience should be worded'); }}>Talk it through with Plainhand</${ActionButton}>` : null}
   </${Card}>`;
 }
 

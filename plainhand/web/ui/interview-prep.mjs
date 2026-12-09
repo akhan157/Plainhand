@@ -40,7 +40,7 @@ function RoundPrep({ job, round }) {
       <div class="ip-pills">${pack ? (pack.stale ? html`<${Pill} tone="warn" icon="alert">Out of date</${Pill}>` : html`<${Pill} tone="success" icon="checkCircle">Ready</${Pill}>`) : html`<${Pill} tone="neutral">No pack yet</${Pill}>`}</div></header>
     ${pack?.stale ? html`<${Notice} tone="warn">Your packet or the posting changed after this pack was built. Refresh it so the questions match what the interviewer now reads.</${Notice}>` : null}
     ${failed ? html`<${Notice} tone="danger" title="The last attempt did not finish">${failed.message}</${Notice}>` : null}
-    ${running ? html`<div class="fu-running" role="status"><${Spinner} /><div><strong>Preparing</strong><p>${running.message || 'Waiting for the agent'}</p></div></div>`
+    ${running ? html`<div class="fu-running" role="status"><${Spinner} /><div><strong>Preparing</strong><p>${running.message || 'Waiting to start'}</p></div></div>`
       : html`<div class="action-row"><${ActionButton} class=${pack ? 'small' : 'primary small'} icon="spark" onClick=${build}>${pack ? 'Rebuild the pack' : 'Build the prep pack'}</${ActionButton}></div>`}
     ${pack ? html`<${Pack} job=${job} round=${round} pack=${pack} />` : null}
   </article>`;
@@ -85,7 +85,7 @@ function Practice({ job, round, pack }) {
   }
   return html`<div class="ip-practice">
     <h5>Practice an answer</h5>
-    ${running ? html`<div class="fu-running" role="status"><${Spinner} /><div><strong>Checking your answer</strong><p>${running.message || 'Waiting for the agent'}</p></div></div>`
+    ${running ? html`<div class="fu-running" role="status"><${Spinner} /><div><strong>Checking your answer</strong><p>${running.message || 'Waiting to start'}</p></div></div>`
     : !open ? html`<div class="action-row"><button type="button" class="button small" onClick=${() => setOpen(true)}><${Icon} name="edit" />Type an answer to check</button></div>`
     : html`<form class="form-grid fu-form" onSubmit=${submit} aria-label="Practice an answer">
       <${Field} form=${id} name="pick" label="Question" full value=${form.pick} options=${[...pack.questions.map((q, i) => [String(i), q.question]), ['custom', 'Another question (type it)']]} onInput=${v => setForm({ ...form, pick: v })} />

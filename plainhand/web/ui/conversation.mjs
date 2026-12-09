@@ -3,8 +3,8 @@
 //   proposal { id, turnId, status, tainted, taintSources: [{ kind, id, label }], actions: [{ index, name, title, tier, input, summary }] }
 // The profile interview uses Message/MessageList/Composer today; the assistant
 // thread on Home uses all of them once the agent engine is available.
-import { html, useEffect, useRef, useState, Icon, ago, store, taskProgress, TASK_TITLES, ACTIVE, useDraft, draftRevision, clearDraftIfUnchanged, openJob, toast } from './core.mjs';
-import { ActionButton, Button, Spinner } from './components.mjs';
+import { html, useEffect, useRef, useState, Icon, ago, store, taskProgress, TASK_TITLES, ACTIVE, useDraft, draftRevision, clearDraftIfUnchanged, openJob, toast, queueTask, update } from './core.mjs';
+import { ActionButton, Button, Notice, Spinner } from './components.mjs';
 
 export function Message({ message, author, children }) {
   const mine = message.role === 'user';
@@ -169,7 +169,31 @@ export function ProposalCard({ proposal, onConfirm, onDecline, onUndo, undoToken
   </section>`;
 }
 
-// A background task with its progress, plus cancel or retry.
+// The newest task of these kinds, when it did not finish: shown on the page where the
+// person started it, next to their message, with the reason and Try again. Activity
+// also lists it, but nobody is looking there. Dismissed ones stay hidden until the
+// next failure.
+const dismissedFailures = new Set();
+export function failedTaskFor(state, kinds, jobId = null) {
+  // Tasks are stored newest first: a newer run that is going or finished replaces the notice.
+  const task = (state?.tasks || []).find(t => kinds.includes(t.kind) && (jobId === null || t.jobId === jobId));
+  return task && ['failed', 'interrupted'].includes(task.status) && !dismissedFailures.has(task.id) ? task : null;
+}
+export function TaskFailureNotice({ kinds, jobId = null }) {
+  const state = store.state;
+  const task = state?.cloud ? null : failedTaskFor(state, kinds, jobId);
+  if (!task) return null;
+  const title = task.status === 'interrupted' ? `${TASK_TITLES[task.kind] || 'This task'} was stopped` : `${TASK_TITLES[task.kind] || 'This task'} did not finish`;
+  return html`<div role="alert" class="task-failure"><${Notice} tone="danger" title=${title}>
+    <p>${task.message}</p>
+    <div class="action-row"><${ActionButton} class="small" icon="refresh" onClick=${() => queueTask(task.kind, task.jobId, { ...task.input, retryOf: task.id })}>Try again</${ActionButton}>
+      <${Button} class="ghost small" onClick=${() => { dismissedFailures.add(task.id); update({}); }}>Dismiss</${Button}></div>
+  </${Notice}></div>`;
+}
+
+const STATUS_WORDS = { failed: 'Did not finish', interrupted: 'Stopped', canceled: 'Canceled', complete: 'Finished', running: 'Running', queued: 'Waiting' };
+
+// A background task with its progress, plus cancel or try again.
 export function TaskCard({ task, onCancel, onRetry, compact }) {
   const job = task.jobId ? store.state?.jobs.find(j => j.id === task.jobId) : null;
   const active = ACTIVE.includes(task.status);
@@ -182,8 +206,8 @@ export function TaskCard({ task, onCancel, onRetry, compact }) {
       <div class="task-title"><strong>${TASK_TITLES[task.kind] || task.kind}</strong>${job ? html`<button type="button" class="link-button" onClick=${() => openJob(job.id, task.kind === 'prepare' ? 'packet' : 'fit')}>${job.company}</button>` : null}</div>
       <p>${task.message}</p>
       ${active ? html`<div class="task-progress">${progress.step ? html`<div class="steps" aria-label=${`Step ${progress.step} of ${progress.total}`}>${Array.from({ length: progress.total }, (_, i) => html`<i class=${i < progress.step ? 'done' : ''}></i>`)}</div><small>Step ${progress.step} of ${progress.total}</small>` : html`<div class="indeterminate"><i></i></div>`}</div>` : null}
-      <small class="task-time">${task.status === 'complete' ? 'Finished' : task.status} · ${ago(task.finishedAt || task.createdAt)}</small>
+      <small class="task-time">${STATUS_WORDS[task.status] || task.status} · ${ago(task.finishedAt || task.createdAt)}</small>
     </div>
-    <div class="task-actions">${active && onCancel ? html`<${ActionButton} class="ghost small" onClick=${onCancel}>Cancel</${ActionButton}>` : null}${['failed', 'interrupted', 'canceled'].includes(task.status) && onRetry ? html`<${ActionButton} class="small" icon="refresh" onClick=${onRetry}>Retry</${ActionButton}>` : null}</div>
+    <div class="task-actions">${active && onCancel ? html`<${ActionButton} class="ghost small" onClick=${onCancel}>Cancel</${ActionButton}>` : null}${['failed', 'interrupted', 'canceled'].includes(task.status) && onRetry ? html`<${ActionButton} class="small" icon="refresh" onClick=${onRetry}>Try again</${ActionButton}>` : null}</div>
   </article>`;
 }

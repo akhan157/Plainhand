@@ -22,7 +22,7 @@ test('Codex totals completed turns and does not add cached or reasoning tokens t
 
 test('CLI reports telemetry even when its result is malformed; Codex requests JSON events', async () => {
   let usage;
-  await assert.rejects(executeAgent('claude', 'Return ok', {}, { onUsage: u => usage = u, runner: async () => ({ stdout: JSON.stringify({ type: 'result', usage: { input_tokens: 12, output_tokens: 3 }, result: 'invalid JSON' }) }) }), /unreadable/);
+  await assert.rejects(executeAgent('claude', 'Return ok', {}, { onUsage: u => usage = u, runner: async () => ({ stdout: JSON.stringify({ type: 'result', usage: { input_tokens: 12, output_tokens: 3 }, result: 'invalid JSON' }) }) }), /could not be read/);
   assert.equal(usage.uncachedInputTokens, 12);
   assert.equal(usage.inputTokens, null, 'Missing cache counters cannot be assumed zero in a total.');
   await executeAgent('codex', 'Return ok', {}, { runner: async (command, args) => { assert.ok(args.includes('--json')); return { stdout: '{"ok":true}' }; } });

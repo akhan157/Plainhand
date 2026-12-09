@@ -66,7 +66,7 @@ function DraftForm({ job, running }) {
     toast('Drafting. You will see the final, checked text here. Nothing is sent.');
     refresh();
   }
-  if (running) return html`<div class="fu-running" role="status"><${Spinner} /><div><strong>Drafting your follow-up</strong><p>${running.message || 'Waiting for the agent'}</p></div></div>`;
+  if (running) return html`<div class="fu-running" role="status"><${Spinner} /><div><strong>Drafting your follow-up</strong><p>${running.message || 'Waiting to start'}</p></div></div>`;
   if (!open) return html`<div class="action-row"><${Button} class="primary" icon="edit" onClick=${() => setOpen(true)}>Draft a follow-up</${Button}></div>`;
   return html`<form class="form-grid fu-form" onSubmit=${submit} aria-label="Draft a follow-up">
     <${Field} form=${id} name="kind" label="What kind of message?" value=${form.kind} options=${KINDS} onInput=${set('kind')} />
