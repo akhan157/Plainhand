@@ -45,22 +45,38 @@ const decode = text => text.replace(/&(?:#x([0-9a-f]+)|#(\d+)|([a-z]+));/gi, (ma
   try { return code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : ''; } catch { return ''; }
 });
 
-// Mammoth's HTML as plain lines. A table row whose cells are each a single short line (a job title
-// and its dates) is one line, the cells apart by spaces; a row of longer cells (a sidebar beside a
-// main column) is read cell by cell.
-const plain = fragment => decode(String(fragment)
-  .replace(/<br\s*\/?>/gi, '\n')
-  .replace(/<li[^>]*>/gi, '\n• ')
-  .replace(/<\/(?:p|h[1-6]|li|ul|ol|div)>/gi, '\n')
-  .replace(/<[^>]+>/g, ''));
-const linesIn = fragment => plain(fragment).split('\n').map(line => line.replace(/[ \t]+$/g, '').replace(/^[ \t]+/, '')).filter(Boolean);
+// Mammoth's HTML as plain lines. The HTML is read token by token (a tag, or text between tags);
+// text is decoded once and never put back into markup. A table row whose cells are each a
+// single short line (a job title and its dates) is one line, the cells apart by spaces; a row
+// of longer cells (a sidebar beside a main column) is read cell by cell.
+const BLOCK_END = new Set(['p', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'li', 'ul', 'ol', 'div', 'table']);
 export function htmlToLines(html) {
-  const withRows = String(html ?? '').replace(/<tr[^>]*>([\s\S]*?)<\/tr>/gi, (row, inner) => {
-    const cells = [...inner.matchAll(/<t[dh][^>]*>([\s\S]*?)<\/t[dh]>/gi)].map(cell => linesIn(cell[1]));
-    if (cells.length > 1 && cells.every(lines => lines.length <= 1)) return `<p>${cells.map(lines => lines[0] || '').filter(Boolean).join('    ').replace(/&/g, '&amp;').replace(/</g, '&lt;')}</p>`;
-    return cells.map(lines => lines.map(line => `<p>${line.replace(/&/g, '&amp;').replace(/</g, '&lt;')}</p>`).join('')).join('<p></p>');
-  });
-  return linesIn(withRows.replace(/<\/?(?:table|tbody|thead)[^>]*>/gi, '')).join('\n').trim();
+  const out = [];
+  let line = '', cell = null, row = null;
+  const flush = () => { const text = line.replace(/[ \t]+$/g, '').replace(/^[ \t]+/, ''); line = ''; if (text) (cell ? cell : out).push(text); };
+  for (const token of String(html ?? '').split(/(<[^<>]*>)/)) {
+    if (!token) continue;
+    if (!token.startsWith('<')) { line += decode(token); continue; }
+    const match = /^<(\/?)([a-z][a-z0-9]*)/i.exec(token);
+    if (!match) continue;
+    const closing = match[1] === '/', name = match[2].toLowerCase();
+    if (name === 'br') { flush(); continue; }
+    if (name === 'li' && !closing) { flush(); line += '• '; continue; }
+    if (name === 'tr') {
+      if (!closing) { flush(); row = []; continue; }
+      flush();
+      if (row?.length > 1 && row.every(lines => lines.length <= 1)) out.push(row.map(lines => lines[0] || '').filter(Boolean).join('    '));
+      else for (const lines of row || []) out.push(...lines);
+      row = null; continue;
+    }
+    if ((name === 'td' || name === 'th') && row) {
+      if (!closing) { flush(); cell = []; } else { flush(); row.push(cell); cell = null; }
+      continue;
+    }
+    if (closing && BLOCK_END.has(name)) flush();
+  }
+  flush();
+  return out.join('\n').trim();
 }
 
 // The text of a .docx file's bytes. Throws DocxError with a plain message.
