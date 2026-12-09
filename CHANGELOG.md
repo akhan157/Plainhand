@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 1.3.0 (2026-12-09)
+
+Release notes: [docs/releases/v1.3.0.md](docs/releases/v1.3.0.md).
 
 ### Plainhand is local-first; the website is self-hosted
 
