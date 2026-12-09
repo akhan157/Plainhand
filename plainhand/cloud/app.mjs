@@ -30,6 +30,7 @@ import { markStalePrep } from '../features/interview-prep.mjs';
 import { StorageError } from '../storage.mjs';
 import { newCodeVerifier } from './supabase-auth.mjs';
 import { importResume } from './resume-import.mjs';
+import { requestScan, readPendingScan, scanStatus, clearScan } from './resume-scan.mjs';
 import { exportWorkspace } from '../workspace-import.mjs';
 import { readConnectionCheck, readConnection } from './connection-check.mjs';
 import { handleWorkspaceTransfer } from './workspace-transfer.mjs';
@@ -334,6 +335,8 @@ export function createCloudApp(deps) {
       // The Connect Claude page polls this: null until a chat app has contacted Plainhand.
       if (p === '/api/connection') return json(res, 200, await readConnection(workspace, { grants: await grantsFor(account.userId) }));
       if (p === '/api/state') return json(res, 200, await stateFor(ctx, account.userId));
+      // A scanned resume waiting for the candidate's Claude, or the text it read (never the file).
+      if (p === '/api/resume/scan') return json(res, 200, scanStatus(await readPendingScan(workspace)));
       if (p === '/api/account') return json(res, 200, { email: account.email, createdAt: account.createdAt, usage: await workspace.storage.usage?.() });
       if (p === '/api/events') {
         // Compatibility for older clients. The hosted UI now polls /api/state while
@@ -391,6 +394,9 @@ export function createCloudApp(deps) {
     if (p === '/api/resume/import') {
       return json(res, 200, await importResume(input));
     }
+    // The candidate said yes to having their own Claude read a scan or a photo.
+    if (p === '/api/resume/scan-request') return json(res, 200, await requestScan(workspace, input));
+    if (p === '/api/resume/scan-clear') { await clearScan(workspace); return json(res, 200, { ok: true }); }
     if (p === '/api/conversation') {
       return json(res, 409, { error: 'Use your connected chat to build your story.', code: 'CHAT_REQUIRED' });
     }

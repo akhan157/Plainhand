@@ -5,6 +5,7 @@ import AxeBuilder from '@axe-core/playwright';
 import { startHostedFixture, startFakeClaude } from './helpers/hosted-onboarding.mjs';
 import { candidate } from '../plainhand/test-fixtures.mjs';
 import { handoffPrompt, claudeNewChatUrl } from '../plainhand/web/ui/connect-data.mjs';
+import { makeDocx } from './helpers/novice-resumes.mjs';
 
 let app, claude;
 test.beforeAll(async () => { app = await startHostedFixture(); });
@@ -237,4 +238,40 @@ test('prompt wording: short, plain, names the role, never carries pasted text or
   // Two saved copies of one role are told apart by their ID, and only then.
   expect(handoffPrompt('evaluate', job, {}, [job, { ...job, id: 'def' }])).toContain('(Plainhand job ID abc)');
   expect(handoffPrompt('revise', job, { request: 'x'.repeat(5000) }, [job]).length).toBeLessThan(800);
+});
+
+test('a photo of a resume: asked first, read by the person\'s own Claude, shown to check, saved only by them', async ({ page }) => {
+  const photo = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC', 'base64');
+  // Not connected yet: no dead end, and nothing is sent.
+  await page.goto(app.base + '/#profile');
+  await page.locator('#resume-file').setInputFiles({ name: 'resume.png', mimeType: 'image/png', buffer: photo });
+  await expect(page.getByText(/Claude isn’t connected yet\. Connect Claude/)).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Connect Claude' })).toBeVisible();
+  expect(await alice().read('data/plainhand/resume-scan.json')).toBeFalsy();
+  // Connected: the same file asks before anything leaves.
+  const client = await claude.connect();
+  await page.reload();
+  await page.locator('#resume-file').setInputFiles({ name: 'resume.png', mimeType: 'image/png', buffer: photo });
+  await expect(page.getByText('This is a picture of a resume')).toBeVisible();
+  await expect(page.getByText(/sends the file to your own Claude chat/)).toBeVisible();
+  expect(await alice().read('data/plainhand/resume-scan.json')).toBeFalsy();
+  await page.getByRole('button', { name: 'Read it with Claude' }).click();
+  const link = page.getByRole('link', { name: 'Open in Claude', exact: true });
+  await expect(link).toHaveAttribute('href', claudeNewChatUrl('Use Plainhand to read my scanned resume.'));
+  await expect(page.getByText('Waiting for Claude…')).toBeVisible();
+  await cleanAxe(page);
+  // Claude, through the connector: looks at the picture, sends back the words.
+  const read = await claude.call(client, 'read_scanned_resume');
+  expect(read.content.some(part => part.type === 'image')).toBe(true);
+  await claude.call(client, 'save_scanned_resume_text', { text: 'Lena Fischer\nlena.fischer@example.com\nEXPERIENCE\nDental Hygienist, Northside Family Dental' });
+  await expect(page.locator('#profile-resume')).toHaveValue(/Dental Hygienist, Northside Family Dental/, { timeout: 12000 });
+  await expect(page.getByText(/Claude copied this from your file/).first()).toBeVisible();
+  expect(await alice().read('data/plainhand/resume-scan.json')).toBeFalsy(); // deleted once read
+  expect((await alice().load()).profile.resume || '').not.toMatch(/Dental Hygienist/); // not saved until the person saves
+});
+
+test('a Word resume is read on the hosted site too', async ({ page }) => {
+  await page.goto(app.base + '/#profile');
+  await page.locator('#resume-file').setInputFiles({ name: 'resume.docx', mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', buffer: makeDocx(['Riley Example', ['Analyst, Example Labs', '2021 – Present'], 'Built reports for the finance team.']) });
+  await expect(page.locator('#profile-resume')).toHaveValue(/Analyst, Example Labs/);
 });

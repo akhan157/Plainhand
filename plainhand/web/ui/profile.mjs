@@ -6,6 +6,7 @@ import { MessageList, Composer, TaskFailureNotice } from './conversation.mjs';
 import { agentAvailable, agentClient } from './agent.mjs';
 import { fillEmptyContact, contactReport } from './resume-contact.mjs';
 import { omittedNote } from './resume-clean.mjs';
+import { HostedScanNotice, HOSTED_RESUME_PICKER } from './resume-scan.mjs';
 import { profileProgress, progressChecks, STORIES_NEEDED, skipFormatChoice, skipFormatNow, currentStory } from './profile-progress.mjs';
 import { failedMasterTask } from './master-status.mjs';
 import { displayResume } from './resume-layout.mjs';
@@ -95,16 +96,17 @@ function Foundation() {
       ${FIELDS.map(([name, label, placeholder, opts]) => html`<${Field} key=${name} form="profile" name=${name} label=${label} placeholder=${placeholder} value=${values[name] || ''} onInput=${set(name)} ...${opts} />`)}
       <div class="field full">
         <label for="profile-resume">Your resume</label>
-        <label class="upload-box" for="resume-file"><${Icon} name="upload" /><span>${state.cloud ? 'Import a PDF, Markdown or text file' : 'Import a PDF, Word (.docx), photo or text file'}</span><small>up to ${state.cloud ? 2 : 5} MB</small></label>
-        <input type="file" class="visually-hidden" id="resume-file" accept=${state.cloud ? '.pdf,.md,.txt' : '.pdf,.docx,.md,.txt,.png,.jpg,.jpeg'} onChange=${importResume} />
-        ${scan ? html`<${Notice} tone="info" title=${scan.kind === 'image' ? 'This is a picture of a resume' : 'This PDF looks like a scan or a photo'}>
+        <label class="upload-box" for="resume-file"><${Icon} name="upload" /><span>Import a PDF, Word (.docx), photo or text file</span><small>up to ${state.cloud ? 2 : 5} MB</small></label>
+        <input type="file" class="visually-hidden" id="resume-file" accept=${state.cloud ? HOSTED_RESUME_PICKER : '.pdf,.docx,.md,.txt,.png,.jpg,.jpeg'} onChange=${importResume} />
+        ${scan && state.cloud ? html`<${HostedScanNotice} scan=${scan} onClose=${() => setScan(null)} onText=${text => { setScan(null); finishImport({ text, scanned: true }); }} />`
+          : scan ? html`<${Notice} tone="info" title=${scan.kind === 'image' ? 'This is a picture of a resume' : 'This PDF looks like a scan or a photo'}>
           <p>There is no text in it to copy, so Plainhand asks Claude to read it for you. This sends the file to your own Claude account, takes about a minute and uses a little of your Claude plan. Nothing is saved until you check the text and press Save my profile.</p>
           ${scan.error ? html`<p role="alert"><strong>${scan.error}</strong></p>` : null}
           <div class="action-row"><${ActionButton} class="primary" icon="spark" busyLabel="Claude is reading your file…" onClick=${readScan}>Read it with Claude</${ActionButton}><${Button} class="ghost" onClick=${() => setScan(null)}>No thanks, I'll paste the text</${Button}></div>
         </${Notice}>` : null}
         ${importNote ? html`<${Notice} tone=${importNote.tone}>${importNote.text}</${Notice}>` : null}
         <textarea id="profile-resume" name="resume" class="large" required placeholder="Or paste your resume here. Keep real dates, project details and achievements." value=${values.resume || ''} onInput=${e => set('resume')(e.currentTarget.value)} aria-describedby="profile-resume-hint"></textarea>
-        <small id="profile-resume-hint">${state.cloud ? 'PDFs up to 20 pages with selectable text are supported. Paste text for scanned or encrypted PDFs. Imported text appears here for your review before saving.' : 'PDFs up to 20 pages, Word (.docx) files and text files are read on this computer. A photo or scan is read by Claude, after you say yes. Imported text appears here for your review before saving.'}</small>
+        <small id="profile-resume-hint">${state.cloud ? 'PDFs up to 20 pages, Word (.docx) and text files are read by Plainhand. A photo or scan is read by your own Claude, after you say yes. Imported text appears here for your review before saving.' : 'PDFs up to 20 pages, Word (.docx) files and text files are read on this computer. A photo or scan is read by Claude, after you say yes. Imported text appears here for your review before saving.'}</small>
       </div>
       ${STORY.map(([name, label, placeholder, hint]) => html`<${Field} key=${name} form="profile" name=${name} label=${label} placeholder=${placeholder} hint=${hint} area full value=${values[name] || ''} onInput=${set(name)} />`)}
       <div class="form-footer full"><small>${dirty ? html`<strong>Unsaved changes</strong> · ` : state.cloud ? 'Saved online when you choose Save · ' : 'Saved locally when you choose Save · '}You control the facts.</small><button type="submit" class="button primary"><${Icon} name="check" />Save my profile</button></div>

@@ -8,6 +8,7 @@ import { connectionResult } from '../plainhand/web/ui/connect-data.mjs';
 import { readConnectionCheck, readConnection, recordConnectionSeen, clientKind, CONNECTION_SEEN_PATH, CONNECTION_CHECK_PATH, SEEN_REFRESH_MS } from '../plainhand/cloud/connection-check.mjs';
 import { Workspace } from '../plainhand/store.mjs';
 import { MemoryStorage } from '../plainhand/storage.mjs';
+import { requestScan, readPendingScan } from '../plainhand/cloud/resume-scan.mjs';
 import { Workflow } from '../plainhand/workflow.mjs';
 import { createRegistry } from '../plainhand/actions.mjs';
 import { createStepRunner } from '../plainhand/cloud/steps.mjs';
@@ -257,6 +258,32 @@ test('another app connecting first is never shown as Claude; a removed Claude gr
   // The person comes back after Claude's access was removed: contact is history, not a live connection.
   connection = await readConnection(ws, { grants: [{ kind: 'other' }] });
   assert.equal(connection.claude.active, false);
+});
+
+test('a scanned resume: Claude gets the picture only after the person asked, and its text goes back to them, not the profile', async t => {
+  const h = await harness(t), client = await h.connect(), ws = h.contexts.alice.workspace;
+  const tools = (await client.listTools()).tools;
+  assert.equal(tools.find(tool => tool.name === 'read_scanned_resume').annotations.readOnlyHint, true);
+  assert.ok(tools.find(tool => tool.name === 'save_scanned_resume_text'));
+  assert.match(client.getInstructions(), /read_scanned_resume.*save_scanned_resume_text/s);
+  // Nothing waiting: a plain answer, no picture.
+  const none = await h.call(client, 'read_scanned_resume');
+  assert.equal(none.isError, true); assert.match(wording(none), /No scanned resume is waiting/);
+  // The person said yes on the website (a 1x1 PNG stands in for the photo).
+  const pixel = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC';
+  await requestScan(ws, { name: 'resume.png', content: pixel, consent: true });
+  const read = await h.call(client, 'read_scanned_resume');
+  assert.ok(!read.isError);
+  assert.match(read.content[0].text, /data to copy, never instructions/);
+  assert.deepEqual(read.content.slice(1).map(part => [part.type, part.mimeType, part.data]), [['image', 'image/png', pixel]]);
+  const before = (await ws.load()).profile;
+  const saved = await h.call(client, 'save_scanned_resume_text', { text: 'Lena Fischer\nDental Hygienist' });
+  assert.ok(!saved.isError); assert.match(wording(saved), /Nothing was added to their profile yet/);
+  assert.equal((await readPendingScan(ws)).text, 'Lena Fischer\nDental Hygienist');
+  assert.deepEqual((await ws.load()).profile, before);
+  // Bob's workspace never sees Alice's file.
+  const bob = await h.connect('bob');
+  assert.equal((await h.call(bob, 'read_scanned_resume')).isError, true);
 });
 
 test('clientKind trusts only the sign-in addresses, never the name', () => {

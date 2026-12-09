@@ -1,5 +1,6 @@
 import { html, useState, useEffect, useLayoutEffect, useRef, useDraft, store, api, refresh, navigate, closeDialog, toast } from './core.mjs';
 import { Button, ActionButton, Card, PageHeading, Notice, Dialog } from './components.mjs';
+import { HostedScanNotice, HOSTED_RESUME_PICKER } from './resume-scan.mjs';
 import { setupCoverage, CHECK_REQUEST, EXAMPLE_PROMPTS, connectionResult, hostedAiConnected } from './connect-data.mjs';
 import { ConnectClaude, HandoffDialog, PromptRow, usesChatGpt } from './claude-connect.mjs';
 import { fillEmptyContact } from './resume-contact.mjs';
@@ -52,20 +53,26 @@ export function GetStartedPage() {
     catch (error) { toast(error.message, true); if (/workspace changed/i.test(error.message)) { await refresh(true); setDraft({ ...draft, revision: store.state.revision }); } }
     finally { setBusy(false); }
   };
+  const [scan, setScan] = useState(null);
+  const applyText = (text, scanned = false) => { setDraft(current => ({ ...current, values: { ...fillEmptyContact(current.values, text), resume: text } })); toast(scanned ? 'Claude copied your resume. Read it through, fix anything it got wrong, then choose Save resume.' : 'Preview ready. Review the text, then choose Save resume.'); };
   const upload = async e => {
     const file = e.currentTarget.files[0]; e.currentTarget.value = ''; if (!file) return;
-    setBusy(true);
+    setBusy(true); setScan(null);
     try {
       if (file.size > 2 * 1024 * 1024) throw new Error('Choose a resume under 2 MB.');
       const content = await new Promise((resolve, reject) => { const r = new FileReader(); r.onload = () => resolve(String(r.result).split(',')[1]); r.onerror = () => reject(new Error('Could not read this file. Paste the text instead.')); r.readAsDataURL(file); });
-      const result = await api('resume/import', { name: file.name, content }); setDraft(current => ({ ...current, values: { ...fillEmptyContact(current.values, result.text), resume: result.text } })); toast('Preview ready. Review the text, then choose Save resume.');
+      const result = await api('resume/import', { name: file.name, content });
+      // A photo or a scan: ask before anything goes to Claude.
+      if (result.scan) { setScan({ name: file.name, content, kind: result.scan }); return; }
+      applyText(result.text);
     } catch (error) { toast(error.message, true); } finally { setBusy(false); }
   };
   return html`<${PageHeading} title="Get started" subtitle="Your facts, your targets, your choice of AI." />
     <${Card}><h2 ref=${heading} tabindex="-1">${['1. Review your resume', '2. Choose your target roles', '3. Connect Claude'][step]}</h2>
     ${step < 2 ? html`<form onSubmit=${save}>
       ${step === 0 ? html`<div class="field"><label for="start-name">Full name</label><input id="start-name" disabled=${busy} required autocomplete="name" value=${draft.values.name} onInput=${e => set('name', e.currentTarget.value)} /></div>
-      <div class="field"><label for="start-file">Upload a PDF, text or Markdown resume (2 MB, 20 pages maximum)</label><input id="start-file" type="file" accept=".pdf,.txt,.md" disabled=${busy} onChange=${upload} /></div>
+      <div class="field"><label for="start-file">Upload a PDF, Word (.docx), photo or text resume (2 MB, 20 pages maximum)</label><input id="start-file" type="file" accept=${HOSTED_RESUME_PICKER} disabled=${busy} onChange=${upload} /></div>
+      ${scan ? html`<${HostedScanNotice} scan=${scan} onClose=${() => setScan(null)} onText=${text => { setScan(null); applyText(text, true); }} />` : null}
       <div class="field"><label for="start-resume">Resume text — preview or paste</label><textarea id="start-resume" disabled=${busy} class="large" required maxlength="100000" value=${draft.values.resume} onInput=${e => set('resume', e.currentTarget.value)} /></div>
       <p>Check names, dates and layout. Importing does not save your profile. Only include facts you can support.</p>` : html`<div class="field"><label for="start-roles">Target roles</label><textarea id="start-roles" disabled=${busy} required value=${draft.values.roles} onInput=${e => set('roles', e.currentTarget.value)} /></div><p>Separate roles with commas or new lines. You can refine these later in your profile.</p>`}
       <div class="action-row">${step ? html`<${Button} disabled=${busy} onClick=${() => setStep(step - 1)}>Back</${Button}>` : null}<button class="button primary" type="submit" disabled=${busy}>${step === 0 ? 'Save resume' : 'Save target roles'}</button></div>
