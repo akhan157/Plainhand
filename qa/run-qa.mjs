@@ -1,0 +1,68 @@
+#!/usr/bin/env node
+// The Plainhand QA scorecard: runs the selected layers and writes one report.
+//
+//   node qa/run-qa.mjs                         Layers 1, 3, 4, deterministic (npm run qa:all)
+//   node qa/run-qa.mjs --layers 1,4            any subset
+//   node qa/run-qa.mjs --live [--provider claude|codex]
+//                                              Layers 1–4: live read-only canaries and real AI personas
+//   node qa/run-qa.mjs --vision                adds the LLM visual review to Layer 4
+//   options: --strict (Layer 2 strict), --personas 1,2,3, --timeout <s>, --out <dir>
+//
+// Writes output/qa-report.{md,json}. Exit code 1 when any layer has a P0 or P1 finding.
+import path from 'node:path';
+import { parseArgs, layerMarkdown, writeJsonAndMarkdown, printSummary, countSeverities, isMain, OUTPUT } from './lib/common.mjs';
+
+const LAYERS = {
+  1: () => import('./layer1-corpus.mjs'),
+  2: () => import('./layer2-live-canaries.mjs'),
+  3: () => import('./layer3-e2e-personas.mjs'),
+  4: () => import('./layer4-ux-critic.mjs'),
+};
+
+export function scorecard(results, { options = {} } = {}) {
+  const findings = results.flatMap(r => r.findings);
+  const counts = countSeverities(findings);
+  const passed = counts.P0 === 0 && counts.P1 === 0;
+  const json = { generatedAt: new Date().toISOString(), options, passed, counts, layers: results.map(({ findings: f, checks, ...rest }) => ({ ...rest, checks: checks.length, failed: checks.filter(c => !c.ok).length })), findings };
+  const lines = [
+    '# Plainhand QA scorecard', '',
+    `**Gate: ${passed ? 'PASS' : 'FAIL'}** · P0 ${counts.P0} · P1 ${counts.P1} · P2 ${counts.P2} · ${new Date().toISOString()}`, '',
+    'P0 and P1 fail the gate; P2 is reported for follow-up.', '',
+    '| Layer | Result | Checks | Failed | P0 | P1 | P2 | Time |', '| --- | --- | --- | --- | --- | --- | --- | --- |',
+    ...results.map(r => `| ${r.layer}. ${r.name} (${r.mode}) | ${r.passed ? 'PASS' : 'FAIL'} | ${r.checks.length} | ${r.checks.filter(c => !c.ok).length} | ${r.counts.P0} | ${r.counts.P1} | ${r.counts.P2} | ${(r.durationMs / 1000).toFixed(0)}s |`),
+    '', ...results.map(layerMarkdown),
+  ];
+  return { json, markdown: lines.join('\n') };
+}
+
+export async function runQa(args = {}) {
+  const live = Boolean(args.live);
+  const layers = String(args.layers || (live ? '1,2,3,4' : '1,3,4')).split(',').map(Number).filter(n => LAYERS[n]);
+  const out = args.out ? path.resolve(args.out) : OUTPUT;
+  const results = [];
+  for (const n of layers) {
+    const started = Date.now();
+    console.log(`\n▶ Layer ${n}…`);
+    const mod = await LAYERS[n]();
+    const options = n === 2 ? { strict: Boolean(args.strict) }
+      : n === 3 ? { mode: live ? 'live' : 'deterministic', provider: args.provider || 'claude', personas: args.personas || '1,2,3', timeout: args.timeout, out }
+      : n === 4 ? { vision: Boolean(args.vision), 'vision-cmd': args['vision-cmd'], out }
+      : { out };
+    let result;
+    try { result = await mod.run(options); } catch (error) {
+      result = { layer: n, name: `Layer ${n}`, mode: 'crashed', passed: false, durationMs: Date.now() - started, counts: { P0: 1, P1: 0, P2: 0 }, checks: [{ id: 'run', ok: false, detail: error.message }], findings: [{ id: `${n}.crash`, layer: n, severity: 'P0', title: `Layer ${n} crashed`, detail: String(error.stack || error).slice(0, 1200) }] };
+    }
+    if (n === 2) { const { canaryMarkdown } = await import('./layer2-live-canaries.mjs'); await writeJsonAndMarkdown(path.join(out, 'qa-layer2-canaries'), result, canaryMarkdown(result)); }
+    printSummary(result);
+    results.push(result);
+  }
+  const { json, markdown } = scorecard(results, { options: { layers, live, vision: Boolean(args.vision), provider: live ? args.provider || 'claude' : null } });
+  await writeJsonAndMarkdown(path.join(out, 'qa-report'), json, markdown);
+  console.log(`\nQA gate: ${json.passed ? 'PASS' : 'FAIL'} — P0 ${json.counts.P0} · P1 ${json.counts.P1} · P2 ${json.counts.P2}. Report: ${path.join(out, 'qa-report.md')}`);
+  return json;
+}
+
+if (isMain(import.meta.url)) {
+  const report = await runQa(parseArgs());
+  process.exit(report.passed ? 0 : 1);
+}

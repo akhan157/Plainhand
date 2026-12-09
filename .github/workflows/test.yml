@@ -57,6 +57,38 @@ jobs:
           name: core-and-benchmark-evidence
           path: output/verification-*
 
+  # Fast deterministic QA gates (docs/QA-SYSTEM.md): the messy-input corpus with its
+  # resume, portal and extension invariants (Layer 1) and the UX/copy critic at desktop,
+  # mobile and the extension popup (Layer 4). Offline; any P0 or P1 finding fails the PR.
+  qa-gates:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci
+      - run: npx playwright install --with-deps chromium
+      - name: QA harness self-test
+        run: node --test tests/test-qa-system.mjs
+        env:
+          QA_SELFTEST_QUICK: '1'
+      - name: QA Layer 1 — messy-input corpus and invariants
+        run: npm run qa:layer1
+      - name: QA Layer 4 — UX and copy critic
+        if: ${{ !cancelled() }}
+        run: npm run qa:layer4
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: qa-gates-evidence
+          path: |
+            output/qa-layer*.json
+            output/qa-layer*.md
+            output/qa-screenshots/
+
   cloud:
     runs-on: ubuntu-latest
     timeout-minutes: 15

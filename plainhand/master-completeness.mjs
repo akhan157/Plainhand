@@ -246,7 +246,13 @@ function readHeading(found, above, context) {
     return result(place.org, titleLine.text, place.location, [near, far]);
   }
   if (near) {
-    if (titleish(near.text)) return context.org ? result(context.org, near.text, context.location, [near]) : null;
+    if (titleish(near.text)) {
+      if (context.org) return result(context.org, near.text, context.location, [near]);
+      // "Title, Org" (or "Title — Org", "Title at Org") on its own line, dates alone below it:
+      // a common layout. Read it only when it names both a title and an employer.
+      const own = readHeading({ rest: near.text }, [], context);
+      return own?.org && own?.title ? { ...own, used: [near] } : null;
+    }
     const place = orgAndLocation(near.text);
     return result(place.org, '', place.location, [near]);
   }
