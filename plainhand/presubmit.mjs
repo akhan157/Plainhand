@@ -2,7 +2,7 @@
 // review is quick. Every field is filled (and from what), flagged with the reason
 // Plainhand left it to them, or mismatched (the page did not keep the value, or the
 // attached resume is not the approved one). Nothing here clicks or submits.
-import { isSensitiveLabel } from './field-policy.mjs';
+import { isSensitiveLabel, sensitiveKind, readableFieldLabel } from './field-policy.mjs';
 import { documentChecks } from './ats-check.mjs';
 import { parseDates } from './evaluation/roles.mjs';
 
@@ -45,7 +45,11 @@ export function employmentStatus(rows) {
 const CURRENT_EMPLOYER = /\bcurrent(?:ly)?\s+(?:company|employer|organi[sz]ation|workplace)\b|\bcurrent(?:ly)?\s+employed\s+(?:at|by)\b/i;
 
 function flagReason(field, question, employment) {
-  if (isSensitiveLabel(field.label)) return { reason: 'sensitive', text: 'Answer this yourself; Plainhand never does.' };
+  if (isSensitiveLabel(field.label)) {
+    // Where the candidate would work is their own call, not a legal or personal-record question.
+    if (sensitiveKind(field.label) === 'location') return { reason: 'location', text: 'Where you would work is your call. Answer this yourself; Plainhand never does.' };
+    return { reason: 'sensitive', text: 'Answer this yourself; Plainhand never does.' };
+  }
   if (indistinctChoices(field)) return { reason: 'choice', text: 'Choose one of these yourself; Plainhand can’t tell the options apart.' };
   // Between jobs, "Current company" has no answer to find: say so instead of "not in your profile".
   if (employment === 'between' && CURRENT_EMPLOYER.test(String(field.label ?? '')) && !['file', 'radio', 'checkbox'].includes(field.type))
@@ -70,7 +74,8 @@ export function presubmitCheck({ fields = [], answers = {}, questions = [], fill
   const actual = readback ?? fill?.readback;
   const items = fields.map(field => {
     const planned = answers[field.key];
-    const base = { key: field.key, label: field.label, required: Boolean(field.required), type: field.type };
+    // `label` is what the candidate reads; the page's own label (matched against fill results) stays in `fieldLabel`.
+    const base = { key: field.key, label: readableFieldLabel(field.label), fieldLabel: field.label, required: Boolean(field.required), type: field.type };
     const isFile = field.type === 'file';
     const observed = actual && Object.hasOwn(actual, field.key);
     const fileValue = observed && norm(actual[field.key]);

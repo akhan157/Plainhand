@@ -93,10 +93,14 @@ npm run setup
 Setup checks Node.js, installs dependencies and the Chromium browser Plainhand
 uses for PDFs and form filling, and tells you about anything optional:
 
-- **PDF resume import** works out of the box: Plainhand reads PDFs with its
-  built-in reader. Poppler (`pdftotext`) is optional and used first when it is
-  installed (`brew install poppler` on macOS, `sudo apt install poppler-utils`
-  on Debian/Ubuntu). Scanned or password-protected PDFs need pasted text.
+- **Resume import** works out of the box: Plainhand reads PDFs (including
+  two-column ones) and Word `.docx` files with its built-in readers. Poppler
+  (`pdftotext`) is optional and used first for single-column PDFs when it is
+  installed and works (`brew install poppler` on macOS,
+  `sudo apt install poppler-utils` on Debian/Ubuntu); if it is missing or fails,
+  the built-in reader takes over. A scanned PDF or a photo (`.png`, `.jpg`) is
+  read by your connected Claude after you say yes; with another AI, open it in
+  Google Docs and download a PDF. Password-protected PDFs need an unlocked copy.
 - **Linux:** Chromium may need system libraries: `npx playwright install-deps chromium`.
 
 `npm run setup -- --check` reports without installing anything.

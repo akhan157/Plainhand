@@ -18,7 +18,11 @@ import { currentCalibration } from './plainhand/claim-calibration.mjs';
 import { candidateLine } from './plainhand/claim-line.mjs';
 import { employmentStatus, presubmitCheck, indistinctChoices } from './plainhand/presubmit.mjs';
 import { extractText as extractPdfBytes } from './plainhand/pdf-text.mjs';
-import { deriveFormat, cleanFormat, DEFAULT_FORMAT, renderResumeHtml } from './plainhand/resume-format.mjs';
+import { docxText, DocxError } from './plainhand/docx-text.mjs';
+import { classifyResumeFile, isPdfBytes, isPngBytes, isJpegBytes, SCAN_HELP } from './plainhand/resume-files.mjs';
+import { readScanWithClaude, canReadScans } from './plainhand/resume-scan.mjs';
+import { cleanImportedText } from './plainhand/web/ui/resume-clean.mjs';
+import { deriveFormatReport, cleanFormat, DEFAULT_FORMAT, renderResumeHtml } from './plainhand/resume-format.mjs';
 import { isSensitiveLabel } from './plainhand/field-policy.mjs';
 import { standardStatus, autonomyOf, roleOrderOf } from './plainhand/standard.mjs';
 import { AgentEngine } from './plainhand/agent.mjs';
@@ -64,7 +68,7 @@ const FORMAT_SAMPLE = {
 };
 
 const autofillBudgetMs = () => Number(process.env.PLAINHAND_AUTOFILL_BUDGET_MS) || 150_000;
-export async function createPlainhand({ root = APP_ROOT, workflowOptions = {}, browser, providers = inspectProviders, features = FEATURES, startFeatures = true, chatgptOptions = {}, releaseNotices = false } = {}) {
+export async function createPlainhand({ root = APP_ROOT, workflowOptions = {}, browser, providers = inspectProviders, features = FEATURES, startFeatures = true, chatgptOptions = {}, releaseNotices = false, resumeScanner = readScanWithClaude } = {}) {
   const workspace = new Workspace(root);
   // A workspace written by an older Plainhand is migrated before anything reads it. The
   // state file is backed up first; a corrupt or newer-than-this-code state is refused.
@@ -296,17 +300,47 @@ export async function createPlainhand({ root = APP_ROOT, workflowOptions = {}, b
         await workspace.saveProfile(input.profile, input.revision);
         return json(res, 200, { ok: true });
       }
-      if (url.pathname === '/api/resume/import') {
+      if (url.pathname === '/api/resume/import' || url.pathname === '/api/resume/scan') {
         const name = requireText(input.name, 'filename', 200);
-        if (!/\.(pdf|txt|md)$/i.test(name)) throw new Error('Import a PDF, Markdown, or plain text resume.');
+        const file = classifyResumeFile(name);
         const buffer = Buffer.from(requireText(input.content, 'file data', 7000000), 'base64');
         if (buffer.length > 5 * 1024 * 1024) throw new Error('Resume files must be under 5 MB.');
-        if (!name.toLowerCase().endsWith('.pdf')) return json(res, 200, { text: buffer.toString('utf8').slice(0, 100000) });
-        if (!buffer.subarray(0, 5).equals(Buffer.from('%PDF-'))) throw new Error('This file is not a PDF.');
-        // Poppler's pdftotext when installed, the built-in pdfjs reader otherwise.
-        const { text } = await extractPdfBytes(buffer, { layout: true, maxPages: 20 });
-        if (text.trim().length < 30) throw new Error('This PDF has no readable text. Paste the resume text instead.');
-        return json(res, 200, { text: text.slice(0, 100000) });
+        // Whether this file has to be read by looking at it (a photo, or a PDF with no text).
+        const scanKind = kind => {
+          if (!canReadScans(state.provider)) throw new Error(state.provider ? SCAN_HELP.otherAi : SCAN_HELP.noClaude);
+          return json(res, 200, { text: '', scan: kind });
+        };
+        const state = await workspace.load();
+        const done = (text, extra = {}) => { const cleaned = cleanImportedText(String(text).slice(0, 100000)); return json(res, 200, { text: cleaned.text, omitted: cleaned.omitted, ...extra }); };
+        if (url.pathname === '/api/resume/scan') {
+          // The scan step: Claude reads a photo or a no-text PDF and the text comes back to be checked.
+          if (!['pdf', 'image'].includes(file.kind)) throw new Error('Only a PDF or a picture needs reading this way.');
+          if (file.kind === 'pdf' ? !isPdfBytes(buffer) : !(file.type === 'png' ? isPngBytes(buffer) : isJpegBytes(buffer))) throw new Error(file.kind === 'pdf' ? 'This file is not a PDF.' : `This file is not a ${file.type === 'png' ? 'PNG' : 'JPEG'} picture.`);
+          if (!canReadScans(state.provider)) throw new Error(state.provider ? SCAN_HELP.otherAi : SCAN_HELP.noClaude);
+          const { text } = await workflow.usage.track((provider, instruction, data, options) => resumeScanner(options.file.bytes, { kind: options.file.kind, onUsage: options.onUsage }), 'claude', 'resume-scan', {}, { file: { bytes: buffer, kind: file.kind === 'pdf' ? 'pdf' : file.type }, usageContext: { purpose: 'resume-scan' } });
+          return done(text, { scanned: true });
+        }
+        if (file.kind === 'text') return done(buffer.toString('utf8'));
+        if (file.kind === 'docx') {
+          try { return done(await docxText(buffer)); }
+          catch (error) { if (error instanceof DocxError) throw new Error(error.message); throw error; }
+        }
+        if (file.kind === 'image') {
+          if (!(file.type === 'png' ? isPngBytes(buffer) : isJpegBytes(buffer))) throw new Error(`This file is not a ${file.type === 'png' ? 'PNG' : 'JPEG'} picture. Save it as a .png or .jpg, then import that.`);
+          return scanKind('image');
+        }
+        if (!isPdfBytes(buffer)) throw new Error('This file is not a PDF.');
+        // Poppler's pdftotext when it works, the built-in pdfjs reader otherwise (and for pages with columns).
+        let extracted;
+        try { extracted = await extractPdfBytes(buffer, { layout: true, columns: true, maxPages: 20 }); }
+        catch (error) {
+          if (error?.code === 'TOO_MANY_PAGES') throw new Error('This PDF has more than 20 pages. Import a shorter version of your resume, or paste the text of the parts you want.');
+          if (error?.name === 'PdfReadError') throw error;
+          throw new Error('Plainhand could not read this PDF. Paste your resume text instead, or save the file as a new PDF and try again.');
+        }
+        const { text, columns } = extracted;
+        if (text.trim().length < 30) return scanKind('pdf');
+        return done(text, { columns: columns || 1 });
       }
       if (url.pathname === '/api/provider') {
         const p = providerById(input.id);
@@ -487,7 +521,7 @@ export async function createPlainhand({ root = APP_ROOT, workflowOptions = {}, b
         // Reads layout from the candidate's own resume PDF; nothing is saved until they choose to.
         const pdf = Buffer.from(String(input.content || ''), 'base64');
         if (pdf.length < 100 || pdf.length > 5 * 1024 * 1024 || pdf.subarray(0, 5).toString() !== '%PDF-') throw new Error('Choose a PDF of your resume under 5 MB.');
-        return json(res, 200, { format: await deriveFormat(pdf) });
+        return json(res, 200, await deriveFormatReport(pdf));
       }
       if (url.pathname === '/api/format/save') return json(res, 200, await ui('format.save', input.reset ? { reset: true } : { format: input.format }));
       if (url.pathname === '/api/format/preview') {

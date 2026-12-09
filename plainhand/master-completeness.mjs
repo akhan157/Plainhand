@@ -14,6 +14,7 @@
 // not a rewrite: a missing item is reported, never invented into the master.
 
 import { parseDates } from './evaluation/roles.mjs';
+import { cleanImportedText } from './web/ui/resume-clean.mjs';
 
 const RESUME_SOURCE_IDS = new Set(['cv', 'structured-resume']);
 const STORY_SOURCE_IDS = new Set(['interview', 'stories', 'narrative', 'proof-points', 'profile']);
@@ -24,7 +25,7 @@ const GAP_HEADING = /^(?:career break|career gap|family care|parental leave|sabb
 // ("Salesforce Certified Associate" is a certification), and a bare "MA", "MS" or "BA"
 // only when a field follows ("MS in Statistics"), so "Boston, MA" and "MS Office" are not.
 const DEGREE_WORDS_RE = /\b(?:bachelor(?:'s|’s|s)?|master(?:'s|’s|s)\b|master\s+(?:of|in)\b|master(?:'s|’s)?\s+degree|mba|ph\.?d|doctor(?:al|ate)?|associate(?:'s|’s)\s|associate(?:'s|’s|s)?\s+(?:of|in|degree)\b|degree)\b/i;
-const DEGREE_ABBREVIATION = /(?<![\w.])(?:B\.S\.|M\.S\.|B\.A\.|M\.A\.|A\.A\.S\.|A\.A\.|A\.S\.|(?:BS|MS|BA|MA|BSc|MSc)(?=\s+(?:in|of)\b))/;
+const DEGREE_ABBREVIATION = /(?<![\w.])(?:B\.S\.|M\.S\.|B\.A\.|M\.A\.|A\.A\.S\.|A\.A\.|A\.S\.|B\.B\.A\.|M\.B\.A\.|B\.Sc\.|M\.Sc\.|B\.Eng\.|M\.Eng\.|B\.E\.|M\.E\.|B\.Tech\.?|M\.Tech\.?|B\.Com\.?|M\.Com\.?|B\.F\.A\.|M\.F\.A\.|B\.S\.N\.|B\.S\.E\.|B\.S\.W\.|M\.S\.W\.|M\.P\.H\.|M\.Ed\.|Ed\.D\.|LL\.B\.|LL\.M\.|B\.Arch\.|M\.Arch\.|B\.Des\.|(?:BS|MS|BA|MA|BSc|MSc)(?=\s+(?:in|of)\b)|(?:BBA|BEng|MEng|BTech|MTech|BCom|BFA|MFA|BSN|MEd|LLB|LLM|BArch|MArch|MPH|MSW)(?![\w]))/;
 const DEGREE = { test: text => DEGREE_WORDS_RE.test(String(text ?? '')) || DEGREE_ABBREVIATION.test(String(text ?? '')) };
 const CREDENTIAL_HINT = /\b(?:certif\w*|licen[cs]\w*|chartered|six sigma|green belt|accreditation)\b/i;
 const CREDENTIAL_SIGNAL = /\b(?:certif\w*|licen[cs]\w*|accreditation)\b/gi;
@@ -74,14 +75,21 @@ const allNumbers = text => new Set((String(text || '').match(/\d[\d,]*(?:\.\d+)?
 const isNumberBearing = text => !CONTACT.test(text) && numbersOf(text).length > 0;
 
 // A line that is only a section label ("Experience", "## Certifications:").
+const SECTION_EXPERIENCE = /^(?:(?:professional |work |relevant |career |employment )?experience|employment(?: history| record)?|work history|career history|professional history|positions held)$/;
+const SECTION_EDUCATION = /^(?:education|training|education (?:&|and) training|academic (?:qualifications?|background|profile|record)|educational (?:qualifications?|background)|qualifications|education (?:&|and) (?:licen[cs]es?|certifications?|credentials)|education,? (?:certifications?|licen[cs]es?) (?:&|and) [a-z ]+)$/;
+const SECTION_CREDENTIALS = /^(?:certifications?|licen[cs]e?s?|licenses? (?:&|and) certifications?|certifications? (?:&|and) licen[cs]es?|certificates?|credentials?|professional (?:certifications?|licen[cs]es?))$/;
+// Sections whose lines are results, not roles or degrees: a publications or patents list, awards,
+// teaching and service, activities, projects. Their lines can state numbers a master must keep.
+const SECTION_OTHER = /^(?:(?:selected|recent|key|peer[- ]reviewed|journal|conference|refereed|representative)\s+)?(?:publications?|papers?|patents?|presentations?|talks|grants?|(?:awards?|honou?rs?)(?:\s*(?:,|and|&)\s*[a-z]+(?:\s+[a-z]+)?)?|(?:selected |academic |personal |side |relevant )?projects?|project experience|volunteer(?:ing)?(?: work| experience)?|leadership(?: experience)?|activities(?:\s*(?:,|and|&)\s*[a-z -]+)?|extracurricular(?: activities)?|teaching(?:\s*(?:,|and|&)?\s*[a-z ,&-]+)?|service|research(?: experience)?|(?:relevant )?coursework)$/;
+const SECTION_SKIP = /^(?:summary|profile|(?:professional |career |executive )?summary|(?:professional )?profile|about me|(?:career |professional )?objective|(?:technical |key |core )?skills?|core competenc(?:y|ies)|competenc(?:y|ies)|areas of expertise|interests?|hobbies|languages?|references?|referees|declaration|personal (?:details|information|data|profile))$/;
 function sectionOf(line) {
   const value = clean(line).replace(/^[#>\s*•·\-–—▪◦]+/, '').replace(/[:.]+$/, '').trim().toLowerCase();
-  if (!value) return null;
-  if (/^(?:experience|employment(?: history)?|work history|work experience|professional experience|relevant experience)$/.test(value)) return 'experience';
-  if (/^(?:education|training|education (?:&|and) training)$/.test(value)) return 'education';
-  if (/^(?:certifications?|licen[cs]e?s?|licenses? (?:&|and) certifications?|certifications? (?:&|and) licen[cs]es?|certificates?)$/.test(value)) return 'credentials';
-  if (/^(?:projects?|project experience|research(?: experience)?|publications?|papers?|awards?|honou?rs?|volunteer(?: work| experience)?|leadership(?: experience)?|activities)$/.test(value)) return 'other';
-  if (/^(?:summary|profile|(?:technical )?skills?|interests?|languages?|references?)$/.test(value)) return 'skip';
+  if (!value || value.length > 60) return null;
+  if (SECTION_EXPERIENCE.test(value)) return 'experience';
+  if (SECTION_EDUCATION.test(value)) return 'education';
+  if (SECTION_CREDENTIALS.test(value)) return 'credentials';
+  if (SECTION_OTHER.test(value)) return 'other';
+  if (SECTION_SKIP.test(value)) return 'skip';
   return null;
 }
 
@@ -128,7 +136,7 @@ const JOIN_RE = '(?:\\s*[-–—]\\s*|\\s+(?:to|until|through|thru)\\s+)';
 const DATES_RE = new RegExp(`(?<![\\w/])(?:${MONTH_RE}\\s*[-–—]\\s*${MONTH_RE}\\s+${YEAR_RE}|${POINT_RE}(?:${JOIN_RE}${END_RE})?)(?![\\w/])`, 'gi');
 const STRONG_SEPARATOR = /\s*\|\s*|\s+[—–-]\s+|\s*—\s*|\s+[·•]\s+/;
 const EDGE_JUNK = /^[\s()[\]|,;·•—–-]+|[\s()[\]|,;·•—–-]+$/g;
-const TITLE_WORD = /\b(?:manager|director|specialist|consultant|representative|rep|engineer|analyst|associate|coordinator|assistant|officer|developer|designer|intern|scientist|architect|administrator|executive|president|vp|ceo|cto|cfo|coo|founder|co-founder|teacher|instructor|professor|nurse|technician|supervisor|clerk|advisor|adviser|agent|accountant|attorney|lawyer|paralegal|editor|writer|researcher|strategist|recruiter|trainer|auditor|controller|apprentice|volunteer|freelancer|contractor|lead|head|csm|sdr|bdr|tutor|planner|buyer|operator|driver|mechanic|cashier|barista)\b/i;
+const TITLE_WORD = /\b(?:manager|director|specialist|consultant|representative|rep|engineer|analyst|associate|coordinator|assistant|officer|developer|designer|intern|scientist|architect|administrator|executive|president|vp|ceo|cto|cfo|coo|founder|co-founder|teacher|instructor|professor|nurse|technician|supervisor|clerk|advisor|adviser|agent|accountant|attorney|lawyer|paralegal|editor|writer|researcher|strategist|recruiter|trainer|auditor|controller|apprentice|volunteer|freelancer|contractor|lead|head|csm|sdr|bdr|tutor|planner|buyer|operator|driver|mechanic|cashier|barista|fellow|postdoctoral|postdoc|lecturer|resident|chair|dean|provost|partner|owner)\b/i;
 const bulletLine = raw => /^\s*(?:[•·▪◦‣●■○*]|[-–—]\s)\s*\S/.test(raw);
 const titleish = text => TITLE_WORD.test(String(text || ''));
 const wordsOf = text => String(text || '').split(/\s+/).filter(Boolean);
@@ -179,12 +187,12 @@ function confident({ org, title }) {
   return [org, title].every(field => !field || (/[A-Za-z]{2}/.test(field) && !/\|/.test(field) && !sentenceLike(field) && !containsDates(field)));
 }
 
-function roleItem({ org, title, location = '', dates, sourceId, line, dateLine }) {
+function roleItem({ org, title, location = '', dates, sourceId, line, dateLine, at }) {
   const parsed = parseDates(dates);
   if (!parsed) return null;
-  if (GAP_HEADING.test(org) || GAP_HEADING.test(title)) return { gap: true };
+  if (GAP_HEADING.test(org) || GAP_HEADING.test(title)) return { gap: true, start: parsed.start, end: parsed.end, startMonth: parsed.startMonth, endMonth: parsed.endMonth, ongoing: parsed.ongoing };
   if (!confident({ org, title })) return null;
-  return { kind: 'role', org, title, location, dates, start: parsed.start, end: parsed.end, ongoing: parsed.ongoing, label: [org, title, dates].filter(Boolean).join(' — '), line: line || dateLine, dateLine, sourceId };
+  return { kind: 'role', org, title, location, dates, start: parsed.start, end: parsed.end, startMonth: parsed.startMonth, endMonth: parsed.endMonth, ongoing: parsed.ongoing, label: [org, title, dates].filter(Boolean).join(' — '), line: line || dateLine, dateLine, sourceId, at };
 }
 
 // One dated line, read with up to two undated heading lines directly above it (`above`,
@@ -221,6 +229,9 @@ function readHeading(found, above, context) {
     const commas = text.split(/,\s*/).map(part => part.trim()).filter(Boolean);
     if (commas.length >= 2) {
       const [first, ...rest] = commas;
+      // "Principal Engineer, Aerospace Structures, Northwind Aerospace": a title with its
+      // team, then the employer last.
+      if (titleish(first) && rest.length >= 2 && !titleish(rest.at(-1)) && !orgAndLocation(rest.at(-1)).location) return result(rest.at(-1), [first, ...rest.slice(0, -1)].join(', '), '');
       if (titleish(first) && !titleish(rest[0])) return result(rest[0], first, '');
       return result(first, rest.join(', '));
     }
@@ -259,7 +270,7 @@ function readRoles(lines, sourceId, newline) {
       above.push({ text: lines[j].text, index: j });
     }
     const read = readHeading(info, above, lastHeading === i - 1 ? context : { org: '', location: '' });
-    const item = read && roleItem({ org: read.org, title: read.title, location: read.location, dates: info.dates, sourceId, dateLine: entry.raw,
+    const item = read && roleItem({ org: read.org, title: read.title, location: read.location, dates: info.dates, sourceId, dateLine: entry.raw, at: entry.number,
       line: (() => {
         const first = Math.min(i, ...read.used.map(used => used.index));
         const run = lines.slice(first, i + 1);
@@ -294,16 +305,46 @@ function resultClauses(line) {
   return clauses.length > 1 ? clauses.filter(isNumberBearing) : isNumberBearing(line) ? [clean(line)] : [];
 }
 
-function otherSectionItem(entry, section, sourceId, items) {
-  if (section === 'other') { for (const clause of resultClauses(entry)) items.results.push({ kind: 'result', text: clause, role: null, sourceId }); return; }
+// Sections that are plain lists of one-line entries; a line of one that the draft dropped is restored as it was written.
+const LIST_SECTION = /publication|papers?\b|patents?|awards?|honou?rs?|presentations?|talks|grants?|teaching|service/i;
+// "SELECTED PUBLICATIONS" -> "Selected publications": the name a repaired row's section carries.
+const sectionTitle = line => {
+  const value = stripLine(line).replace(/[:.]+$/, '').trim();
+  return value === value.toUpperCase() ? value.charAt(0) + value.slice(1).toLowerCase() : value;
+};
+// A date alone on a line ("May 2026"), as a school's graduation date is often printed.
+const dateOnly = line => { const value = clean(line).replace(/^[(\[]|[)\]]$/g, ''); return Boolean(value) && value.length <= 30 && !/[a-z]{4,}/i.test(value.replace(/\b(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\b|present|current|expected|anticipated/gi, '')) && Boolean(parseDates(value.replace(/^(?:expected|anticipated)\s+/i, ''))); };
+// The degree itself, without the honors and GPA sentences that follow it on the same line
+// ("B.B.A., Marketing, minor in Statistics. GPA 3.6/4.0. Dean's List" is "B.B.A., Marketing, minor in Statistics").
+const degreeCore = text => clean(text).split(/(?<=[a-z)]{4})\.\s+(?=[A-Z])/)[0].replace(/[.,;\s]+$/, '');
+const trailingYear = text => clean(text).match(/(?:(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\.?\s+)?(?:19|20)\d{2}(?=[\s).,;]*$)/i)?.[0] || '';
+
+function otherSectionItem(entry, section, sourceId, items, context = {}) {
+  if (section === 'other') { for (const clause of resultClauses(entry)) items.results.push({ kind: 'result', text: clause, role: null, sourceId, ...(context.title && LIST_SECTION.test(context.title) ? { sectionTitle: context.title } : {}) }); return; }
   const parts = splitHeading(entry);
   const label = parts.length >= 2 ? parts.join(' — ') : entry;
   // A certifications section is a list of credentials by definition: the section wins
   // over any word in the line ("Salesforce Certified Associate" is not a degree).
   if (section === 'credentials') { items.certifications.push({ kind: 'credential', text: entry, label, sourceId }); return; }
+  // A school named on its own line, and a date on its own line, belong to the degree line that follows.
+  if (section === 'education' && !DEGREE.test(entry) && !CREDENTIAL_HINT.test(entry)) {
+    if (dateOnly(entry)) { context.dates = clean(entry); return; }
+    // "University of Texas at Austin    May 2026": a school and its date on one line.
+    const columns = entry.split(/\s{2,}|\t+/).map(clean).filter(Boolean);
+    const dated = columns.length === 2 && dateOnly(columns[1]);
+    const school = dated ? columns[0] : clean(entry);
+    if (parts.length < 2 && school && !/[|]/.test(school) && looksLikeHeadingText(school) && !/\d/.test(school)) { context.org = school; context.dates = dated ? columns[1] : ''; return; }
+  }
   // An education section may also carry coursework, so only a degree, a stated
   // credential, or an institution — programme — date line is an item.
-  if (DEGREE.test(entry)) items.degrees.push({ kind: 'degree', text: entry, label, sourceId });
+  if (DEGREE.test(entry)) {
+    // The school and dates the line itself does not state come from the lines above it.
+    const own = parts.length >= 2 ? parts[0] : '';
+    const item = { kind: 'degree', text: entry, label, sourceId, core: degreeCore(entry), ...(!own && context.org ? { org: context.org } : {}), dates: trailingYear(entry) || context.dates || '' };
+    if (!own && context.org) item.label = `${context.org} — ${item.core}`;
+    items.degrees.push(item);
+    context.dates = '';
+  }
   else if (CREDENTIAL_HINT.test(entry)) items.certifications.push({ kind: 'credential', text: entry, label, sourceId });
   else if (parts.length >= 2 && parseDates(dateField(parts.at(-1)))) items.degrees.push({ kind: 'degree', text: entry, label, sourceId });
   else if (splitDates(entry)?.rest.split(STRONG_SEPARATOR).filter(Boolean).length >= 2) items.degrees.push({ kind: 'degree', text: entry, label, sourceId });
@@ -312,17 +353,21 @@ function otherSectionItem(entry, section, sourceId, items) {
 // The roles, credentials, degrees and numbered results the candidate's own resume
 // states. Roles are read from dated heading lines (see above); a dated career break is a
 // gap, never a job.
-function resumeItems(text, sourceId, items) {
-  const newline = /\r\n/.test(text) ? '\r\n' : '\n';
+function resumeItems(rawText, sourceId, items) {
+  const newline = /\r\n/.test(rawText) ? '\r\n' : '\n';
+  // A right-aligned date printed on the line above its title reads with that title, and
+    // Personal details a CV prints (a date of birth is not a role) are not read as resume lines.
+  const text = cleanImportedText(rawText).text;
   let section = '';
   let block = [];
+  let schoolContext = {};
   const flush = () => { if (block.length && (section === 'experience' || !section)) readBlock(block, section, sourceId, items, newline); block = []; };
   String(text || '').split(/\r?\n/).forEach((rawLine, number) => {
     const raw = rawLine.trim(), line = stripLine(raw);
     if (!line) return;
     const next = sectionOf(line);
-    if (next) { flush(); section = next; return; }
-    if (section === 'education' || section === 'credentials' || section === 'other') { otherSectionItem(line, section, sourceId, items); return; }
+    if (next) { flush(); section = next; schoolContext = { title: sectionTitle(line) }; return; }
+    if (section === 'education' || section === 'credentials' || section === 'other') { otherSectionItem(line, section, sourceId, items, schoolContext); return; }
     if (section === 'skip') return;
     // Without a section header, only a dated heading line is readable, and the same
     // line may hold several of them.
@@ -339,7 +384,8 @@ function readBlock(block, section, sourceId, items, newline) {
     const read = roles.get(index);
     if (read) {
       role = null;
-      if (read.skipped || read.gap) return;
+      if (read.gap) { (items.gaps ||= []).push(read); return; }
+      if (read.skipped) return;
       if (!section) {
         // No headers: a dated "institution — degree — year" line is a degree, a dated
         // credential is a credential, a dated "employer — title — dates" line is a role.
@@ -374,6 +420,14 @@ const isHonestGap = sentence => GAP_SENTENCE.test(String(sentence || '').replace
 // still counts.
 const DEPARTURE = /^(?:(?:and|but|so|then|honestly)[, ]+)?(?:(?:left|why i left|reason for leaving)\s*[:—–-]\s*)?(?:(?:i|we)\s+(?:was|were|got|had been|have been|'ve been|’ve been)\s+(?:laid off|let go|made redundant|terminated|furloughed)|(?:i\s+)?lost my (?:job|role|position)|my (?:role|position|job|team)\s+(?:was|got)\s+(?:eliminated|cut|made redundant)|laid off\b|let go\b)/i;
 const isDeparture = sentence => DEPARTURE.test(String(sentence || '').trim());
+// What the person wants from a next job (travel, where, how big, pay, when they can start) is a
+// preference they typed, not a result the master must repeat: "I can travel up to 25%." and
+// "I like smaller companies, around 100 to 1000 people." carry numbers but state no result.
+// The sentence has to be about the future job: a first-person wish or limit and a topic of work
+// terms, so "I travelled 25% of the year to client sites" (a past fact) still counts.
+const WISH = /^(?:(?:and|but|also|so|honestly|though|ideally)[, ]+)?(?:i(?:'|’)?d|i would|i(?:'|’)?m|i am|i(?:'|’)?ll|i will|i won(?:'|’)?t|i do(?: not|n(?:'|’)?t)|i can|i could|i prefer|i like|i love|i enjoy|i want|i need|i(?:'|’)?m (?:willing|open|looking|happy|comfortable|available|able)|my (?:preferred|ideal|target|desired|minimum|maximum|notice|salary|availability)|looking for|prefer|ideally)\b/i;
+const WISH_TOPIC = /\b(?:travel(?:l?ing)?|relocat\w*|remote(?:ly)?|hybrid|days? (?:a|per) week|on-?site|in[- ]office|commut\w*|salary|compensation|pay|hourly|rate|notice period|start date|start|available|availability|company size|compan(?:y|ies)|startups?|enterprises?|employees|people|team size|hours|shifts?|nights?|weekends?|overtime|visa|sponsor\w*|work authori[sz]ation|time ?zones?|industr(?:y|ies)|locations?|cit(?:y|ies)|culture|environment|roles?|jobs?|positions?|work(?:ing)? with|part[- ]time|full[- ]time|contract|freelance)\b/i;
+const isPreference = sentence => { const text = String(sentence || '').trim(); return WISH.test(text) && WISH_TOPIC.test(text); };
 
 const NOT_HELD = /\b(?:studying for|preparing for|planning to|plan to|hope to|hoping to|want to|wanted to|working toward|working towards|thinking about|considering|will (?:take|sit|get)|about to|going to|intend to|looking (?:at|into) (?:getting|taking))\b/i;
 const NAMED_BEFORE = /((?:[A-Z][\w&+.’'-]*)(?:\s+(?:[A-Z][\w&+.’'-]*|of|in|and|for|&))*)\s+(?:[Cc]ertified|[Cc]ertification|[Cc]ertificate|[Ll]icen[cs]ed?|[Ll]icen[cs]e)\b/;
@@ -410,7 +464,7 @@ function storyItems(text, sourceId, items) {
     for (const sentence of stripLine(raw).split(/(?<=[.!?])\s+/)) {
       const line = sentence.trim();
       if (!line || line.endsWith('?')) continue;
-      const gap = isHonestGap(line) || isDeparture(line);
+      const gap = isHonestGap(line) || isDeparture(line) || isPreference(line);
       if (!gap) for (const clause of resultClauses(line)) items.results.push({ kind: 'result', text: clause, role: null, sourceId });
       if (CONTACT.test(line) || gap) continue;
       const parts = splitHeading(line);
@@ -486,12 +540,18 @@ function roleIndex(role, master) {
   return master.findIndex(entry => {
     const heading = entryHeading(entry);
     if (!heading.org && !heading.title) return false;
-    if (!orgPresent(role.org, heading.org)) return false;
-    if (role.title && !fieldPresent(role.title, heading.title)) return false;
+    // Which side of a comma is the employer is a guess when a title has a team in it
+    // ("Research Fellow, Institute of Structural Mechanics"); either reading counts, because
+    // the dates below still have to agree.
+    const straight = orgPresent(role.org, heading.org) && (!role.title || fieldPresent(role.title, heading.title));
+    const swapped = Boolean(role.title) && orgPresent(role.title, heading.org) && fieldPresent(role.org, heading.title);
+    if (!straight && !swapped) return false;
     if (role.dates) {
-      const dates = parseDates(heading.dates);
-      if (!dates || dates.start !== role.start) return false;
-      if (role.ongoing ? !dates.ongoing : dates.ongoing || dates.end !== role.end) return false;
+      // Two titles held one after the other at one employer share a heading whose dates are
+      // each range, separated by ";" ("Jan 2021 - Feb 2022; Aug 2019 - Dec 2020"): any of them is the role's.
+      const stated = String(heading.dates ?? '').split(/\s*;\s*/).map(part => parseDates(part)).filter(Boolean);
+      const match = dates => dates.start === role.start && (role.ongoing ? dates.ongoing : !dates.ongoing && dates.end === role.end);
+      if (!stated.some(match)) return false;
     }
     return true;
   });
@@ -593,16 +653,26 @@ export function credentialIndex(item, master) {
   });
 }
 
+// The degree's own name: its abbreviation or its words ("B.B.A." or "Bachelor of Business Administration"),
+// found in the master entry's heading or text.
+function degreeStated(item, entry) {
+  const name = normalize(clean(item.core).split(/\s*,\s*/)[0]).replace(/ /g, '');
+  const heading = entryHeading(entry), text = [entry?.text, heading.title, heading.org].filter(Boolean).join(' ');
+  return DEGREE.test(text) || Boolean(name && normalize(text).replace(/ /g, '').includes(name));
+}
 function degreeIndex(item, master) {
   const parts = splitHeading(item.text);
-  const org = parts.length >= 2 ? parts[0] : '';
-  const program = parts.length >= 3 ? parts.slice(1, -1).join(' ') : parts.length === 2 ? parts[1] : item.text;
+  const org = item.org || (parts.length >= 2 ? parts[0] : '');
+  const program = item.org ? item.core : parts.length >= 3 ? parts.slice(1, -1).join(' ') : parts.length === 2 ? parts[1] : (item.core || item.text);
   const fields = [...new Set(identityTokens(program).filter(token => !DEGREE_WORDS.has(token)))];
   return master.findIndex(entry => {
     const text = entryText(entry);
     if (org && !fieldPresent(org, entryHeading(entry).org) && !normalize(text).includes(normalize(org))) return false;
     const have = new Set(identityTokens(text));
     if (!fields.length) return !org || normalize(text).includes(normalize(org));
+    // A degree stated by its own name ("B.B.A., Marketing") is not satisfied by a coursework
+    // line that happens to say "Marketing": the master has to state the degree itself.
+    if (item.core && item.org && !degreeStated(item, entry)) return false;
     const hits = fields.filter(token => have.has(token)).length;
     // A degree is present when its institution and at least one field token are
     // there; without an institution, most of its field words must be.
@@ -614,6 +684,21 @@ const outcome = (item, index) => ({ ...item, present: index >= 0, index: index >
 
 // `sources` is the app's candidate-source list ({id, text}), the same list the
 // drafter and reviewer see. `master` is the master draft's resume array.
+// The lines of the candidate's resume as the role parser numbers them (a right-aligned date joined to
+// its title), and every dated role it reads, each with the line it was read from.
+export function sourceRoleLines(sources) {
+  const out = [];
+  for (const source of Array.isArray(sources) ? sources : []) {
+    if (!RESUME_SOURCE_IDS.has(source?.id)) continue;
+    const items = { roles: [], certifications: [], degrees: [], results: [] };
+    const text = sourceText(source);
+    if (!text) continue;
+    resumeItems(text, source.id, items);
+    out.push({ sourceId: source.id, lines: cleanImportedText(text).text.split(/\r?\n/), roles: items.roles.filter(role => Number.isFinite(role.at)), gaps: items.gaps || [], allRoles: items.roles });
+  }
+  return out;
+}
+export { sectionOf };
 export function masterCompleteness(sources, master) {
   const entries = Array.isArray(master) ? master : [];
   const source = sourceCompletenessItems(sources);
@@ -690,6 +775,31 @@ export function completeMasterResume(sources, master) {
       entries.push(cleanName
         ? { section: 'Certifications', heading: { org: cleanName, title: noun, location: '', dates: named[3] }, text: '', evidence: [stated] }
         : { section: 'Certifications', heading: null, text: shortestClause(stated.quote), evidence: [stated] });
+      added.push(entries.at(-1));
+    } else if (item.kind === 'degree' && item.core && item.org) {
+      // A degree the sources state, with its school, goes back in as its own Education row.
+      const quote = exactQuote(sources, item.sourceId, item.core);
+      if (!quote) continue;
+      // The school's lines already sit under a heading with its name and no degree: that heading
+      // gets the degree (and the date), so the school is printed once, degree first.
+      const sameSchool = entries.map((entry, index) => ({ entry, index })).filter(({ entry }) => /educat|training|school|university|college/i.test(String(entry?.section ?? ''))
+        && entry?.heading && typeof entry.heading === 'object' && fieldPresent(item.org, entry.heading.org) && !clean(entry.heading.title));
+      if (sameSchool.length) {
+        for (const { entry, index } of sameSchool) entries[index] = { ...entry, heading: { ...entry.heading, title: item.core, dates: clean(entry.heading.dates) || item.dates || '' } };
+        added.push(entries[sameSchool[0].index]);
+        continue;
+      }
+      const base = { section: 'Education', evidence: [quote] };
+      entries.push(item.dates
+        ? { ...base, heading: { org: item.org, title: item.core, location: '', dates: item.dates }, text: '' }
+        : { ...base, heading: { org: item.org, title: '', location: '', dates: '' }, text: item.core });
+      added.push(entries.at(-1));
+    } else if (item.kind === 'result' && item.sectionTitle && RESUME_SOURCE_IDS.has(item.sourceId)) {
+      // A line of the candidate's own publications, patents, awards or teaching list: the list is
+      // part of the master, so a line the draft left out comes back word for word under its section.
+      const quote = exactQuote(sources, item.sourceId, item.text);
+      if (!quote) continue;
+      entries.push({ section: item.sectionTitle, heading: null, text: item.text, evidence: [quote] });
       added.push(entries.at(-1));
     } else if (item.kind === 'role') {
       // A heading must be read with confidence from the source: a role with no employer

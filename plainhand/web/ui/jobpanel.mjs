@@ -13,6 +13,7 @@ import { AppFill, nativeBrowser } from './native-fill.mjs';
 import { contextSave } from './job-context.mjs';
 import { displayResume } from './resume-layout.mjs';
 import { FlaggedIssues, OverrideControl, OverrideBadge } from './fact-check.mjs';
+import { readableFieldLabel } from './field-label.mjs';
 
 const artifactHref = file => `/api/artifact?path=${encodeURIComponent(file)}&token=${encodeURIComponent(token)}`;
 const artifactLabel = file => file.endsWith('.md') ? 'Answers' : file.includes('cover-letter') ? 'Cover letter PDF' : 'Resume PDF';
@@ -353,7 +354,7 @@ export function fillMisses(checkpoint) {
 }
 export function missText(why) { return MISS_REASONS[why] || MISS_REASONS['not-kept']; }
 
-const CHECK_REASONS = { sensitive: 'Personal or legal', 'no-information': 'Not in your profile', document: 'Document', choice: 'Your choice', 'between-jobs': 'Between jobs' };
+const CHECK_REASONS = { sensitive: 'Personal or legal', location: 'About where you work', 'no-information': 'Not in your profile', document: 'Document', choice: 'Your choice', 'between-jobs': 'Between jobs' };
 function PresubmitCheck({ check, preview }) {
   if (!check?.items?.length) return null;
   const docs = check.documentChecks || [];
@@ -365,8 +366,8 @@ function PresubmitCheck({ check, preview }) {
     <div class="cal-head"><${Pill} tone=${check.ready ? 'success' : 'warn'}>${check.ready ? (preview ? 'Required fields covered' : 'Ready for your final review') : s.mismatched ? `${s.mismatched} to check` : `${s.requiredFlagged} required need you`}</${Pill}><span>${preview ? `${s.planned ?? 0} ready to fill` : `${s.filled} filled`} · ${s.flagged} for you${s.mismatched ? ` · ${s.mismatched} to check` : ''}</span></div>
     ${docs.length ? html`<h4>Check your resume file</h4><ul class="plain-list check-list-items">${docs.map(i => html`<li key=${i.key}><strong>${i.label}</strong><span class="muted-text">${i.text}</span></li>`)}</ul>` : null}
     ${mismatch.length ? html`<h4>Check these on the page</h4><ul class="plain-list check-list-items">${mismatch.map(i => html`<li key=${i.key}><strong>${i.label}</strong><span class="muted-text">${i.text}</span></li>`)}</ul>` : null}
-    ${need.length ? html`<h4>For you to answer</h4><ul class="plain-list check-list-items">${need.map(i => html`<li key=${i.key}><strong title=${i.label}>${clipWords(i.label)}</strong>${i.required ? html` <small class="req-tag">Required</small>` : null}<span class="muted-text">${CHECK_REASONS[i.reason] || ''}${i.text ? ` · ${i.text}` : ''}</span></li>`)}</ul>` : null}
-    ${filled.length ? html`<details class="cal-within"><summary>${filled.length} filled by Plainhand</summary><ul class="plain-list check-list-items">${filled.map(i => html`<li key=${i.key}><strong title=${i.label}>${clipWords(i.label)}</strong><span class="muted-text">from ${i.source}</span></li>`)}</ul></details>` : null}
+    ${need.length ? html`<h4>For you to answer</h4><ul class="plain-list check-list-items">${need.map(i => html`<li key=${i.key}><strong title=${i.label}>${clipWords(readableFieldLabel(i.label))}</strong>${i.required ? html` <small class="req-tag">Required</small>` : null}<span class="muted-text">${CHECK_REASONS[i.reason] || ''}${i.text ? ` · ${i.text}` : ''}</span></li>`)}</ul>` : null}
+    ${filled.length ? html`<details class="cal-within"><summary>${filled.length} filled by Plainhand</summary><ul class="plain-list check-list-items">${filled.map(i => html`<li key=${i.key}><strong title=${i.label}>${clipWords(readableFieldLabel(i.label))}</strong><span class="muted-text">from ${i.source}</span></li>`)}</ul></details>` : null}
     <p class="muted-text">${preview ? 'Nothing is entered until you fill the form. ' : ''}Answers you type here can be saved for next time; you approve them in Workspace first.</p>
   </${Section}>`;
 }
@@ -451,7 +452,7 @@ function ApplyTab({ job }) {
     ${checkpoint?.check ? html`<${PresubmitCheck} check=${checkpoint.check} />` : plan?.check ? html`<${PresubmitCheck} check=${plan.check} preview=${true} />` : null}
     ${checkpoint ? html`<${Section} title="Last browser checkpoint" id="ap-checkpoint">
       <p class="muted-text">${checkpointCounts(checkpoint)}${checkpoint.navigation?.length ? ` · ${checkpoint.navigation.length} navigation steps` : ''} · ${ago(checkpoint.at)}</p>
-      ${fillMisses(checkpoint).length ? html`<${Notice} tone="warn" title=${`${fillMisses(checkpoint).length} planned ${fillMisses(checkpoint).length === 1 ? 'answer' : 'answers'} did not go in`}><p>The earlier “ready to fill” count was a plan. These moved to “left for you” after the fill:</p><ul class="plain-list check-list-items">${fillMisses(checkpoint).map(item => html`<li key=${item.key}><strong title=${item.label}>${clipWords(item.label)}</strong><span class="muted-text">${missText(item.why)}</span></li>`)}</ul></${Notice}>` : null}
+      ${fillMisses(checkpoint).length ? html`<${Notice} tone="warn" title=${`${fillMisses(checkpoint).length} planned ${fillMisses(checkpoint).length === 1 ? 'answer' : 'answers'} did not go in`}><p>The earlier “ready to fill” count was a plan. These moved to “left for you” after the fill:</p><ul class="plain-list check-list-items">${fillMisses(checkpoint).map(item => html`<li key=${item.key}><strong title=${item.label}>${clipWords(readableFieldLabel(item.label))}</strong><span class="muted-text">${missText(item.why)}</span></li>`)}</ul></${Notice}>` : null}
       ${checkpoint.result.note ? html`<${Notice}>${checkpoint.result.note}</${Notice}>` : null}
       ${checkpoint.result.uploads?.length ? html`<ul class="plain-list uploads">${checkpoint.result.uploads.map((u, i) => html`<li key=${i}>${u.label}: ${UPLOAD_STATES[u.state] || 'check attachment in browser'}</li>`)}</ul>` : null}
       ${checkpoint.result.failed?.length ? html`<${Notice} tone="danger">Could not verify: ${checkpoint.result.failed.join(', ')}</${Notice}>` : null}

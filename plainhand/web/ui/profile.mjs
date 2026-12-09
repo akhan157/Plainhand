@@ -5,7 +5,8 @@ import { ActionButton, Button, Card, PageHeading, Field, Notice, Pill, Meter, Di
 import { CopyRequest } from './onboarding.mjs';
 import { MessageList, Composer } from './conversation.mjs';
 import { agentAvailable, agentClient } from './agent.mjs';
-import { fillEmptyContact } from './resume-contact.mjs';
+import { fillEmptyContact, contactReport } from './resume-contact.mjs';
+import { omittedNote } from './resume-clean.mjs';
 import { profileProgress, progressChecks, STORIES_NEEDED, skipFormatChoice, skipFormatNow, currentStory } from './profile-progress.mjs';
 import { failedMasterTask } from './master-status.mjs';
 import { displayResume } from './resume-layout.mjs';
@@ -54,32 +55,57 @@ function Foundation() {
       toast(error.message, true);
     }
   }
+  // What the last import did, in words: which contact fields it filled, which still need typing.
+  const [importNote, setImportNote] = useState(null);
+  // A photo or a scan waiting for the person to let Claude read it.
+  const [scan, setScan] = useState(null);
+  function finishImport(result) {
+    // Contact fields still empty are filled from the resume's own header; what the
+    // candidate already typed is kept. Nothing is saved until they choose Save.
+    const filled = fillEmptyContact(values, result.text);
+    const report = contactReport(values, filled);
+    setDraft({ revision: draft?.revision ?? store.state.revision, values: { ...filled, resume: result.text } });
+    const parts = [report.text, omittedNote(result.omitted), result.scanned ? 'Claude copied this from your file, so read it through and fix anything it got wrong.' : ''].filter(Boolean);
+    const message = parts.length ? `Resume imported. ${parts.join(' ')} Check everything, then save your profile.` : 'Resume imported. Check the text, then save your profile.';
+    setImportNote(parts.length ? { text: message, tone: report.missing.length ? 'warn' : 'info' } : null);
+    toast(message);
+  }
   async function importResume(event) {
     const file = event.currentTarget.files[0];
     event.currentTarget.value = '';
     if (!file) return;
+    setScan(null); setImportNote(null);
     try {
       if (file.size > (state.cloud ? 2 : 5) * 1024 * 1024) throw new Error(`Choose a file under ${state.cloud ? 2 : 5} MB.`);
       const content = await readFile(file);
       toast('Reading your resume…');
       const result = await api('resume/import', { name: file.name, content });
-      // Contact fields still empty are filled from the resume's own header; what the
-      // candidate already typed is kept. Nothing is saved until they choose Save.
-      const filled = fillEmptyContact(values, result.text);
-      const added = ['name', 'email', 'phone', 'location', 'links'].filter(key => filled[key] !== values[key]);
-      setDraft({ revision: draft?.revision ?? store.state.revision, values: { ...filled, resume: result.text } });
-      toast(added.length ? 'Resume imported and contact details filled in. Check them, then save your profile.' : 'Resume imported. Check the text, then save your profile.');
+      // A photo or a PDF with no text can only be read by looking at it: ask first.
+      if (result.scan) { setScan({ name: file.name, content, kind: result.scan, error: '' }); return; }
+      finishImport(result);
     } catch (error) { toast(error.message, true); }
+  }
+  async function readScan() {
+    try {
+      const result = await api('resume/scan', { name: scan.name, content: scan.content });
+      setScan(null); finishImport(result);
+    } catch (error) { setScan(current => current && { ...current, error: error.message }); toast(error.message, true); }
   }
   return html`<${Card} title="Your foundation" icon="file" id="foundation-title" subtitle="A starting point. Your agent asks about the rest." actions=${state.profile.resume ? html`<${Pill} tone="success" icon="lock">${state.cloud ? 'Saved online' : 'Saved on this computer'}</${Pill}>` : null}>
     <form id="profile-form" class="form-grid" onSubmit=${save}>
       ${FIELDS.map(([name, label, placeholder, opts]) => html`<${Field} key=${name} form="profile" name=${name} label=${label} placeholder=${placeholder} value=${values[name] || ''} onInput=${set(name)} ...${opts} />`)}
       <div class="field full">
         <label for="profile-resume">Your resume</label>
-        <label class="upload-box" for="resume-file"><${Icon} name="upload" /><span>Import a PDF, Markdown or text file</span><small>up to ${state.cloud ? 2 : 5} MB</small></label>
-        <input type="file" class="visually-hidden" id="resume-file" accept=".pdf,.md,.txt" onChange=${importResume} />
+        <label class="upload-box" for="resume-file"><${Icon} name="upload" /><span>${state.cloud ? 'Import a PDF, Markdown or text file' : 'Import a PDF, Word (.docx), photo or text file'}</span><small>up to ${state.cloud ? 2 : 5} MB</small></label>
+        <input type="file" class="visually-hidden" id="resume-file" accept=${state.cloud ? '.pdf,.md,.txt' : '.pdf,.docx,.md,.txt,.png,.jpg,.jpeg'} onChange=${importResume} />
+        ${scan ? html`<${Notice} tone="info" title=${scan.kind === 'image' ? 'This is a picture of a resume' : 'This PDF looks like a scan or a photo'}>
+          <p>There is no text in it to copy, so Plainhand asks Claude to read it for you. This sends the file to your own Claude account, takes about a minute and uses a little of your Claude plan. Nothing is saved until you check the text and press Save my profile.</p>
+          ${scan.error ? html`<p role="alert"><strong>${scan.error}</strong></p>` : null}
+          <div class="action-row"><${ActionButton} class="primary" icon="spark" busyLabel="Claude is reading your file…" onClick=${readScan}>Read it with Claude</${ActionButton}><${Button} class="ghost" onClick=${() => setScan(null)}>No thanks, I'll paste the text</${Button}></div>
+        </${Notice}>` : null}
+        ${importNote ? html`<${Notice} tone=${importNote.tone}>${importNote.text}</${Notice}>` : null}
         <textarea id="profile-resume" name="resume" class="large" required placeholder="Or paste your resume here. Keep real dates, project details and achievements." value=${values.resume || ''} onInput=${e => set('resume')(e.currentTarget.value)} aria-describedby="profile-resume-hint"></textarea>
-        <small id="profile-resume-hint">PDFs up to 20 pages with selectable text are supported. Paste text for scanned or encrypted PDFs. Imported text appears here for your review before saving.</small>
+        <small id="profile-resume-hint">${state.cloud ? 'PDFs up to 20 pages with selectable text are supported. Paste text for scanned or encrypted PDFs. Imported text appears here for your review before saving.' : 'PDFs up to 20 pages, Word (.docx) files and text files are read on this computer. A photo or scan is read by Claude, after you say yes. Imported text appears here for your review before saving.'}</small>
       </div>
       ${STORY.map(([name, label, placeholder, hint]) => html`<${Field} key=${name} form="profile" name=${name} label=${label} placeholder=${placeholder} hint=${hint} area full value=${values[name] || ''} onInput=${set(name)} />`)}
       <div class="form-footer full"><small>${dirty ? html`<strong>Unsaved changes</strong> · ` : state.cloud ? 'Saved online when you choose Save · ' : 'Saved locally when you choose Save · '}You control the facts.</small><button type="submit" class="button primary"><${Icon} name="check" />Save my profile</button></div>
@@ -480,6 +506,8 @@ function Format({ onSaved }) {
   const [draft, setDraft, clear] = useDraft('resume-format', null);
   const [preview, setPreview] = useState(null);
   const [sectionsInput, setSectionsInput] = useState(null);
+  // What the reader could not find in the PDF it just read (see formatNotes in resume-format.mjs).
+  const [notes, setNotes] = useState([]);
   const f = draft || saved || FORMAT_DEFAULT;
   const set = (path, value) => { const next = structuredClone(f); let o = next; const keys = path.split('.'); for (const k of keys.slice(0, -1)) o = o[k]; o[keys.at(-1)] = value; setDraft({ ...next, source: next.source === 'derived' ? 'edited' : next.source || 'edited' }); };
   const show = async format => { try { setPreview((await api('format/preview', { format })).image); } catch (error) { toast(error.message, true); } };
@@ -489,14 +517,21 @@ function Format({ onSaved }) {
     try {
       if (file.size > 5 * 1024 * 1024) throw new Error('Choose a PDF under 5 MB.');
       const content = await readFile(file);
-      const { format } = await api('format/derive', { content });
-      setSectionsInput(null); setDraft(format); toast('Read your format. Check it below, then save.'); show(format);
-    } catch (error) { toast(error.message, true); }
+      const { format, notes: found = [], columns = 1 } = await api('format/derive', { content });
+      setSectionsInput(null); setDraft(format); setNotes([...found, ...(columns > 1 && !found.length ? ['This resume has columns. I read them one after the other.'] : [])]);
+      toast(found.length ? 'I read your format, but not everything. See the note below, then check it before you save.' : 'Read your format. Check it below, then save.'); show(format);
+    } catch (error) {
+      // A format from an earlier file never stays on screen under an error about this one.
+      if (draft?.source === 'derived') { clear(); setPreview(null); }
+      setNotes([]); setSectionsInput(null);
+      toast(error.message, true);
+    }
   }
   const select = (label, path, options, value) => html`<div class="field"><label for=${'fmt-' + path}>${label}</label><select id=${'fmt-' + path} value=${String(value)} onChange=${e => set(path, options.find(o => String(o[0]) === e.currentTarget.value)[0])}>${options.map(([v, l]) => html`<option value=${String(v)}>${l}</option>`)}</select></div>`;
   const number = (label, path, value, step, min, max) => html`<div class="field"><label for=${'fmt-' + path}>${label}</label><input id=${'fmt-' + path} type="number" step=${step} min=${min} max=${max} value=${value} onInput=${e => set(path, Number(e.currentTarget.value))} /></div>`;
   return html`<${Card} title="Your resume format" icon="file" id="format-title" subtitle="Upload a PDF of your own resume and Plainhand matches its layout in every resume and cover letter: fonts, sizes, margins, headings, section order, dates and bullets. Only the format is kept, not the text." actions=${html`<${Pill} tone=${saved ? 'success' : 'neutral'}>${saved ? (saved.source === 'derived' ? 'From your resume' : 'Your format') : 'Default'}</${Pill}>`}>
     ${store.demo ? null : html`<label class="button"><${Icon} name="upload" /><span>Read format from my resume PDF</span><input type="file" accept="application/pdf,.pdf" class="visually-hidden" aria-label="Resume PDF to read the format from" onChange=${upload} /></label>`}
+    ${notes.length ? html`<${Notice} tone="warn" title="Check this before you save"><ul class="plain-list">${notes.map((note, i) => html`<li key=${i}>${note}</li>`)}</ul></${Notice}>` : null}
     <div class="format-grid">
       ${select('Page', 'page', [['letter', 'US Letter'], ['a4', 'A4']], f.page)}
       ${select('Font', 'font.family', [['serif', 'Serif (Times-like)'], ['sans', 'Sans (Arial-like)']], f.font.family)}
@@ -516,8 +551,8 @@ function Format({ onSaved }) {
     <div class="field full"><label for="fmt-sections">Section names, in order</label><input id="fmt-sections" value=${sectionsInput ?? f.sections.join(', ')} placeholder="Education, Experience, Projects, Skills" onInput=${e => { const raw = e.currentTarget.value; setSectionsInput(raw); set('sections', raw.split(',').map(s => s.trim()).filter(Boolean)); }} onBlur=${() => setSectionsInput(null)} /><small>Your drafts use these names and this order.</small></div>
     <div class="action-row">
       <${ActionButton} icon="search" onClick=${() => show(f)}>Preview</${ActionButton}>
-      ${store.demo ? null : html`<${ActionButton} class="primary" icon="check" disabled=${!draft} onClick=${async () => { await api('format/save', { format: { ...f, margins: { ...f.margins, right: f.margins.left } } }); setSectionsInput(null); clear(); toast('Format saved. New resumes and cover letters use it.'); await refresh(); onSaved?.(); }}>Save format</${ActionButton}>`}
-      ${saved && !store.demo ? html`<${ActionButton} class="ghost" onClick=${async () => { await api('format/save', { reset: true }); setSectionsInput(null); clear(); setPreview(null); refresh(); }}>Use the default</${ActionButton}>` : null}
+      ${store.demo ? null : html`<${ActionButton} class="primary" icon="check" disabled=${!draft} onClick=${async () => { await api('format/save', { format: { ...f, margins: { ...f.margins, right: f.margins.left } } }); setSectionsInput(null); setNotes([]); clear(); toast('Format saved. New resumes and cover letters use it.'); await refresh(); onSaved?.(); }}>Save format</${ActionButton}>`}
+      ${saved && !store.demo ? html`<${ActionButton} class="ghost" onClick=${async () => { await api('format/save', { reset: true }); setSectionsInput(null); setNotes([]); clear(); setPreview(null); refresh(); }}>Use the default</${ActionButton}>` : null}
     </div>
     ${preview ? html`<img class="format-preview" src=${preview} alt="Preview of a resume in this format" />` : null}
   </${Card}>`;
