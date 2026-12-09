@@ -282,3 +282,20 @@ test('the hosted site reads company and role from a posting link too', async () 
   expect(response.status).toBe(200);
   expect(await response.json()).toEqual({ found: false, company: '', title: '', location: '' });
 });
+// Second half of the same flake: the dialog focused its first field a moment after it
+// appeared, taking focus from a field the person had already clicked, so "Test Company"
+// was typed into the link box.
+test('a dialog never moves focus away from a field the person already chose', async ({ page }) => {
+  await page.goto(app.base + '/#jobs');
+  await page.getByRole('button', { name: 'Add a job', exact: true }).waitFor();
+  const kept = await page.evaluate(() => new Promise(resolve => {
+    // Focus Company the instant it exists, before the dialog's own effects run.
+    const observer = new MutationObserver(() => { const company = document.getElementById('job-company'); if (company) { observer.disconnect(); company.focus(); setTimeout(() => resolve(document.activeElement?.id), 300); } });
+    observer.observe(document.body, { childList: true, subtree: true });
+    [...document.querySelectorAll('button')].find(button => button.textContent.trim() === 'Add a job').click();
+  }));
+  expect(kept).toBe('job-company');
+  await page.keyboard.type('Typed Co');
+  await expect(page.getByLabel('Company', { exact: true })).toHaveValue('Typed Co');
+  await expect(page.getByLabel('Job posting URL', { exact: true })).toHaveValue('');
+});

@@ -88,8 +88,11 @@ export function Dialog({ title, onClose, children, size = 'md', description }) {
   const ref = useRef();
   useEffect(() => {
     const previous = document.activeElement;
+    // Someone who already clicked or tapped into a field keeps it: moving focus now would
+    // send what they type into another box.
+    const inside = ref.current?.contains(document.activeElement) && document.activeElement !== ref.current;
     const first = ref.current?.querySelector('[data-autofocus]') || ref.current?.querySelector('input:not([type=file]):not([type=checkbox]),textarea,select') || focusables(ref.current)[1] || ref.current;
-    first?.focus();
+    if (!inside) first?.focus();
     return () => { if (previous?.isConnected) previous.focus({ preventScroll: true }); };
   }, []);
   return html`<div class="layer dialog-layer"><div class="scrim" onClick=${onClose}></div>
