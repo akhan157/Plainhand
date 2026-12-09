@@ -19,7 +19,7 @@ export function retentionText(settings) {
   const host = settings.hostBackupDays === 0
     ? 'The website’s database host keeps no backups of it.'
     : `The website’s database host may keep it in its own backups for up to ${settings.hostBackupDays} day${settings.hostBackupDays === 1 ? '' : 's'}.`;
-  return `Plainhand keeps the file only until Claude has read it, and deletes it then, or when you cancel. If Claude hasn’t read it within ${settings.ttlMinutes === 60 ? 'an hour' : `${settings.ttlMinutes} minutes`}, it can no longer be used and is deleted within a day. It is never part of Plainhand’s own backups. ${host}`;
+  return `Plainhand keeps the file only until Claude has read it, and deletes it then, or when you cancel. If Claude hasn’t read it within ${settings.ttlMinutes === 60 ? 'an hour' : `${settings.ttlMinutes} minutes`}, it can no longer be used, and Plainhand’s daily clean-up deletes it: normally within ${settings.deletedWithinHours} hours of when you added it, or later if a clean-up runs late or fails. It is never part of Plainhand’s own backups. ${host}`;
 }
 
 export function HostedScanNotice({ scan, onText, onClose }) {

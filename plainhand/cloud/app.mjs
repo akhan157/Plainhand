@@ -417,7 +417,7 @@ export function createCloudApp(deps) {
     if (p === '/api/resume/scan-cancel') {
       let outcome;
       try { outcome = await scans.cancel(account.userId, cleanText(input.id, 100)); }
-      catch (error) { if (error?.code === '42P01') throw error; console.error('scan cancel failed', error?.message); return json(res, 503, { error: 'Plainhand could not delete the file just now. Press Cancel again in a moment. If it still fails, the file is deleted by itself within a day.', deleted: false }); }
+      catch (error) { if (error?.code === '42P01') throw error; console.error('scan cancel failed', error?.message); return json(res, 503, { error: 'Plainhand could not delete the file just now. Press Cancel again in a moment. If it still fails, it can no longer be used after an hour, and Plainhand’s daily clean-up deletes it.', deleted: false }); }
       return json(res, 200, outcome.ok ? { deleted: true, status: 'cancelled' } : { deleted: true, status: outcome.reason, message: ENDED[outcome.reason] || ENDED.unknown });
     }
     if (p === '/api/resume/scan-done') return json(res, 200, { ok: await scanCall(() => scans.consume(account.userId, cleanText(input.id, 100))) });

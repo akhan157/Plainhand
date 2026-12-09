@@ -631,7 +631,7 @@ test('hosted: Word is read on the server; a photo or scanned PDF is offered to t
   await assert.rejects(requestScan(store, user, { name: 'cv.pdf', content: b64(scanned) }, on), /only after you say yes/);
   assert.equal(await store.current(user), null);
   const status = await requestScan(store, user, { name: 'cv.pdf', content: b64(scanned), consent: true }, on);
-  assert.equal(status.status, 'waiting'); assert.equal(status.prompt, 'Use Plainhand to read my scanned resume.'); assert.equal(status.pages, 1);
+  assert.equal(status.status, 'waiting'); assert.equal(status.prompt, `Use Plainhand to read my scanned resume. Scan code: ${status.id}`); assert.equal(status.pages, 1);
   assert.ok(!('content' in status), 'the website status never carries the file');
   // Claude gets a real page picture (a grey PNG) from the scanned PDF, scaled to a readable size.
   const picture = await scanPage(await store.current(user), 1);

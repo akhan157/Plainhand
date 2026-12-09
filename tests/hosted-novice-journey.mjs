@@ -184,7 +184,10 @@ try {
   await page.getByRole('button', { name: 'Read it with Claude' }).click();
   await page.getByText('Waiting for Claude…').waitFor();
   await shot(page, 'scan-waiting-for-claude');
-  const pictures = await call(claude.client, 'read_scanned_resume');
+  // Claude gets the scan code in the message the page opens it with.
+  const scanHref = await page.getByRole('link', { name: 'Open in Claude', exact: true }).getAttribute('href');
+  const scanCode = decodeURIComponent(new URL(scanHref).searchParams.get('q')).match(/Scan code: ([0-9a-f-]{36})$/)[1];
+  const pictures = await call(claude.client, 'read_scanned_resume', { scanId: scanCode });
   const images = pictures.content.filter(part => part.type === 'image');
   assert.equal(images.length, 1, 'one page picture');
   await call(claude.client, 'save_scanned_resume_text', { scanId: pictures.structuredContent.scanId, text: SCAN_TEXT });

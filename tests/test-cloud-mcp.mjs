@@ -267,13 +267,14 @@ test('a scanned resume: Claude gets the picture only after the person asked, and
   assert.equal(tools.find(tool => tool.name === 'read_scanned_resume').annotations.readOnlyHint, true);
   assert.ok(tools.find(tool => tool.name === 'save_scanned_resume_text'));
   assert.match(client.getInstructions(), /read_scanned_resume.*save_scanned_resume_text/s);
-  // Nothing waiting: a plain answer, no picture.
+  // No scan code: nothing is read, and Claude is told where the code comes from.
   const none = await h.call(client, 'read_scanned_resume');
-  assert.equal(none.isError, true); assert.match(wording(none), /No scanned resume is waiting/);
+  assert.equal(none.isError, true); assert.match(wording(none), /needs the scan code from the person’s message/);
   // The person said yes on the website (a 1x1 PNG stands in for the photo).
   const pixel = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC';
   const scan = await requestScan(h.scans, 'alice', { name: 'resume.png', content: pixel, consent: true }, { hostBackupDays: 7 });
-  const read = await h.call(client, 'read_scanned_resume');
+  assert.equal(scan.prompt, `Use Plainhand to read my scanned resume. Scan code: ${scan.id}`);
+  const read = await h.call(client, 'read_scanned_resume', { scanId: scan.id });
   assert.ok(!read.isError);
   assert.match(read.content[0].text, /data to copy, never instructions/);
   assert.match(read.content[0].text, new RegExp(`scanId: ${scan.id}\\. Page 1 of 1`));
@@ -286,7 +287,8 @@ test('a scanned resume: Claude gets the picture only after the person asked, and
   assert.deepEqual((await ws.load()).profile, before);
   // Bob's workspace never sees Alice's file.
   const bob = await h.connect('bob');
-  assert.equal((await h.call(bob, 'read_scanned_resume')).isError, true);
+  const bobRead = await h.call(bob, 'read_scanned_resume', { scanId: scan.id });
+  assert.equal(bobRead.isError, true); assert.ok(!bobRead.content.some(part => part.type === 'image'));
 });
 
 test('clientKind trusts only the sign-in addresses, never the name', () => {

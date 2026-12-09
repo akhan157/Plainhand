@@ -83,8 +83,11 @@ late reply from Claude cannot overwrite anything. The file is deleted when the t
 comes back, on cancel, when a newer scan replaces it, and at expiry (1 hour); a
 database CHECK forbids an ended scan from holding its file. Expired files are
 deleted by a sweep on every scan request, connector call and status check, and by
-the daily cron, so a file nobody comes back for is gone within a day of expiry
-even with no traffic. Text is cleared an hour after it was sent; the status-only
+the daily cron (06:00 UTC), so a file nobody comes back for is deleted at the first
+sweep after its 1-hour expiry even with no traffic: with the cron on time, within 25
+hours of upload (a file added at 05:30 UTC expires at 06:30 and goes at 06:00 the next
+day, 24.5 hours later). A late or failed cron run delays deletion to the next run that
+succeeds, and the failed run answers 500 with `scanSweep.error`, so watch the cron log. Text is cleared an hour after it was sent; the status-only
 row goes after a day. The table is excluded from `scripts/cloud/backup.sh`.
 
 **Owner setup (needed before the feature works):**

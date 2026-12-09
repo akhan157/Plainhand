@@ -105,8 +105,8 @@ accounts=$(awk '$1 == "accounts" { print $2 }' <<< "$owner_counts")
 files=$(awk '$1 == "workspace_files" { print $2 }' <<< "$owner_counts")
 [[ "$accounts" =~ ^[0-9]+$ && "$files" =~ ^[0-9]+$ ]] || fail 'The accounts or workspace_files table is missing.'
 
-# Scanned resumes waiting for a candidate's Claude are never backed up: they live at most a
-# day (plainhand/cloud/resume-scan.mjs), and a backup would keep them for 14.
+# Scanned resumes waiting for a candidate's Claude are never backed up: they expire after an
+# hour and the daily clean-up deletes them (plainhand/cloud/resume-scan.mjs); a backup would keep them for 14 days.
 pg_dump --dbname="$PGDATABASE" --snapshot="$snapshot" --format=custom --no-owner --no-acl --enable-row-security --schema=plainhand --exclude-table-data=plainhand.resume_scans \
   | age --encrypt --recipient "$BACKUP_AGE_RECIPIENT" \
   | tee >(sha256sum | cut -d' ' -f1 > "$scratch/sha") >(wc -c | tr -d ' ' > "$scratch/len") \

@@ -257,15 +257,18 @@ test('a photo of a resume: asked first, read by the person\'s own Claude, shown 
   await expect(page.getByText('This is a picture of a resume')).toBeVisible();
   await expect(page.getByText(/sends the file to your own Claude chat/)).toBeVisible();
   // The consent states what really happens to the file, including the host's own backups.
-  await expect(page.getByText(/keeps the file only until Claude has read it.*within an hour.*deleted within a day.*never part of Plainhand’s own backups.*own backups for up to 7 days/)).toBeVisible();
+  await expect(page.getByText(/keeps the file only until Claude has read it.*within an hour.*daily clean-up deletes it: normally within 25 hours of when you added it, or later if a clean-up runs late or fails.*never part of Plainhand’s own backups.*own backups for up to 7 days/)).toBeVisible();
   expect([...app.scans.rows.values()].filter(row => row.content)).toEqual([]);
   await page.getByRole('button', { name: 'Read it with Claude' }).click();
   const link = page.getByRole('link', { name: 'Open in Claude', exact: true });
-  await expect(link).toHaveAttribute('href', claudeNewChatUrl('Use Plainhand to read my scanned resume.'));
+  const code = await scanCodeOn(page);
+  await expect(link).toHaveAttribute('href', claudeNewChatUrl(`Use Plainhand to read my scanned resume. Scan code: ${code}`));
   await expect(page.getByText('Waiting for Claude…')).toBeVisible();
   await cleanAxe(page);
   // Claude, through the connector: looks at the picture, sends back the words.
-  const read = await claude.call(client, 'read_scanned_resume');
+  // Without the code from the message, nothing is read.
+  expect((await client.callTool({ name: 'read_scanned_resume', arguments: {} })).isError).toBe(true);
+  const read = await claude.call(client, 'read_scanned_resume', { scanId: code });
   expect(read.content.some(part => part.type === 'image')).toBe(true);
   await claude.call(client, 'save_scanned_resume_text', { scanId: read.structuredContent.scanId, text: 'Lena Fischer\nlena.fischer@example.com\nEXPERIENCE\nDental Hygienist, Northside Family Dental' });
   await expect(page.locator('#profile-resume')).toHaveValue(/Dental Hygienist, Northside Family Dental/, { timeout: 12000 });
@@ -299,6 +302,13 @@ test('Workspace lists connected apps by what they are, and Disconnect really dis
   await expect(page.getByText('Claude isn’t connected any more')).toBeVisible();
 });
 
+// What Claude receives: the scan code in the message the page opens Claude with.
+async function scanCodeOn(page) {
+  const href = await page.getByRole('link', { name: 'Open in Claude', exact: true }).getAttribute('href');
+  const code = decodeURIComponent(new URL(href).searchParams.get('q')).match(/Scan code: ([0-9a-f-]{36})$/)?.[1];
+  expect(code).toBeTruthy();
+  return code;
+}
 const PHOTO = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC', 'base64');
 async function startScan(page, name = 'resume.png') {
   await page.goto(app.base + '/#profile');
@@ -310,20 +320,25 @@ async function startScan(page, name = 'resume.png') {
 test('two tabs: the newer file wins, the older tab says so, and Claude’s late reply for the older file lands nowhere', async ({ page, context }) => {
   const client = await claude.connect();
   await startScan(page, 'first.png');
-  const firstId = [...app.scans.rows.values()][0].id;
+  const firstId = await scanCodeOn(page);
+  // Claude, opened from the first tab, reads its page before the second tab starts.
+  expect((await claude.call(client, 'read_scanned_resume', { scanId: firstId })).structuredContent.scanId).toBe(firstId);
   const second = await context.newPage();
   await startScan(second, 'second.png');
+  const secondId = await scanCodeOn(second);
   // The first tab hears that it was set aside, without a reload.
   await expect(page.getByText(/You started reading another file \(maybe in another tab\), so this one was set aside and deleted\./)).toBeVisible({ timeout: 10000 });
   await expect(page.getByRole('button', { name: 'Read it with Claude again' })).toBeVisible();
-  // Claude answers for the first file after it was replaced: refused, nothing changes.
-  await claude.call(client, 'read_scanned_resume');
+  // The chat opened for the first file cannot read the second one, nor save for the first.
+  const stale = await client.callTool({ name: 'read_scanned_resume', arguments: { scanId: firstId } });
+  expect(stale.isError).toBe(true);
+  expect(stale.content.some(part => part.type === 'image')).toBe(false);
   const late = await client.callTool({ name: 'save_scanned_resume_text', arguments: { scanId: firstId, text: 'TEXT FROM THE FIRST FILE' } });
   expect(late.isError).toBe(true);
   // Claude reads the current one: only the second tab gets its text.
-  const current = await claude.call(client, 'read_scanned_resume');
-  expect(current.structuredContent.scanId).not.toBe(firstId);
-  await claude.call(client, 'save_scanned_resume_text', { scanId: current.structuredContent.scanId, text: 'TEXT FROM THE SECOND FILE' });
+  const current = await claude.call(client, 'read_scanned_resume', { scanId: secondId });
+  expect(current.structuredContent.scanId).toBe(secondId);
+  await claude.call(client, 'save_scanned_resume_text', { scanId: secondId, text: 'TEXT FROM THE SECOND FILE' });
   await expect(second.locator('#profile-resume')).toHaveValue(/TEXT FROM THE SECOND FILE/, { timeout: 12000 });
   await page.waitForTimeout(4000);
   await expect(page.locator('#profile-resume')).not.toHaveValue(/TEXT FROM/);
@@ -349,11 +364,13 @@ test('cancel: if deleting fails the person is told and can press it again; then 
 test('abandoned: an hour passes with nobody back; the file is deleted and the page says what happened', async ({ page }) => {
   const client = await claude.connect();
   await startScan(page);
+  const code = await scanCodeOn(page);
   app.clock.offset = 61 * 60 * 1000;
   // Nobody touches anything: the daily job runs.
   await app.scans.sweep();
   expect([...app.scans.rows.values()].filter(row => row.content)).toEqual([]);
   await expect(page.getByText('Claude didn’t read this file within an hour, so Plainhand deleted it. Import it again to try once more.')).toBeVisible({ timeout: 10000 });
-  const late = await client.callTool({ name: 'read_scanned_resume', arguments: {} });
+  const late = await client.callTool({ name: 'read_scanned_resume', arguments: { scanId: code } });
   expect(late.isError).toBe(true);
+  expect(late.content.some(part => part.type === 'image')).toBe(false);
 });

@@ -10,7 +10,7 @@ import { randomUUID } from 'node:crypto';
 import { chromium } from 'playwright';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
-import { createScanStore, memoryScanStore, checkScanFile, requestScan, scanPage, scanSettings, SCAN_TTL_MS, SCAN_TOMBSTONE_MS, SCAN_LIMITS } from '../plainhand/cloud/resume-scan.mjs';
+import { createScanStore, memoryScanStore, checkScanFile, requestScan, scanPage, scanSettings, SCAN_TTL_MS, SCAN_TOMBSTONE_MS, SCAN_LIMITS, SWEEP_INTERVAL_MS } from '../plainhand/cloud/resume-scan.mjs';
 import { importResume } from '../plainhand/cloud/resume-import.mjs';
 import { handleMcp } from '../plainhand/cloud/mcp.mjs';
 import { createRegistry } from '../plainhand/actions.mjs';
@@ -114,6 +114,22 @@ for (const [name, make] of stores) {
     }
   });
 
+  test(`${name}: a page read racing a cancel or a replacement never hands out a file that has ended`, { skip }, async () => {
+    const { store, users: [alice] } = await make();
+    for (const end of ['cancel', 'replace']) {
+      const scan = await store.request(alice, photo);
+      const [read] = await Promise.all([store.readPage(alice, scan.id, 1), end === 'cancel' ? store.cancel(alice, scan.id) : store.request(alice, photo)]);
+      // Either the read came first (it got the file while the scan waited) or it got nothing.
+      if (read.ok) assert.ok(read.scan.content?.length > 0); else assert.ok(['cancelled', 'replaced'].includes(read.reason), read.reason);
+      const after = await store.readPage(alice, scan.id, 1);
+      assert.equal(after.ok, false); assert.equal(after.scan, undefined);
+    }
+    // Pages outside the scan, and a scan id that is not one.
+    const scan = await store.request(alice, photo);
+    assert.deepEqual(await store.readPage(alice, scan.id, 2), { ok: false, reason: 'page', pages: 1 });
+    await assert.rejects(store.readPage(alice, 'not-an-id', 1), /not known/);
+  });
+
   test(`${name}: cancelled, then Claude replies late: refused, and the file was already gone`, { skip }, async () => {
     const { store, users: [alice] } = await make();
     const scan = await store.request(alice, photo);
@@ -197,8 +213,8 @@ test('a seven-page scan is read in full, one page per call; eleven pages are ref
   await assert.rejects(importResume({ name: 'long.pdf', content: eleven.toString('base64') }), /This scan has 11 pages/);
 });
 
-// ── Through the connector: a seven-page scan, page by page, with its scan id ───────
-test('connector: seven pages read in turn, saving early names the missing pages, a replaced scan refuses the late reply', { timeout: 120000 }, async t => {
+// ── Through the connector: pages bound to the scan code from the message ───────────
+test('connector: two tabs interleaved between pages; each chat reads only its own scan; nothing is cut short', { timeout: 180000 }, async t => {
   const store = memoryScanStore();
   const workspace = new Workspace('scan-mcp', { storage: new MemoryStorage() });
   await workspace.saveProfile(candidate, (await workspace.load()).revision);
@@ -207,46 +223,90 @@ test('connector: seven pages read in turn, saving early names the missing pages,
   const userId = randomUUID();
   const server = http.createServer((req, res) => handleMcp(req, res, { ...context, userId, grant: { clientId: 'claude', clientKind: 'claude' }, siteUrl: 'https://plainhand.test', scans: store }).catch(e => { res.writeHead(500); res.end(e.message); }));
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
-  const client = new Client({ name: 'claude-fixture', version: '1' });
-  t.after(async () => { await client.close(); await new Promise(resolve => server.close(resolve)); });
-  await client.connect(new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${server.address().port}/mcp`)));
-  const call = (name, args = {}) => client.callTool({ name, arguments: args });
+  // Two Claude chats: one opened from tab A's message, one from tab B's.
+  const chat = async () => { const client = new Client({ name: 'claude-fixture', version: '1' }); await client.connect(new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${server.address().port}/mcp`))); return client; };
+  const [chatA, chatB] = [await chat(), await chat()];
+  t.after(async () => { await chatA.close(); await chatB.close(); await new Promise(resolve => server.close(resolve)); });
   const words = result => result.content.filter(c => c.type === 'text').map(c => c.text).join(' ');
+  const images = result => result.content.filter(c => c.type === 'image').length;
+  const codeOf = prompt => prompt.match(/Scan code: ([0-9a-f-]{36})$/)[1];
 
-  const scan = await store.request(userId, await checkScanFile({ name: 'lena-7-pages.pdf', content: (await scannedPdf(7)).toString('base64') }));
-  const first = await call('read_scanned_resume');
-  assert.equal(first.structuredContent.scanId, scan.id);
-  assert.deepEqual([first.structuredContent.page, first.structuredContent.pages], [1, 7]);
-  assert.match(words(first), /Page 1 of 7\. Next, call read_scanned_resume with page 2/);
-  assert.equal(first.content.filter(c => c.type === 'image').length, 1, 'one picture per call');
-  for (const page of [2, 3]) assert.ok(!(await call('read_scanned_resume', { page })).isError);
-  const early = await call('save_scanned_resume_text', { scanId: scan.id, text: 'pages one to three' });
+  // Tab A: a seven-page scan. Its chat reads pages 1 to 3.
+  const tabA = await store.request(userId, await checkScanFile({ name: 'lena-7-pages.pdf', content: (await scannedPdf(7)).toString('base64') }));
+  const codeA = codeOf(tabA.prompt);
+  const first = await chatA.callTool({ name: 'read_scanned_resume', arguments: { scanId: codeA } });
+  assert.deepEqual([first.structuredContent.scanId, first.structuredContent.page, first.structuredContent.pages], [codeA, 1, 7]);
+  assert.match(words(first), /Page 1 of 7\. Next, call read_scanned_resume with this scanId and page 2/);
+  assert.equal(images(first), 1, 'one picture per call');
+  for (const page of [2, 3]) assert.equal(images(await chatA.callTool({ name: 'read_scanned_resume', arguments: { scanId: codeA, page } })), 1);
+  const early = await chatA.callTool({ name: 'save_scanned_resume_text', arguments: { scanId: codeA, text: 'pages one to three' } });
   assert.equal(early.isError, true);
   assert.match(words(early), /Nothing was saved: you have not read pages 4, 5, 6, 7 yet/);
-  for (const page of [4, 5, 6, 7]) {
-    const read = await call('read_scanned_resume', { page });
-    assert.ok(!read.isError);
-    if (page === 7) assert.match(words(read), /That was the last page\. Now call save_scanned_resume_text with this scanId/);
+
+  // Tab B starts another file between A's pages.
+  const tabB = await store.request(userId, photo);
+  const codeB = codeOf(tabB.prompt);
+  // A's chat asks for its next page: refused, and no picture of either file comes back.
+  const stale = await chatA.callTool({ name: 'read_scanned_resume', arguments: { scanId: codeA, page: 4 } });
+  assert.equal(stale.isError, true);
+  assert.equal(images(stale), 0);
+  assert.match(words(stale), /Nothing was read\. You started reading another file/);
+  // Without a code the chat gets nothing at all (it can never fall back to "the newest" file).
+  const noCode = await chatA.callTool({ name: 'read_scanned_resume', arguments: { page: 4 } });
+  assert.equal(noCode.isError, true); assert.equal(images(noCode), 0);
+  // B's chat reads B; A's late save is refused; B saves.
+  const readB = await chatB.callTool({ name: 'read_scanned_resume', arguments: { scanId: codeB } });
+  assert.deepEqual([readB.structuredContent.scanId, images(readB)], [codeB, 1]);
+  const lateA = await chatA.callTool({ name: 'save_scanned_resume_text', arguments: { scanId: codeA, text: 'all seven pages' } });
+  assert.equal(lateA.isError, true);
+  assert.match(words(lateA), /Nothing was saved\. You started reading another file/);
+  assert.ok(!(await chatB.callTool({ name: 'save_scanned_resume_text', arguments: { scanId: codeB, text: 'Lena Fischer' } })).isError);
+  assert.equal((await store.view(userId, codeB)).text, 'Lena Fischer');
+  assert.equal((await store.view(userId, codeA)).status, 'replaced');
+
+  // A full seven-page read, then text over the limit: refused whole, never cut.
+  const tabC = await store.request(userId, await checkScanFile({ name: 'lena-7-pages.pdf', content: (await scannedPdf(7)).toString('base64') }));
+  const codeC = codeOf(tabC.prompt);
+  for (let page = 1; page <= 7; page++) {
+    const read = await chatA.callTool({ name: 'read_scanned_resume', arguments: { scanId: codeC, page } });
+    assert.equal(images(read), 1, `page ${page}`);
+    if (page === 7) assert.match(words(read), /That was the last page/);
   }
-  assert.equal((await call('read_scanned_resume', { page: 8 })).isError, true);
-  // The person starts another file in another tab before Claude answers.
-  const newer = await store.request(userId, photo);
-  const late = await call('save_scanned_resume_text', { scanId: scan.id, text: 'all seven pages' });
-  assert.equal(late.isError, true);
-  assert.match(words(late), /Nothing was saved\. You started reading another file/);
-  assert.equal((await store.view(userId, newer.id)).status, 'waiting');
-  assert.equal((await call('save_scanned_resume_text', { scanId: 'not-an-id', text: 'x' })).isError, true);
-  // Reading the newer one gives the newer scan id; saving with it works.
-  const fresh = await call('read_scanned_resume');
-  assert.equal(fresh.structuredContent.scanId, newer.id);
-  assert.ok(!(await call('save_scanned_resume_text', { scanId: newer.id, text: 'Lena Fischer' })).isError);
+  assert.equal((await chatA.callTool({ name: 'read_scanned_resume', arguments: { scanId: codeC, page: 8 } })).isError, true);
+  const huge = 'Dental Hygienist, Northside Family Dental. '.repeat(Math.ceil((SCAN_LIMITS.text + 10) / 42));
+  const tooLong = await chatA.callTool({ name: 'save_scanned_resume_text', arguments: { scanId: codeC, text: huge } });
+  assert.equal(tooLong.isError, true);
+  assert.match(words(tooLong), new RegExp(`Nothing was saved: the text is ${huge.trim().length.toLocaleString('en-US')} characters, more than the 100,000 Plainhand accepts, and Plainhand never cuts it short`));
+  assert.equal((await store.view(userId, codeC)).status, 'waiting', 'the scan still waits for a correct reply');
+  const exact = 'x'.repeat(SCAN_LIMITS.text);
+  assert.ok(!(await chatA.callTool({ name: 'save_scanned_resume_text', arguments: { scanId: codeC, text: exact } })).isError);
+  assert.equal((await store.view(userId, codeC)).text.length, SCAN_LIMITS.text, 'exactly the limit is kept whole');
 });
 
 // ── The website's routes ────────────────────────────────────────────────────────
+test('the retention promise matches the daily schedule: a file added just before the job is still gone within 25 hours', async () => {
+  const { readFile } = await import('node:fs/promises');
+  const vercel = JSON.parse(await readFile(new URL('../vercel.json', import.meta.url), 'utf8'));
+  assert.deepEqual(vercel.crons.map(cron => [cron.path, cron.schedule]), [['/api/cron/daily', '0 6 * * *']], 'the clean-up runs once a day at 06:00 UTC');
+  assert.equal(SWEEP_INTERVAL_MS, 24 * 3600000);
+  assert.equal(scanSettings({ PLAINHAND_DATABASE_BACKUP_DAYS: '7' }).deletedWithinHours, 25);
+  // Simulate: daily runs at 06:00 UTC, no other activity on the site.
+  const at = { t: Date.parse('2026-12-09T05:30:00Z') };
+  const store = memoryScanStore({ now: () => new Date(at.t) });
+  const user = randomUUID();
+  const scan = await store.request(user, photo);
+  const added = at.t;
+  for (const run of ['2026-12-09T06:00:00Z', '2026-12-10T06:00:00Z']) { at.t = Date.parse(run); await store.sweep(); if (!store.rows.get(scan.id).content) break; }
+  assert.equal(store.rows.get(scan.id).content, null);
+  const hours = (at.t - added) / 3600000;
+  assert.equal(hours, 24.5, 'deleted at the next day’s 06:00 run, 24.5 h after it was added');
+  assert.ok(hours <= 25);
+});
+
 test('website: off until the owner states host backup retention; a failed delete is reported; the sweep failing fails the cron', async () => {
   assert.equal(scanSettings({}), null);
   assert.equal(scanSettings({ PLAINHAND_DATABASE_BACKUP_DAYS: 'soon' }), null);
-  assert.deepEqual(scanSettings({ PLAINHAND_DATABASE_BACKUP_DAYS: '7' }), { hostBackupDays: 7, ttlMinutes: 60 });
+  assert.deepEqual(scanSettings({ PLAINHAND_DATABASE_BACKUP_DAYS: '7' }), { hostBackupDays: 7, ttlMinutes: 60, deletedWithinHours: 25 });
   await assert.rejects(requestScan(memoryScanStore(), randomUUID(), { name: 'a.png', content: PIXEL, consent: true }, null), /isn’t turned on for this website yet/);
   await assert.rejects(requestScan(memoryScanStore(), randomUUID(), { name: 'a.png', content: PIXEL }, { hostBackupDays: 7 }), /only after you say yes/);
 
@@ -260,7 +320,7 @@ test('website: off until the owner states host backup retention; a failed delete
     app.scans.cancel = async () => { throw new Error('connection terminated'); };
     const failed = await app.request('/api/resume/scan-cancel', { data: { id: started.id } });
     assert.equal(failed.status, 503);
-    assert.deepEqual(await failed.json(), { error: 'Plainhand could not delete the file just now. Press Cancel again in a moment. If it still fails, the file is deleted by itself within a day.', deleted: false });
+    assert.deepEqual(await failed.json(), { error: 'Plainhand could not delete the file just now. Press Cancel again in a moment. If it still fails, it can no longer be used after an hour, and Plainhand’s daily clean-up deletes it.', deleted: false });
     assert.equal((await (await app.request('/api/resume/scan?id=' + started.id)).json()).status, 'waiting');
     app.scans.cancel = failing;
     assert.deepEqual(await (await app.request('/api/resume/scan-cancel', { data: { id: started.id } })).json(), { deleted: true, status: 'cancelled' });

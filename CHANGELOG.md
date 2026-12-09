@@ -16,8 +16,8 @@
   your own Claude there too.** Nothing is sent until you press "Read it with Claude".
   Claude reads every page, one at a time, and cannot save until it has. The file is
   deleted when the text comes back, when you cancel or start another file, or after an
-  hour if Claude never reads it (gone from the database within a day, whether or not
-  you come back). It is never in Plainhand's backups, and the page says how long the
+  hour if Claude never reads it (then deleted by the daily clean-up, normally within
+  25 hours of upload, whether or not you come back; later only if that job runs late). It is never in Plainhand's backups, and the page says how long the
   website's database host keeps its own backups. Another tab, a newer file or a late
   reply from Claude can never put the wrong text in your resume box. The text goes into
   the resume box for you to check, and is saved only when you save. This needs the site
