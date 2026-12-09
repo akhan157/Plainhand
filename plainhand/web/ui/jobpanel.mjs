@@ -405,7 +405,7 @@ function ApplyTab({ job }) {
     const applyUrl = job.applyUrl || (isBoard(job.url) ? null : job.url);
     return html`${applyUrl ? null : html`<${ApplyLink} job=${job} />`}<${AppFill} job=${job} applyUrl=${applyUrl} submitted=${submitted} /><${ManualKit} job=${job} title="Or apply with your approved packet" />${finish}`;
   }
-  if (store.state.cloud) return html`<${Notice}>The website can't open an application browser. Apply with the kit below, or ask your connected chat for help.</${Notice}><${ManualKit} job=${job} title="Apply with your approved packet" /><${CopyRequest} text=${'@Plainhand help me prepare to fill the application for ' + job.company + ' — ' + job.title + '. Job ID: ' + job.id} />${finish}`;
+  if (store.state.cloud) return html`<${Notice}>The website can't open an application browser. Apply with the kit below, or ask Claude for help.</${Notice}><${ManualKit} job=${job} title="Apply with your approved packet" /><${CopyRequest} text=${'@Plainhand help me prepare to fill the application for ' + job.company + ' — ' + job.title + '. Job ID: ' + job.id} />${finish}`;
   // A job-board posting without the employer's own link: Plainhand doesn't open the
   // board, so the candidate applies there by hand (or adds the employer's link).
   if (isBoard(job.url) && !job.applyUrl) return html`<${QueueNav} job=${job} kind="apply" /><${ApplyLink} job=${job} /><${ManualKit} job=${job} />${finish}`;

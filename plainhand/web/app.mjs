@@ -89,7 +89,7 @@ function Nav() {
 // What the side panel shows when nothing specific is open.
 function DefaultContext() {
   const state = store.state;
-  if (state.cloud) return html`<div class="context-default"><h2>Your online workspace</h2><p>Candidate data is stored in Supabase on the server. Connect your chat to run AI tasks; review and approve your work here.</p><a class="button" href="#connections">Connect your AI</a><a class="button" href="#help">Get help</a><a href="#workspace">Export data or delete account</a></div>`;
+  if (state.cloud) return html`<div class="context-default"><h2>Your online workspace</h2><p>Candidate data is stored in Supabase on the server. Claude does the AI steps; you review and approve your work here.</p><a class="button" href="#connections">Connect Claude</a><a class="button" href="#help">Get help</a><a href="#workspace">Export data or delete account</a></div>`;
   const checks = brainChecks(state);
   const done = checks.filter(c => c[0]).length;
   const running = state.tasks.filter(t => ACTIVE.includes(t.status));
@@ -154,7 +154,7 @@ export function dragToDismiss(event) {
 function Dialogs() {
   const d = store.dialog;
   if (!d) return null;
-  if (d.type === 'chat-request') return html`<${ChatRequestDialog} text=${d.text} />`;
+  if (d.type === 'chat-request') return html`<${ChatRequestDialog} text=${d.text} kind=${d.kind} jobId=${d.jobId} input=${d.input} />`;
   if (d.type === 'add-job') return html`<${AddJobDialog} prefill=${d.prefill} />`;
   if (d.type === 'add-source') return html`<${AddSourceDialog} />`;
   if (d.type === 'clear-roles') return html`<${ClearRolesDialog} />`;

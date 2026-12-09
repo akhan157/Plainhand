@@ -2,7 +2,6 @@
 // conversation and the reviewed understanding.
 import { html, useState, store, api, refresh, toast, navigate, queueTask, runningTask, Icon, useDraft, openDialog, closeDialog, ago } from './core.mjs';
 import { ActionButton, Button, Card, PageHeading, Field, Notice, Pill, Meter, Dialog } from './components.mjs';
-import { CopyRequest } from './onboarding.mjs';
 import { MessageList, Composer, TaskFailureNotice } from './conversation.mjs';
 import { agentAvailable, agentClient } from './agent.mjs';
 import { fillEmptyContact, contactReport } from './resume-contact.mjs';
@@ -116,7 +115,8 @@ function Foundation() {
 function Interview() {
   const state = store.state;
   const interviewing = runningTask('interview');
-  if (state.cloud) return html`<${Card} title="Tell your story in your chat"><${CopyRequest} text="@Plainhand help build my candidate understanding. Ask about my actual contributions and missing evidence." /></${Card}>`;
+  if (state.cloud) return html`<${Card} title="Tell your story with Claude"><p>Claude reads what you’ve saved, writes a short profile summary and asks about anything missing. You read and approve it below.</p>
+    <${ActionButton} class="primary" icon="brain" disabled=${!state.profile.resume || !!interviewing} onClick=${() => queueTask('interview')}>${interviewing ? 'Claude is working…' : 'Build my profile summary'}</${ActionButton}></${Card}>`;
   const blocked = (!state.provider && !state.cloud) || !state.profile.resume;
   const first = state.profile.name?.split(' ')[0] || 'You';
   const opening = { id: 'opening', role: 'assistant', text: 'What’s a project or experience you’re proud of, and what did you personally contribute? I’ll use your resume as a starting point, then we’ll build a fuller picture together.' };

@@ -108,7 +108,8 @@ export const DEMO_WRITE = 'This is a sample workspace. Leave the demo to connect
 export async function api(path, data) {
   if (store.demo && data !== undefined) throw new Error(DEMO_WRITE);
   if (store.state?.cloud && data !== undefined && (path === 'tasks' || path === 'conversation')) {
-    openDialog({ type: 'chat-request', text: chatRequest(data.kind || 'interview', store.state.jobs.find(j => j.id === data.jobId), data, store.state.onboarding?.provider || 'chatgpt') });
+    const { kind = 'interview', jobId = null, ...input } = data;
+    openDialog({ type: 'chat-request', kind, jobId, input, text: chatRequest(kind, store.state.jobs.find(j => j.id === jobId), data, store.state.onboarding?.provider || 'chatgpt') });
     return { chatRequired: true };
   }
   const response = await fetch('/api/' + path, {

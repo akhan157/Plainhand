@@ -171,6 +171,35 @@ F14–F21). Every failure now says what happened in plain words and what to do n
   months or more, the first interview turn asks about the newest one: what was
   noticed, that gaps are common, and that skipping is fine.
 
+### Connecting Claude to the hosted website in three steps
+
+- **One "Connect Claude" page.** Connections on the website is now three
+  numbered steps: copy Plainhand's link from a large box, add it in Claude
+  (Customize, Connectors, +, Add custom connector), then Connect and sign in.
+  The steps use the words on Claude's own screens. There's no plan question and
+  no provider menu; ChatGPT setup is still there, folded under "Using ChatGPT
+  instead?".
+- **It says "Connected" by itself.** The page changes the moment Claude first
+  contacts Plainhand, with no refresh and no test message to send. It also shows
+  when Claude has actually used Plainhand.
+- **One "Open in Claude" button per AI step.** Evaluate, prepare, revise, master
+  resume and profile summary now open Claude in a new tab with a short message
+  already typed ("Use Plainhand to draft my master resume."), and copy it in case
+  the box opens empty. Plainhand does the work through its tools, so nothing long
+  is pasted.
+- **The result shows up on its own.** The window waits, shows "Claude is working
+  on it", then "Done" with a button to the result. Nothing is copied back.
+- **Plain messages for each snag.** Free plan (one custom connector), Team or
+  Enterprise owner approval (with a message to send them), phone limits, a
+  connector that's added but switched off in the chat, "can't find Plainhand",
+  and signing in again. They open by themselves after a wait with no word from
+  Claude.
+- **Claude gets clearer instructions.** The connection's instructions now map
+  plain requests to the right task, tell Claude to find the role itself, to keep
+  going without asking about tools or IDs, and to finish with what's ready, that
+  nothing was sent, and where to approve it. Approvals and submissions still stay
+  with you.
+
 ### Saying what Plainhand does today
 
 - **The website says it's a beta.** Home and Workspace on the hosted website

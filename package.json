@@ -98,7 +98,7 @@
     "benchmark:suite": "node benchmarks/benchmark-suite.mjs",
     "benchmark:suite:quick": "node benchmarks/benchmark-suite.mjs --lane core",
     "benchmark:suite:desktop": "node benchmarks/benchmark-suite.mjs --lane desktop",
-    "test:cloud-ui": "playwright test -c tests/playwright-onboarding.config.mjs",
+    "test:cloud-ui": "playwright test -c tests/playwright-onboarding.config.mjs && playwright test -c tests/playwright-claude-handoff.config.mjs",
     "test:cloud:mcp": "node --test tests/test-cloud-mcp.mjs tests/test-cloud-mcp-endpoint.mjs",
     "test:cloud:render": "node --test tests/test-cloud-runtime.mjs",
     "build:cloud:trace": "node scripts/cloud/trace-build.mjs",
