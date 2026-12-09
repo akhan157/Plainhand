@@ -2,11 +2,22 @@
 // review is quick. Every field is filled (and from what), flagged with the reason
 // Plainhand left it to them, or mismatched (the page did not keep the value, or the
 // attached resume is not the approved one). Nothing here clicks or submits.
-import { isSensitiveLabel, sensitiveKind, readableFieldLabel } from './field-policy.mjs';
+import { isSensitiveLabel } from './field-policy.mjs';
+import { readableFieldLabel } from './web/ui/field-label.mjs';
 import { documentChecks } from './ats-check.mjs';
 import { parseDates } from './evaluation/roles.mjs';
 
 const RESUME = '__resume__';
+
+// Why a sensitive question is left to the candidate. Consent, legal, demographic and pay questions are
+// personal or legal. A question that only asks where the candidate would work ("open to relocating to
+// NYC or SF?") is a choice about their own life, not a legal one: Plainhand still never answers it,
+// but it is not called legal.
+export function sensitiveKind(label) {
+  if (!isSensitiveLabel(label)) return null;
+  const text = String(label || '');
+  return /relocat/i.test(text) && !isSensitiveLabel(text.replace(/relocat\w*/gi, ' ')) ? 'location' : 'personal';
+}
 export const canonicalValue = value => String(value ?? '').trim().toLowerCase().replace(/\s+/g, ' ');
 const norm = canonicalValue;
 

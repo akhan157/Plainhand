@@ -18,8 +18,9 @@ import { restoreRoleHeadings, dropRestoredHeadingNotes } from '../plainhand/role
 import { careerGaps, gapAddressed, gapQuestion } from '../plainhand/career-gaps.mjs';
 import { readScanWithClaude, scanArgs, ScanError } from '../plainhand/resume-scan.mjs';
 import { docxText } from '../plainhand/docx-text.mjs';
-import { presubmitCheck } from '../plainhand/presubmit.mjs';
-import { readableFieldLabel, sensitiveKind, isSensitiveLabel } from '../plainhand/field-policy.mjs';
+import { presubmitCheck, sensitiveKind } from '../plainhand/presubmit.mjs';
+import { isSensitiveLabel } from '../plainhand/field-policy.mjs';
+import { readableFieldLabel } from '../plainhand/web/ui/field-label.mjs';
 import { classifyResumeFile } from '../plainhand/resume-files.mjs';
 import { fixtureAgent, fixtureProviders, candidate } from '../plainhand/test-fixtures.mjs';
 import { fixtureHtml, fixtureBytes, NAMES, pdfFromHtml, pictureFromHtml, scannedPdfFromHtml, makeDocx, zip } from './helpers/novice-resumes.mjs';
