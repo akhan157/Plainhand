@@ -103,9 +103,27 @@ export function exitReason(output, code) {
 const STREAM_OUTPUT_LIMIT = 8000000;
 // How long a canceled or timed-out agent gets to exit after SIGTERM before SIGKILL.
 const KILL_GRACE_MS = 5000;
+// On Windows an npm-installed command is a .cmd file, which only runs through cmd.exe.
+// Node then joins the arguments with plain spaces, so an empty value ("--tools ''"), a
+// JSON value or a sentence (the system prompt) reaches the program split or stripped of
+// its quotes. This builds the command line with every argument quoted for cmd.exe and
+// the C runtime that parses it, so the program sees exactly the arguments passed here.
+// "%" is the one character cmd.exe expands even inside quotes; none of the arguments
+// Plainhand passes (flags, model names, its own temp paths) contain it.
+const WINDOWS_PLAIN_ARGUMENT = /^[A-Za-z0-9_@+=:,./\\-]+$/;
+export function windowsShellCommand(command, args = []) {
+  const quote = value => {
+    const text = String(value);
+    if (WINDOWS_PLAIN_ARGUMENT.test(text)) return text;
+    // Backslashes only need doubling in front of a quote, including the closing one.
+    return `"${text.replace(/(\\*)"/g, '$1$1\\"').replace(/(\\+)$/, '$1$1')}"`;
+  };
+  return [command, ...args].map(quote).join(' ');
+}
 export function runProcess(command, args, { input = '', cwd, signal, timeout = 180000, env = process.env, onOutput, onStderr = onOutput, shell = false, maxOutput = 2000000, killGrace = KILL_GRACE_MS, onSpawn, keepStdin = false } = {}) {
   return new Promise((resolve, reject) => {
-    const child = spawn(command, args, { cwd, env, shell, stdio: ['pipe', 'pipe', 'pipe'], detached: process.platform !== 'win32', windowsHide: true });
+    const viaCmd = shell && process.platform === 'win32';
+    const child = spawn(viaCmd ? windowsShellCommand(command, args) : command, viaCmd ? [] : args, { cwd, env, shell, stdio: ['pipe', 'pipe', 'pipe'], detached: process.platform !== 'win32', windowsHide: true });
     onSpawn?.(child);
     let stdout = '', stderr = '', finished = false, exited = false, escalation = null;
     // One incremental decoder per stream: a multi-byte character split across two

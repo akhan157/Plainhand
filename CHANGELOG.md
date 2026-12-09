@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+### Clean-machine install and first-run check
+
+- **A new check installs Plainhand the way the README says on a clean Mac and a
+  clean Windows computer, then walks the first run.** It hides Node.js, runs
+  the one-line installer for the pull request's own commit, starts the app
+  through the installed `plainhand` command, and drives the browser as a
+  newcomer would: connect Claude, import a PDF resume and read its format,
+  answer an interview question, add a job, evaluate it, prepare and approve a
+  packet, then open the application form and fill it without sending it. It
+  also checks the update check, a second install keeping your workspace, and a
+  busy port 3210. Screenshots and the server log are kept as downloads. It runs
+  on pull requests that touch the installer, the launcher or the app's pages,
+  and weekly.
+- **The installers can install a specific commit or branch.** Set
+  `PLAINHAND_VERSION` to a full commit or `refs/heads/<branch>` to try
+  unreleased code. `latest`, `main` and release tags work as before.
+
 ### Saying what Plainhand does today
 
 - **The website says it's a beta.** Home and Workspace on the hosted website

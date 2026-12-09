@@ -11,7 +11,8 @@ REPO="akhan157/Plainhand"
 HOME_DIR="${PLAINHAND_HOME:-$HOME/.plainhand}"
 BIN_DIR="${PLAINHAND_BIN_DIR:-$HOME/.local/bin}"
 APP="$HOME_DIR/app"
-# latest (default) = newest GitHub release; main = development version; or a tag such as v1.1.2.
+# latest (default) = newest GitHub release; main = development version; a tag such as
+# v1.1.2; or, for testing, a full commit or refs/heads/<branch>.
 VERSION="${PLAINHAND_VERSION:-latest}"
 WORKSPACE="$HOME_DIR/workspace"
 START=1
@@ -21,7 +22,7 @@ for arg in "$@"; do
     --no-start) START=0 ;;
     --help|-h)
       echo "Usage: curl -fsSL https://raw.githubusercontent.com/akhan157/Plainhand/main/install.sh | sh"
-      echo "       PLAINHAND_HOME=/path PLAINHAND_BIN_DIR=/path PLAINHAND_VERSION=latest|main|vX.Y.Z sh install.sh [--no-start]"
+      echo "       PLAINHAND_HOME=/path PLAINHAND_BIN_DIR=/path PLAINHAND_VERSION=latest|main|vX.Y.Z|<commit>|refs/heads/<branch> sh install.sh [--no-start]"
       echo "Workspace defaults to ~/.plainhand/workspace; launcher to ~/.local/bin/plainhand."
       exit 0
       ;;
@@ -81,7 +82,11 @@ case "$VERSION" in
     case "$TAG" in v[0-9]*) ;; *) echo "Could not find the latest Plainhand release. Check your connection, or set PLAINHAND_VERSION=main." >&2; exit 1 ;; esac
     REF="refs/tags/$TAG"; LABEL="$TAG" ;;
   v[0-9]*) REF="refs/tags/$VERSION"; LABEL="$VERSION" ;;
-  *) echo "PLAINHAND_VERSION must be latest, main or a release tag such as v1.1.2." >&2; exit 2 ;;
+  *)
+    # A full commit or a branch, so a pull request can install and test its own code.
+    if printf '%s' "$VERSION" | grep -Eq '^[0-9a-f]{40}$'; then REF="$VERSION"; LABEL="commit $(printf '%.7s' "$VERSION")"
+    elif printf '%s' "$VERSION" | grep -Eq '^refs/heads/[A-Za-z0-9._/-]+$'; then REF="$VERSION"; LABEL="branch ${VERSION#refs/heads/}"
+    else echo "PLAINHAND_VERSION must be latest, main, a release tag such as v1.1.2, a full commit, or refs/heads/<branch>." >&2; exit 2; fi ;;
 esac
 echo "Downloading Plainhand ${LABEL}…"
 curl -fsSL "https://codeload.github.com/$REPO/tar.gz/$REF" -o "$TMP/plainhand.tar.gz"
