@@ -86,8 +86,8 @@ export async function createPlainhand({ root = APP_ROOT, workflowOptions = {}, b
   const loginControllers = new Map();
   const loginInputs = new Map();
   for (const feature of features) for (const [kind, task] of Object.entries(feature.tasks || {})) workflow.registerTask(kind, task);
-  const registry = createRegistry({ workspace, workflow, features });
-  const ui = async (name, input) => (await registry.run(name, input, { actor: 'ui' })).result;
+  const registry = createRegistry({ workspace, workflow, features, onSubmitted: id => browser.close?.(id) });
+  const ui = async (name, input, whole = false) => { const run = await registry.run(name, input, { actor: 'ui' }); return whole ? run : run.result; };
   const streams = new Set();
   const broadcast = (event, data) => { for (const stream of streams) stream.send(event, data); };
   const agent = new AgentEngine({ workspace, workflow, registry, emit: broadcast });
@@ -431,10 +431,20 @@ export async function createPlainhand({ root = APP_ROOT, workflowOptions = {}, b
         const context = Object.fromEntries(['description', 'roleAnswers', 'overrideReason'].filter(key => typeof input[key] === 'string').map(key => [key, input[key]]));
         if (Object.keys(context).length) await ui('jobs.setContext', { jobId, ...context });
         if (typeof input.selected === 'boolean') await ui('jobs.select', { jobId, selected: input.selected });
-        if (input.status) await ui(input.status === 'Applied' ? 'jobs.confirmSubmitted' : 'jobs.setStatus', input.status === 'Applied' ? { jobId } : { jobId, status: input.status });
+        let undoToken = null;
+        if (input.status === 'Applied') {
+          // What Plainhand saw in the application window, read here from its own session (never
+          // taken from the request): the confirmation time and application ID, when it saw them.
+          const seen = (await browser.sessionInfo?.(jobId).catch(() => null))?.confirmation;
+          const detected = seen?.detectedAt ? { detectedAt: seen.detectedAt, ...(seen.applicationId ? { applicationId: seen.applicationId } : {}), ...(seen.lines?.length ? { evidence: seen.lines } : {}) } : {};
+          ({ undoToken } = await ui('jobs.confirmSubmitted', { jobId, ...detected }, true));
+        } else if (input.status) await ui('jobs.setStatus', { jobId, status: input.status });
         if (!Object.keys(context).length && typeof input.selected !== 'boolean' && !input.status) await ui('jobs.get', { jobId });
-        return json(res, 200, { ok: true });
+        return json(res, 200, { ok: true, ...(undoToken ? { undoToken } : {}) });
       }
+      if (url.pathname === '/api/jobs/unsubmit') { await ui('jobs.unconfirmSubmitted', { jobId: input.id }); return json(res, 200, { ok: true }); }
+      // What the application window is doing, for the Apply tab. Read only.
+      if (url.pathname === '/api/apply/status') return json(res, 200, (await browser.sessionInfo?.(String(input.id || '')).catch(() => null)) || { state: 'none' });
       if (url.pathname.startsWith('/api/jobs/record/')) {
         const action = url.pathname.slice('/api/jobs/record/'.length), jobId = input.id;
         // The route's job id always wins; unknown nested fields are ignored as before.
@@ -542,6 +552,24 @@ export async function createPlainhand({ root = APP_ROOT, workflowOptions = {}, b
           applicationTarget(job);
           if (job.verification?.state !== 'active') throw new Error('This posting is not verified active. Re-evaluate it or apply manually.');
           if (url.pathname === '/api/browser/attention') return browser.attention(job.id);
+          // The person has the browser to submit. Plainhand does not touch the form again, and
+          // does not put its guard back on its own: that would swallow their Submit click.
+          if (['/api/browser/open', '/api/browser/autofill'].includes(url.pathname) && browser.isHandedOver?.(job.id) && input.rearm !== true) {
+            return { id: job.id, fields: [], answers: {}, observation: await browser.status(job.id) };
+          }
+          if (url.pathname === '/api/browser/hold') {
+            await browser.hold(job.id); appBrowserPlans.delete(job.id);
+            return formPlan(state, job, await browser.inspect(job));
+          }
+          if (url.pathname === '/api/browser/resume' && browser.resume) {
+            if (browser.isHandedOver(job.id)) return { id: job.id, fields: [], answers: {}, observation: await browser.status(job.id) };
+            const fields = await browser.resume(job);
+            if (fields === null) {
+              const info = await browser.sessionInfo(job.id);
+              return { id: job.id, fields: [], answers: {}, observation: info.state === 'closed' ? browser.closedObservation(info) : { state: 'closed', message: 'No application window is open. Press “Open & inspect application” to start one.' } };
+            }
+            return formPlan(state, job, fields);
+          }
           if (url.pathname === '/api/browser/autofill') {
             if (digest(await workspace.readBinary(job.pdf)) !== job.pdfHash) throw new Error('The resume file changed. Regenerate and review the packet.');
             const steps = [], navigation = job.browserCheckpoint?.packetHash === job.approvedHash ? [...job.browserCheckpoint.navigation || []].slice(-30) : [];
@@ -616,7 +644,9 @@ export async function createPlainhand({ root = APP_ROOT, workflowOptions = {}, b
             return formPlan(state, job, fields);
           }
           const plan = appBrowserPlans.get(job.id);
-          if (!plan || plan.approval !== job.approvedHash) throw new Error('Inspect the form again. Your packet or browser session changed.');
+          const windowInfo = await browser.sessionInfo?.(job.id);
+          if (windowInfo?.state === 'closed') throw new Error(`The application window was closed. ${windowInfo.confirmation ? 'Plainhand saw signs that it was sent: if you submitted it, press “I submitted this application”. Otherwise ' : 'If you submitted it, press “I submitted this application”. Otherwise '}press “Open & inspect application” to start again.`);
+          if (!plan || plan.approval !== job.approvedHash) throw new Error('Plainhand lost track of this form (the application window or your packet changed). Press “Open & inspect application” to read it again. Your approved packet and answers are kept.');
           if (url.pathname === '/api/browser/fill') {
             if (digest(await workspace.readBinary(job.pdf)) !== job.pdfHash) throw new Error('The resume file changed. Regenerate and review the packet.');
             if (!input.answers || typeof input.answers !== 'object' || Array.isArray(input.answers)) throw new Error('Review the form answers first.');

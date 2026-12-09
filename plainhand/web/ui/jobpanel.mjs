@@ -376,12 +376,27 @@ function ApplyTab({ job }) {
   // One browser action at a time: the others wait until it finishes.
   const [running, setRunning] = useState(null);
   const [manual, setManual] = useState(false);
+  // What the application window is doing (guarded, handed to the person, closed, a confirmation
+  // page, an error after Submit). Read only; it never acts on the employer's page.
+  const [live, setLive] = useState(null);
+  const [looks, setLooks] = useState(0);
+  const finished = SUBMITTED.includes(job.status) || !!job.submittedAt;
+  useEffect(() => {
+    if (finished || store.demo || store.state.cloud) return undefined;
+    let stop = false;
+    const look = async () => { try { const result = await api('apply/status', { id: job.id }); if (!stop) setLive(result); } catch {} };
+    look();
+    const timer = setInterval(look, 2500);
+    return () => { stop = true; clearInterval(timer); };
+  }, [job.id, finished, looks]);
   if (!job.approvedHash || job.stale) return html`<${Empty} icon="lock" title="A quick review before the next step.">Review and approve the exact application packet before opening form assistance.</${Empty}><div class="center-row"><${Button} class="primary" iconEnd="arrow" onClick=${() => setJobTab('packet')}>Review application packet</${Button}></div>`;
   const submitted = SUBMITTED.includes(job.status) || !!job.submittedAt;
-  const finish = html`<section class="finish" aria-labelledby="finish-title">
+  const finish = submitted
+    ? html`<section class="finish"><${Button} icon="checkCircle" disabled=${true}>Submission confirmed</${Button}></section>`
+    : html`<section class="finish" aria-labelledby="finish-title">
       <h3 id="finish-title">Finished submitting?</h3>
       <p class="muted-text">After you review and submit on the employer’s site, confirm it here. Filling a form or saving a draft does not count as an application.</p>
-      <${Button} icon="checkCircle" disabled=${submitted} onClick=${() => openDialog({ type: 'confirm-submit', id: job.id })}>${submitted ? 'Submission confirmed' : 'I submitted this application'}</${Button}>
+      <${Button} icon="checkCircle" onClick=${() => openDialog({ type: 'confirm-submit', id: job.id })}>I submitted this application</${Button}>
     </section>`;
   // Inside the Android app, the employer's form opens and fills in an in-app browser.
   if (store.state.cloud && nativeBrowser()) {
@@ -398,11 +413,18 @@ function ApplyTab({ job }) {
   const n = plan?.steps?.length || 0;
   // When Plainhand can't open or fill the form, the manual kit takes over.
   // A failure also stays on screen as the form's status, not only as a toast that fades.
-  const act = (name, fn) => async () => { setRunning(name); try { await fn(); } catch (error) { setManual(true); setPlan({ id: job.id, fields: [], answers: {}, observation: { state: 'unsupported', message: error.message || 'The application could not be opened.' } }); throw error; } finally { setRunning(null); } };
+  const act = (name, fn) => async () => { setRunning(name); try { await fn(); } catch (error) { setManual(true); setPlan({ id: job.id, fields: [], answers: {}, observation: { state: 'unsupported', message: error.message || 'The application could not be opened.' } }); throw error; } finally { setRunning(null); setLooks(n => n + 1); } };
   const blocked = name => !!running && running !== name;
   // Once a fill has run, the "ready to fill" plan is history: the checkpoint below says
   // what happened. The reviewed answers stay one click away for another pass.
   // "Autofill to final review" fills in the same request, so its steps say a fill ran.
+  const handedOver = live?.state === 'handed-off' && live.kind === 'submit';
+  const sentLooksLike = live ? live.confirmation : observation?.state === 'submitted-detected' ? observation.evidence : null;
+  const windowClosed = live?.state === 'closed';
+  const sendErrors = handedOver && live.validation?.messages?.length ? live.validation.messages : null;
+  const holdsClick = live?.state === 'open' && live.blockedSubmit;
+  // These states have their own notice below, so the generic observation line is not repeated.
+  const ownNotice = ['closed', 'handed-over', 'sending', 'submit-error', 'submitted-detected'].includes(observation?.state);
   const filledOnce = Boolean(plan?.filled) || (plan?.steps || []).some(step => step.filled?.length);
   const reviewForm = plan?.fields?.length ? html`<form class="answers-form" onSubmit=${async e => { e.preventDefault(); try { const r = await api('browser/fill', { id: job.id, answers: plan.answers }); setPlan({ ...plan, filled: true, filledAt: Date.now() });
           const missed = (r.misses || []).filter(item => item.why !== 'kept').length;
@@ -428,37 +450,57 @@ function ApplyTab({ job }) {
       })}</div>
       <button type="submit" class="button primary wide"><${Icon} name="check" />Fill these reviewed answers</button>
     </form>` : null;
-  return html`
-    <${QueueNav} job=${job} kind="apply" />
-    ${isBoard(job.url) ? html`<${ApplyLink} job=${job} />` : null}
-    ${submitted ? html`<${Notice} tone="success" title="Submitted">You confirmed this application was submitted${job.submittedAt ? html` on <${Day} iso=${job.submittedAt.slice(0, 10)} />` : ''}. Browser assistance is off for it, so a duplicate can't be started.</${Notice}>` : html`<${Notice} tone="info">Plainhand fills standard fields and uploads your exact approved resume and cover letter, continuing through supported form steps. Unresolved questions and the final submit click always come back to you.</${Notice}>
-    <div class="action-row">
-      <${ActionButton} class="primary" icon="external" disabled=${blocked('open')} onClick=${act('open', async () => { toast('Opening a separate application browser on this computer…'); setPlan(await api('browser/open', { id: job.id })); refresh(); })}>${plan ? 'Inspect form again' : 'Open & inspect application'}</${ActionButton}>
-      <${ActionButton} class="primary" disabled=${blocked('autofill')} onClick=${act('autofill', async () => { toast('Filling supported form steps from your approved packet…'); setPlan(await api('browser/autofill', { id: job.id })); refresh(); })}>Autofill to final review</${ActionButton}>
-      <${ActionButton} disabled=${blocked('resume')} onClick=${act('resume', async () => { setPlan(await api('browser/resume', { id: job.id })); refresh(); })}>Resume inspection</${ActionButton}>
-    </div>`}
-    ${observation ? html`<div class="observation">
-      <${Notice} tone=${['challenge', 'login', 'paused', 'needs-answers', 'unsupported'].includes(observation.state) ? 'warn' : 'neutral'}>${observation.message || 'Application inspected.'}</${Notice}>
-      ${observation.solver ? html`<${Notice}>${observation.solver.message}</${Notice}>` : null}
-      <div class="action-row">${observation.liveUrl ? html`<${LinkButton} href=${safeLink(observation.liveUrl)} external>View application browser</${LinkButton}>` : null}
-      ${!submitted && ['challenge', 'login', 'paused'].includes(observation.state) ? html`<${ActionButton} onClick=${async () => { const r = await api('browser/attention', { id: job.id }); toast(r.message); }}>Handle sign-in or verification</${ActionButton}>` : null}</div>
-    </div>` : null}
-    ${plan?.navigation?.length ? html`<p class="muted-text">Your agent took ${plan.navigation.length} navigation ${plan.navigation.length === 1 ? 'step' : 'steps'}.</p>` : null}
-    ${n ? html`<p class="progress-note"><${Icon} name="check" /><span>${n} form ${n === 1 ? 'step' : 'steps'} processed in this run.</span></p>` : null}
-    ${reviewForm && !submitted ? (filledOnce
-      ? html`<details class="cal-within" key=${'reviewed-' + (plan.filledAt || '') + '-' + (plan.steps?.length || 0) + '-' + (plan.steps?.at(-1)?.at || '')}><summary>The answers you reviewed before filling (open to change them and fill again)</summary>${reviewForm}</details>`
-      : reviewForm) : null}
-    ${checkpoint?.check ? html`<${PresubmitCheck} check=${checkpoint.check} />` : plan?.check ? html`<${PresubmitCheck} check=${plan.check} preview=${true} />` : null}
-    ${checkpoint ? html`<${Section} title="Last browser checkpoint" id="ap-checkpoint">
+  const checkpointBlock = checkpoint ? html`<${Section} title="Last browser checkpoint" id="ap-checkpoint">
       <p class="muted-text">${checkpointCounts(checkpoint)}${checkpoint.navigation?.length ? ` · ${checkpoint.navigation.length} navigation steps` : ''} · ${ago(checkpoint.at)}</p>
       ${fillMisses(checkpoint).length ? html`<${Notice} tone="warn" title=${`${fillMisses(checkpoint).length} planned ${fillMisses(checkpoint).length === 1 ? 'answer' : 'answers'} did not go in`}><p>The earlier “ready to fill” count was a plan. These moved to “left for you” after the fill:</p><ul class="plain-list check-list-items">${fillMisses(checkpoint).map(item => html`<li key=${item.key}><strong title=${item.label}>${clipWords(item.label)}</strong><span class="muted-text">${missText(item.why)}</span></li>`)}</ul></${Notice}>` : null}
       ${checkpoint.result.note ? html`<${Notice}>${checkpoint.result.note}</${Notice}>` : null}
       ${checkpoint.result.uploads?.length ? html`<ul class="plain-list uploads">${checkpoint.result.uploads.map((u, i) => html`<li key=${i}>${u.label}: ${UPLOAD_STATES[u.state] || 'check attachment in browser'}</li>`)}</ul>` : null}
       ${checkpoint.result.failed?.length ? html`<${Notice} tone="danger">Could not verify: ${checkpoint.result.failed.join(', ')}</${Notice}>` : null}
       ${checkpoint.result.validation?.length ? html`<${Notice} tone="danger">${checkpoint.result.validation.join(' ')}</${Notice}>` : null}
-      ${submitted ? null : html`<${ActionButton} class="primary" icon="external" onClick=${async () => { const r = await api('browser/handoff', { id: job.id }); clearPlan(); toast(r.message); refresh(); }}>Take over the browser</${ActionButton}>`}
-    </${Section}>` : null}
-    ${manual ? html`<${ManualKit} job=${job} title="Apply by hand" />` : html`<div class="action-row"><${Button} class="ghost small" icon="file" onClick=${() => setManual(true)}>Apply by hand instead</${Button}></div>`}
+      ${submitted || handedOver ? null : html`<${ActionButton} class="primary" icon="external" onClick=${async () => { const r = await api('browser/handoff', { id: job.id }); clearPlan(); toast(r.message); setLooks(n => n + 1); refresh(); }}>Take over the browser</${ActionButton}>
+      <p class="muted-text">Press this before you click Submit on the employer’s site. Until then Plainhand holds the form shut so nothing is sent by accident.</p>`}
+    </${Section}>` : null;
+  // The employer page looks like a confirmation: offer, never record.
+  const sentPrompt = !submitted && sentLooksLike ? html`<${Notice} tone="success" title="Looks like it was sent. Mark as submitted?">
+      <ul class="plain-list">${(sentLooksLike.lines || []).map((line, i) => html`<li key=${i}>${line}</li>`)}${sentLooksLike.applicationId ? html`<li>Application ID: <strong>${sentLooksLike.applicationId}</strong></li>` : null}</ul>
+      <p class="muted-text">Plainhand only read the page. It never records a submission by itself.</p>
+      <${Button} class="primary" icon="checkCircle" onClick=${() => openDialog({ type: 'confirm-submit', id: job.id })}>I submitted this application</${Button}>
+    </${Notice}>` : null;
+  const when = job.submittedAt ? html` on <${Day} iso=${job.submittedAt.slice(0, 10)} />${job.submittedAtBasis === 'detected' ? ' (when Plainhand saw the employer’s confirmation)' : job.submittedAtBasis === 'confirmed' ? ' (the day you confirmed it; the time it was sent is not known)' : ''}` : '';
+  return html`
+    <${QueueNav} job=${job} kind="apply" />
+    ${isBoard(job.url) ? html`<${ApplyLink} job=${job} />` : null}
+    ${submitted ? html`<${Notice} tone="success" title="Submitted">You confirmed this application was submitted${when}. Browser assistance is off for it, so a duplicate can't be started.${job.submissionEvidence?.applicationId ? html` Application ID: <strong>${job.submissionEvidence.applicationId}</strong>.` : null}</${Notice}>
+      <div class="action-row"><${Button} icon="undo" onClick=${() => openDialog({ type: 'unsubmit', id: job.id })}>I haven’t submitted yet. Undo</${Button}></div>
+      <p class="muted-text">Pressed “I submitted” by mistake? Undo it here and Plainhand will help with this application again.</p>` : html`<${Notice} tone="info">Plainhand fills standard fields and uploads your exact approved resume and cover letter, continuing through supported form steps. Unresolved questions and the final submit click always come back to you. Don’t click Submit on the employer’s site until you press “Take over the browser” below.</${Notice}>
+    ${handedOver ? html`<${Notice} tone="success" title="You have the browser now">Plainhand is not holding the form, so your Submit click goes through. Submit on the employer’s site, then press “I submitted this application” below. Plainhand only watches the page; it never submits.</${Notice}>
+      <div class="action-row">
+        <${ActionButton} disabled=${blocked('resume')} onClick=${act('resume', async () => { setPlan(await api('browser/resume', { id: job.id })); refresh(); })}>Check the page again</${ActionButton}>
+        <${ActionButton} disabled=${blocked('hold')} onClick=${act('hold', async () => { setPlan(await api('browser/hold', { id: job.id })); toast('Plainhand is holding the form again. Press “Take over the browser” before you submit.'); refresh(); })}>Let Plainhand hold the form again</${ActionButton}>
+      </div>` : html`<div class="action-row">
+      <${ActionButton} class="primary" icon="external" disabled=${blocked('open')} onClick=${act('open', async () => { toast('Opening a separate application browser on this computer…'); setPlan(await api('browser/open', { id: job.id })); refresh(); })}>${plan ? 'Inspect form again' : 'Open & inspect application'}</${ActionButton}>
+      <${ActionButton} class="primary" disabled=${blocked('autofill')} onClick=${act('autofill', async () => { toast('Filling supported form steps from your approved packet…'); setPlan(await api('browser/autofill', { id: job.id })); refresh(); })}>Autofill to final review</${ActionButton}>
+      <${ActionButton} disabled=${blocked('resume')} onClick=${act('resume', async () => { setPlan(await api('browser/resume', { id: job.id })); refresh(); })}>Resume inspection</${ActionButton}>
+    </div>`}`}
+    ${holdsClick ? html`<${Notice} tone="warn" title="Plainhand is holding this form">You pressed Submit on the employer’s site, and nothing was sent. Plainhand holds the form so it can’t be sent by accident. Press “Take over the browser” in Plainhand, then submit there.</${Notice}>` : null}
+    ${sendErrors ? html`<${Notice} tone="danger" title="The form wasn’t sent">It shows an error: ${sendErrors.join('; ')}. Fix it in the application window, then press Submit there again.</${Notice}>` : null}
+    ${handedOver && live.submitting ? html`<${Notice} tone="info">The employer’s site is still answering. Wait for its confirmation page, and don’t press Submit again.</${Notice}>` : null}
+    ${windowClosed && !submitted ? html`<${Notice} tone="warn" title="The application window was closed">${live.sent ? 'The form sent your answers before the window closed. If you submitted it, press “I submitted this application” below, and don’t apply again. If you didn’t, press “Open & inspect application” to start over.' : 'Plainhand didn’t see anything sent. If you didn’t submit, press “Open & inspect application” to start over. Your reviewed answers are saved.'}</${Notice}>` : null}
+    ${sentPrompt}
+    ${observation && !submitted && !ownNotice ? html`<div class="observation">
+      <${Notice} tone=${['challenge', 'login', 'paused', 'needs-answers', 'unsupported'].includes(observation.state) ? 'warn' : 'neutral'}>${observation.message || 'Application inspected.'}</${Notice}>
+      ${observation.solver ? html`<${Notice}>${observation.solver.message}</${Notice}>` : null}
+      <div class="action-row">${observation.liveUrl ? html`<${LinkButton} href=${safeLink(observation.liveUrl)} external>View application browser</${LinkButton}>` : null}
+      ${['challenge', 'login', 'paused'].includes(observation.state) ? html`<${ActionButton} onClick=${async () => { const r = await api('browser/attention', { id: job.id }); toast(r.message); setLooks(n => n + 1); }}>Handle sign-in or verification</${ActionButton}>` : null}</div>
+    </div>` : observation && !submitted && ['closed', 'submit-error'].includes(observation.state) && !live ? html`<${Notice} tone="warn">${observation.message}</${Notice}>` : null}
+    ${plan?.navigation?.length && !submitted ? html`<p class="muted-text">Your agent took ${plan.navigation.length} navigation ${plan.navigation.length === 1 ? 'step' : 'steps'}.</p>` : null}
+    ${n && !submitted ? html`<p class="progress-note"><${Icon} name="check" /><span>${n} form ${n === 1 ? 'step' : 'steps'} processed in this run.</span></p>` : null}
+    ${reviewForm && !submitted ? (filledOnce
+      ? html`<details class="cal-within" key=${'reviewed-' + (plan.filledAt || '') + '-' + (plan.steps?.length || 0) + '-' + (plan.steps?.at(-1)?.at || '')}><summary>The answers you reviewed before filling (open to change them and fill again)</summary>${reviewForm}</details>`
+      : reviewForm) : null}
+    ${submitted ? null
+      : html`${checkpoint?.check ? html`<${PresubmitCheck} check=${checkpoint.check} />` : plan?.check ? html`<${PresubmitCheck} check=${plan.check} preview=${true} />` : null}${checkpointBlock}`}
+    ${manual && !submitted ? html`<${ManualKit} job=${job} title="Apply by hand" />` : submitted ? null : html`<div class="action-row"><${Button} class="ghost small" icon="file" onClick=${() => setManual(true)}>Apply by hand instead</${Button}></div>`}
     ${finish}`;
 }
 
@@ -468,7 +510,7 @@ export function StatusSelect({ job, id }) {
   async function change(event) {
     const value = event.currentTarget.value;
     if (value === 'Applied') { event.currentTarget.value = job.status; openDialog({ type: 'confirm-submit', id: job.id }); return; }
-    try { await api('jobs/update', { id: job.id, status: value }); toast('Tracker updated.'); refresh(); }
+    try { await api('jobs/update', { id: job.id, status: value }); toast(job.submittedAt && ['Apply', 'Evaluated'].includes(value) ? 'Tracker updated. The submitted record was cleared, so Plainhand can help with this application again.' : 'Tracker updated.'); refresh(); }
     catch (error) { event.currentTarget.value = job.status; toast(error.message, true); }
   }
   return html`<label class="visually-hidden" for=${selectId}>Status for ${job.company} ${job.title}</label><select class="compact-select" id=${selectId} value=${job.status} onChange=${change}>${STATUSES.map(s => html`<option value=${s}>${s}</option>`)}</select>`;
@@ -487,7 +529,7 @@ function timeline(job) {
   if (job.browserCheckpoint) add(job.browserCheckpoint.at || job.updatedAt || job.createdAt, 'Form progress saved', 'layers');
   for (const contact of job.record?.contacts || []) add(contact.addedAt, `Contact added: ${contact.name}${contact.role ? ', ' + contact.role : ''}`, 'user');
   for (const round of job.record?.interviews || []) add(round.date + 'T' + (round.time || '12:00') + ':00.000Z', `${round.stage} interview${round.time ? ' at ' + round.time : ''} (${round.status})`, 'calendar', true);
-  for (const change of job.statusHistory || []) add(change.at, `${change.from || 'New'} → ${change.to}`, 'arrow');
+  for (const change of job.statusHistory || []) add(change.at, `${change.from || 'New'} → ${change.to}${change.reason === 'not-submitted' ? ' · you said it was not submitted' : ''}`, 'arrow');
   const KINDS = { 'thank-you': 'Thank-you note', 'check-in': 'Check-in', reply: 'Reply' };
   for (const note of job.followups || []) if (note.status === 'sent') add(note.sentAt, `${KINDS[note.kind] || 'Follow-up'} sent${note.channel ? ' by ' + note.channel : ''}`, 'send');
   return entries.sort((a, b) => String(b.at).localeCompare(String(a.at)));
@@ -565,10 +607,25 @@ function RecordTab({ job }) {
 // ---------------------------------------------------------------------------
 export function ConfirmSubmissionDialog({ id }) {
   const job = store.state.jobs.find(j => j.id === id);
+  // What Plainhand saw in the application window, to show next to the question.
+  const [seen, setSeen] = useState(null);
+  useEffect(() => { let stop = false; api('apply/status', { id }).then(r => { if (!stop) setSeen(r.confirmation); }).catch(() => {}); return () => { stop = true; }; }, [id]);
   if (!job) return null;
   return html`<${Dialog} title="Confirm your submission" size="sm" onClose=${closeDialog}>
     <p>Did you personally submit your application for <strong>${job.title}</strong> at <strong>${job.company}</strong> and see confirmation on the employer’s site?</p>
-    <${Notice} tone="info">This only updates your tracker. Plainhand does not submit anything from this button.</${Notice}>
+    ${seen ? html`<${Notice} tone="success" title="What Plainhand saw"><ul class="plain-list">${(seen.lines || []).map((line, i) => html`<li key=${i}>${line}</li>`)}${seen.applicationId ? html`<li>Application ID: <strong>${seen.applicationId}</strong></li>` : null}</ul><p class="muted-text">If you confirm, the submitted time is when Plainhand saw this.</p></${Notice}>` : null}
+    <${Notice} tone="info">This only updates your tracker. Plainhand does not submit anything from this button. The application window is closed once you confirm.</${Notice}>
     <div class="dialog-actions"><${Button} class="ghost" data-autofocus onClick=${closeDialog}>Not yet</${Button}><${ActionButton} class="primary" icon="check" onClick=${async () => { await api('jobs/update', { id: job.id, status: 'Applied', confirmSubmitted: true }); closeDialog(); toast('Application recorded. Good luck with the next step.'); refresh(); }}>Yes, I submitted it</${ActionButton}></div>
+  </${Dialog}>`;
+}
+
+// Taking back "I submitted" (pressed by mistake, or the form was never sent).
+export function UnsubmitDialog({ id }) {
+  const job = store.state.jobs.find(j => j.id === id);
+  if (!job) return null;
+  return html`<${Dialog} title="Take back “I submitted”" size="sm" onClose=${closeDialog}>
+    <p>Did you not actually send your application for <strong>${job.title}</strong> at <strong>${job.company}</strong>?</p>
+    <${Notice} tone="info">This puts the role back to “Apply”, clears the submitted record and lets Plainhand help with the form again. It changes nothing on the employer’s site. If you did send it, keep it as submitted and don’t apply twice.</${Notice}>
+    <div class="dialog-actions"><${Button} class="ghost" data-autofocus onClick=${closeDialog}>Keep it as submitted</${Button}><${ActionButton} class="primary" icon="undo" onClick=${async () => { await api('jobs/unsubmit', { id: job.id }); closeDialog(); toast('Back to Apply. Nothing was sent by Plainhand.'); refresh(); }}>Yes, I haven’t submitted yet</${ActionButton}></div>
   </${Dialog}>`;
 }

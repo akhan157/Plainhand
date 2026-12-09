@@ -373,12 +373,14 @@ async function runApplicationScenario(scenario, { live, provider, retain, agentT
       }
     }
     const finalJob = (await app.workspace.load()).jobs.find(j => j.id === id);
-    let submission = null;
+    let submission = null, readback = null;
     if (portal.expect.submit) {
       const candidateDom = await browser.fillAsCandidate(persona.candidateAnswers || {});
       const payload = candidatePayload(scenario, persona, browser, finalJob, pdf, cover, candidateDom, candidateAnswered);
       const res = await fetch(sandbox.url + '/api/submissions', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(payload) });
       submission = await res.json();
+      // Confirming closes the application window, so read what it held first.
+      readback = await browser.readValues();
       if (submission.ok) await post(base, app.token, 'jobs/update', { id, status: 'Applied', confirmSubmitted: true });
     }
     const confirmed = (await app.workspace.load()).jobs.find(job => job.id === id);
@@ -394,7 +396,7 @@ async function runApplicationScenario(scenario, { live, provider, retain, agentT
       coverSha: cover?.sha || null,
       discardDetected,
       candidateAnswered,
-      readback: await browser.readValues(),
+      readback: readback ?? await browser.readValues(),
     };
     const usage = await app.workflow.usage.summary(await app.workspace.load());
     return {

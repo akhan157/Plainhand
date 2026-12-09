@@ -382,7 +382,8 @@ test('browser assistance fills only reviewed fields, rejects changed forms, and 
     await page.locator('[name=name]').evaluate(el => el.name = 'changed-name');
     await assert.rejects(application.fill(job, answers), /form changed/);
     await application.handoff(job.id);
-    await assert.rejects(application.fill(job, answers), /inspect/);
+    // The person has the browser: Plainhand refuses to fill, and says what to press to change that.
+    await assert.rejects(application.fill(job, answers), /hold the form again/);
     assert.equal(await page.evaluate(() => window.submits), 0);
     assert.equal(blockedWrites, 0);
   } finally { await application.closeAll(); }

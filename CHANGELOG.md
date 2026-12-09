@@ -19,6 +19,51 @@
   `PLAINHAND_VERSION` to a full commit or `refs/heads/<branch>` to try
   unreleased code. `latest`, `main` and release tags work as before.
 
+### After you take over the browser
+
+Found by auditing what Plainhand does after you submit an application yourself,
+on sandbox portals. Plainhand still never submits anything: the guard stays on
+until you press "Take over the browser", and nothing new can click, type or send
+once you have the browser.
+
+- **"I haven't submitted yet. Undo".** Pressed "I submitted this application" by
+  mistake? The Apply tab now has an undo that clears the submitted record,
+  returns the role to where it was and records the change in the status history.
+  The ten-minute Undo and the status menu (setting a role back to Apply) do the
+  same, so a role can no longer be "Apply" and locked as submitted at once.
+  Only you can do this; an agent cannot reopen an application you sent.
+- **Your own Submit click is no longer swallowed in silence.** If you press
+  Submit before "Take over the browser", the employer page shows a notice and the
+  Apply tab explains that Plainhand is holding the form and what to press.
+  "Resume inspection" after taking over now only looks at the page; it no longer
+  puts the guard back. Putting it back is its own button, "Let Plainhand hold the
+  form again".
+- **Plainhand notices what happened after you submit.** While you have the
+  browser it watches the application page (read only) and says "Looks like it
+  was sent. Mark as submitted?" when it sees a confirmation (the page address,
+  wording such as "Thank you for applying", a Lever application ID, or an Ashby
+  page that swaps in place). It says "The form wasn't sent. It shows an error: ..."
+  when the employer's site rejects a submit, and "still sending" while a slow
+  confirmation loads. It never records a submission; you confirm it.
+- **Resume inspection on a confirmation page no longer says to start again.** It
+  says the application was probably already sent and not to apply twice.
+- **A closed window is said to be closed.** Resume inspection and "Take over"
+  report it instead of opening a fresh, empty form that could lead to a second
+  application.
+- **The application window closes when you confirm,** instead of staying open,
+  signed in and unguarded.
+- **Forms embedded in an employer page** (a Greenhouse iframe) now follow the
+  handoff when they move to their next step. Before the handoff every frame
+  stays guarded.
+- **Plainer wording and no stale blocks.** The "Inspect the form again. Your
+  packet or browser session changed." message is replaced with what happened and
+  what to press. After you confirm, the Apply tab no longer shows "Before you
+  submit", "For you to answer" or the browser checkpoint. The submitted date says
+  whether it is when Plainhand saw the confirmation or the day you confirmed it.
+- `WORKFLOW.md` no longer promises a `data/follow-ups.md` entry at submit. The
+  app does not write one: follow-ups come from the Applied status and the
+  application's next action.
+
 ### Saying what Plainhand does today
 
 - **The website says it's a beta.** Home and Workspace on the hosted website
