@@ -25,7 +25,7 @@ test('the stand-in claude answers Plainhand’s calls, streamed or not, and logs
     assert.deepEqual(await executeAgent('claude', 'Return {"ok":true}. This is a connection test; no candidate data is included.', {}), { ok: true });
     const evaluated = await executeAgent('claude', 'Evaluate this job against the candidate evidence.', { job: { title: 'Engineer' } }, { onText: () => {} });
     assert.equal(evaluated.recommendation, 'Apply');
-    await assert.rejects(executeAgent('claude', 'A task nobody wrote a reply for.', {}), /not signed in|exited with code/);
+    await assert.rejects(executeAgent('claude', 'A task nobody wrote a reply for.', {}), /not signed in|Something went wrong while talking to Claude/);
     const calls = (await readFile(logFile, 'utf8')).trim().split('\n').map(line => JSON.parse(line));
     assert.deepEqual(calls.map(call => call.ok), [true, true, false]);
     for (const { argv } of calls) {

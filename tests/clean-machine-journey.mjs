@@ -60,9 +60,11 @@ const cleanEnv = (extra = {}) => ({ ...process.env, [pathKey]: [FAKE_BIN, local 
 
 // ── The launcher, as a person starts it ────────────────────────────────────
 let launches = 0;
-function startLauncher(args, env) {
-  const label = `launcher#${++launches} ${args.join(' ')}`.trim();
-  const child = win
+function startLauncher(args, env, command = null) {
+  const label = `launcher#${++launches} ${command ? command.label + ' ' : ''}${args.join(' ')}`.trim();
+  const child = command
+    ? spawn(command.file, command.args, { env, shell: command.shell || false, detached: !win, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] })
+    : win
     ? spawn(`"${LAUNCHER}"`, args, { env, shell: true, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] })
     : spawn(LAUNCHER, args, { env, detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
   const run = { child, label, output: '', exit: null };
@@ -72,18 +74,41 @@ function startLauncher(args, env) {
   child.on('error', error => { take(`spawn error: ${error.message}`); run.exit ||= { code: -1 }; });
   return run;
 }
+// The installed command starts Plainhand in the background and returns, so closing the
+// Terminal does not stop it; --foreground keeps it attached. Both print the address.
+const FOREGROUND_READY = /Plainhand is ready → (http:\/\/127\.0\.0\.1:\d+)/;
+const BACKGROUND_READY = /Plainhand is running in the background: (http:\/\/127\.0\.0\.1:\d+)/;
 async function ready(run, timeout = 120000) {
   const deadline = Date.now() + timeout;
   while (Date.now() < deadline) {
-    const match = run.output.match(/Plainhand is ready → (http:\/\/127\.0\.0\.1:\d+)/);
-    if (match) return match[1];
+    const foreground = run.output.match(FOREGROUND_READY);
+    if (foreground) { run.background = false; return foreground[1]; }
+    const background = run.output.match(BACKGROUND_READY);
+    if (background) {
+      const exit = await run.done;
+      assert.equal(exit.code, 0, `the launcher printed the address but exited with ${JSON.stringify(exit)}:\n${run.output}`);
+      run.background = true;
+      run.url = background[1];
+      return background[1];
+    }
     if (run.exit) throw new Error(`The launcher stopped before it was ready (${JSON.stringify(run.exit)}):\n${run.output}`);
     await new Promise(resolve => setTimeout(resolve, 250));
   }
   throw new Error(`The launcher was not ready after ${timeout / 1000}s:\n${run.output}`);
 }
+const answers = async url => { try { return /plainhand-session/.test(await (await fetch(url, { signal: AbortSignal.timeout(3000) })).text()); } catch { return false; } };
 async function stop(run) {
-  if (!run || run.exit) return;
+  if (!run) return;
+  if (run.background) {
+    // A background copy is stopped the way a person would: plainhand stop.
+    const stopped = await launcherOnce(['stop'], cleanEnv());
+    assert.equal(stopped.code, 0, stopped.output);
+    for (let waited = 0; waited < 20000 && await answers(run.url); waited += 500) await sleep(500);
+    assert.ok(!(await answers(run.url)), `plainhand stop left Plainhand running at ${run.url}:\n${stopped.output}`);
+    run.background = false;
+    return;
+  }
+  if (run.exit) return;
   if (win) spawnSync('taskkill', ['/pid', String(run.child.pid), '/T', '/F'], { stdio: 'ignore' });
   else { try { process.kill(-run.child.pid, 'SIGTERM'); } catch {} }
   const finished = await Promise.race([run.done, new Promise(resolve => setTimeout(() => resolve(null), 15000))]);
@@ -150,21 +175,21 @@ async function main() {
 
 // ── Phase 1: port, launcher, UI journey, update check ──────────────────────
 async function journey() {
-  // Port 3210 busy: a clear message, and another port works.
-  const squatter = net.createServer();
+  // Port 3210 taken by another program: Plainhand moves to the next free port and says
+  // so, and the other program keeps its port.
+  const squatter = net.createServer(socket => socket.end('not plainhand\n'));
   await listenOn(squatter, PORT);
   try {
-    const busy = await launcherOnce(['--no-open'], cleanEnv());
-    assert.notEqual(busy.code, 0, 'plainhand exited successfully while port 3210 was busy');
-    assert.match(busy.output, new RegExp(`Port ${PORT} is already in use\\. Try --port ${PORT + 1}\\.`), busy.output);
-    record('checks', `port ${PORT} busy: plainhand stops with a clear message`, `Port ${PORT} is already in use. Try --port ${PORT + 1}.`);
-    const other = startLauncher(['--no-open', '--port', String(PORT + 1)], cleanEnv());
+    const busy = startLauncher(['--no-open'], cleanEnv());
     try {
-      const url = await ready(other);
-      assert.equal(url, `http://127.0.0.1:${PORT + 1}`);
-      assert.equal((await fetch(url)).status, 200);
-      record('checks', `port ${PORT} busy: --port ${PORT + 1} serves the page`, url);
-    } finally { await stop(other); }
+      const url = await ready(busy);
+      assert.equal(url, `http://127.0.0.1:${PORT + 1}`, busy.output);
+      assert.match(busy.output, new RegExp(`Another program is using port ${PORT}, so Plainhand will use ${PORT + 1} instead\\.`), busy.output);
+      assert.ok(await answers(url), `Plainhand does not answer at ${url}`);
+      const other = await new Promise((resolve, reject) => { const socket = net.connect(PORT, '127.0.0.1'); let text = ''; socket.on('data', chunk => { text += chunk; }); socket.on('end', () => resolve(text)); socket.on('error', reject); });
+      assert.equal(other, 'not plainhand\n', 'the other program lost its port');
+      record('checks', `port ${PORT} busy: plainhand uses ${PORT + 1}, says so, and the other program keeps ${PORT}`, `${url}${busy.background ? ' (background)' : ''}`);
+    } finally { await stop(busy); }
   } finally { await new Promise(resolve => squatter.close(resolve)); }
   await sleep(500);
 
@@ -182,6 +207,12 @@ async function journey() {
     const base = await ready(run);
     assert.equal(base, `http://127.0.0.1:${PORT}`, 'the launcher uses the default port when it is free');
     record('checks', 'the launcher starts the app on the default port', base);
+    // Typing plainhand again (day two, or a second double-click) opens the running copy.
+    const again = await launcherOnce(['--no-open'], cleanEnv());
+    assert.equal(again.code, 0, again.output);
+    assert.match(again.output, new RegExp(`Plainhand is already running\\. Opening it: http://127\\.0\\.0\\.1:${PORT}`), again.output);
+    assert.ok(!new RegExp(`127\\.0\\.0\\.1:${PORT + 1}`).test(again.output), again.output);
+    record('checks', 'starting plainhand again opens the copy already running instead of a second one', again.output.trim());
     const context = await browser.newContext({ viewport: { width: 1360, height: 960 } });
     context.setDefaultTimeout(60000);
     page = await context.newPage();
@@ -366,17 +397,47 @@ async function verifyStandInArguments() {
 
 const workspaceFacts = s => ({ name: s.profile?.name, provider: s.provider, jobs: (s.jobs || []).map(job => ({ id: job.id, company: job.company, title: job.title, stage: job.stage })), format: s.resumeFormat?.source || null, understandingApproved: s.understanding?.approved === true });
 
+// What a new Terminal or Command Prompt window would have on PATH: never the launcher's
+// folder unless the installer put it in the shell's startup file (macOS) or the user's
+// Path setting (Windows). The stand-in claude stays first.
+const BIN_DIR = path.dirname(LAUNCHER);
+const withoutBin = value => String(value || '').split(path.delimiter).filter(dir => dir && path.resolve(dir) !== path.resolve(BIN_DIR)).join(path.delimiter);
+function dayTwoEnv() {
+  const base = withoutBin(local ? process.env[pathKey] : withoutNode(process.env[pathKey]));
+  if (!win) return { ...cleanEnv(), [pathKey]: [FAKE_BIN, base].join(path.delimiter) };
+  const query = spawnSync('reg', ['query', 'HKCU\\Environment', '/v', 'Path'], { encoding: 'utf8' });
+  const userPath = (String(query.stdout).match(/Path\s+REG_(?:EXPAND_)?SZ\s+(.*)/i) || [])[1]?.trim() || '';
+  assert.ok(userPath.split(';').some(dir => dir && path.resolve(dir) === path.resolve(BIN_DIR)), `the installer did not add ${BIN_DIR} to the user Path: ${userPath}`);
+  return { ...cleanEnv(), [pathKey]: [FAKE_BIN, base, withoutNode(userPath)].join(path.delimiter) };
+}
+function dayTwoCommand() {
+  if (win) return { label: 'cmd /c plainhand', file: 'cmd.exe', args: ['/d', '/c', 'plainhand --no-open'] };
+  const shell = process.env.SHELL && existsSync(process.env.SHELL) ? process.env.SHELL : '/bin/zsh';
+  // Terminal on a Mac opens a login shell; a Linux terminal window opens an interactive one.
+  const flags = process.platform === 'darwin' ? '-ilc' : '-ic';
+  return { label: `${path.basename(shell)} ${flags} plainhand`, file: shell, args: [flags, 'plainhand --no-open'] };
+}
+
 // ── Phase 2: the installer ran again over the same workspace ───────────────
 async function afterReinstall() {
   const before = JSON.parse(await readFile(path.join(OUT, 'workspace-before.json'), 'utf8'));
   assert.deepEqual(workspaceFacts(state()), before, 'the workspace file changed when the installer ran again');
   assert.ok(!existsSync(path.join(HOME, 'app', MARKER)), 'the second install did not replace the app folder');
   record('checks', 'running the installer again replaced the app and kept the workspace on disk', `${before.name}, ${before.jobs.length} job`);
+  const shortcut = win
+    ? path.join(process.env.APPDATA || path.join(os.homedir(), 'AppData', 'Roaming'), 'Microsoft', 'Windows', 'Start Menu', 'Programs', 'Plainhand.lnk')
+    : process.platform === 'darwin' ? path.join(os.homedir(), 'Applications', 'Plainhand.app', 'Contents', 'MacOS', 'Plainhand')
+    : path.join(process.env.XDG_DATA_HOME || path.join(os.homedir(), '.local', 'share'), 'applications', 'plainhand.desktop');
+  assert.ok(existsSync(shortcut), `the installer made no shortcut at ${shortcut}`);
+  if (!win) assert.ok(readFileSync(shortcut, 'utf8').includes(LAUNCHER), `the Mac app does not open ${LAUNCHER}`);
+  record('checks', 'day two: the installer left a shortcut to open Plainhand', shortcut);
   const browser = await chromium.launch({ headless: true });
-  const run = startLauncher(['--no-open'], cleanEnv());
+  // Day two: a new window, the bare word plainhand. No absolute path, no PATH set by us.
+  const run = startLauncher(['--no-open'], dayTwoEnv(), dayTwoCommand());
   let page;
   try {
     const base = await ready(run);
+    record('checks', 'day two: typing plainhand in a new window starts it', `${run.label} -> ${base}`);
     const context = await browser.newContext({ viewport: { width: 1360, height: 960 } });
     context.setDefaultTimeout(60000);
     page = await context.newPage();
@@ -406,5 +467,8 @@ try {
   process.exitCode = 1;
 } finally {
   await save();
+  // A background copy writes its own log in the workspace; keep it with the screenshots.
+  const appLog = path.join(WORKSPACE, 'data', 'plainhand', 'server.log');
+  if (existsSync(appLog)) await writeFile(path.join(OUT, `app-server-${phase}.log`), readFileSync(appLog));
   serverLog.end();
 }

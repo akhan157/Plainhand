@@ -86,6 +86,15 @@ schema and nothing else, and its sessions are read-only. **Run it again after an
 that adds a table**; the backup refuses to run, with a clear message, if a table is
 missing from its permissions, instead of saving an empty copy.
 
+Every backup also counts each table twice in one snapshot: once as the backup login sees
+it and once through `plainhand.backup_row_counts()`, which the same SQL file creates and
+which counts as the table owner. If any table differs (a read policy was narrowed later, or
+someone added a restrictive policy), the backup stops with "The backup role cannot see
+every row", uploads nothing and leaves `latest.json` naming the last good backup. Then
+`pg_dump` reads that same snapshot, so the counts in the completion record are the rows in
+the file. This needs the Session pooler (below): the transaction pooler cannot share a
+snapshot between two connections.
+
 Then, in Supabase → Connect, copy the **Session pooler** connection string (GitHub's
 runners have no IPv6, and Supabase's direct connection is IPv6 unless you buy the IPv4 add-on). Replace the user with
 `plainhand_backup.<project ref>` and the password with the one above. This whole string is
@@ -251,7 +260,7 @@ as the read-only role into a local S3-compatible (moto) bucket with a throwaway 
 `restore.sh` into a fresh database. It checks that every table and every user's workspace
 is identical afterwards, that the stored object contains no readable data, that a wrong
 key fails, that tampered, truncated and half-uploaded files are refused with a clear message
-and leave the target empty, that a failed backup never updates `latest.json`, that one
+and leave the target empty, that a failed backup never updates `latest.json`, that a read policy narrowed to one person or a restrictive policy makes the backup fail without touching `latest.json` while the last good backup still restores everyone, that one
 person's workspace can be restored without touching anyone else, and that the status
 check reports fresh, stale and missing backups.
 

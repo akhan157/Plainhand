@@ -250,11 +250,12 @@ test('a failed backup never updates the health record and its half-written file 
   assert.match(result.stderr, /cannot read every row of: later_table\. Run scripts\/cloud\/backup-role\.sql again/);
   await src.unsafe('drop table plainhand.later_table');
 
-  // 2. pg_dump fails part way (no SELECT on one table): the upload is cut short.
-  await src.unsafe('revoke select on plainhand.rate_limits from plainhand_backup');
+  // 2. pg_dump fails after the row check passed (a sequence the role cannot read; the
+  //    check counts table rows only): the upload is cut short.
+  await src.unsafe('create sequence plainhand.later_seq; revoke all on sequence plainhand.later_seq from plainhand_backup');
   const listBefore = s3('ls', `${prefix}/`).stdout;
   result = runBackup();
-  await src.unsafe('grant select on plainhand.rate_limits to plainhand_backup');
+  await src.unsafe('drop sequence plainhand.later_seq');
   assert.notEqual(result.status, 0);
   assert.match(result.stderr, /Backup FAILED/);
   const listAfter = s3('ls', `${prefix}/`).stdout;
@@ -268,6 +269,70 @@ test('a failed backup never updates the health record and its half-written file 
   assert.notEqual(result.status, 0);
   assert.match(result.stderr, /no completion record/);
   assert.equal(await hasSchema(target), false);
+});
+
+test('a read policy that hides rows fails the backup closed, keeps latest.json, and the last good backup still restores', { skip }, async () => {
+  const good = runBackup();
+  assert.equal(good.status, 0, good.stderr);
+  const latest = path.join(tmp, 'latest-rls.json');
+  assert.equal(s3('cp', `${prefix}/latest.json`, latest).status, 0);
+  const before = await readFile(latest, 'utf8');
+  const listBefore = s3('ls', `${prefix}/`).stdout;
+  const expectRefused = async (label, result) => {
+    assert.notEqual(result.status, 0, `${label}: the backup must fail\n${result.stdout}`);
+    assert.match(result.stderr, /The backup role cannot see every row/, label);
+    assert.match(result.stderr, /workspace_files/, label);
+    assert.doesNotMatch(result.stdout, /Backup complete/, label);
+    assert.equal(s3('cp', `${prefix}/latest.json`, latest).status, 0);
+    assert.equal(await readFile(latest, 'utf8'), before, `${label}: latest.json must not change`);
+  };
+  // 1. The owner narrows the backup role's policy to one person's rows. The role still has
+  //    "a SELECT policy", so a check that only looks for one would pass and the dump would
+  //    agree with its own (equally narrowed) row counts.
+  await src.unsafe(`alter policy plainhand_backup_read on plainhand.workspace_files using (user_id = '${PEOPLE[0].id}')`);
+  try { await expectRefused('narrowed permissive policy', runBackup()); }
+  finally { await src.unsafe('alter policy plainhand_backup_read on plainhand.workspace_files using (true)'); }
+  // 2. A RESTRICTIVE policy for every role ANDs with the backup role's own policy.
+  await src.unsafe(`create policy narrow_everyone on plainhand.workspace_files as restrictive for select to public using (user_id <> '${PEOPLE[1].id}')`);
+  try { await expectRefused('restrictive policy', runBackup()); }
+  finally { await src.unsafe('drop policy narrow_everyone on plainhand.workspace_files'); }
+  // 3. Set up before this check existed (no count function): refuse and say how to fix it.
+  await src.unsafe('drop function plainhand.backup_row_counts()');
+  let result = runBackup();
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /Run scripts\/cloud\/backup-role\.sql again as the database owner \(it adds the plainhand\.backup_row_counts function\)/);
+  const roleRun = run('psql', [urlFor(srcName), '-X', '-v', 'ON_ERROR_STOP=1', '-v', `backup_password=${backupPassword}`, '-f', path.join(scripts, 'backup-role.sql')]);
+  assert.equal(roleRun.status, 0, roleRun.stderr);
+  // 4. If row level security applies to the counting owner (FORCE ROW LEVEL SECURITY on a
+  //    non-superuser owner, as on Supabase, or a function owned by someone else), its own
+  //    count could be partial too: refuse rather than trust it. A plain role stands in.
+  const counter = 'ph_counter_' + randomBytes(3).toString('hex');
+  await src.unsafe(`create role ${counter} nologin; grant usage, create on schema plainhand to ${counter}; alter function plainhand.backup_row_counts() owner to ${counter}`);
+  try {
+    result = runBackup();
+    assert.notEqual(result.status, 0, result.stdout);
+    assert.match(result.stderr, /Row level security applies to accounts even for the database owner/);
+  } finally {
+    await src.unsafe(`alter function plainhand.backup_row_counts() owner to current_user; revoke all on schema plainhand from ${counter}; drop role ${counter}`);
+  }
+  assert.equal(s3('cp', `${prefix}/latest.json`, latest).status, 0);
+  assert.equal(await readFile(latest, 'utf8'), before, 'latest.json must not change');
+  // Nothing new was uploaded: the check runs before the dump.
+  assert.equal(s3('ls', `${prefix}/`).stdout, listBefore, 'a refused backup uploads nothing');
+  // The last good backup is still the one latest.json names, and it restores in full.
+  const target = await freshDb('rlsgood');
+  const restored = runRestore(target, `${prefix}/latest.json`);
+  assert.equal(restored.status, 0, restored.stderr);
+  const restoredSql = connect(urlFor(target), { max: 1 });
+  try {
+    const [{ n }] = await restoredSql`select count(distinct user_id)::int as n from plainhand.workspace_files`;
+    assert.equal(n, PEOPLE.length, 'every person is in the last good backup');
+  } finally { await restoredSql.end(); }
+  // With the full policy back, a backup succeeds again and its record counts every row.
+  const again = runBackup();
+  assert.equal(again.status, 0, again.stderr);
+  const [{ files }] = await src`select count(*)::int as files from plainhand.workspace_files`;
+  assert.match(again.stdout, new RegExp(`, ${files} workspace files\\)`));
 });
 
 test('one candidate can be restored without touching anyone else', { skip }, async () => {

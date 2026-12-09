@@ -27,3 +27,28 @@ begin
     execute format('create policy plainhand_backup_read on plainhand.%I for select to plainhand_backup using (true)', t.tablename);
   end loop;
 end $$;
+
+-- Exact row counts as the table owner sees them, for backup.sh to compare with what the
+-- backup role sees in the same snapshot. A read policy that was later narrowed, or a
+-- RESTRICTIVE policy added for everyone, makes the two differ and the backup fails
+-- instead of producing a smaller backup that agrees with its own counts. The function
+-- refuses to count a table where row level security still applies to its owner (FORCE
+-- ROW LEVEL SECURITY, or a table owned by someone else), so it cannot under-count either.
+create or replace function plainhand.backup_row_counts()
+returns table (table_name text, row_count bigint)
+language plpgsql stable security definer set search_path = pg_catalog
+as $$
+declare t record;
+begin
+  for t in select c.oid, c.relname from pg_class c join pg_namespace n on n.oid = c.relnamespace
+           where n.nspname = 'plainhand' and c.relkind in ('r', 'p') order by c.relname loop
+    if row_security_active(t.oid) then
+      raise exception 'Row level security applies to % even for the database owner, so its rows cannot be counted', t.relname;
+    end if;
+    table_name := t.relname;
+    execute format('select count(*) from plainhand.%I', t.relname) into row_count;
+    return next;
+  end loop;
+end $$;
+revoke all on function plainhand.backup_row_counts() from public;
+grant execute on function plainhand.backup_row_counts() to plainhand_backup;
