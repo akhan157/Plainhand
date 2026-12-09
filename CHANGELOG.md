@@ -2,6 +2,37 @@
 
 ## Unreleased
 
+### Fixes found by putting the novice-readiness changes together
+
+- **Adding a role no longer loses what you typed or swallows your Save click.** Two
+  quick changes (fast typing, autofill, a paste) could wipe the first field, and with
+  Company or Role empty, pressing Save started reading the link and greyed the button
+  under your click, so nothing was saved. Dialogs also no longer move the cursor out of
+  a field you already clicked. This was the intermittent "Evaluate fit" test failure;
+  the same fault showed up once on Windows in the clean-machine check.
+- **The website reads company and role from a Greenhouse, Lever or Ashby link,** as
+  the Add a job dialog says.
+- **Word resumes work on the website, and a scan or photo can be read by your own
+  Claude there too.** Nothing is sent until you press "Read it with Claude"; the file
+  is kept for at most a day and deleted when the text comes back; the text goes into
+  the resume box for you to check, and is saved only when you save.
+- **"Connected" on the website means Claude, recently, with access.** Another chat app
+  is never shown as Claude, an old contact says when Claude was last heard from, and
+  access you removed says so. Workspace now has the **Connected apps** list that the
+  sign-in page mentions, with Disconnect.
+- **"Looks like it was sent" needs real evidence.** A job page whose address merely
+  contains a word like "success" is no longer offered as a confirmation; an address
+  alone counts only after Plainhand saw your own Submit go out.
+- **Hosted backups fail rather than save a partial copy.** If a database read rule
+  hides any rows from the backup login, the backup stops, uploads nothing and leaves
+  the last good backup as the latest. The rows counted are the rows in the file.
+- **A new graduate's resume format note** no longer warns that drafts may lose a work
+  history section they don't have.
+- The clean-machine check follows the installed command into the background, checks the
+  busy-port move to the next port, opening an already-running copy, and day two (a new
+  Terminal or Command Prompt finds `plainhand`; the shortcut exists). A new hosted
+  journey check runs the production site on Postgres with the real connector sign-in.
+
 ### Clean-machine install and first-run check
 
 - **A new check installs Plainhand the way the README says on a clean Mac and a
