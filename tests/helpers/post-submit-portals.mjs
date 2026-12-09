@@ -140,6 +140,8 @@ export async function startPortals({ slowMs = 10000 } = {}) {
         <button type="button" onclick="${handler}">Continue</button></form>`));
     }
     if (host === HOSTS.greenhouse && url.pathname === '/acme/jobs/1004') return send(200, boardPage('gh-redirect', 'Trap Co'));
+    // An ordinary listing whose address happens to contain "success" (review finding): not a confirmation.
+    if (host === HOSTS.greenhouse && url.pathname === '/acme/success/jobs/engineer') return send(200, shell('Engineering position - Acme', '<h1>Engineering position</h1><p class="meta">Acme Success team · Boston</p><p>Join the customer success engineering group.</p>'));
     if (host === HOSTS.lever && url.pathname === '/embed-probe') return send(200, shell('Embed host', `<h1>Employer careers page</h1><iframe id="f" name="f" src="https://${HOSTS.greenhouse}/acme/jobs/1001/apply" style="width:100%;height:700px;border:1px solid #999"></iframe>`));
     if (host === HOSTS.lever && url.pathname === `/acme/${LEVER_ID}`) return send(200, boardPage('lever', PORTALS.lever.company));
     if (host === HOSTS.lever && url.pathname === `/acme/${LEVER_ID}/apply`) return send(200, applyPage('lever', PORTALS.lever.company, { action: `/acme/${LEVER_ID}/submit` }));

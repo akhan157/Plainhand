@@ -624,8 +624,8 @@ async function embedsApplication(page) {
 // after the candidate pressed Submit. Only a suggestion: nothing is recorded until the
 // candidate says so. Null when the page still looks like an application.
 const onPortalUrl = (url, root) => { try { return ATS_HOSTS.has(new URL(url).hostname.toLowerCase()) || Boolean(root && portalFrame(url, root)); } catch { return false; } };
-export async function sentObservation(page, root, read = null) {
-  read ||= await readSubmitSignals(page, url => onPortalUrl(url, root) || url === page.url()).catch(() => null);
+export async function sentObservation(page, root, read = null, { attempted = false } = {}) {
+  read ||= await readSubmitSignals(page, url => onPortalUrl(url, root) || url === page.url(), { attempted }).catch(() => null);
   const found = read?.confirmation;
   const onPortal = url => onPortalUrl(url, root);
   // An employer's own thank-you page, off the portal, needs both its address and its wording.
@@ -638,9 +638,9 @@ export async function sentObservation(page, root, read = null) {
     evidence: { lines: found.evidence, applicationId: found.applicationId, url: where },
   };
 }
-export async function browserObservation(page, fields = [], jobRoot = null, linkUrl = null, { detectSent = false } = {}) {
+export async function browserObservation(page, fields = [], jobRoot = null, linkUrl = null, { detectSent = false, attempted = false } = {}) {
   let root = jobRoot || (() => { try { return portalRoot(page.url()); } catch { return null; } })();
-  if (detectSent && !fields.length) { const sent = await sentObservation(page, root); if (sent) return sent; }
+  if (detectSent && !fields.length) { const sent = await sentObservation(page, root, null, { attempted }); if (sent) return sent; }
   const left = { state: 'unsupported', message: 'The application left the supported hiring portal.' };
   if (!root) return left;
   if (jobRoot && !portalFrame(page.url(), jobRoot)) {
@@ -812,7 +812,7 @@ export class ApplicationBrowser {
     if (session.handedOff && (rearm || session.handoffKind === 'attention')) await this.rearm(session);
     await this.saveSession(session);
     session.fields = await fieldsOn(session.page);
-    session.observation = await browserObservation(session.page, session.fields, session.root, session.job.url, { detectSent: true });
+    session.observation = await browserObservation(session.page, session.fields, session.root, session.job.url, { detectSent: true, attempted: Boolean(session.signals?.attemptAt) });
     this.noteSent(session, session.observation);
     await this.settleHeld(session);
     return session.fields;
@@ -908,7 +908,7 @@ export class ApplicationBrowser {
     watch.busy = true;
     try {
       if (closedSession(session)) { this.stopWatch(session); return; }
-      const read = await withTimeout(readSubmitSignals(session.page, url => portalFrame(url, session.root) || url === session.page.url()), 3000);
+      const read = await withTimeout(readSubmitSignals(session.page, url => portalFrame(url, session.root) || url === session.page.url(), { attempted: Boolean(session.signals?.attemptAt) }), 3000);
       if (!read || !session.watch) return;
       const signals = session.signals;
       // Messages already on the page when the person took over are not errors from a submit.
@@ -931,7 +931,7 @@ export class ApplicationBrowser {
     // The employer's site is still answering the person's Submit: say so without reading a
     // page that is in the middle of changing.
     if (session.handedOff && session.handoffKind === 'submit' && session.signals?.submitting) return session.observation = this.handoverObservation(session, { state: 'ready' });
-    const observation = await browserObservation(session.page, await fieldsOn(session.page), session.root, session.job.url, { detectSent: true });
+    const observation = await browserObservation(session.page, await fieldsOn(session.page), session.root, session.job.url, { detectSent: true, attempted: Boolean(session.signals?.attemptAt) });
     this.noteSent(session, observation);
     if (observation.state === 'login' && session.savedSession) {
       Object.assign(observation, {

@@ -19,18 +19,36 @@ const APPLICATION_ID = /\bapplication\s*(?:id|number|reference|ref)\b\s*(?:is|:|
 // The error wording is the portal's own. These only choose which on-page text to quote.
 const ERROR_SELECTOR = '[role="alert"],[aria-live="assertive"],.error,.errors,.error-message,.field-error,.form-error,.validation-error,.alert-danger,[class*="ErrorMessage"],[data-testid*="error" i]';
 
+// The address's own last step (or the step before a trailing ID, as in
+// /confirmation/8F3K2). A word earlier in the path names a page, not a finished
+// application: /success/jobs/engineer is a job listing.
+// Digits, a UUID or an upper-case code; never a lower-case slug such as engineer-2.
+const ID_SEGMENT = /^(?:\d{3,20}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|(?=[A-Z0-9-]*\d)[A-Z0-9][A-Z0-9-]{3,40})$/;
+function confirmationSegment(path) {
+  const parts = path.split('/').filter(Boolean);
+  const last = parts.at(-1) || '';
+  if (CONFIRMATION_SEGMENT.test(last)) return last;
+  const before = parts.at(-2) || '';
+  return ID_SEGMENT.test(last) && !CONFIRMATION_SEGMENT.test(last) && CONFIRMATION_SEGMENT.test(before) ? before : '';
+}
+
 // Pure: decide from what the page shows. `fieldCount` is the number of visible, editable
-// controls: a form that is still there is not a confirmation page.
-export function classifyConfirmation({ url = '', text = '', fieldCount = 0 } = {}) {
+// controls: a form that is still there is not a confirmation page. `attempted` is true
+// when Plainhand saw the person's own Submit go out in this window. An address alone is
+// only enough after that; wording or an application ID on the page are enough by themselves.
+export function classifyConfirmation({ url = '', text = '', fieldCount = 0, attempted = false } = {}) {
   const evidence = [];
   let path = '';
   try { path = new URL(url).pathname; } catch {}
-  const segment = path.split('/').filter(Boolean).find(part => CONFIRMATION_SEGMENT.test(part));
+  const segment = confirmationSegment(path);
   const phrase = CONFIRMATION_TEXT.map(rx => String(text).match(rx)).find(Boolean);
   const id = String(text).match(APPLICATION_ID)?.[1] || '';
+  const none = { confirmed: false, evidence, applicationId: '' };
   // A form that is still on the page is not a confirmation, unless the address and the
   // wording both say so (an employer's thank-you page with a newsletter box).
-  if (fieldCount > 0 && !(segment && phrase)) return { confirmed: false, evidence, applicationId: '' };
+  if (fieldCount > 0 && !(segment && phrase)) return none;
+  // An address with no wording and no ID, and no Submit seen: not enough to ask the person.
+  if (segment && !phrase && !id && !attempted) return none;
   if (segment) evidence.push(`The page address ends in “${segment}”.`);
   if (phrase) evidence.push(`The page says “${phrase[0].replace(/\s+/g, ' ').trim().slice(0, 120)}”.`);
   // An application ID alone is only a hint; with wording or an address it is evidence too.
@@ -65,7 +83,7 @@ function probe(selector) {
 
 // Read every frame the page has on the portal and combine the facts. `inPortal(url)` says
 // which frames belong to the application. Frames that fail to answer are skipped.
-export async function readSubmitSignals(page, inPortal = () => true) {
+export async function readSubmitSignals(page, inPortal = () => true, { attempted = false } = {}) {
   const out = { url: '', fieldCount: 0, text: '', alerts: [], invalid: 0, held: 0, attemptAt: 0, confirmation: null };
   const seen = [];
   for (const frame of page.frames()) {
@@ -84,7 +102,8 @@ export async function readSubmitSignals(page, inPortal = () => true) {
   out.held = Math.max(...seen.map(item => item.held));
   out.attemptAt = Math.max(...seen.map(item => item.submitAt));
   // The embedded application (an ATS frame) decides when the host page is only a wrapper.
-  const verdicts = seen.map(item => classifyConfirmation({ url: item.url, text: item.text, fieldCount: out.fieldCount }));
+  const tried = Boolean(attempted || out.attemptAt);
+  const verdicts = seen.map(item => classifyConfirmation({ url: item.url, text: item.text, fieldCount: out.fieldCount, attempted: tried }));
   const best = verdicts.find(item => item.confirmed);
   if (best) out.confirmation = best;
   return out;

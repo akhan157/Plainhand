@@ -37,9 +37,13 @@ async function until(fn, { timeout = 15000, step = 100, what = 'condition' } = {
 // ── The pure part: what counts as a confirmation page ─────────────────────────
 test('confirmation detection reads address, wording and application ID, and never a form that is still open', () => {
   const yes = (input, ...parts) => { const out = classifyConfirmation(input); assert.equal(out.confirmed, true, JSON.stringify(input)); for (const part of parts) assert.match(out.evidence.join(' '), part); return out; };
-  yes({ url: 'https://boards.greenhouse.io/acme/jobs/1/confirmation' }, /confirmation/);
-  yes({ url: 'https://jobs.lever.co/acme/abc/thanks' }, /thanks/);
-  yes({ url: 'https://example.invalid/careers/applied' }, /applied/);
+  // An address alone counts once Plainhand saw the person's Submit go out.
+  yes({ url: 'https://boards.greenhouse.io/acme/jobs/1/confirmation', attempted: true }, /confirmation/);
+  yes({ url: 'https://jobs.lever.co/acme/abc/thanks', attempted: true }, /thanks/);
+  yes({ url: 'https://example.invalid/careers/applied', attempted: true }, /applied/);
+  yes({ url: 'https://example.invalid/apply/confirmation/8F3K2', attempted: true }, /confirmation/);
+  // With wording, no Submit needs to have been seen (Resume inspection on a page the person reached alone).
+  yes({ url: 'https://boards.greenhouse.io/acme/jobs/1/confirmation', text: 'Thank you for applying to Acme.' }, /confirmation/, /Thank you for applying/);
   yes({ url: 'https://example.invalid/x', text: 'Thank you for applying to Acme.' }, /Thank you for applying/);
   yes({ url: 'https://example.invalid/x', text: 'Your application was successfully submitted.' }, /successfully submitted/);
   yes({ url: 'https://example.invalid/x', text: 'We’ve received your application and will be in touch.' }, /received your application/);
@@ -49,6 +53,15 @@ test('confirmation detection reads address, wording and application ID, and neve
   assert.equal(classifyConfirmation({ url: 'https://example.invalid/apply', text: 'Thank you for applying', fieldCount: 4 }).confirmed, false);
   // A job whose title merely contains the word is not a confirmation address.
   assert.equal(classifyConfirmation({ url: 'https://example.invalid/jobs/applied-scientist' }).confirmed, false);
+  // Review finding: an ordinary listing whose path contains "success" is not a confirmation,
+  // whether or not a Submit was seen, and an address alone with no Submit is not enough.
+  for (const attempted of [false, true]) {
+    assert.equal(classifyConfirmation({ url: 'https://example.invalid/success/jobs/engineer', text: 'Engineering position', fieldCount: 0, attempted }).confirmed, false);
+    assert.equal(classifyConfirmation({ url: 'https://example.invalid/thank-you/careers/roles', text: 'Open roles', attempted }).confirmed, false);
+    assert.equal(classifyConfirmation({ url: 'https://example.invalid/jobs/applied/engineer-2', text: 'Engineer', attempted }).confirmed, false);
+  }
+  assert.equal(classifyConfirmation({ url: 'https://boards.greenhouse.io/acme/jobs/1/confirmation', text: 'Acme careers' }).confirmed, false);
+  assert.equal(classifyConfirmation({ url: 'https://example.invalid/success', text: '' }).confirmed, false);
   // An ID with no confirmation around it is not evidence.
   assert.equal(classifyConfirmation({ url: 'https://example.invalid/x', text: 'Application ID is required' }).confirmed, false);
   assert.equal(classifyConfirmation({ url: 'https://example.invalid/x', text: 'Please describe your project.' }).confirmed, false);
@@ -182,6 +195,26 @@ test('Greenhouse-style redirect: the confirmation page is noticed, with the time
   assert.match(status.message, /don’t apply again/i);
   assert.doesNotMatch(status.message, /Open the original posting/);
   assert.equal(await flagOf(page), false);
+  await application.close(job.id);
+});
+
+test('a listing whose address contains “success”, reached without submitting, is never offered as sent', async () => {
+  const job = jobFor('gh-redirect', 'success-listing');
+  await application.open(job);
+  const page = pageOf(job.id);
+  await application.handoff(job.id);
+  const base = portals.received.length;
+  await page.goto(`https://${HOSTS.greenhouse}/acme/success/jobs/engineer`);
+  await page.getByRole('heading', { name: 'Engineering position' }).waitFor();
+  // Give the watcher (1 s timer, navigation and page events) several looks.
+  await page.waitForTimeout(3500);
+  const info = await application.sessionInfo(job.id);
+  assert.equal(info.confirmation, null, 'no “Looks like it was sent” for a job listing');
+  assert.equal(info.sent, false);
+  await application.resume(job);
+  const status = await application.status(job.id);
+  assert.notEqual(status.state, 'submitted-detected', status.message);
+  assert.equal(portals.received.length, base, 'nothing was sent');
   await application.close(job.id);
 });
 
