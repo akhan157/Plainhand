@@ -20,7 +20,7 @@ async function choose(page, data = sample) {
 test('upload preview, keyboard cancel, explicit replacement and refresh; accessible controls', async ({ page }) => {
   await page.goto(app.base + '/#workspace');
   await choose(page);
-  const dialog = page.getByRole('dialog', { name: 'Import this workspace?' });
+  const dialog = page.getByRole('dialog', { name: 'Import these files?' });
   await expect(dialog).toBeVisible(); await expect(dialog.getByText('1 role, 0 submitted')).toBeVisible();
   await expect(dialog.getByText(/pending proposals/)).toBeVisible();
   expect((await app.workspaces.get('alice').load()).jobs).toHaveLength(0);
@@ -40,7 +40,7 @@ test('invalid JSON and stale replacement keep the current workspace', async ({ p
   await page.goto(app.base + '/#workspace'); await choose(page, '{invalid');
   await expect(page.getByText(/not valid JSON/)).toBeVisible();
   await choose(page);
-  await expect(page.getByRole('dialog', { name: 'Import this workspace?' })).toBeVisible();
+  await expect(page.getByRole('dialog', { name: 'Import these files?' })).toBeVisible();
   await app.workspaces.get('alice').mutate(s => { s.profile.name = 'Newer edit'; });
   await page.getByRole('button', { name: 'Replace and import' }).click();
   await expect(page.getByText('Your workspace changed. Preview the replacement again.')).toBeVisible();

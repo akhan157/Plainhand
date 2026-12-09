@@ -19,6 +19,8 @@ import { candidate, fixtureProviders } from '../plainhand/test-fixtures.mjs';
 import { fakeClaudeDir, FAKE_CLAUDE_OUTPUT } from './helpers/fake-claude.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+// Passed to the shell as an environment value, not spliced into the command text.
+const INSTALL_SH = path.join(ROOT, 'install.sh');
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 const JARGON = /exit(?:ed)? (?:with )?code|\bCLI\b|terminal|\bagent\b/i;
 
@@ -204,7 +206,7 @@ test('the installer moves an old in-app connector into the workspace and leaves 
     const app = path.join(home, 'app'), workspace = path.join(home, 'workspace');
     await mkdir(path.join(app, 'data/plainhand/connectors/claude'), { recursive: true });
     await writeFile(path.join(app, 'data/plainhand/connectors/claude/marker'), 'old');
-    const run = () => spawnSync('sh', ['-c', `PLAINHAND_INSTALL_LIB=1 . "${ROOT}/install.sh"; APP="${app}"; WORKSPACE="${workspace}"; keep_connectors`], { env: { PATH: process.env.PATH, HOME: home }, encoding: 'utf8' });
+    const run = () => spawnSync('sh', ['-c', `PLAINHAND_INSTALL_LIB=1 . "$PLAINHAND_INSTALL_SH"; APP="$TEST_APP"; WORKSPACE="$TEST_WORKSPACE"; keep_connectors`], { env: { PATH: process.env.PATH, HOME: home, PLAINHAND_INSTALL_SH: INSTALL_SH, TEST_APP: app, TEST_WORKSPACE: workspace }, encoding: 'utf8' });
     assert.equal(run().status, 0);
     assert.equal(await readFile(path.join(workspace, 'data/plainhand/connectors/claude/marker'), 'utf8'), 'old');
     // A second update, with a connector already in the workspace, must not overwrite it.
@@ -358,7 +360,7 @@ test('a problem report built from a populated fictional workspace contains none 
     // What support needs is there.
     assert.match(report, /Plainhand version: \d+\.\d+\.\d+/);
     assert.match(report, new RegExp(`Computer: ${process.platform}`));
-    assert.match(report, new RegExp(`Node\\.js: ${process.versions.node.replace(/\./g, '\\.')}`));
+    assert.ok(report.includes(`Node.js: ${process.versions.node}`), 'report names the Node.js version');
     assert.match(report, /Connected AI: Claude/);
     assert.match(report, /prepare failed/);
     assert.match(report, /interview failed.*usage limit.*7:50pm/);
@@ -460,7 +462,7 @@ test('the installer adds the folder to the right startup file once, and a new sh
     const seen = new Set();
     for (const [shell, profile] of shells) {
       const kind = path.basename(shell); if (seen.has(kind)) continue; seen.add(kind);
-      const run = script => spawnSync('sh', ['-c', `PLAINHAND_INSTALL_LIB=1 . "${ROOT}/install.sh"; ${script}`], { env: { PATH: '/usr/bin:/bin', HOME: home, SHELL: shell }, encoding: 'utf8' });
+      const run = script => spawnSync('sh', ['-c', `PLAINHAND_INSTALL_LIB=1 . "$PLAINHAND_INSTALL_SH"; ${script}`], { env: { PLAINHAND_INSTALL_SH: INSTALL_SH, PATH: '/usr/bin:/bin', HOME: home, SHELL: shell }, encoding: 'utf8' });
       const first = run('add_to_path && echo added');
       assert.match(first.stdout, /added/, first.stderr);
       const again = run('add_to_path && echo again');
@@ -473,10 +475,10 @@ test('the installer adds the folder to the right startup file once, and a new sh
     }
     // The file is left alone when the person opts out, and an existing file keeps its other lines.
     await writeFile(path.join(home, '.zshrc'), 'alias ll="ls -l"\n');
-    const optOut = spawnSync('sh', ['-c', `PLAINHAND_INSTALL_LIB=1 . "${ROOT}/install.sh"; EDIT_PROFILE=0; add_to_path || echo skipped`], { env: { PATH: '/usr/bin:/bin', HOME: home, SHELL: '/bin/zsh' }, encoding: 'utf8' });
+    const optOut = spawnSync('sh', ['-c', `PLAINHAND_INSTALL_LIB=1 . "$PLAINHAND_INSTALL_SH"; EDIT_PROFILE=0; add_to_path || echo skipped`], { env: { PLAINHAND_INSTALL_SH: INSTALL_SH, PATH: '/usr/bin:/bin', HOME: home, SHELL: '/bin/zsh' }, encoding: 'utf8' });
     assert.match(optOut.stdout, /skipped/);
     assert.equal(await readFile(path.join(home, '.zshrc'), 'utf8'), 'alias ll="ls -l"\n');
-    spawnSync('sh', ['-c', `PLAINHAND_INSTALL_LIB=1 . "${ROOT}/install.sh"; add_to_path`], { env: { PATH: '/usr/bin:/bin', HOME: home, SHELL: '/bin/zsh' } });
+    spawnSync('sh', ['-c', `PLAINHAND_INSTALL_LIB=1 . "$PLAINHAND_INSTALL_SH"; add_to_path`], { env: { PLAINHAND_INSTALL_SH: INSTALL_SH, PATH: '/usr/bin:/bin', HOME: home, SHELL: '/bin/zsh' } });
     assert.equal((await readFile(path.join(home, '.zshrc'), 'utf8')).startsWith('alias ll="ls -l"\n'), true);
   } finally { await rm(home, { recursive: true, force: true }); }
 });
@@ -484,7 +486,7 @@ test('the installer adds the folder to the right startup file once, and a new sh
 test('the installer makes an app-menu entry and ends with one plain "Next time" sentence', async () => {
   const home = await mkdtemp(path.join(tmpdir(), 'plainhand-short-'));
   try {
-    const result = spawnSync('sh', ['-c', `PLAINHAND_INSTALL_LIB=1 . "${ROOT}/install.sh"; APP=/x; make_shortcut; next_time_sentence plainhand linux; next_time_sentence "$BIN_DIR/plainhand" ""; next_time_sentence plainhand mac`], { env: { PATH: '/usr/bin:/bin', HOME: home, XDG_DATA_HOME: path.join(home, 'share') }, encoding: 'utf8' });
+    const result = spawnSync('sh', ['-c', `PLAINHAND_INSTALL_LIB=1 . "$PLAINHAND_INSTALL_SH"; APP=/x; make_shortcut; next_time_sentence plainhand linux; next_time_sentence "$BIN_DIR/plainhand" ""; next_time_sentence plainhand mac`], { env: { PLAINHAND_INSTALL_SH: INSTALL_SH, PATH: '/usr/bin:/bin', HOME: home, XDG_DATA_HOME: path.join(home, 'share') }, encoding: 'utf8' });
     const lines = result.stdout.trim().split('\n');
     if (process.platform === 'linux') {
       const desktop = await readFile(path.join(home, 'share/applications/plainhand.desktop'), 'utf8');
@@ -524,7 +526,7 @@ test('the install script is quiet by default, keeps detail behind --verbose, and
 });
 
 test('the installer’s quiet step keeps output in a log and shows it only when the step fails', async () => {
-  const run = script => spawnSync('sh', ['-c', `PLAINHAND_INSTALL_LIB=1 . "${ROOT}/install.sh"; TMP=$(mktemp -d); LOG="$TMP/install.log"; VERBOSE=0; ${script}`], { env: { PATH: '/usr/bin:/bin', HOME: '/tmp' }, encoding: 'utf8' });
+  const run = script => spawnSync('sh', ['-c', `PLAINHAND_INSTALL_LIB=1 . "$PLAINHAND_INSTALL_SH"; TMP=$(mktemp -d); LOG="$TMP/install.log"; VERBOSE=0; ${script}`], { env: { PLAINHAND_INSTALL_SH: INSTALL_SH, PATH: '/usr/bin:/bin', HOME: '/tmp' }, encoding: 'utf8' });
   const ok = run('step "A step" sh -c "echo noisy npm notice; echo more"; echo finished');
   assert.equal(ok.stdout.trim(), 'finished');
   assert.equal(ok.stderr, '');
