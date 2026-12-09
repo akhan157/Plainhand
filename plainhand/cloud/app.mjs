@@ -289,7 +289,9 @@ export function createCloudApp(deps) {
     contexts.delete(userId);
   }
 
-  async function stateFor({ workspace, workflow, registry }) {
+  // Which connector clients still hold access, so a removed connection is not shown as live.
+  const grantsFor = async userId => { try { return oauth?.listGrants ? await oauth.listGrants(userId) : null; } catch { return null; } };
+  async function stateFor({ workspace, workflow, registry }, userId) {
     const state = await workspace.load();
     const context = await workspace.context(state);
     for (const job of state.jobs) job.stale = packetIsStale(job, context);
@@ -303,7 +305,7 @@ export function createCloudApp(deps) {
       // older message that has no id of its own.
       conversation: (state.conversation || []).map(message => ({ ...message, key: storyKey(message) })),
       connectionCheck: await readConnectionCheck(workspace),
-      connection: await readConnection(workspace),
+      connection: await readConnection(workspace, { grants: await grantsFor(userId) }),
       onboarding: JSON.parse(await workspace.read('data/plainhand/onboarding.json') || 'null'),
       answerBank: await new AnswerBank(workspace).load(),
       corrections: await new Corrections(workspace).list(),
@@ -330,8 +332,8 @@ export function createCloudApp(deps) {
     if (req.method === 'GET') {
       if (p === '/api/connection-check') return json(res, 200, await readConnectionCheck(workspace));
       // The Connect Claude page polls this: null until a chat app has contacted Plainhand.
-      if (p === '/api/connection') return json(res, 200, await readConnection(workspace));
-      if (p === '/api/state') return json(res, 200, await stateFor(ctx));
+      if (p === '/api/connection') return json(res, 200, await readConnection(workspace, { grants: await grantsFor(account.userId) }));
+      if (p === '/api/state') return json(res, 200, await stateFor(ctx, account.userId));
       if (p === '/api/account') return json(res, 200, { email: account.email, createdAt: account.createdAt, usage: await workspace.storage.usage?.() });
       if (p === '/api/events') {
         // Compatibility for older clients. The hosted UI now polls /api/state while

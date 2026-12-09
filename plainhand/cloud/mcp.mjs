@@ -57,8 +57,14 @@ export async function handleMcp(req, res, { userId, grant, workspace, registry, 
     return { ...(result.status === 'failed' || result.status === 'interrupted' ? { isError: true } : {}), content: [text(JSON.stringify(result)), ...(result.status === 'step' ? [text(TAINT_NOTE), text(LOOP)] : [])], structuredContent: result };
   };
   // The website's "Connected" light: the first authenticated tools request, then the first call.
-  const seen = tool => recordConnectionSeen(workspace, { tool, clientId: grant?.clientId });
+  const seen = (tool, ok = false) => recordConnectionSeen(workspace, { tool, ok, clientId: grant?.clientId, kind: grant?.clientKind });
+  // A tool call that finished without an error is what "Claude has done a step" means on the website.
   async function callTool(name, raw = {}) {
+    const result = await runTool(name, raw);
+    if (!result?.isError) await seen(true, true);
+    return result;
+  }
+  async function runTool(name, raw = {}) {
     await seen(true);
     try {
       if (name === UNDO_TOOL) {

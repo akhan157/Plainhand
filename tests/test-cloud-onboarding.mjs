@@ -100,10 +100,22 @@ test('Claude needs no plan; an unknown plan or provider is still refused; websit
 test('prompts, links and connection summary: short, plain, encoded, honest about use', () => {
   assert.equal(claudeNewChatUrl('Use Plainhand to draft my master resume.'), 'https://claude.ai/new?q=Use%20Plainhand%20to%20draft%20my%20master%20resume.');
   assert.equal(claudeNewChatUrl('a&b=c d'), 'https://claude.ai/new?q=a%26b%3Dc%20d');
-  assert.deepEqual(connectionSummary(null), { connected: false, used: false });
+  assert.deepEqual(connectionSummary(null), { connected: false, used: false, state: 'none', otherName: null });
   const now = Date.parse('2026-12-08T12:00:00Z');
-  assert.deepEqual(connectionSummary({ firstSeenAt: '2026-12-08T11:00:00Z', lastSeenAt: '2026-12-08T11:30:00Z', firstToolAt: null }, now), { connected: true, used: false, idleDays: 0 });
-  assert.deepEqual(connectionSummary({ firstSeenAt: '2026-12-01T11:00:00Z', lastSeenAt: '2026-12-05T11:00:00Z', firstToolAt: '2026-12-01T11:05:00Z' }, now), { connected: true, used: true, idleDays: 3 });
+  const claude = (extra = {}) => ({ claude: { firstSeenAt: '2026-12-08T11:00:00Z', lastSeenAt: '2026-12-08T11:30:00Z', firstToolAt: null, lastOkAt: null, active: true, ...extra }, others: [] });
+  // Reached, no step yet: green, but says a step hasn't happened.
+  assert.deepEqual(connectionSummary(claude(), now), { connected: true, used: false, state: 'connected', idleDays: 0, lastOkDays: null, otherName: null });
+  // A step finished: "used" comes from a successful call, not from contact.
+  assert.equal(connectionSummary(claude({ firstToolAt: '2026-12-08T11:31:00Z' }), now).used, false);
+  assert.deepEqual(connectionSummary(claude({ firstSeenAt: '2026-12-01T11:00:00Z', lastSeenAt: '2026-12-05T11:00:00Z', lastOkAt: '2026-12-05T11:00:00Z' }), now), { connected: true, used: true, state: 'connected', idleDays: 3, lastOkDays: 3, otherName: null });
+  // Review findings: another client is not Claude; an old contact is not green; removed access is not connected.
+  assert.deepEqual(connectionSummary({ claude: null, others: [{ kind: 'chatgpt', lastSeenAt: '2026-12-08T11:00:00Z' }] }, now), { connected: false, used: false, state: 'other', otherName: 'ChatGPT' });
+  assert.equal(connectionSummary({ claude: null, others: [{ kind: 'other' }] }, now).otherName, 'another app');
+  assert.equal(connectionSummary({ claude: null, others: [], unknown: { lastSeenAt: '2026-12-01T00:00:00Z' } }, now).state, 'other');
+  assert.equal(connectionSummary(claude({ lastSeenAt: '2026-11-20T00:00:00Z' }), now).state, 'stale');
+  assert.equal(connectionSummary(claude({ active: false }), now).state, 'disconnected');
+  assert.equal(connectionSummary(claude({ active: false }), now).connected, false);
+  assert.equal(connectionSummary(claude({ active: null }), now).state, 'connected', 'unknown access (no grant list) is not called removed');
   for (const prompt of EXAMPLE_PROMPTS) { assert.match(prompt, /^Use Plainhand to /); assert.ok(prompt.length < 80); }
   // Claude's steps name every button the way Claude does, and the failure copy covers each known case.
   const steps = setupCoverage.claude.steps.map(s => s.text).join(' ');

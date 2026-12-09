@@ -5,7 +5,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { handleMcp, CONNECTION_CHECK_FILE } from '../plainhand/cloud/mcp.mjs';
 import { connectionResult } from '../plainhand/web/ui/connect-data.mjs';
-import { readConnectionCheck, readConnection, recordConnectionSeen, CONNECTION_SEEN_PATH, CONNECTION_CHECK_PATH, SEEN_REFRESH_MS } from '../plainhand/cloud/connection-check.mjs';
+import { readConnectionCheck, readConnection, recordConnectionSeen, clientKind, CONNECTION_SEEN_PATH, CONNECTION_CHECK_PATH, SEEN_REFRESH_MS } from '../plainhand/cloud/connection-check.mjs';
 import { Workspace } from '../plainhand/store.mjs';
 import { MemoryStorage } from '../plainhand/storage.mjs';
 import { Workflow } from '../plainhand/workflow.mjs';
@@ -26,15 +26,18 @@ async function harness(t, contexts = null) {
   contexts ||= { alice: await context(), bob: await context() };
   const server = http.createServer((req, res) => {
     const userId = req.headers.authorization?.slice(7) || 'alice';
-    handleMcp(req, res, { ...contexts[userId], userId, grant: { clientId: 'trusted-client' }, siteUrl: 'https://plainhand.test' }).catch(e => { res.writeHead(500); res.end(e.message); });
+    // The grant's client kind comes from its registered sign-in addresses (see clientKind); the
+    // fixture picks it with a header so one test can connect Claude and another app.
+    const kind = req.headers['x-fixture-kind'] || 'claude';
+    handleMcp(req, res, { ...contexts[userId], userId, grant: { clientId: kind === 'claude' ? 'trusted-client' : `${kind}-client`, clientKind: kind }, siteUrl: 'https://plainhand.test' }).catch(e => { res.writeHead(500); res.end(e.message); });
   });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   const url = new URL(`http://127.0.0.1:${server.address().port}/mcp`);
   const clients = [];
   t.after(async () => { await Promise.all(clients.map(c => c.close())); await new Promise(resolve => server.close(resolve)); });
-  async function connect(userId = 'alice') {
+  async function connect(userId = 'alice', kind = 'claude') {
     const client = new Client({ name: 'fixture-chat', version: '1.0' });
-    const transport = new StreamableHTTPClientTransport(url, { requestInit: { headers: { authorization: `Bearer ${userId}` } } });
+    const transport = new StreamableHTTPClientTransport(url, { requestInit: { headers: { authorization: `Bearer ${userId}`, 'x-fixture-kind': kind } } });
     await client.connect(transport);
     clients.push(client);
     assert.equal(transport.sessionId, undefined);
@@ -206,21 +209,29 @@ test('hosted MCP: no jump to Interview without a submission; external text canno
   assert.deepEqual(await ws.load(), before);
 });
 
-test('first tools request marks the connection seen; the first real call marks it used; nothing else is stored', async t => {
+test('first tools request marks Claude seen; a finished call marks a step done; nothing else is stored', async t => {
   const h = await harness(t), ws = h.contexts.alice.workspace;
   assert.equal(await readConnection(ws), null);
   const client = await h.connect(); // initialize + tools/list, as Claude does when the connector is added
   await client.listTools();
   const seen = await readConnection(ws);
-  assert.ok(seen && Number.isFinite(Date.parse(seen.firstSeenAt)));
-  assert.equal(seen.firstToolAt, null); assert.equal(seen.clientId, 'trusted-client');
+  assert.ok(seen.claude && Number.isFinite(Date.parse(seen.claude.firstSeenAt)));
+  assert.equal(seen.claude.firstToolAt, null); assert.equal(seen.claude.lastOkAt, null); assert.equal(seen.claude.clientId, 'trusted-client');
+  assert.equal(seen.claude.active, null, 'without the grant list, access is unknown, never assumed');
   const before = await ws.read(CONNECTION_SEEN_PATH);
   await client.listTools(); // repeats inside the refresh window do not rewrite the file
   assert.equal(await ws.read(CONNECTION_SEEN_PATH), before);
+  // A call that fails is contact, not a step done.
+  assert.ok((await h.call(client, 'plainhand_jobs_get', { jobId: 'missing' })).isError);
+  const tried = await readConnection(ws);
+  assert.ok(tried.claude.firstToolAt); assert.equal(tried.claude.lastOkAt, null);
   data(await h.call(client, 'plainhand_workspace_digest'));
   const used = await readConnection(ws);
-  assert.equal(used.firstSeenAt, seen.firstSeenAt); assert.ok(used.firstToolAt && used.lastToolAt);
-  assert.deepEqual(Object.keys(JSON.parse(await ws.read(CONNECTION_SEEN_PATH))).sort(), ['clientId', 'firstSeenAt', 'firstToolAt', 'lastSeenAt', 'lastToolAt']);
+  assert.equal(used.claude.firstSeenAt, seen.claude.firstSeenAt); assert.ok(used.claude.lastOkAt);
+  const stored = JSON.parse(await ws.read(CONNECTION_SEEN_PATH));
+  assert.deepEqual(Object.keys(stored).sort(), ['clientId', 'clients', 'firstSeenAt', 'firstToolAt', 'lastSeenAt', 'lastToolAt']);
+  assert.deepEqual(Object.keys(stored.clients), ['claude']);
+  assert.deepEqual(Object.keys(stored.clients.claude).sort(), ['clientId', 'firstSeenAt', 'firstToolAt', 'lastOkAt', 'lastSeenAt', 'lastToolAt']);
   // A different user's workspace is untouched.
   assert.equal(await readConnection(h.contexts.bob.workspace), null);
   // A storage failure never fails the chat's request.
@@ -230,16 +241,51 @@ test('first tools request marks the connection seen; the first real call marks i
   ws.write = write;
 });
 
-test('recordConnectionSeen refreshes only when stale; an old passing connection check still counts as connected', async () => {
+test('another app connecting first is never shown as Claude; a removed Claude grant is not live', async t => {
+  const h = await harness(t), ws = h.contexts.alice.workspace;
+  const other = await h.connect('alice', 'other');
+  data(await h.call(other, 'plainhand_workspace_digest'));
+  let connection = await readConnection(ws);
+  assert.equal(connection.claude, null, 'another client is not Claude, whatever name it gave itself');
+  assert.deepEqual(connection.others.map(item => item.kind), ['other']);
+  const claude = await h.connect('alice', 'claude');
+  await claude.listTools();
+  connection = await readConnection(ws, { grants: [{ kind: 'claude' }, { kind: 'other' }] });
+  assert.equal(connection.claude.active, true);
+  assert.equal(connection.claude.clientId, 'trusted-client');
+  assert.equal(connection.others[0].active, true);
+  // The person comes back after Claude's access was removed: contact is history, not a live connection.
+  connection = await readConnection(ws, { grants: [{ kind: 'other' }] });
+  assert.equal(connection.claude.active, false);
+});
+
+test('clientKind trusts only the sign-in addresses, never the name', () => {
+  assert.equal(clientKind(['https://claude.ai/api/mcp/auth_callback']), 'claude');
+  assert.equal(clientKind(['https://claude.ai/api/mcp/auth_callback', 'https://claude.com/api/mcp/auth_callback']), 'claude');
+  assert.equal(clientKind(['https://chatgpt.com/connector_platform_oauth_redirect']), 'chatgpt');
+  for (const uris of [[], null, ['https://claude.ai.evil.test/cb'], ['https://claude.ai/cb', 'https://evil.test/cb'], ['http://claude.ai/cb'], ['https://evil.test/claude.ai']]) assert.equal(clientKind(uris), 'other', JSON.stringify(uris));
+});
+
+test('recordConnectionSeen refreshes only when stale, per kind; an old passing check is reported as unidentified', async () => {
   const ws = new Workspace('seen-test', { storage: new MemoryStorage() }), t0 = Date.parse('2026-12-08T10:00:00Z');
-  assert.equal(await recordConnectionSeen(ws, { now: t0, clientId: 'c1' }), true);
-  assert.equal(await recordConnectionSeen(ws, { now: t0 + 60000, clientId: 'c1' }), false);
-  assert.equal(await recordConnectionSeen(ws, { now: t0 + SEEN_REFRESH_MS, clientId: 'c1' }), true);
-  assert.equal((await readConnection(ws)).firstSeenAt, '2026-12-08T10:00:00.000Z');
+  assert.equal(await recordConnectionSeen(ws, { now: t0, clientId: 'c1', kind: 'claude' }), true);
+  assert.equal(await recordConnectionSeen(ws, { now: t0 + 60000, clientId: 'c1', kind: 'claude' }), false);
+  assert.equal(await recordConnectionSeen(ws, { now: t0 + 60000, clientId: 'c2', kind: 'chatgpt' }), true, 'a new kind is news');
+  assert.equal(await recordConnectionSeen(ws, { now: t0 + 90000, clientId: 'c1', kind: 'claude', tool: true, ok: true }), true, 'a finished step is news');
+  assert.equal(await recordConnectionSeen(ws, { now: t0 + 90000 + SEEN_REFRESH_MS - 1, clientId: 'c1', kind: 'claude' }), false);
+  assert.equal(await recordConnectionSeen(ws, { now: t0 + 90000 + SEEN_REFRESH_MS, clientId: 'c1', kind: 'claude' }), true);
+  const read = await readConnection(ws);
+  assert.equal(read.claude.firstSeenAt, '2026-12-08T10:00:00.000Z');
+  assert.equal(read.claude.lastOkAt, '2026-12-08T10:01:30.000Z');
+  assert.deepEqual(read.others.map(item => item.kind), ['chatgpt']);
   for (const bad of ['{', '{"firstSeenAt":"nope"}', '[]']) { await ws.write(CONNECTION_SEEN_PATH, bad); assert.equal(await readConnection(ws), null); }
+  // A marker from before clients were told apart: contact, but not known to be Claude.
+  await ws.write(CONNECTION_SEEN_PATH, JSON.stringify({ firstSeenAt: '2026-12-01T00:00:00Z', lastSeenAt: '2026-12-01T00:00:00Z', clientId: 'old' }));
+  assert.deepEqual([(await readConnection(ws)).claude, !!(await readConnection(ws)).unknown], [null, true]);
   await ws.write(CONNECTION_SEEN_PATH, '');
   await ws.write(CONNECTION_CHECK_PATH, JSON.stringify({ checkedAt: '2026-11-20T00:00:00Z', read: true, write: true, provider: 'connector', clientId: 'old' }));
-  assert.equal((await readConnection(ws)).clientId, 'old');
+  const legacy = await readConnection(ws);
+  assert.equal(legacy.clientId, 'old'); assert.equal(legacy.claude, null); assert.ok(legacy.unknown);
   await ws.write(CONNECTION_CHECK_PATH, JSON.stringify({ checkedAt: '2026-11-20T00:00:00Z', read: false, write: false, provider: 'connector', clientId: 'old' }));
   assert.equal(await readConnection(ws), null);
 });

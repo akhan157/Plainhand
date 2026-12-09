@@ -12,6 +12,8 @@ import { createRegistry } from '../../plainhand/actions.mjs';
 import { createStepRunner } from '../../plainhand/cloud/steps.mjs';
 import { fixtureAgent } from '../../plainhand/test-fixtures.mjs';
 export async function startHostedFixture({ transfer = false } = {}) {
+  // Which connector clients still hold access (oauth.listGrants); null when not set, as with no OAuth server.
+  const grants = { value: null };
   const workspaces = new Map(['alice', 'bob'].map(id => [id, new Workspace(id, { storage: transfer ? new TransferMemory() : new MemoryStorage() })]));
   const env = { SITE_URL: 'http://localhost', SESSION_SECRET: 'test-secret-for-onboarding-at-least-32-characters' };
   let handler;
@@ -22,10 +24,11 @@ export async function startHostedFixture({ transfer = false } = {}) {
   handler = createCloudApp({ env, sql: async () => [{ count: 1 }],
     accounts: { get: async id => workspaces.has(id) ? { userId: id, email: id + '@example.test' } : null, workspaceFor: id => workspaces.get(id) },
     sessions: { resolve: async cookie => workspaces.has(cookie) ? { userId: cookie } : null }, auth: {},
+    oauth: { handle: async () => false, verifyAccessToken: async () => null, listGrants: async () => grants.value },
   });
   const token = id => createHmac('sha256', env.SESSION_SECRET).update('csrf:' + id).digest('base64url');
   const request = (path, { user = 'alice', data, method = data === undefined ? 'GET' : 'POST', csrf = token(user) } = {}) => fetch(base + path, { method, headers: { cookie: `${SESSION_COOKIE}=${user}`, 'x-plainhand-token': csrf, origin: env.SITE_URL, 'content-type': 'application/json' }, ...(data === undefined ? {} : { body: JSON.stringify(data) }) });
-  return { base, server, workspaces, env, token, request, close: () => new Promise(resolve => server.close(resolve)) };
+  return { base, server, workspaces, env, token, request, grants, close: () => new Promise(resolve => server.close(resolve)) };
 }
 // A tiny genuine PDF with correct byte offsets, no fixture candidates or external files.
 export function textPdf({ text = 'Candidate supplied resume', pages = 1, repeats = 1, encrypted = false } = {}) {
@@ -44,12 +47,14 @@ export function textPdf({ text = 'Candidate supplied resume', pages = 1, repeats
 
 // A stand-in for Claude: a real MCP client talking to the real hosted MCP handler over HTTP for one
 // user's workspace. It signs in with a fixed fixture client id and never needs a database.
-export async function startFakeClaude(workspace, { baseUrl = 'http://localhost', clientId = 'claude-fixture' } = {}) {
+// `kind` is what the real server derives from the client's sign-in addresses (clientKind):
+// 'claude' for Claude, anything else for another app.
+export async function startFakeClaude(workspace, { baseUrl = 'http://localhost', clientId = 'claude-fixture', kind = 'claude' } = {}) {
   const makeWorkflow = agent => new Workflow(workspace, { agent,
     verifier: async () => ({ state: 'active', legitimacy: 'official-ats-unconfirmed-employer', description: 'Engineering role designing and testing hardware. '.repeat(12), checkedAt: new Date().toISOString(), reason: 'Fixture.' }),
     scanner: async () => [], renderer: async (ws, state, job) => { const pdf = `output/${job.id}.pdf`; await ws.write(pdf, 'fixture-pdf'); return { pdf, pdfHash: 'fixture', artifacts: [pdf] }; } });
   const context = { workspace, registry: createRegistry({ workspace, workflow: makeWorkflow(fixtureAgent), features: [] }), stepRunner: createStepRunner({ workspace, makeWorkflow }) };
-  const server = http.createServer((req, res) => { handleMcp(req, res, { ...context, userId: 'alice', grant: { clientId }, siteUrl: baseUrl }).catch(e => { res.writeHead(500); res.end(e.message); }); });
+  const server = http.createServer((req, res) => { handleMcp(req, res, { ...context, userId: 'alice', grant: { clientId, clientKind: kind }, siteUrl: baseUrl }).catch(e => { res.writeHead(500); res.end(e.message); }); });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   const clients = [];
   return {

@@ -252,6 +252,13 @@ test('the full authorization code + PKCE flow issues tokens bound to the resourc
   assert.equal(grants.length, 1);
   assert.equal(grants[0].clientName, 'Claude');
   assert.equal(grants[0].grantId, who.grantId);
+  // The client calls itself Claude but signs in to claude.example: the website never takes it for Claude.
+  assert.equal(who.clientKind, 'other'); assert.equal(grants[0].kind, 'other');
+  // Only Claude's own callback address makes a client Claude.
+  await sql`update plainhand.oauth_clients set redirect_uris = ${['https://claude.ai/api/mcp/auth_callback']} where client_id = ${client.client_id}`;
+  assert.equal((await server.verifyAccessToken(tokens.access_token)).clientKind, 'claude');
+  assert.equal((await server.listGrants(user))[0].kind, 'claude');
+  await sql`update plainhand.oauth_clients set redirect_uris = ${[redirectUri]} where client_id = ${client.client_id}`;
   assert.ok(grants[0].lastUsedAt);
 
   advance(3601);

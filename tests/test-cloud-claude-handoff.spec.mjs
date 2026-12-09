@@ -11,6 +11,7 @@ test.beforeAll(async () => { app = await startHostedFixture(); });
 test.afterAll(async () => { await app.close(); });
 test.beforeEach(async ({ context }) => {
   for (const workspace of app.workspaces.values()) workspace.storage.files.clear();
+  app.grants.value = null;
   await context.setExtraHTTPHeaders({ Cookie: '__Host-plainhand_session=alice' });
   // Anything that tries to reach Claude itself is answered locally.
   await context.route('https://claude.ai/**', route => route.fulfill({ contentType: 'text/html', body: '<title>Claude (fixture)</title>' }));
@@ -62,17 +63,48 @@ test('status flips to Connected by itself the first time Claude calls the connec
   await page.evaluate(() => { window.__sameDocument = true; });
   const client = await claude.connect(); // Claude lists Plainhand's tools when the connector is added.
   await expect(page.getByText('Connected', { exact: true })).toBeVisible({ timeout: 8000 });
-  await expect(page.getByText('Claude has reached Plainhand.')).toBeVisible();
+  await expect(page.getByText(/^Claude has reached Plainhand\. It hasn’t done a step yet/)).toBeVisible();
   await expect(page.getByText('Waiting for Claude…')).toHaveCount(0);
   expect(await page.evaluate(() => window.__sameDocument === true)).toBe(true); // no reload, no refresh click
   const marker = JSON.parse(await alice().read('data/plainhand/connection-seen.json'));
   expect(marker.clientId).toBe('claude-fixture'); expect(marker.firstToolAt).toBeNull();
-  // The first real call is recorded as use.
+  // The first call that finishes is recorded as a step done.
   await claude.call(client, 'plainhand_workspace_digest');
-  await expect(page.getByText('Claude has reached Plainhand and used it.')).toBeVisible({ timeout: 12000 });
+  await expect(page.getByText('Claude has reached Plainhand and finished a step today.')).toBeVisible({ timeout: 12000 });
   await cleanAxe(page);
   await nav(page, 'Home').click();
   await expect(page.locator('.check-list li', { hasText: 'Claude connected' })).toContainText('✓');
+});
+
+test('another app connecting first is not shown as Claude, and the step dialog still asks to connect Claude', async ({ page }) => {
+  const other = await startFakeClaude(alice(), { baseUrl: app.base, clientId: 'some-other-chat', kind: 'other' });
+  try {
+    const client = await other.connect();
+    await other.call(client, 'plainhand_workspace_digest');
+    await page.goto(app.base + '/#connections');
+    await expect(page.getByText('Another app is connected to Plainhand, but Claude isn’t yet.')).toBeVisible();
+    await expect(page.getByText('Waiting for Claude…')).toBeVisible();
+    await expect(page.getByText('Connected', { exact: true })).toHaveCount(0);
+    await nav(page, 'Home').click();
+    await expect(page.locator('.check-list li', { hasText: 'Claude connected' })).toContainText('○');
+  } finally { await other.close(); }
+});
+
+test('coming back: an old contact is a warning, removed access says to reconnect, neither is green', async ({ page }) => {
+  const old = new Date(Date.now() - 20 * 86400000).toISOString();
+  await alice().write('data/plainhand/connection-seen.json', JSON.stringify({ firstSeenAt: old, lastSeenAt: old, firstToolAt: old, lastToolAt: old, clientId: 'claude-fixture', clients: { claude: { firstSeenAt: old, lastSeenAt: old, firstToolAt: old, lastToolAt: old, lastOkAt: old, clientId: 'claude-fixture' } } }));
+  app.grants.value = [{ kind: 'claude' }];
+  await page.goto(app.base + '/#connections');
+  await expect(page.getByText('Not heard from Claude lately')).toBeVisible();
+  await expect(page.getByText(/Claude last reached Plainhand 20 days ago/)).toBeVisible();
+  await expect(page.getByText('Connected', { exact: true })).toHaveCount(0);
+  // The person removed Plainhand's access: no live grant for Claude any more.
+  app.grants.value = [];
+  await page.reload();
+  await expect(page.getByText('Claude isn’t connected any more')).toBeVisible();
+  await expect(page.locator('.connect-steps')).toBeVisible();
+  await expect(page.getByText('Connected', { exact: true })).toHaveCount(0);
+  await cleanAxe(page);
 });
 
 test('after connecting, each step shows one Open in Claude button with a short prefilled prompt', async ({ page, context }) => {

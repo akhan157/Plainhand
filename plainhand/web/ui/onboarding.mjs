@@ -1,6 +1,6 @@
 import { html, useState, useEffect, useLayoutEffect, useRef, useDraft, store, api, refresh, navigate, closeDialog, toast } from './core.mjs';
 import { Button, ActionButton, Card, PageHeading, Notice, Dialog } from './components.mjs';
-import { setupCoverage, CHECK_REQUEST, EXAMPLE_PROMPTS, connectionResult } from './connect-data.mjs';
+import { setupCoverage, CHECK_REQUEST, EXAMPLE_PROMPTS, connectionResult, hostedAiConnected } from './connect-data.mjs';
 import { ConnectClaude, HandoffDialog, PromptRow, usesChatGpt } from './claude-connect.mjs';
 import { fillEmptyContact } from './resume-contact.mjs';
 
@@ -21,7 +21,7 @@ export function HelpPage() {
 }
 export function CloudProgress() {
   const s = store.state;
-  const connected = !!s.connection || (!!s.onboarding?.provider && connectionResult(s.connectionCheck, 0, s.onboarding.provider) === 'connected');
+  const connected = hostedAiConnected(s, !!s.onboarding?.provider && connectionResult(s.connectionCheck, 0, s.onboarding.provider) === 'connected');
   const checks = [[!!s.profile.resume, 'Resume saved'], [!!s.profile.roles, 'Target roles saved'], [connected, `${usesChatGpt() ? 'ChatGPT' : 'Claude'} connected`]];
   return html`<${Card} title="Get started" subtitle=${`${checks.filter(c => c[0]).length} of ${checks.length} steps complete`}>
     <ul class="check-list">${checks.map(([ok, text]) => html`<li>${ok ? '✓' : '○'} ${text}</li>`)}</ul>
@@ -30,7 +30,7 @@ export function CloudProgress() {
   </${Card}>`;
 }
 export function CloudChatCard() {
-  const chatgpt = usesChatGpt(), connected = !!store.state.connection;
+  const chatgpt = usesChatGpt(), connected = hostedAiConnected(store.state);
   return html`<${Card} title=${chatgpt ? 'Use Plainhand in your chat' : 'Use Plainhand in Claude'}>
     ${chatgpt ? html`<p>In ChatGPT, start requests with @Plainhand. You review and submit applications yourself.</p>${['Is this job a good fit for me? <paste job link>', 'Write my application for <company and role>. Use only my saved evidence.', "What's due this week?"].map(text => html`<${CopyRequest} text=${'@Plainhand ' + text} />`)}`
       : connected ? html`<p>Pick a message. Claude opens with it ready; press Enter and the result shows up here. You review and submit applications yourself.</p>${EXAMPLE_PROMPTS.map(prompt => html`<${PromptRow} key=${prompt} prompt=${prompt} />`)}`

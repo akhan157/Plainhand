@@ -103,11 +103,34 @@ export function handoffPrompt(kind, job, input = {}, jobs = []) {
 // Observed to fill the message box without sending it; not in Anthropic's documentation.
 export const claudeNewChatUrl = prompt => 'https://claude.ai/new?q=' + encodeURIComponent(prompt);
 
-// "Connected" means the chat app has contacted Plainhand with this account's sign-in.
+// What the Connect page can honestly say about Claude (see readConnection on the server).
+//   state 'none'          nothing has contacted Plainhand
+//   state 'other'         only another app (ChatGPT, another client) or an older, unidentified contact
+//   state 'disconnected'  Claude reached Plainhand before, but its access was removed
+//   state 'stale'         Claude's last contact is older than STALE_DAYS: it may have been disconnected
+//   state 'connected'     Claude reached Plainhand recently and still has access
+// `connected` is true for 'connected' and 'stale' (Claude was set up and may still work);
+// only 'connected' is shown green. `used` means a Claude step actually finished.
+export const STALE_DAYS = 14;
+const OTHER_NAMES = { chatgpt: 'ChatGPT', other: 'another app' };
 export function connectionSummary(connection, now = Date.now()) {
-  if (!connection) return { connected: false, used: false };
-  const idle = now - Date.parse(connection.lastSeenAt);
-  return { connected: true, used: !!connection.firstToolAt, idleDays: Number.isFinite(idle) ? Math.floor(idle / 86400000) : 0 };
+  const claude = connection?.claude || null;
+  const other = (connection?.others || [])[0] || (connection?.unknown ? { kind: 'unknown' } : null);
+  const otherName = other ? (OTHER_NAMES[other.kind] || 'an app') : null;
+  if (!claude) return { connected: false, used: false, state: other ? 'other' : 'none', otherName };
+  const idle = now - Date.parse(claude.lastSeenAt);
+  const idleDays = Number.isFinite(idle) ? Math.floor(idle / 86400000) : 0;
+  const lastOkDays = claude.lastOkAt && Number.isFinite(Date.parse(claude.lastOkAt)) ? Math.floor((now - Date.parse(claude.lastOkAt)) / 86400000) : null;
+  const base = { used: !!claude.lastOkAt, idleDays, lastOkDays, otherName };
+  if (claude.active === false) return { ...base, connected: false, state: 'disconnected' };
+  if (idleDays >= STALE_DAYS) return { ...base, connected: true, state: 'stale' };
+  return { ...base, connected: true, state: 'connected' };
+}
+// The local "AI connected" step on the hosted Get started card: Claude for Claude users,
+// ChatGPT (or the older connection check) for ChatGPT users.
+export function hostedAiConnected(state, checkPassed = false) {
+  if (state?.onboarding?.provider === 'chatgpt') return checkPassed || (state.connection?.others || []).some(item => item.kind === 'chatgpt' && item.active !== false);
+  return connectionSummary(state?.connection).connected;
 }
 
 export function chatRequest(kind, job, input = {}, provider = 'chatgpt') {

@@ -13,7 +13,7 @@ export const usesChatGpt = () => store.state?.onboarding?.provider === 'chatgpt'
 // waiting and slowly afterwards; hidden tabs do not poll.
 export function useConnection() {
   const [connection, setConnection] = useState(store.state?.connection ?? null);
-  const found = !!connection;
+  const found = !!connection?.claude;
   useEffect(() => {
     let stopped = false, timer;
     const poll = async () => {
@@ -24,7 +24,7 @@ export function useConnection() {
           const next = await api('connection');
           if (stopped) return;
           setConnection(next);
-          if (next && !store.state?.connection) refresh();
+          if (next?.claude && !store.state?.connection?.claude) refresh();
         } catch { /* the next poll tries again; the page keeps its last answer */ }
       }
       if (!stopped) timer = setTimeout(poll, found ? 10000 : 2000);
@@ -76,6 +76,20 @@ export function PromptRow({ prompt }) {
   return html`<div class="prompt-row"><span class="prompt-text">${prompt}</span><${OpenInClaude} prompt=${prompt} class="small" /></div>`;
 }
 
+const days = n => `${n} day${n === 1 ? '' : 's'}`;
+// Green only for a recent contact from Claude itself that still has access. Another app,
+// a removed connection and an old contact each say so in words.
+function ConnectionStatus({ summary }) {
+  const waiting = text => html`<div class="connect-waiting"><${Spinner} /><span><strong>Waiting for Claude…</strong> ${text}</span></div>`;
+  if (summary.state === 'connected') return html`<${Notice} tone="success" title="Connected"><span>${summary.used
+    ? `Claude has reached Plainhand and finished a step${summary.lastOkDays >= 1 ? ` ${days(summary.lastOkDays)} ago` : ' today'}.`
+    : 'Claude has reached Plainhand. It hasn’t done a step yet: try one below to finish checking.'}</span></${Notice}>`;
+  if (summary.state === 'stale') return html`<${Notice} tone="warn" title="Not heard from Claude lately"><span>Claude last reached Plainhand ${days(summary.idleDays)} ago. It may still work: try a step below. If Claude says it can’t find Plainhand or asks you to sign in, do step 3 again.</span></${Notice}>`;
+  if (summary.state === 'disconnected') return html`<${Notice} tone="warn" title="Claude isn’t connected any more"><span>Claude’s access to Plainhand was removed. Do the three steps below again to reconnect. Your saved work is still here.</span></${Notice}>`;
+  if (summary.state === 'other') return html`${waiting('This page changes to Connected by itself when you finish step 3.')}<p class="muted-text">${summary.otherName === 'an app' ? 'An app connected to Plainhand before, but it wasn’t confirmed to be Claude.' : `${summary.otherName[0].toUpperCase() + summary.otherName.slice(1)} is connected to Plainhand, but Claude isn’t yet.`}</p>`;
+  return waiting('This page changes to Connected by itself when you finish step 3.');
+}
+
 export function ConnectClaude({ chatgpt = null }) {
   const connection = useConnection(), summary = connectionSummary(connection);
   const waited = useWaited(!summary.connected, CONNECT_HELP_MS);
@@ -89,16 +103,12 @@ export function ConnectClaude({ chatgpt = null }) {
   </ol>`;
   return html`<section aria-label="Connect Claude">
     ${phone ? html`<${Notice} tone="info">Do the three steps on a computer, in Claude on the web or the Claude desktop app. Once Plainhand is added, it also shows up in the Claude app on your phone after you sign in there again.</${Notice}>` : null}
-    <div role="status" aria-live="polite" class="connect-status">
-      ${summary.connected
-        ? html`<${Notice} tone="success" title="Connected"><span>Claude has reached Plainhand${summary.used ? ' and used it' : ''}.${summary.idleDays >= 1 ? ` Last contact ${summary.idleDays} day${summary.idleDays === 1 ? '' : 's'} ago.` : ''}</span></${Notice}>`
-        : html`<div class="connect-waiting"><${Spinner} /><span><strong>Waiting for Claude…</strong> This page changes to Connected by itself when you finish step 3.</span></div>`}
-    </div>
-    ${summary.connected ? html`<div class="connect-next"><h3>Try it</h3><p>Open a new Claude chat with this message ready. Press Enter to send it, then come back here: Plainhand shows the result without any copying.</p>
+    <div role="status" aria-live="polite" class="connect-status"><${ConnectionStatus} summary=${summary} /></div>
+    ${summary.state === 'connected' || summary.state === 'stale' ? html`<div class="connect-next"><h3>Try it</h3><p>Open a new Claude chat with this message ready. Press Enter to send it, then come back here: Plainhand shows the result without any copying.</p>
         <${PromptRow} prompt=${EXAMPLE_PROMPTS[0]} /><p class="muted-text">In a chat where Plainhand isn’t found, click the + at the lower left of the message box, then Connectors, and turn Plainhand on.</p></div>
       <details><summary>Setup steps again</summary>${steps}</details>`
       : steps}
-    <${Problems} open=${waited && !summary.connected} />
+    <${Problems} open=${(waited && !summary.connected) || summary.state === 'stale' || summary.state === 'disconnected'} />
     ${chatgpt ? html`<details class="connect-other" onToggle=${e => setOtherOpen(e.currentTarget.open)}><summary>Using ChatGPT instead?</summary>${otherOpen ? chatgpt : null}</details>` : null}
     <p class="muted-text"><a href=${data.source} target="_blank" rel="noopener noreferrer">Claude’s own instructions for custom connectors</a></p>
   </section>`;
@@ -122,7 +132,8 @@ export function HandoffDialog({ kind, jobId = null, input = {} }) {
   const watchKind = kind === 'revise' && !jobId ? 'standard' : kind;
   const job = jobId ? state.jobs.find(j => j.id === jobId) : null;
   const prompt = handoffPrompt(kind, job, input, state.jobs);
-  const connection = useConnection();
+  const summary = connectionSummary(useConnection());
+  const connection = summary.connected;
   const baseline = useRef(null);
   baseline.current ||= new Set((state.tasks || []).map(t => t.id));
   const [sent, setSent] = useState(false);
@@ -137,9 +148,9 @@ export function HandoffDialog({ kind, jobId = null, input = {} }) {
   }, [sent, done, failed]);
   const result = resultView(kind, jobId);
   return html`<${Dialog} title=${connection ? 'Open in Claude' : 'Connect Claude first'} onClose=${closeDialog}>
-    ${!connection ? html`<p>Plainhand does this step through Claude, and Claude isn’t connected yet. It takes about two minutes.</p>
+    ${!connection ? html`<p>${summary.state === 'disconnected' ? 'Plainhand does this step through Claude, and Claude’s access to Plainhand was removed. Connecting again takes about two minutes.' : summary.state === 'other' ? `Plainhand does this step through Claude. ${summary.otherName === 'ChatGPT' ? 'ChatGPT is connected, but Claude isn’t yet.' : 'Claude isn’t connected yet.'} It takes about two minutes.` : 'Plainhand does this step through Claude, and Claude isn’t connected yet. It takes about two minutes.'}</p>
         <${Button} class="primary" onClick=${() => { closeDialog(); navigate('connections'); }}>Connect Claude</${Button}>`
-      : html`<p>Plainhand will do this step through Claude. Claude opens in a new tab with this message ready.</p>
+      : html`<p>Plainhand will do this step through Claude. Claude opens in a new tab with this message ready.</p>${summary.state === 'stale' ? html`<${Notice} tone="warn">Claude last reached Plainhand ${days(summary.idleDays)} ago. If Claude says it can’t find Plainhand, open the Connect page and do step 3 again.</${Notice}>` : null}
         <blockquote class="handoff-prompt">${prompt}</blockquote>
         <div class="action-row"><${OpenInClaude} prompt=${prompt} onOpened=${() => setSent(true)} />
           <${Button} onClick=${async () => { toast(await copyText(prompt) ? 'Copied. Paste it into Claude and press Enter.' : 'Select the message and copy it by hand.'); setSent(true); }}>Copy message</${Button}></div>
