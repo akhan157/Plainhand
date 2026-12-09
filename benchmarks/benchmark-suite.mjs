@@ -56,7 +56,7 @@ for (const entry of entries.filter(entry => entry.isDirectory())) {
   const nested = (await readdir(path.join(testsDir, entry.name), { recursive: true })).filter(name => /(^|[\\/])test-[^\\/]*\.mjs$|\.(test|spec)\.[cm]?js$/.test(name));
   if (nested.length) throw new Error(`Move tests out of tests/${entry.name} or register them in benchmark-suite.mjs: ${nested.join(', ')}`);
 }
-const optIn = files.filter(name => /^test-.*-live\.mjs$/.test(name) || name === 'test-plainhand-ats-observe.mjs');
+const optIn = files.filter(name => /^test-.*-live\.mjs$/.test(name) || name === 'test-plainhand-ats-observe.mjs' || name === 'test-cloud-backup-restore.mjs');
 const nodeFiles = files.filter(name => /^test-(?!all\.mjs$).*\.mjs$/.test(name) && !name.endsWith('.spec.mjs') && !optIn.includes(name));
 const cloudFiles = nodeFiles.filter(name => /^test-(cloud-|extension-|mobile-pwa\.mjs)/.test(name));
 const coreFiles = nodeFiles.filter(name => !cloudFiles.includes(name));
@@ -108,7 +108,8 @@ const inventory = {
     benchmarks: benchmarkOptIn,
     external: {
       ...(desktopSmoke ? {} : { 'desktop smoke': 'Launches the Electron app and needs the Electron binary plus a display: pass --desktop-smoke with the desktop or all lane (use xvfb-run -a when headless); CI desktop-check.yml runs it with xvfb.' }),
-      'hosted Docker render and backup smoke': 'Docker-based checks in the CI cloud job: render-smoke inside node:22-bookworm-slim and backup-smoke.sh in the Postgres container. The cloud lane runs the same trace and render smoke without Docker (cloud-trace).',
+      'hosted Docker render smoke': 'Docker-based check in the CI cloud job: render-smoke inside node:22-bookworm-slim. The cloud lane runs the same trace and render smoke without Docker (cloud-trace).',
+      'hosted backup → restore proof': 'tests/test-cloud-backup-restore.mjs needs Postgres, age, pg_dump 17 and an S3-compatible store (moto); CI job backup-restore runs it (npm run test:cloud:backup).',
     },
   },
 };

@@ -35,11 +35,13 @@ accurate applications without the tedium.
    user. This is the largest unknown and only the owner can run it.
 2. **Workday after sign-in, live.** The multi-step adapter is fixture-tested
    only; part of M7.
-3. **Hosted backups.** `.github/workflows/hosted-backup.yml` is owner-gated and
-   every scheduled run is skipped: `PLAINHAND_BACKUPS_ENABLED`,
-   `PLAINHAND_BACKUP_DESTINATION_APPROVED`, the AWS role/region, the S3 URI, the
-   age recipient and the `hosted-backups` environment are not configured. The
-   hosted UI says so and asks users to export.
+3. **Hosted backups: switch on.** Backup, restore and one-person restore are
+   proven in CI with no cloud account (`backup-restore` job). Still owner-only: the
+   private bucket and 14-day rule, the age key, the `plainhand_backup` role, the
+   `hosted-backups` environment with a required reviewer, the GitHub variables
+   and secrets, the first run and a restore drill, then `PLAINHAND_BACKUPS_CONFIRMED=yes`
+   in Vercel to hide the beta note. All steps: `docs/HOSTED-BACKUPS.md`. Until then
+   every scheduled run is skipped and the hosted UI asks users to export.
 4. **Browser extension: Web Store publication and parity.** `extension/` works
    unpacked (developer preview). The listing copy is in
    `docs/store/chrome-web-store.md`; publication and parity with the local

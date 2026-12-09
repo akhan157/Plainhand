@@ -200,6 +200,40 @@ F14–F21). Every failure now says what happened in plain words and what to do n
   nothing was sent, and where to approve it. Approvals and submissions still stay
   with you.
 
+### Hosted backups you can switch on, and a restore that's proven
+
+- **Backup and restore are tested end to end.** A new CI job starts Postgres 17
+  and a local S3 store, loads fictional users, runs the real encrypted backup and
+  a restore into a fresh database, and checks every table and every user's
+  workspace is identical. It also checks that a backup is unreadable without the
+  key, that a changed, cut-short or half-uploaded file is refused with a plain
+  message and leaves the database empty, and that a failed backup never updates
+  the "last good backup" record. This replaces the old one-table smoke test.
+- **Two real bugs fixed along the way.** The backup and restore scripts did not
+  reliably connect with a database URL (the old test only used a plain database
+  name), and an interrupted backup could upload a cut-short file that looked
+  normal. Each backup
+  now writes a completion record (checksum, size, counts) and `latest.json`;
+  restore refuses anything without a matching record.
+- **Cloudflare R2, MinIO or any S3-compatible store.** Set
+  `PLAINHAND_BACKUP_S3_ENDPOINT` and an access key instead of an AWS role. AWS
+  role login still works, and the owner approval gate is unchanged.
+- **Restore one person without touching anyone else.**
+  `scripts/cloud/restore-user.mjs` shows what would change, then (with
+  confirmation) puts back one candidate's workspace files in one transaction.
+- **Read-only backup login.** `scripts/cloud/backup-role.sql` creates a login that
+  can read only the `plainhand` schema; the backup refuses to run rather than save
+  empty tables if the login can't see every table.
+- **Backup health check.** `scripts/cloud/backup-status.sh` reports when the last
+  good backup finished and fails if it is older than 30 hours.
+- **The beta note has an off switch that is only ever manual.** Setting
+  `PLAINHAND_BACKUPS_CONFIRMED=yes` on the server hides "The Plainhand website is
+  in beta". Nothing else hides it; it stays while backups are off.
+- **Owner runbook.** `docs/HOSTED-BACKUPS.md` lists every step, with the exact
+  GitHub variable and secret names, what Supabase's own backups cover by plan, and
+  the restore drill. Backups are still **off** in production until the owner
+  does those steps.
+
 ### Saying what Plainhand does today
 
 - **The website says it's a beta.** Home and Workspace on the hosted website

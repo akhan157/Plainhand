@@ -41,8 +41,11 @@ export function Pill({ tone = 'neutral', children, icon }) {
 
 // The hosted website is a beta: its automated encrypted backup job
 // (.github/workflows/hosted-backup.yml) is owner-gated and not turned on, so the
-// candidate keeps their own copy with Workspace → Export.
-export function HostedBetaNotice({ onWorkspace = false }) {
+// candidate keeps their own copy with Workspace → Export. The owner hides this only by
+// setting PLAINHAND_BACKUPS_CONFIRMED=yes on the server once the backups are verified
+// (docs/HOSTED-BACKUPS.md); state.backupsConfirmed carries it. It never hides on its own.
+export function HostedBetaNotice({ onWorkspace = false, confirmed = false }) {
+  if (confirmed) return null;
   return html`<${Notice} tone="info" title="The Plainhand website is in beta" class="hosted-beta">Automatic cloud backups aren't turned on yet. ${onWorkspace ? 'Use Export workspace below every so often' : html`Every so often, open <a href="#workspace">Workspace</a> and choose Export workspace`} to keep your own copy of your data.</${Notice}>`;
 }
 

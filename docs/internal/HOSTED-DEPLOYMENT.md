@@ -105,7 +105,7 @@ bundler; its relative binary layout must survive. Node 22 clean-container cloud
 tests cover real PDF.js import and production HTTP/MCP composition as well.
 
 CI cloud tests run against a Postgres service, then tracing, isolated Linux
-render smoke, synthetic encrypted restore, onboarding/browser axe tests and
+render smoke, the separate `backup-restore` job (encrypted backup and restore), onboarding/browser axe tests and
 extension tests. Database skips must be reported as skips, never as passes.
 
 ## Encrypted backups and restoration
@@ -148,32 +148,23 @@ binaries or external exports. Owner must separately verify managed Auth recovery
 and the provider's backup/PITR policy. This is not a full Supabase project backup.
 Keep application secrets recoverable separately under owner control.
 
-Fully exercised local encryption/decryption/restore command (synthetic data):
+The exact owner steps (bucket and key, every GitHub name, the protected environment,
+first run, restore drill, per-person restore, switching the beta note off) are in
+[`docs/HOSTED-BACKUPS.md`](../HOSTED-BACKUPS.md). Besides AWS OIDC, the job accepts
+any S3-compatible store (for example Cloudflare R2) through the variable
+`PLAINHAND_BACKUP_S3_ENDPOINT` and the secrets `PLAINHAND_BACKUP_S3_ACCESS_KEY_ID` /
+`PLAINHAND_BACKUP_S3_SECRET_ACCESS_KEY`. The backup connection is the
+`plainhand_backup` role from `scripts/cloud/backup-role.sql`: it reads through one
+SELECT policy per table (Supabase does not let the project owner grant BYPASSRLS) and
+`backup.sh` refuses to run if any table is not readable. Each success writes a
+completion record next to the dump and `latest.json` (the health signal that
+`scripts/cloud/backup-status.sh` reads); `restore.sh` refuses any file without a
+matching record, any file `age` cannot authenticate end to end, and any non-empty
+destination, and applies the dump in one transaction.
 
-```bash
-docker exec plainhand-hosted-test apk add --no-cache age bash
-docker exec plainhand-hosted-test mkdir -p /app/scripts
-docker cp scripts/cloud plainhand-hosted-test:/app/scripts/
-docker exec -u postgres plainhand-hosted-test bash /app/scripts/cloud/backup-smoke.sh
-```
-
-To restore an approved encrypted copy, provision an **empty disposable** Postgres
-17 database first, then supply `RESTORE_DATABASE_URL`,
-`BACKUP_AGE_IDENTITY_FILE` and `RESTORE_DISPOSABLE_CONFIRMED=yes` through the
-operator's secure environment and run:
-
-```bash
-aws s3 cp "$APPROVED_ENCRYPTED_BACKUP_URI" - --only-show-errors | bash scripts/cloud/restore.sh
-```
-
-Verify row/file counts, bytes, isolation and the combined cloud suite against the
-restored disposable environment before any recovery cutover. Reconcile all
-account deletions since the backup before making it live, purge restored
-sessions/OAuth grants and require reconnect/sign-in. Rotate compromised secrets.
-Never overwrite production as an exploratory restore. Delete the disposable
-restore and local identity mount after the drill. Run a recovery drill after
-schema or Postgres major upgrades and at least monthly. The smoke script tests
-bytea restoration; managed Auth recovery remains an owner check.
+CI job `backup-restore` (`npm run test:cloud:backup`) runs the real scripts against
+Postgres 17 and a local S3-compatible server (moto) with fictional users. The dump is pg_dump 17 against Postgres
+17, the version of the Supabase project; re-run the drill after a major upgrade.
 
 ## Owner review and test deployment commands (not executed here)
 
