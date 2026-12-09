@@ -89,7 +89,7 @@ test('I submitted this records the matched role', async () => {
 // bare "did not finish. Try again." and nothing to act on.
 test('a sign-in the site refuses for this extension copy says why and names the ID', async () => {
   const { signInError } = await import('../extension/background/oauth.js');
-  const message = signInError('invalid_target', 'https://plainhand-cloud.vercel.app', 'nkfiambfkmaojimmkppjefphbihkmllc');
+  const message = signInError('invalid_target', 'https://my-plainhand.example.test', 'nkfiambfkmaojimmkppjefphbihkmllc');
   assert.match(message, /does not accept this copy of the extension/);
   assert.match(message, /nkfiambfkmaojimmkppjefphbihkmllc/);
   assert.match(message, /PLAINHAND_EXTENSION_IDS/);

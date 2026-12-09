@@ -5,12 +5,13 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 
-const SITE = 'https://plainhand-cloud.vercel.app';
+const SITE = 'https://my-plainhand.example.test';
 const OTHER = 'https://self-hosted.example.test';
 const REDIRECT = 'https://abcdefghijklmnop.chromiumapp.org/';
 
 function fakeChrome({ storage = {}, redirect = REDIRECT, onAuthFlow } = {}) {
-  const store = structuredClone(storage);
+  // The person's own self-hosted address, typed once in the popup and kept in storage.
+  const store = structuredClone({ site: SITE, ...storage });
   const writes = [];
   return {
     store, writes, flows: [],
@@ -87,7 +88,7 @@ test('sign-in registers once, uses PKCE S256 with the extension audience, and st
   const before = Date.now();
   await withEnv({ chrome, server }, async ({ launchSignIn, API }) => {
     assert.deepEqual(await launchSignIn(), { ok: true });
-    assert.equal(API.DEFAULT_SITE, SITE);
+    assert.equal('DEFAULT_SITE' in API, false, 'no built-in site: each person signs in to their own');
     assert.equal(API.SCOPES, 'plainhand');
   });
   assert.deepEqual(registered, {
@@ -363,4 +364,33 @@ test('an access token must be a non-empty string at sign-in and at refresh', asy
     });
     assert.deepEqual([stale.store.token, stale.store.refreshToken], [null, null], `refresh: ${JSON.stringify(bad)}`);
   }
+});
+
+test('the address a person types is reduced to an origin; there is no built-in site', async () => {
+  const chrome = fakeChrome({ storage: { site: undefined } });
+  delete chrome.store.site;
+  await withEnv({ chrome, server: fakeServer() }, async ({ normalizeSite, launchSignIn, freshToken, signOut }) => {
+    assert.equal(normalizeSite(' my-plainhand.example.test/app?x=1 '), SITE);
+    assert.equal(normalizeSite('https://My-Plainhand.example.test/'), SITE);
+    assert.equal(normalizeSite('http://localhost:3000/'), 'http://localhost:3000');
+    assert.equal(normalizeSite('http://127.0.0.1:8080'), 'http://127.0.0.1:8080');
+    assert.throws(() => normalizeSite(''), /Enter the address/);
+    assert.throws(() => normalizeSite('http://my-plainhand.example.test'), /must start with https/);
+    assert.throws(() => normalizeSite('ftp://my-plainhand.example.test'), /must start with https/);
+    assert.throws(() => normalizeSite('https://exa mple'), /does not look like a web address/);
+    await assert.rejects(launchSignIn(), /Enter the address/);
+    assert.equal(await freshToken(), null);
+    await signOut();
+  });
+  assert.equal(chrome.store.site, undefined);
+});
+
+test('signing in with a typed address stores that address', async () => {
+  const chrome = fakeChrome({ storage: { site: OTHER }, onAuthFlow: approve() });
+  const server = fakeServer({ token: () => json(200, { access_token: 'access-1', refresh_token: 'refresh-1', expires_in: 60 }) });
+  await withEnv({ chrome, server }, async ({ launchSignIn }) => {
+    assert.deepEqual(await launchSignIn('my-plainhand.example.test/'), { ok: true });
+  });
+  assert.equal(chrome.store.site, SITE);
+  assert.equal(chrome.store.token, 'access-1');
 });

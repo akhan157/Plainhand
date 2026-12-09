@@ -1,6 +1,8 @@
 # Hosted backups and restore
 
-This is the owner's runbook for the Plainhand website's backups. Everything here is
+This is the backup runbook for a Plainhand website you host yourself
+([SELF-HOSTING.md](SELF-HOSTING.md)). There is no shared Plainhand website; "owner" here
+means you, running your own copy from your own fork. Everything here is
 **owner-only**: it changes GitHub settings, a storage account, Supabase and Vercel, and
 no code change or CI run does any of it for you. The nightly job stays switched off until
 you finish step 6.
@@ -129,7 +131,7 @@ before the environment):**
 | `PLAINHAND_BACKUP_AWS_ROLE` | AWS route only: the role's ARN. Leave unset for R2. |
 | `PLAINHAND_BACKUP_AWS_REGION` | AWS route only, for example `us-east-1`. Leave unset for R2. |
 | `PLAINHAND_BACKUP_DESTINATION_APPROVED` | `yes`, only once steps 2 and 3 are done (private bucket, 14-day rule) |
-| `PLAINHAND_BACKUPS_ENABLED` | `true`. Set this last; it switches the nightly job on. |
+| `PLAINHAND_BACKUPS_ENABLED` | `true`. Set this last; it lets the job run. |
 
 Set exactly one login: either the three R2 values or the AWS role. If anything is missing
 the run stops at "Check the destination settings" and names what is missing.
@@ -140,6 +142,10 @@ Actions → "Hosted encrypted backup (owner gated)" → Run workflow. The enviro
 reviewer (you) must approve it. A green run's summary says, for example,
 `Backup complete: plainhand-20261209T053012Z.dump.age (48213 bytes encrypted, 12 accounts, 340 workspace files)`.
 Check the account and file counts look right for your live site.
+
+Then make it nightly: in your fork, add a schedule under `on:` in
+`.github/workflows/hosted-backup.yml` (the file has the exact lines in a comment) and
+commit it. The upstream repository has no schedule, because it hosts no website.
 
 ### 8. Check the health signal
 
@@ -198,7 +204,7 @@ upgrade, and at least monthly.
 The website shows "The Plainhand website is in beta … Automatic cloud backups aren't
 turned on yet." until you say otherwise. It never turns itself off: a running job is not
 proof a restore works. Once steps 7–9 passed and at least one scheduled (not manual) run
-is green, in Vercel → the `plainhand-cloud` project → Settings → Environment Variables, add
+is green, in Vercel → your Plainhand project → Settings → Environment Variables, add
 
 ```
 PLAINHAND_BACKUPS_CONFIRMED = yes     (Production)

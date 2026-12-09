@@ -13,7 +13,7 @@ A job-application assistant that runs on your computer with your own AI account.
 [![License: MIT](https://img.shields.io/badge/license-MIT-2f8a52)](LICENSE)
 ![Runs locally](https://img.shields.io/badge/runs-locally-2f8a52)
 
-[Quick start](#quick-start) · [Web app (beta)](https://plainhand-cloud.vercel.app) · [Install](docs/INSTALL.md) · [Updating](docs/UPDATING.md) · [User guide](docs/USER-GUIDE.md) · [Mobile & PWA](docs/MOBILE.md) · [Security](SECURITY.md) · [Changelog](CHANGELOG.md)
+[Quick start](#quick-start) · [Install](docs/INSTALL.md) · [Updating](docs/UPDATING.md) · [User guide](docs/USER-GUIDE.md) · [Mobile & PWA](docs/MOBILE.md) · [Deploy your own](docs/SELF-HOSTING.md) · [Security](SECURITY.md) · [Changelog](CHANGELOG.md)
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/home-dark.png">
@@ -31,10 +31,11 @@ couldn't answer. **You review and submit every application yourself.**
 
 ## Quick start
 
-There are two ways to use Plainhand. The local app has every feature; the
-hosted website is a beta.
+Plainhand is an app you install on your own computer. It has every feature,
+costs nothing, and keeps your files on your computer. There is no shared
+Plainhand website to sign up for.
 
-### 1. Local install (recommended, full features)
+### Install
 
 One command downloads the latest release, sets it up, starts Plainhand and opens
 it in your browser. You don't need to install Node.js first: if your computer
@@ -85,23 +86,18 @@ Step-by-step help is in [docs/INSTALL.md](docs/INSTALL.md).
 Packaged desktop installers (`.dmg`, `.exe`) are not released yet; the one-line
 installer above is the supported way to install.
 
-### 2. Hosted web app and mobile PWA (beta)
+### Self-hosting (optional)
 
-Open **[https://plainhand-cloud.vercel.app](https://plainhand-cloud.vercel.app)**
-on a computer or phone, or add it to your iPhone or Android Home Screen. It is
-in **beta**:
+Want Plainhand as a website you can sign in to from any browser or install on
+your phone? Run your own copy on a free Vercel account and a free Supabase
+project. It's for people comfortable with a terminal and environment variables:
+see [docs/SELF-HOSTING.md](docs/SELF-HOSTING.md). If you only want to check your
+applications from your phone, you don't need that: **Workspace → Remote view
+(Vercel)** in the local app publishes a password-protected, read-only copy to
+your own free Vercel account.
 
-- Your AI works through a custom MCP connector that you add in your own Claude
-  or ChatGPT chat; the website itself doesn't run AI tasks.
-- Applying uses the manual apply kit: the application link, your approved PDFs
-  and every answer with a copy button. The Chrome/Edge extension that fills
-  pages is a developer preview (load `extension/` unpacked); it isn't in the
-  Chrome Web Store yet.
-- Automatic cloud backups aren't turned on yet. Use **Workspace → Export**
-  regularly to keep your own copy.
-
-To move between the two, use **Workspace → Export** in one and
-**Workspace → Import** in the other.
+To move between the local app and your own website, use **Workspace → Export**
+in one and **Workspace → Import** in the other.
 
 ## What it does
 
@@ -128,19 +124,17 @@ To move between the two, use **Workspace → Export** in one and
   (Playwright), uploads your resume and cover letter (including Greenhouse S3 and
   Ashby GraphQL uploads), and shows a pre-submit list of what's filled, what
   needs you and what to double-check.
-- **Works on your phone too (iPhone & Android).** Open
-  **[https://plainhand-cloud.vercel.app](https://plainhand-cloud.vercel.app)** in
-  a mobile browser or install it to your Home Screen as a web app (PWA) for
-  quick packet review, approvals, follow-ups, and tracking. On Android, the PWA
-  installs as a standalone app with Home Screen shortcuts and **Share →
-  Plainhand** from Chrome, LinkedIn, or Indeed. Form filling stays on a
-  computer. A native iPhone app (`.ipa`) is deferred, and the Android app in
-  `mobile/` is build-from-source only (no APK is published in Releases). See
-  [docs/MOBILE.md](docs/MOBILE.md).
+- **Check in from your phone.** Turn on **Workspace → Remote view (Vercel)**
+  to read your applications, reports and PDFs on any phone, from a
+  password-protected, read-only copy in your own Vercel account. It installs to
+  your Home Screen like an app. If you [host your own Plainhand
+  website](docs/SELF-HOSTING.md), the full website works on iPhone and Android
+  too. Form filling stays on a computer. See [docs/MOBILE.md](docs/MOBILE.md).
 - **Your data stays with you.** In a local install, everything stays in your
   workspace (`~/.plainhand` with the one-command install, or the checkout folder
   in a manual install) and you can optionally publish a password-protected
-  read-only Vercel remote dashboard or export/import into the hosted app. The AI
+  read-only Vercel remote dashboard or export/import into a Plainhand website you
+  host yourself. The AI
   provider sees only what a task needs, and you can exclude any source.
 
 ## A look around
@@ -230,7 +224,7 @@ look first? **Take a look around** on the home screen opens a sample workspace.
 
 ## Help and docs
 
-- [Hosted web app & PWA (beta)](https://plainhand-cloud.vercel.app) · [Mobile & PWA (iPhone & Android)](docs/MOBILE.md)
+- [Mobile & PWA (iPhone & Android)](docs/MOBILE.md) · [Deploy your own website (optional)](docs/SELF-HOSTING.md)
 - [Install guide](docs/INSTALL.md) · [Updating & rollback](docs/UPDATING.md) · [User guide](docs/USER-GUIDE.md)
 - [Browser app reference](docs/PLAINHAND-BROWSER-APP.md) (features, limits, data files, optional remote view)
 - [ATS compatibility](docs/ATS-COMPATIBILITY.md) · [Use Plainhand from your own agent (MCP)](docs/MCP.md)

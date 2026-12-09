@@ -2,6 +2,27 @@
 
 ## Unreleased
 
+### Plainhand is local-first; the website is self-hosted
+
+- **The local app is Plainhand.** The one-line installer is the one way to start: every
+  feature, $0, and your files stay on your computer.
+- **The shared website is gone.** `plainhand-cloud.vercel.app` was shut down on
+  9 December 2026. Nobody's data moved anywhere. If you used it, the local app's
+  **Workspace → Import** takes the file from **Workspace → Export**.
+- **Deploy your own website if you want one.** [docs/SELF-HOSTING.md](docs/SELF-HOSTING.md)
+  walks through running Plainhand on your own free Vercel and Supabase accounts: the
+  settings, the database, Google and email sign-in, connecting Claude or ChatGPT,
+  backups, and the extension. To check your applications from your phone, you don't
+  need it: **Workspace → Remote view (Vercel)** publishes a password-protected,
+  read-only copy to your own Vercel account.
+- **The Chrome/Edge extension asks for your website's address.** It no longer assumes a
+  built-in address. Type yours once in the popup (for example `my-plainhand.vercel.app`)
+  and sign in. It accepts `https://` addresses, and plain `http://` only on your own
+  computer (`localhost`) for testing.
+- **The backup workflow has no schedule here.** This repository hosts no website, so
+  nothing runs (or skips) every night. Self-hosters add the schedule in their fork once
+  backups are set up; the workflow file shows the lines.
+
 ### Fixes found by putting the novice-readiness changes together
 
 - **Adding a role no longer loses what you typed or swallows your Save click.** Two

@@ -3,11 +3,11 @@
 A walkthrough from first start to a submitted application. Install first:
 [INSTALL.md](INSTALL.md). The one-line installer brings its own Node.js.
 
-This guide describes the local app, which has every feature. The hosted website
-([plainhand-cloud.vercel.app](https://plainhand-cloud.vercel.app)) is a beta: your
+This guide describes the local app, which has every feature. There is no shared
+Plainhand website. If you run your own ([SELF-HOSTING.md](SELF-HOSTING.md)), your
 AI connects through a custom MCP connector in your own chat, you apply with the
-manual apply kit, and automatic cloud backups aren't turned on yet, so use
-**Workspace → Export workspace** regularly.
+manual apply kit, and you should use **Workspace → Export workspace** regularly,
+because a free Supabase project has no backups.
 
 ## The idea
 
@@ -154,16 +154,17 @@ In the **Apply** tab of an approved application:
    submitted yet. Undo** on the Apply tab puts the role back.
 
 **Applying by hand.** When Plainhand can't fill a site (a LinkedIn or Indeed
-posting without the employer's link, a form it can't open or fill, or the
-hosted website), the Apply tab shows the kit instead: a link to the application, your
+posting without the employer's link, a form it can't open or fill, or a
+self-hosted website), the Apply tab shows the kit instead: a link to the application, your
 approved resume and cover letter PDFs, and every prepared answer with a copy
 button. Press **Apply by hand instead** to see it any time. Apply on the site,
 then press **I submitted this application** so tracking and follow-ups carry
 on. The kit always works, including for LinkedIn and Indeed postings, which
-Plainhand's browser never opens or automates. A Chrome/Edge extension that fills
-the open application page from the same approved answers is in developer
-preview: it isn't in the Chrome Web Store yet, so you load `extension/` from the
-repository as an unpacked extension. You still make the final submit click.
+Plainhand's browser never opens or automates. For self-hosted websites, a
+Chrome/Edge extension that fills the open application page from the same
+approved answers is in developer preview: it isn't in the Chrome Web Store yet,
+so you load `extension/` from the repository as an unpacked extension and type
+your website's address in it. You still make the final submit click.
 
 ## 8. After applying
 
@@ -180,14 +181,15 @@ there's enough data, and suggests changes for you to accept or reject.
   submits.
 - **Workspace → What your agent sees:** turn off any source or profile field
   you'd rather not send to the AI provider.
-- **Workspace → Export workspace:** a backup you can import elsewhere. On the
-  hosted beta, export regularly: automatic cloud backups aren't turned on yet.
+- **Workspace → Export workspace:** a backup you can import elsewhere. On a
+  self-hosted website, export regularly: a free Supabase project has no backups.
 - **Workspace → Remote view (Vercel):** optionally publish a read-only copy of
   your applications, reports and PDFs to your own Vercel account. It has its own
   password, can update while Plainhand runs, and does not expose the app or let
   anyone apply remotely. See [the browser app reference](PLAINHAND-BROWSER-APP.md#remote-view-optional-vercel).
-- **Phone & PWA (iPhone & Android):** Plainhand works in mobile browsers and can
-  be installed to your Home Screen as a web app (PWA) on iPhone and Android.
+- **Phone & PWA (iPhone & Android):** the remote view above installs to your
+  Home Screen on iPhone and Android. A Plainhand website you host yourself
+  works in mobile browsers and installs as a web app (PWA) too.
   Native iOS (`.ipa`) packaging is deferred, and the Android app is
   build-from-source only for now. See [MOBILE.md](MOBILE.md).
 

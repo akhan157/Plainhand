@@ -1,6 +1,6 @@
 # From today to the envisioned product
 
-**Status:** gap analysis, refreshed 8 December 2026 for v1.2.3 (first written 26 October 2026)
+**Status:** gap analysis, refreshed 9 December 2026 for v1.3.0 (first written 26 October 2026)
 **Within:** [Product buildout goal](PRODUCT-BUILDOUT-GOAL.md) · follows the [next build plan](NEXT-BUILD-PLAN.md)
 
 ## The product, in the owner's words
@@ -35,20 +35,20 @@ accurate applications without the tedium.
    user. This is the largest unknown and only the owner can run it.
 2. **Workday after sign-in, live.** The multi-step adapter is fixture-tested
    only; part of M7.
-3. **Hosted backups: switch on.** Backup, restore and one-person restore are
-   proven in CI with no cloud account (`backup-restore` job). Still owner-only: the
-   private bucket and 14-day rule, the age key, the `plainhand_backup` role, the
-   `hosted-backups` environment with a required reviewer, the GitHub variables
-   and secrets, the first run and a restore drill, then `PLAINHAND_BACKUPS_CONFIRMED=yes`
-   in Vercel to hide the beta note. All steps: `docs/HOSTED-BACKUPS.md`. Until then
-   every scheduled run is skipped and the hosted UI asks users to export.
+3. **Self-hosted websites: backups are each self-hoster's job.** The shared
+   hosted server (`plainhand-cloud.vercel.app`) was retired on 9 December 2026;
+   the local app is the product and the website is self-hosted
+   (`docs/SELF-HOSTING.md`). Backup, restore and one-person restore stay proven in
+   CI (`backup-restore` job). A self-hoster who wants nightly backups follows
+   `docs/HOSTED-BACKUPS.md` in their fork and adds the schedule there; otherwise
+   the website's note asks people to export.
 4. **Browser extension: Web Store publication and parity.** `extension/` works
    unpacked (developer preview). The listing copy is in
    `docs/store/chrome-web-store.md`; publication and parity with the local
    fill (multi-step navigation, readback, pre-submit check on every site) remain.
-5. **Connector directories.** The hosted connector is a custom MCP connector the
-   user adds by URL; one-click listing in the Claude and ChatGPT directories is
-   awaiting approval.
+5. **Connector directories.** The self-hosted connector is a custom MCP connector
+   the user adds by their own website's URL. With no shared server, a directory
+   listing no longer applies.
 6. **Packaging.** Desktop installers (`.dmg`, `.exe`) and the Android APK are
    deferred; the one-line installer is the supported local install.
 7. Taste learning, market reference decisions, time per application.
@@ -97,7 +97,7 @@ check.
 ## Decisions needed
 
 1. The three market-norm decisions (default line, rounding, functional titles).
-2. Hosted backups: approve a destination and configure the owner-gated workflow.
+2. Whether to keep the Android app (`mobile/`), which is built for one website address, or make that address configurable for self-hosters.
 3. When to publish the extension to the Chrome Web Store and Edge Add-ons.
 
 Settled since October: Workday went first (discovery in v1.2.3); LinkedIn and
