@@ -152,7 +152,12 @@ test('the MV3 extension pairs with local Plainhand, saves, fills without submitt
 
     // ── Fill this page ───────────────────────────────────────────────────────
     const acme = await context.newPage();
-    acme.on('request', request => { if (request.method() === 'POST' && request.url().includes('job-boards.greenhouse.io')) errors.push(`posted to ${request.url()}`); });
+    acme.on('request', request => {
+      if (request.method() !== 'POST') return;
+      try {
+        if (new URL(request.url()).hostname === 'job-boards.greenhouse.io') errors.push(`posted to ${request.url()}`);
+      } catch { /* ignore non-URL requests */ }
+    });
     await acme.goto(ACME);
     const filled = await press(acme, 'Fill this page');
     assert.equal(filled.kind, 'ok', filled.text);
