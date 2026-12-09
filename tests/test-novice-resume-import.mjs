@@ -649,11 +649,11 @@ test('browser: a Word file, a non-US CV and a scan go through the profile screen
     await page.getByLabel('Location').fill('');
     await page.getByLabel('Email').fill('');
     await page.locator('#resume-file').setInputFiles({ name: 'cv.pdf', mimeType: 'application/pdf', buffer: await pdfFromHtml(browser, fixtureHtml(NAMES.nonUs)) });
-    await toast('I filled in your name, your email, your phone number and your location.');
+    // The earlier Word import said the same "filled in" sentence, so wait for what only this file says.
+    await page.getByText(/I left out your photo box, date of birth, nationality and similar details, marital status and declaration/).first().waitFor();
     assert.equal(await page.getByLabel('Phone').inputValue(), '+91 98765 43210');
     assert.equal(await page.getByLabel('Location').inputValue(), 'Bengaluru, Karnataka, India');
     assert.doesNotMatch(await resume.inputValue(), /Date of birth|Marital status|passport size|I hereby declare/i);
-    await page.getByText(/I left out your photo box, date of birth, nationality and similar details, marital status and declaration/).first().waitFor();
     // A scanned PDF: nothing is sent until the person presses the button.
     await page.getByLabel('Full name').fill('');
     await page.getByLabel('Phone').fill('');
