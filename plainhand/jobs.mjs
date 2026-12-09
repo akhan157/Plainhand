@@ -47,11 +47,29 @@ function portalAsset(url) {
 // Employer portals are public sites only: never loopback, private ranges or mDNS.
 const PRIVATE_HOST = /^(localhost|.*\.localhost|.*\.local|.*\.internal|.*\.home\.arpa|0\.0\.0\.0|127\.\d+\.\d+\.\d+|10\.\d+\.\d+\.\d+|192\.168\.\d+\.\d+|172\.(?:1[6-9]|2\d|3[01])\.\d+\.\d+|169\.254\.\d+\.\d+|100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d+\.\d+|\[[0-9a-f:.]*\])$/i;
 const PRIVATE_RANGES = new BlockList();
-for (const [net, bits] of [['0.0.0.0', 8], ['10.0.0.0', 8], ['100.64.0.0', 10], ['127.0.0.0', 8], ['169.254.0.0', 16], ['172.16.0.0', 12], ['192.168.0.0', 16], ['224.0.0.0', 3]]) PRIVATE_RANGES.addSubnet(net, bits, 'ipv4');
-for (const [net, bits] of [['::', 127], ['::1', 128], ['fc00::', 7], ['fe80::', 10], ['ff00::', 8]]) PRIVATE_RANGES.addSubnet(net, bits, 'ipv6');
+for (const [net, bits] of [['0.0.0.0', 8], ['10.0.0.0', 8], ['100.64.0.0', 10], ['127.0.0.0', 8], ['169.254.0.0', 16], ['172.16.0.0', 12], ['192.0.0.0', 24], ['192.168.0.0', 16], ['198.18.0.0', 15], ['224.0.0.0', 3]]) PRIVATE_RANGES.addSubnet(net, bits, 'ipv4');
+// The local-use NAT64 prefix (64:ff9b:1::/48) reaches whatever the operator maps it to.
+for (const [net, bits] of [['::', 127], ['::1', 128], ['64:ff9b:1::', 48], ['fc00::', 7], ['fe80::', 10], ['ff00::', 8]]) PRIVATE_RANGES.addSubnet(net, bits, 'ipv6');
+const NAT64 = new BlockList();
+NAT64.addSubnet('64:ff9b::', 96, 'ipv6');
+// The well-known NAT64 prefix (64:ff9b::/96) carries an IPv4 address in its last 32 bits
+// that the network's gateway connects to: 64:ff9b::a00:1 reaches 10.0.0.1. That address
+// is checked, so a DNS64 network still reaches public sites.
+function nat64Target(address) {
+  if (!NAT64.check(address, 'ipv6')) return null;
+  const tail = address.split(':').slice(-2);
+  if (tail[1]?.includes('.')) return tail[1];
+  const [high, low] = tail.map(part => parseInt(part || '0', 16));
+  return [high >> 8, high & 255, low >> 8, low & 255].join('.');
+}
 // True for a loopback, private, link-local or multicast IP address (IPv4-mapped IPv6
 // included: BlockList matches IPv4 rules against ::ffff:a.b.c.d).
-export const privateAddress = address => PRIVATE_RANGES.check(address, isIP(address) === 6 ? 'ipv6' : 'ipv4');
+export const privateAddress = address => {
+  const family = isIP(address) === 6 ? 'ipv6' : 'ipv4';
+  if (PRIVATE_RANGES.check(address, family)) return true;
+  const embedded = family === 'ipv6' && nat64Target(address);
+  return Boolean(embedded) && PRIVATE_RANGES.check(embedded, 'ipv4');
+};
 const resolvedHosts = new Map();
 // True when a hostname is, or resolves to, a loopback, private, link-local or
 // multicast address. Checked on every browser request, so a public-looking name

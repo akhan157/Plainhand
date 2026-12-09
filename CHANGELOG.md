@@ -312,6 +312,27 @@ F14–F21). Every failure now says what happened in plain words and what to do n
   as build-from-source only, since no APK has been published. The verification
   matrix and the internal gap analysis are updated through 8 December 2026.
 
+### Security hardening
+
+- **Build tools use tar 8.** The npm `tar` package that Capacitor, electron-builder
+  and node-gyp extract with is pinned to 8.1.5 through `overrides` in the root,
+  `mobile/` and `desktop/` packages, and electron-builder's `minimatch` to 11.0.11.
+  This clears 55 of the 56 open Dependabot alerts. All were in development
+  tooling; nothing Plainhand runs or ships used the affected versions.
+- **The extension takes orders only from its own popup.** The background worker
+  refuses messages that don't come from an extension page, so a script running
+  in a job page can't start a fill, a save or a "submitted" record.
+- **Saving a job no longer renders the posting's HTML.** The extension reads a
+  posting's description from an inert document, so images in it don't load and
+  inline handlers don't run on the employer's page.
+- **More private addresses are refused.** Board and careers-page reading also
+  refuses 192.0.0.0/24, 198.18.0.0/15, the local-use NAT64 prefix, and
+  well-known NAT64 addresses (`64:ff9b::/96`) that carry a private IPv4 address.
+- **CI is tighter.** Third-party actions are pinned to commit SHAs. The
+  installer check runs with a read-only token. The SBOM job gets write access
+  only for itself and reads the release tag from an environment variable instead
+  of putting it in the shell command. Android keystores are git-ignored.
+
 ## 1.2.3 (2026-12-07)
 
 ### Workday boards and clearing searched roles
