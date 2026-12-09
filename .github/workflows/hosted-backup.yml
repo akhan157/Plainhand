@@ -1,11 +1,15 @@
 name: Hosted encrypted backup (owner gated)
-# Off until the owner follows docs/HOSTED-BACKUPS.md. Every run is skipped unless BOTH repository
+# For people who self-host the Plainhand website (docs/SELF-HOSTING.md) from their own fork.
+# Off until you follow docs/HOSTED-BACKUPS.md. Every run is skipped unless BOTH repository
 # variables PLAINHAND_BACKUPS_ENABLED=true and PLAINHAND_BACKUP_DESTINATION_APPROVED=yes exist.
 # scripts/cloud/backup.sh, restore.sh and the backup-restore job in test.yml prove the same scripts
-# against a local Postgres and S3 store; this file only adds the owner's real destination.
+# against a local Postgres and S3 store; this file only adds your real destination.
+#
+# This repository hosts no website, so there is no schedule here. In your fork, once a manual
+# run works (docs/HOSTED-BACKUPS.md, step 7), run it nightly by adding under `on:`:
+#   schedule:
+#     - cron: '30 5 * * *'
 on:
-  schedule:
-    - cron: '30 5 * * *'
   workflow_dispatch:
 permissions:
   contents: read

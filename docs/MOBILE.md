@@ -1,36 +1,39 @@
 # Plainhand on Mobile (iPhone & Android)
 
-Plainhand supports **iPhone and Android today** through both **mobile browsers** and an **installable Progressive Web App (PWA)** at **[https://plainhand-cloud.vercel.app](https://plainhand-cloud.vercel.app)**. The hosted website is in **beta**: automatic cloud backups aren't turned on yet, so export your workspace regularly (**Workspace → Export**).
+Plainhand runs on your computer. There is no shared Plainhand website, so there are two ways to use it from a phone:
 
-The **Android app** (`mobile/`), which fills application forms inside the app, is **deferred**: no APK is published in GitHub Releases or the Play Store yet, so it is build-from-source only. A native iOS app (`.ipa` / App Store build) is also deferred.
+- **The remote view (Option C, below), for everyone.** The local app publishes a password-protected, read-only copy of your applications, reports and PDFs to your own free Vercel account, and it installs to your Home Screen.
+- **Your own Plainhand website (Options A and B), if you self-host.** Run your own copy on free Vercel and Supabase accounts ([SELF-HOSTING.md](SELF-HOSTING.md)). The full website then works in mobile browsers and installs as an app (PWA). A free Supabase project has no backups, so export your workspace regularly (**Workspace → Export**).
 
-## 1. Mobile options available today
+The **Android app** (`mobile/`), which fills application forms inside the app, is **deferred**: no APK is published in GitHub Releases or the Play Store, so it is build-from-source only, and you point it at your own website before building it ([SELF-HOSTING.md](SELF-HOSTING.md#the-android-app)). A native iOS app (`.ipa` / App Store build) is also deferred.
 
-### Option A: Mobile browser (iPhone Safari, Android Chrome / Edge / Firefox)
-Open **[https://plainhand-cloud.vercel.app](https://plainhand-cloud.vercel.app)** (or your own hosted Plainhand workspace) in your phone's browser. Plainhand adapts automatically for phones:
+## 1. Mobile options
+
+### Option A: Mobile browser (iPhone Safari, Android Chrome / Edge / Firefox), self-hosted
+Open your own Plainhand website (for example `https://my-plainhand.vercel.app`) in your phone's browser. Plainhand adapts automatically for phones:
 - **Thumb-reachable bottom navigation** (`Home`, `Jobs`, `Apps`, `Profile`, `More`) with due follow-up and active task badges.
 - **Full-screen role sheets** for evaluating fit, reviewing resume/cover-letter packets, checking claims, logging interviews, and setting next actions.
 - **Mobile-first ergonomics**: 44px+ touch targets, 16px form controls (preventing iOS Safari auto-zoom), safe-area inset support for iPhone notch / Dynamic Island / home indicator, and light/dark theme sync.
 
-### Option B: Installable Web App (PWA) for iPhone & Android
-Installing Plainhand as a PWA puts it on your Home Screen and launches it in standalone full-screen mode without browser chrome.
+### Option B: Installable Web App (PWA) for iPhone & Android, self-hosted
+Installing your Plainhand website as a PWA puts it on your Home Screen and launches it in standalone full-screen mode without browser chrome.
 
 - **iPhone & iPad (Safari):**
-  1. Open **[https://plainhand-cloud.vercel.app](https://plainhand-cloud.vercel.app)** in **Safari**.
+  1. Open your Plainhand website in **Safari**.
   2. Tap the **Share** button in Safari's toolbar.
   3. Tap **Add to Home Screen**, then tap **Add**.
 - **Android (Chrome, Edge, Brave, Samsung Internet):**
-  1. Open **[https://plainhand-cloud.vercel.app](https://plainhand-cloud.vercel.app)** in your browser.
+  1. Open your Plainhand website in your browser.
   2. Tap **Install app** in the browser menu — or open **Workspace → Use on your phone** and tap **Install Plainhand app**.
   3. **Android Share Target:** Once installed on Android, you can tap **Share → Plainhand** from Chrome, LinkedIn, Indeed, or messaging apps to open Plainhand's **Add a job** dialog pre-filled with the job URL and title (no automation or scraping of job boards).
   4. **App shortcuts:** Long-press the Plainhand Home Screen icon to jump straight to **Home briefing**, **Add a job**, **Applications**, or **Profile & brain**.
 
-**Moving an existing local setup to Hosted / Mobile:** In your local Plainhand app, export your workspace (**Workspace → Export**, `.json` up to 3 MiB), then sign in at [https://plainhand-cloud.vercel.app](https://plainhand-cloud.vercel.app) and import it via **Workspace → Import**. Your profile, resume, jobs, writing samples, answer bank, corrections, and core user-layer documents transfer over; credentials, browser cookies, and approvals intentionally reset so you review and reconnect safely.
+**Moving your local setup to your website:** In your local Plainhand app, export your workspace (**Workspace → Export**, `.json` up to 3 MiB), then sign in to your own Plainhand website and import it via **Workspace → Import**. Your profile, resume, jobs, writing samples, answer bank, corrections, and core user-layer documents transfer over; credentials, browser cookies, and approvals intentionally reset so you review and reconnect safely.
 
 ### Option D: The Plainhand Android app (deferred, build from source)
 > **Not published yet.** No APK is attached to any GitHub Release, so there is nothing to download. Developers can build and sideload a debug build from `mobile/` (see below). The rest of this section describes how the app works once built.
 
-The Android app is your hosted Plainhand account plus an **in-app application browser**:
+The Android app is your self-hosted Plainhand account plus an **in-app application browser**:
 
 1. Open a role with an approved packet and go to **Apply → Open & fill the application**.
 2. The employer's form opens inside Plainhand. When it shows, tap **Fill** at the top. Plainhand enters your approved answers and attaches your approved resume (and cover letter, if the form asks for one), with the same page helper as the browser extension.
@@ -58,7 +61,7 @@ In the Android app, open **Workspace → Android app updates → Check for updat
 
 **Publishing a release (maintainers):** after the version tag's GitHub Release exists, run **Actions → Android release assets** with the tag. It runs the emulator check, builds and signs the APK, checks the certificate and version, and with *publish* ticked uploads the APK and checksum to that release. The signing key is in the repository secrets (`ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`); keep an offline backup of the keystore, because losing it means users must uninstall to move to a newly signed app.
 
-### Option C: Read-only Remote Dashboard PWA (for local-only users)
+### Option C: Read-only Remote Dashboard PWA (for everyone using the local app)
 If you keep Plainhand strictly local on your computer (`127.0.0.1:3210`) and turn on **Workspace → Open from anywhere**, the published password-protected Vercel dashboard is also an installable PWA on iPhone and Android for checking applications, reports, and PDFs on the go.
 
 ## 2. What works on your phone vs. on a computer
@@ -72,7 +75,7 @@ If you keep Plainhand strictly local on your computer (`127.0.0.1:3210`) and tur
 | Log interviews, contacts, next actions & confirm submissions | Yes | Yes |
 | Chat with connected Claude / ChatGPT (using your mobile AI app) | Yes (once connected) | Yes |
 | Initial AI connector setup (ChatGPT / Claude custom MCP) | Needs computer once | Yes |
-| Automatic browser form filling | No. (The deferred Android app does this in its in-app browser when built from source.) | Local app: yes. Hosted website: manual apply kit; the Chrome/Edge extension is a developer preview loaded unpacked |
+| Automatic browser form filling | No. (The deferred Android app does this in its in-app browser when built from source.) | Local app: yes. Self-hosted website: manual apply kit; the Chrome/Edge extension is a developer preview loaded unpacked |
 
 ## 3. Privacy & offline behavior
 
@@ -88,4 +91,4 @@ A native iPhone / iPad `.ipa` build (App Store / TestFlight distribution) is **d
 - **When to revisit `.ipa` later:**
   - If iOS users specifically need an **iOS Share Extension** (to share job links from the iOS LinkedIn/Indeed apps directly into Plainhand, which iOS Safari PWAs do not support natively).
   - If **native push reminders** for follow-ups/interviews, **Face ID / Touch ID app lock**, or **App Store discoverability** become top priorities.
-- **Planned architecture when resumed:** A thin native wrapper (Capacitor or SwiftUI WebView shell + iOS Share Extension) talking to the same hosted Plainhand API and OAuth endpoints — keeping the single web UI as the source of truth rather than duplicating business logic.
+- **Planned architecture when resumed:** A thin native wrapper (Capacitor or SwiftUI WebView shell + iOS Share Extension) talking to the same self-hosted Plainhand API and OAuth endpoints — keeping the single web UI as the source of truth rather than duplicating business logic.

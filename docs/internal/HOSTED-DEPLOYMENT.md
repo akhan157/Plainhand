@@ -1,5 +1,13 @@
 # Hosted test deployment preparation
 
+> **9 December 2026: the shared hosted server is retired.** The owner's
+> `plainhand-cloud` Vercel project (`plainhand-cloud.vercel.app`) was deleted and the
+> `hosted-backups` GitHub environment removed. The local app is the product. The
+> hosted code (`plainhand/cloud/`, `api/`, `scripts/cloud/`) stays tested so people can
+> deploy their own copy on their own free Vercel and Supabase accounts; the
+> user-facing guide is [`docs/SELF-HOSTING.md`](../SELF-HOSTING.md). The rest of this
+> file is the original preparation record, kept for the technical detail.
+
 Prepared from main b4edbfe on 2026-11-06. This is a reviewable preparation,
 not evidence of deployment. Do not deploy production until the owner has reviewed
 this branch and configured the items below. The global hosted connector plan is
@@ -141,8 +149,9 @@ extension tests. Database skips must be reported as skips, never as passes.
 
 `.github/workflows/hosted-backup.yml` is **disabled** until BOTH repo variables
 `PLAINHAND_BACKUPS_ENABLED=true` and
-`PLAINHAND_BACKUP_DESTINATION_APPROVED=yes` exist. It runs nightly at 05:30 UTC
-in protected environment `hosted-backups`. No production dump was taken.
+`PLAINHAND_BACKUP_DESTINATION_APPROVED=yes` exist. It runs in protected environment
+`hosted-backups`. Since the shared server was retired it has no schedule upstream;
+a self-hoster adds the nightly schedule in their fork (the workflow shows the lines). No production dump was taken.
 
 Owner must first select/approve a private **unversioned** S3 bucket and prefix,
 block all public access, enforce TLS, set server encryption, and apply the

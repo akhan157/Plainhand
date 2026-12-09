@@ -76,13 +76,12 @@ be pointed elsewhere with `PLAINHAND_HOME=/path` and
 Plan on about 15 minutes for the full first-time setup.
 
 Packaged desktop installers (`.dmg` for macOS, `.exe` for Windows) are not
-released yet; the one-line command above is the supported install. If you'd
-rather not install anything, the hosted website at
-[plainhand-cloud.vercel.app](https://plainhand-cloud.vercel.app) is a beta with
-fewer features: it uses the manual apply kit instead of filling forms, and it
-doesn't have automatic cloud backups yet, so export your workspace regularly
-(**Workspace → Export**). The Chrome/Edge extension in `extension/` is a
-developer preview that you load unpacked; it isn't in the Chrome Web Store yet.
+released yet; the one-line command above is the supported install. There is no
+shared Plainhand website. If you want one, you can run your own on free Vercel
+and Supabase accounts ([SELF-HOSTING.md](SELF-HOSTING.md)). It has fewer
+features than the local app: it uses the manual apply kit instead of filling
+forms. The Chrome/Edge extension in `extension/` is a developer preview for
+self-hosted websites that you load unpacked; it isn't in the Chrome Web Store yet.
 
 ## 1. Install Node.js 22 or newer (development checkout only)
 

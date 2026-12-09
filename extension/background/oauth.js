@@ -5,7 +5,9 @@
 // registers itself (RFC 7591) with its real identity redirect
 // (https://<extension-id>.chromiumapp.org/), which only this installed
 // extension can receive; the server issues it tokens for the extension API only.
-const DEFAULT_SITE = 'https://plainhand-cloud.vercel.app';
+//
+// There is no built-in site: each person signs in to their own self-hosted Plainhand
+// (see docs/SELF-HOSTING.md), whose address they type once in the popup.
 const SCOPES = 'plainhand';
 const audience = site => `${site.replace(/\/+$/, '')}/api/extension`;
 
@@ -42,6 +44,24 @@ async function metadata(site) {
   return response.json();
 }
 
+// The address a person types, reduced to an origin. HTTPS only, except a plain-HTTP
+// address on this computer (localhost, 127.0.0.1, [::1]) for testing a self-hosted copy.
+export function normalizeSite(input) {
+  let text = String(input ?? '').trim();
+  if (!text) throw new Error('Enter the address of your Plainhand site first.');
+  if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(text)) text = `https://${text}`;
+  let url;
+  try { url = new URL(text); } catch { throw new Error('That does not look like a web address. Use something like https://your-plainhand.vercel.app'); }
+  const local = ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname);
+  if (url.protocol !== 'https:' && !(url.protocol === 'http:' && local)) throw new Error('Your Plainhand address must start with https://');
+  return url.origin;
+}
+
+async function storedSite() {
+  const { site } = await chrome.storage.local.get(['site']);
+  return site || null;
+}
+
 // One sign-in round: authorize in a browser window, exchange the code.
 // The authorize endpoint answers invalid_target when this copy of the extension is not
 // one the site trusts: production only accepts published extension IDs, so an unpacked
@@ -52,8 +72,8 @@ export function signInError(error, site, extensionId = globalThis.chrome?.runtim
   return 'Plainhand sign-in did not finish. Try again.';
 }
 
-export async function launchSignIn() {
-  const { site = DEFAULT_SITE } = await chrome.storage.local.get(['site']);
+export async function launchSignIn(address) {
+  const site = normalizeSite(address ?? await storedSite());
   const auth = await metadata(site);
   const redirect = chrome.identity.getRedirectURL('');
   const client = await clientId(site, auth);
@@ -97,7 +117,7 @@ export async function launchSignIn() {
 // sign the user out.
 let refreshing = null;
 export async function freshToken() {
-  const { site = DEFAULT_SITE, token, refreshToken, tokenExpiresAt } = await chrome.storage.local.get(['site', 'token', 'refreshToken', 'tokenExpiresAt']);
+  const { site, token, refreshToken, tokenExpiresAt } = await chrome.storage.local.get(['site', 'token', 'refreshToken', 'tokenExpiresAt']);
   if (!token) return null;
   if (!refreshToken || !tokenExpiresAt || Date.now() < tokenExpiresAt - 60000) return token;
   refreshing ??= refresh(site, refreshToken).finally(() => { refreshing = null; });
@@ -118,6 +138,7 @@ async function refresh(site, startingRefreshToken) {
     await chrome.storage.local.set({ token: null, refreshToken: null, tokenExpiresAt: null });
     throw new Error('Plainhand needs you to sign in again.');
   };
+  if (!site) return fail();
   const auth = await metadata(site);
   const client = await storedClientId(site);
   if (!client) return fail();
@@ -134,8 +155,8 @@ async function refresh(site, startingRefreshToken) {
 }
 
 export async function signOut() {
-  const { site = DEFAULT_SITE, refreshToken } = await chrome.storage.local.get(['site', 'refreshToken']);
-  if (refreshToken) {
+  const { site, refreshToken } = await chrome.storage.local.get(['site', 'refreshToken']);
+  if (site && refreshToken) {
     try {
       const auth = await metadata(site);
       await fetch(auth.revocation_endpoint || `${site}/oauth/revoke`, {
@@ -147,4 +168,4 @@ export async function signOut() {
   await chrome.storage.local.set({ token: null, refreshToken: null, tokenExpiresAt: null });
 }
 
-export const API = { freshToken, signOut, launchSignIn, DEFAULT_SITE, SCOPES };
+export const API = { freshToken, signOut, launchSignIn, normalizeSite, SCOPES };

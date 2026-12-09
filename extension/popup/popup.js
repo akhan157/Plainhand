@@ -15,13 +15,17 @@ const note = (kind, text) => { const box = document.createElement('div'); box.cl
 const clearNotes = () => [...app.querySelectorAll('.error,.ok')].forEach(n => n.remove());
 
 async function renderSignedOut() {
+  const { site = '' } = await chrome.storage.local.get(['site']);
   show(`
     <h1>Plainhand</h1>
     <p class="muted">Save jobs, fill applications with your approved answers, and keep your tracker up to date. It never submits for you.</p>
+    <label for="site">Your Plainhand address</label>
+    <input id="site" type="url" inputmode="url" autocomplete="url" spellcheck="false" placeholder="https://your-plainhand.vercel.app" value="${escape(site)}">
+    <p class="muted">The web address of the Plainhand you host yourself. See "Deploy your own" in the Plainhand guide.</p>
     <button class="primary" id="signin">Sign in to Plainhand</button>`);
   app.querySelector('#signin').onclick = async () => {
     busy(true); clearNotes();
-    try { await import('../background/oauth.js').then(m => m.launchSignIn()); await render(); }
+    try { await import('../background/oauth.js').then(m => m.launchSignIn(app.querySelector('#site').value)); await render(); }
     catch (error) { busy(false); note('error', error.message); }
   };
 }
@@ -93,14 +97,14 @@ function showResult(action, result) {
 }
 
 async function renderAccount() {
-  const { site = 'https://plainhand-cloud.vercel.app' } = await chrome.storage.local.get(['site']);
+  const { site = '' } = await chrome.storage.local.get(['site']);
   show(`
     <h1>Plainhand account</h1>
-    <p class="muted">Signed in to ${escape(site)}</p>
+    <p class="muted">Signed in to ${escape(site || 'your Plainhand site')}</p>
     <button class="primary" id="open">Open Plainhand</button>
     <button class="danger" id="signout">Sign out of the extension</button>
     <button id="back">Back</button>`);
-  app.querySelector('#open').onclick = () => chrome.tabs.create({ url: site });
+  app.querySelector('#open').onclick = () => { if (site) chrome.tabs.create({ url: site }); };
   app.querySelector('#back').onclick = render;
   app.querySelector('#signout').onclick = async () => {
     busy(true);

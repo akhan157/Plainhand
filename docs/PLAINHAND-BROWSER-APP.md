@@ -276,7 +276,8 @@ order, each with its count. The card heading repeats the counts per stage.
 Both downloads send the session token in a request header rather than the URL,
 and both are hidden in the sample workspace. The routes are read-only:
 `GET /api/applications.csv` and `GET /api/calendar.ics`. They generate from the
-workspace on each request and write nothing. Hosted accounts get the same two
+workspace on each request and write nothing. Accounts on a self-hosted website
+([SELF-HOSTING.md](SELF-HOSTING.md)) get the same two
 downloads from their own workspace behind the signed-in session and its page
 token. Implementation:
 `plainhand/exports.mjs`; unit tests: `tests/test-exports.mjs`; the browser
@@ -505,7 +506,9 @@ they are not exercised by the offline suite.
 
 ## Mobile & PWA (iPhone & Android)
 
-Plainhand works in mobile browsers and can be installed as a Progressive Web App
+The read-only remote view (above) and a Plainhand website you host yourself
+([SELF-HOSTING.md](SELF-HOSTING.md)) work in mobile browsers. A self-hosted
+website can be installed as a Progressive Web App
 (PWA) on iPhone (Safari → Share → Add to Home Screen) and Android (Chrome/Edge →
 Install app, with Home Screen shortcuts and Web Share Target support to send job
 links straight into **Add a job**). The service worker (`/sw.js`) caches only
