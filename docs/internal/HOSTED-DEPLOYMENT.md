@@ -67,10 +67,36 @@ external tracking is active, regardless of a DSN. This does not configure Vercel
 own platform access logs: the owner must review their retention and access.
 
 The authenticated `/api/cron/daily` is **maintenance only**: `select 1`, expired
-session deletion and rate-limit cleanup. Its response explicitly says
+session deletion, rate-limit cleanup and the scanned-resume sweep (below; a failed
+sweep makes the job answer 500 with `scanSweep.error`, so the cron log shows it). Its response explicitly says
 `job: maintenance`, `dailyJobChecks: pending`. Daily discovery/evaluation/scanning
 is pending; no model use or background job discovery is claimed. Review whether
 the project permits cron invocation on the intended plan and set `CRON_SECRET`.
+
+## Scanned resumes read by the candidate's Claude
+
+`plainhand/cloud/resume-scan.mjs`. A photo or a no-text PDF (up to 10 pages; more is
+refused with what to do) is held in `plainhand.resume_scans`, one row per scan id,
+only after the candidate presses "Read it with Claude". Every write is conditional
+on that id still waiting and unexpired, so another tab, a cancel, a newer file or a
+late reply from Claude cannot overwrite anything. The file is deleted when the text
+comes back, on cancel, when a newer scan replaces it, and at expiry (1 hour); a
+database CHECK forbids an ended scan from holding its file. Expired files are
+deleted by a sweep on every scan request, connector call and status check, and by
+the daily cron, so a file nobody comes back for is gone within a day of expiry
+even with no traffic. Text is cleared an hour after it was sent; the status-only
+row goes after a day. The table is excluded from `scripts/cloud/backup.sh`.
+
+**Owner setup (needed before the feature works):**
+1. Apply `plainhand/cloud/schema.sql` to the production database again (idempotent;
+   it adds `plainhand.resume_scans`). Without the table, scan requests answer that
+   reading scans isn't turned on, and the daily cron reports the sweep failing.
+2. Set `PLAINHAND_DATABASE_BACKUP_DAYS` in Vercel to the number of days the database
+   host keeps its own backups of the database (Supabase Pro: 7 daily backups; Team
+   14; Enterprise 30; with point-in-time recovery, its window; `0` only if the
+   project has no backups). The consent text tells candidates this number. Unset or
+   not a number: the website does not offer to read scans and points to Google Docs.
+3. Re-run `scripts/cloud/backup-role.sql` (needed anyway for the backup counting).
 
 ## Reproducible local checks
 

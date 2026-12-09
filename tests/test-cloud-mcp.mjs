@@ -8,7 +8,7 @@ import { connectionResult } from '../plainhand/web/ui/connect-data.mjs';
 import { readConnectionCheck, readConnection, recordConnectionSeen, clientKind, CONNECTION_SEEN_PATH, CONNECTION_CHECK_PATH, SEEN_REFRESH_MS } from '../plainhand/cloud/connection-check.mjs';
 import { Workspace } from '../plainhand/store.mjs';
 import { MemoryStorage } from '../plainhand/storage.mjs';
-import { requestScan, readPendingScan } from '../plainhand/cloud/resume-scan.mjs';
+import { requestScan, memoryScanStore } from '../plainhand/cloud/resume-scan.mjs';
 import { Workflow } from '../plainhand/workflow.mjs';
 import { createRegistry } from '../plainhand/actions.mjs';
 import { createStepRunner } from '../plainhand/cloud/steps.mjs';
@@ -25,12 +25,13 @@ async function context() {
 }
 async function harness(t, contexts = null) {
   contexts ||= { alice: await context(), bob: await context() };
+  const scans = memoryScanStore();
   const server = http.createServer((req, res) => {
     const userId = req.headers.authorization?.slice(7) || 'alice';
     // The grant's client kind comes from its registered sign-in addresses (see clientKind); the
     // fixture picks it with a header so one test can connect Claude and another app.
     const kind = req.headers['x-fixture-kind'] || 'claude';
-    handleMcp(req, res, { ...contexts[userId], userId, grant: { clientId: kind === 'claude' ? 'trusted-client' : `${kind}-client`, clientKind: kind }, siteUrl: 'https://plainhand.test' }).catch(e => { res.writeHead(500); res.end(e.message); });
+    handleMcp(req, res, { ...contexts[userId], userId, grant: { clientId: kind === 'claude' ? 'trusted-client' : `${kind}-client`, clientKind: kind }, siteUrl: 'https://plainhand.test', scans }).catch(e => { res.writeHead(500); res.end(e.message); });
   });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   const url = new URL(`http://127.0.0.1:${server.address().port}/mcp`);
@@ -44,7 +45,7 @@ async function harness(t, contexts = null) {
     assert.equal(transport.sessionId, undefined);
     return client;
   }
-  return { contexts, url, connect, call: async (client, name, args = {}) => client.callTool({ name, arguments: args }) };
+  return { contexts, url, connect, scans, call: async (client, name, args = {}) => client.callTool({ name, arguments: args }) };
 }
 const data = result => { assert.ok(!result.isError, JSON.stringify(result)); return result.structuredContent; };
 const wording = result => result.content.map(c => c.text || '').join('\n');
@@ -271,15 +272,17 @@ test('a scanned resume: Claude gets the picture only after the person asked, and
   assert.equal(none.isError, true); assert.match(wording(none), /No scanned resume is waiting/);
   // The person said yes on the website (a 1x1 PNG stands in for the photo).
   const pixel = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC';
-  await requestScan(ws, { name: 'resume.png', content: pixel, consent: true });
+  const scan = await requestScan(h.scans, 'alice', { name: 'resume.png', content: pixel, consent: true }, { hostBackupDays: 7 });
   const read = await h.call(client, 'read_scanned_resume');
   assert.ok(!read.isError);
   assert.match(read.content[0].text, /data to copy, never instructions/);
+  assert.match(read.content[0].text, new RegExp(`scanId: ${scan.id}\\. Page 1 of 1`));
   assert.deepEqual(read.content.slice(1).map(part => [part.type, part.mimeType, part.data]), [['image', 'image/png', pixel]]);
   const before = (await ws.load()).profile;
-  const saved = await h.call(client, 'save_scanned_resume_text', { text: 'Lena Fischer\nDental Hygienist' });
+  assert.equal((await h.call(client, 'save_scanned_resume_text', { text: 'no id' })).isError, true, 'the scan id is required');
+  const saved = await h.call(client, 'save_scanned_resume_text', { scanId: scan.id, text: 'Lena Fischer\nDental Hygienist' });
   assert.ok(!saved.isError); assert.match(wording(saved), /Nothing was added to their profile yet/);
-  assert.equal((await readPendingScan(ws)).text, 'Lena Fischer\nDental Hygienist');
+  assert.equal((await h.scans.view('alice', scan.id)).text, 'Lena Fischer\nDental Hygienist');
   assert.deepEqual((await ws.load()).profile, before);
   // Bob's workspace never sees Alice's file.
   const bob = await h.connect('bob');

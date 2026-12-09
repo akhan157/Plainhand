@@ -354,7 +354,7 @@ test('the daily cron needs its secret', { skip }, async () => {
   assert.equal((await c.request('/api/cron/daily', { headers: { authorization: 'Bearer wrong' } })).status, 401);
   const ok = await c.request('/api/cron/daily', { headers: { authorization: 'Bearer cron-secret-value' } });
   assert.equal(ok.status, 200);
-  assert.deepEqual(await ok.json(), { ok: true, job: 'maintenance', dailyJobChecks: 'pending', backupsConfirmed: false });
+  assert.deepEqual(await ok.json(), { ok: true, job: 'maintenance', dailyJobChecks: 'pending', backupsConfirmed: false, scanSweep: { expired: 0, cleared: 0, purged: 0 } });
 });
 
 test('the beta backup notice stays on unless the owner confirms backups with an explicit yes', { skip }, async () => {

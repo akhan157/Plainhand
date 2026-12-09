@@ -609,7 +609,7 @@ test('hosted: Word is read on the server; a photo or scanned PDF is offered to t
   const scanUi = await import('node:fs').then(({ readFileSync }) => readFileSync(new URL('../plainhand/web/ui/resume-scan.mjs', import.meta.url), 'utf8'));
   assert.match(scanUi, /HOSTED_RESUME_PICKER = '\.pdf,\.docx,\.md,\.txt,\.png,\.jpg,\.jpeg'/);
   const { importResume } = await import('../plainhand/cloud/resume-import.mjs');
-  const { requestScan, readPendingScan, scanStatus, scanPictures, saveScanText, clearScan, SCAN_TTL_MS } = await import('../plainhand/cloud/resume-scan.mjs');
+  const { requestScan, memoryScanStore, scanPage } = await import('../plainhand/cloud/resume-scan.mjs');
   const { Workspace } = await import('../plainhand/store.mjs');
   const { MemoryStorage } = await import('../plainhand/storage.mjs');
   const b64 = bytes => Buffer.from(bytes).toString('base64');
@@ -624,42 +624,39 @@ test('hosted: Word is read on the server; a photo or scanned PDF is offered to t
   const scanned = await scannedPdfFromHtml(browser, fixtureHtml(NAMES.scanned));
   assert.deepEqual(await importResume({ name: 'cv.pdf', content: b64(scanned) }), { text: '', scan: 'pdf', preview: true });
   await assert.rejects(importResume({ name: 'cv.png', content: b64('not a png') }), /not a PNG picture/);
-  // Nothing is held for Claude without the person's yes.
-  const ws = new Workspace('scan-test', { storage: new MemoryStorage() });
-  await assert.rejects(requestScan(ws, { name: 'cv.pdf', content: b64(scanned) }), /only after you say yes/);
-  assert.equal(await readPendingScan(ws), null);
-  const status = await requestScan(ws, { name: 'cv.pdf', content: b64(scanned), consent: true });
-  assert.equal(status.status, 'waiting'); assert.equal(status.prompt, 'Use Plainhand to read my scanned resume.');
+  // Nothing is held for Claude without the person's yes, and nothing at all while the owner
+  // has not stated the database host's backup retention.
+  const store = memoryScanStore(), user = 'lena', on = { hostBackupDays: 7, ttlMinutes: 60 };
+  await assert.rejects(requestScan(store, user, { name: 'cv.pdf', content: b64(scanned), consent: true }, null), /isn’t turned on/);
+  await assert.rejects(requestScan(store, user, { name: 'cv.pdf', content: b64(scanned) }, on), /only after you say yes/);
+  assert.equal(await store.current(user), null);
+  const status = await requestScan(store, user, { name: 'cv.pdf', content: b64(scanned), consent: true }, on);
+  assert.equal(status.status, 'waiting'); assert.equal(status.prompt, 'Use Plainhand to read my scanned resume.'); assert.equal(status.pages, 1);
   assert.ok(!('content' in status), 'the website status never carries the file');
-  // Claude gets real page pictures (PNG) from the scanned PDF, scaled to a readable size.
-  const pictures = await scanPictures(await readPendingScan(ws));
-  assert.equal(pictures.length, 1); assert.equal(pictures[0].mimeType, 'image/png');
-  const png = Buffer.from(pictures[0].data, 'base64');
+  // Claude gets a real page picture (a grey PNG) from the scanned PDF, scaled to a readable size.
+  const picture = await scanPage(await store.current(user), 1);
+  assert.equal(picture.mimeType, 'image/png');
+  const png = Buffer.from(picture.data, 'base64');
   assert.ok(png.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])));
   const { width, height } = { width: png.readUInt32BE(16), height: png.readUInt32BE(20) };
   assert.ok(width >= 600 && width <= 1600 && height >= 800 && height <= 1600, `${width}x${height}`);
   // The picture really shows the page: a browser renders it, and it is not blank.
   const page = await browser.newPage();
   try {
-    await page.setContent(`<img id=p src="data:image/png;base64,${pictures[0].data}">`);
+    await page.setContent(`<img id=p src="data:image/png;base64,${picture.data}">`);
     const ink = await page.evaluate(async () => { const img = document.getElementById('p'); await img.decode(); const c = document.createElement('canvas'); c.width = img.naturalWidth; c.height = img.naturalHeight; const g = c.getContext('2d'); g.drawImage(img, 0, 0); const d = g.getImageData(0, 0, c.width, c.height).data; let dark = 0; for (let i = 0; i < d.length; i += 4) if (d[i] < 128) dark++; return dark / (d.length / 4); });
     assert.ok(ink > 0.005 && ink < 0.5, `share of dark pixels ${ink}`);
   } finally { await page.close(); }
-  // The text Claude read goes only to this record; the file is gone, the profile untouched.
-  const before = (await ws.load()).profile;
-  assert.deepEqual(await saveScanText(ws, '```\nLena Fischer\nDental Hygienist\n```'), { status: 'read', characters: 'Lena Fischer\nDental Hygienist'.length });
-  const read = scanStatus(await readPendingScan(ws));
+  // The text Claude read goes only to this record; the file is gone with it.
+  await store.served(user, status.id, 1);
+  assert.deepEqual(await store.save(user, status.id, '```\nLena Fischer\nDental Hygienist\n```'), { ok: true, status: 'read', characters: 'Lena Fischer\nDental Hygienist'.length });
+  const read = await store.view(user, status.id);
   assert.equal(read.status, 'read'); assert.equal(read.text, 'Lena Fischer\nDental Hygienist');
-  assert.ok(!JSON.parse(await ws.read('data/plainhand/resume-scan.json')).content, 'the file is deleted once the text is back');
-  assert.deepEqual((await ws.load()).profile, before, 'nothing goes into the profile until the person saves');
-  await clearScan(ws);
-  assert.equal(await readPendingScan(ws), null);
-  await assert.rejects(saveScanText(ws, 'x'), /no scanned resume waiting/);
-  // NO TEXT and expiry.
-  await requestScan(ws, { name: 'cv.png', content: b64(photo), consent: true });
-  assert.equal((await saveScanText(ws, 'NO TEXT')).status, 'empty');
-  await requestScan(ws, { name: 'cv.png', content: b64(photo), consent: true }, { now: Date.now() - SCAN_TTL_MS - 1000 });
-  assert.equal(await readPendingScan(ws), null, 'a file older than a day is deleted');
+  assert.equal(store.rows.get(status.id).content, null, 'the file is deleted once the text is back');
+  // NO TEXT.
+  const blank = await requestScan(store, user, { name: 'cv.png', content: b64(photo), consent: true }, on);
+  await store.served(user, blank.id, 1);
+  assert.equal((await store.save(user, blank.id, 'NO TEXT')).status, 'empty');
   assert.ok(zip([['a.txt', 'x']]).length > 20);
 });
 

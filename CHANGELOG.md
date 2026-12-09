@@ -12,10 +12,16 @@
   the same fault showed up once on Windows in the clean-machine check.
 - **The website reads company and role from a Greenhouse, Lever or Ashby link,** as
   the Add a job dialog says.
-- **Word resumes work on the website, and a scan or photo can be read by your own
-  Claude there too.** Nothing is sent until you press "Read it with Claude"; the file
-  is kept for at most a day and deleted when the text comes back; the text goes into
-  the resume box for you to check, and is saved only when you save.
+- **Word resumes work on the website, and a scan or photo (up to 10 pages) can be read by
+  your own Claude there too.** Nothing is sent until you press "Read it with Claude".
+  Claude reads every page, one at a time, and cannot save until it has. The file is
+  deleted when the text comes back, when you cancel or start another file, or after an
+  hour if Claude never reads it (gone from the database within a day, whether or not
+  you come back). It is never in Plainhand's backups, and the page says how long the
+  website's database host keeps its own backups. Another tab, a newer file or a late
+  reply from Claude can never put the wrong text in your resume box. The text goes into
+  the resume box for you to check, and is saved only when you save. This needs the site
+  owner to apply the new database table and state the host's backup retention.
 - **"Connected" on the website means Claude, recently, with access.** Another chat app
   is never shown as Claude, an old contact says when Claude was last heard from, and
   access you removed says so. Workspace now has the **Connected apps** list that the

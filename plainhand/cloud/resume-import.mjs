@@ -1,5 +1,6 @@
 import { classifyResumeFile, isPngBytes, isJpegBytes } from '../resume-files.mjs';
 import { docxText, DocxError } from '../docx-text.mjs';
+import { SCAN_LIMITS, TOO_MANY_PAGES } from './resume-scan.mjs';
 // Preview only: callers must explicitly save through Workspace.saveProfile.
 // PDF.js Node example: https://github.com/mozilla/pdf.js/blob/master/examples/node/getinfo.mjs
 // Pinned pdfjs-dist 6.5.438 requires Node >=22.13.0 (including the Node 22 serverless runtime).
@@ -63,12 +64,17 @@ async function extractPdf(bytes) {
     const paint = new Set([OPS.paintImageXObject, OPS.paintInlineImageXObject, OPS.paintJpegXObject].filter(Number.isInteger));
     for (let i = 1; i <= pdf.numPages; i++) {
       const page = await pdf.getPage(i);
-      try { if ((await page.getOperatorList()).fnArray.some(fn => paint.has(fn))) return NO_TEXT; } finally { page.cleanup(); }
+      let pictured;
+      try { pictured = (await page.getOperatorList()).fnArray.some(fn => paint.has(fn)); } finally { page.cleanup(); }
+      if (!pictured) continue;
+      // A scan Claude would read only partly is refused here, with what to do instead.
+      if (pdf.numPages > SCAN_LIMITS.pages) throw new Error(TOO_MANY_PAGES(pdf.numPages));
+      return NO_TEXT;
     }
     throw new Error('No readable text or page pictures were found in this PDF. ' + PASTE);
   } catch (error) {
     if (error.name === 'PasswordException') throw new Error('This PDF is password protected. Export an unlocked copy or paste your resume text instead.');
-    if (/pages or fewer|100,000|No readable text/.test(error.message)) throw error;
+    if (/pages or fewer|100,000|No readable text|Plainhand can have Claude read up to/.test(error.message)) throw error;
     throw new Error('This PDF is damaged or cannot be read. ' + PASTE);
   } finally { await task.destroy(); }
 }

@@ -56,7 +56,7 @@ const sql = connect(dbUrl.href, { max: 4 });
 await sql.unsafe(await readFile(new URL('../plainhand/cloud/schema.sql', import.meta.url), 'utf8'));
 const tls = await mkdtemp(path.join(tmpdir(), 'plainhand-hosted-journey-'));
 execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-keyout', path.join(tls, 'key.pem'), '-out', path.join(tls, 'cert.pem'), '-days', '1', '-subj', '/CN=plainhand.test', '-addext', 'subjectAltName=DNS:plainhand.test'], { stdio: 'ignore' });
-const env = { DATABASE_URL: dbUrl.href, SITE_URL: SITE, SESSION_SECRET: 's'.repeat(40), SUPABASE_URL: 'https://unused.example.invalid', SUPABASE_PUBLISHABLE_KEY: 'fixture', SUPABASE_SECRET_KEY: 'fixture', CRON_SECRET: 'c'.repeat(40) };
+const env = { DATABASE_URL: dbUrl.href, SITE_URL: SITE, SESSION_SECRET: 's'.repeat(40), SUPABASE_URL: 'https://unused.example.invalid', SUPABASE_PUBLISHABLE_KEY: 'fixture', SUPABASE_SECRET_KEY: 'fixture', CRON_SECRET: 'c'.repeat(40), PLAINHAND_DATABASE_BACKUP_DAYS: '7' };
 const script = `import http from 'node:http'; import https from 'node:https'; import { readFileSync } from 'node:fs';
   import { buildHandler } from './api/index.mjs';
   const [envJson, tls] = process.argv.slice(1);
@@ -158,7 +158,8 @@ try {
   await page.getByLabel('Full name', { exact: true }).fill('Lena Fischer');
   await page.getByLabel(/^Upload a PDF, Word/).setInputFiles({ name: 'lena-resume-scan.pdf', mimeType: 'application/pdf', buffer: scanned });
   await page.getByText(/Claude isn’t connected yet\. Connect Claude/).waitFor();
-  assert.equal(await workspace.read('data/plainhand/resume-scan.json'), '', 'nothing is held before the person says yes');
+  const heldFiles = async () => (await sql`select count(*)::int as n from plainhand.resume_scans where user_id = ${userId} and content is not null`)[0].n;
+  assert.equal(await heldFiles(), 0, 'nothing is held before the person says yes');
   await shot(page, 'scan-before-claude');
   step('2 Scanned resume before Claude is connected: says how to connect, or use Google Docs; nothing sent');
 
@@ -186,7 +187,7 @@ try {
   const pictures = await call(claude.client, 'read_scanned_resume');
   const images = pictures.content.filter(part => part.type === 'image');
   assert.equal(images.length, 1, 'one page picture');
-  await call(claude.client, 'save_scanned_resume_text', { text: SCAN_TEXT });
+  await call(claude.client, 'save_scanned_resume_text', { scanId: pictures.structuredContent.scanId, text: SCAN_TEXT });
   await page.locator('#profile-resume').waitFor();
   for (let i = 0; i < 100 && !/Dental Hygienist/.test(await page.locator('#profile-resume').inputValue()); i++) await sleep(200);
   assert.match(await page.locator('#profile-resume').inputValue(), /Dental Hygienist, Northside Family Dental/);
@@ -196,7 +197,9 @@ try {
   await page.getByRole('button', { name: 'Save my profile' }).click();
   for (let i = 0; i < 50 && !(await workspace.load()).profile.resume; i++) await sleep(200);
   assert.match((await workspace.load()).profile.resume, /Dental Hygienist/);
-  assert.equal(await workspace.read('data/plainhand/resume-scan.json'), '', 'the scan file is gone');
+  assert.equal(await heldFiles(), 0, 'the scan file is gone');
+  const [kept] = await sql`select status, text is null as no_text from plainhand.resume_scans where user_id = ${userId}`;
+  assert.deepEqual({ ...kept }, { status: 'done', no_text: true }, 'only the status is kept, no file and no text');
   step('4 Scan read by Claude after consent (one page picture), checked and saved; file deleted', `${Buffer.from(images[0].data, 'base64').length} byte PNG`);
 
   // 5. Target roles (if the profile form did not have them), then a role.

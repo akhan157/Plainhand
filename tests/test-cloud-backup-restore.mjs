@@ -124,6 +124,9 @@ test('the backup role is read-only, covers every table and cannot reach other sc
 });
 
 test('backup → restore into a fresh database leaves every user\'s workspace and every table identical', { skip }, async () => {
+  // A scanned resume waiting for someone's Claude at backup time is never in the backup.
+  const scanMarker = 'SCANNED-RESUME-' + randomBytes(6).toString('hex');
+  await src`insert into plainhand.resume_scans (id, user_id, name, kind, pages, status, content, expires_at) values (${randomUUID()}, ${PEOPLE[0].id}, 'scan.png', 'png', 1, 'waiting', ${Buffer.from(scanMarker)}, now() + interval '1 hour')`;
   const backup = runBackup();
   assert.equal(backup.status, 0, backup.stderr);
   assert.match(backup.stdout, /Backup complete: plainhand-\d{8}T\d{6}Z\.dump\.age .* 3 accounts, 10 workspace files/);
@@ -149,13 +152,15 @@ test('backup → restore into a fresh database leaves every user\'s workspace an
   const restored = connect(urlFor(target), { max: 1 });
   try {
     const before = await fingerprint(src), after = await fingerprint(restored);
-    assert.deepEqual(after.rows, before.rows, 'every table must match row for row');
+    assert.equal((await restored`select count(*)::int as n from plainhand.resume_scans`)[0].n, 0, 'no scanned resume is restored');
+    assert.equal(before.rows.resume_scans.split(':')[0], '1'); delete before.rows.resume_scans; delete after.rows.resume_scans;
+    assert.deepEqual(after.rows, before.rows, 'every other table must match row for row');
     assert.deepEqual(after.workspaces, before.workspaces, 'every user\'s workspace must be identical');
     assert.equal(Object.keys(after.workspaces).length, PEOPLE.length);
     // Spot check: binary and unicode content survives byte for byte.
     const [a, b] = [src, restored].map(sql => sql`select content from plainhand.workspace_files where user_id = ${PEOPLE[1].id} and path = 'output/large.bin'`);
     assert.ok(Buffer.from((await a)[0].content).equals(Buffer.from((await b)[0].content)));
-  } finally { await restored.end(); }
+  } finally { await restored.end(); await src`delete from plainhand.resume_scans`; }
 });
 
 test('a backup is unreadable without the key and restore says so', { skip }, async () => {

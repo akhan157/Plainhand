@@ -66,7 +66,7 @@ prefix="${BACKUP_S3_URI%/}"
 hidden=$(psql -X -At -v ON_ERROR_STOP=1 -c "
   select string_agg(c.relname, ', ' order by c.relname)
   from pg_class c join pg_namespace n on n.oid = c.relnamespace
-  where n.nspname = 'plainhand' and c.relkind in ('r', 'p') and c.relrowsecurity
+  where n.nspname = 'plainhand' and c.relkind in ('r', 'p') and c.relrowsecurity and c.relname <> 'resume_scans'
     and not pg_has_role(current_user, c.relowner, 'usage')
     and not exists (select 1 from pg_roles r where r.rolname = current_user and (r.rolbypassrls or r.rolsuper))
     and not exists (select 1 from pg_policies p where p.schemaname = 'plainhand' and p.tablename = c.relname
@@ -92,9 +92,9 @@ ask() { # one statement; prints its result lines
 snapshot=$(ask 'begin isolation level repeatable read, read only; select pg_export_snapshot();') \
   || fail "Could not open a consistent snapshot: $snapshot"
 [[ "$snapshot" =~ ^[0-9A-F-]+$ ]] || fail "Could not open a consistent snapshot: $snapshot"
-owner_counts=$(ask "select table_name || ' ' || row_count from plainhand.backup_row_counts();") \
+owner_counts=$(ask "select table_name || ' ' || row_count from plainhand.backup_row_counts() where table_name <> 'resume_scans';") \
   || fail "Could not count rows as the table owner. Run scripts/cloud/backup-role.sql again as the database owner (it adds the plainhand.backup_row_counts function). Details: ${owner_counts:-none}"
-visible_sql=$(ask "select string_agg(format('select %L || '' '' || count(*) from plainhand.%I', c.relname, c.relname), ' union all ' order by c.relname) || ';' from pg_class c join pg_namespace n on n.oid = c.relnamespace where n.nspname = 'plainhand' and c.relkind in ('r', 'p');") \
+visible_sql=$(ask "select string_agg(format('select %L || '' '' || count(*) from plainhand.%I', c.relname, c.relname), ' union all ' order by c.relname) || ';' from pg_class c join pg_namespace n on n.oid = c.relnamespace where n.nspname = 'plainhand' and c.relkind in ('r', 'p') and c.relname <> 'resume_scans';") \
   || fail "Could not list the plainhand tables: $visible_sql"
 visible_counts=$(ask "$visible_sql") || fail "The backup role could not read every table: $visible_counts"
 short=$(LC_ALL=C join -a1 -e missing -o 0,1.2,2.2 <(LC_ALL=C sort <<< "$owner_counts") <(LC_ALL=C sort <<< "$visible_counts") \
@@ -105,7 +105,9 @@ accounts=$(awk '$1 == "accounts" { print $2 }' <<< "$owner_counts")
 files=$(awk '$1 == "workspace_files" { print $2 }' <<< "$owner_counts")
 [[ "$accounts" =~ ^[0-9]+$ && "$files" =~ ^[0-9]+$ ]] || fail 'The accounts or workspace_files table is missing.'
 
-pg_dump --dbname="$PGDATABASE" --snapshot="$snapshot" --format=custom --no-owner --no-acl --enable-row-security --schema=plainhand \
+# Scanned resumes waiting for a candidate's Claude are never backed up: they live at most a
+# day (plainhand/cloud/resume-scan.mjs), and a backup would keep them for 14.
+pg_dump --dbname="$PGDATABASE" --snapshot="$snapshot" --format=custom --no-owner --no-acl --enable-row-security --schema=plainhand --exclude-table-data=plainhand.resume_scans \
   | age --encrypt --recipient "$BACKUP_AGE_RECIPIENT" \
   | tee >(sha256sum | cut -d' ' -f1 > "$scratch/sha") >(wc -c | tr -d ' ' > "$scratch/len") \
   | s3 cp - "$prefix/$name" ${sse[@]+"${sse[@]}"} --only-show-errors
