@@ -80,8 +80,9 @@ released yet; the one-line command above is the supported install. There is no
 shared Plainhand website. If you want one, you can run your own on free Vercel
 and Supabase accounts ([SELF-HOSTING.md](SELF-HOSTING.md)). It has fewer
 features than the local app: it uses the manual apply kit instead of filling
-forms. The Chrome/Edge extension in `extension/` is a developer preview for
-self-hosted websites that you load unpacked; it isn't in the Chrome Web Store yet.
+forms. The Chrome/Edge extension in `extension/` works with the local app (click
+**Connect to local Plainhand**, then **Connect**) and with a self-hosted website. Until
+it is in the Chrome Web Store, you load it unpacked.
 
 ## 1. Install Node.js 22 or newer (development checkout only)
 

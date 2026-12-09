@@ -50,6 +50,12 @@ export function preflight({ root: directory = root, tag: releaseTag = tag, versi
   if (!current) problems.push('VERSION is missing or empty.');
   if (!releaseTag || !/^v\d+\.\d+\.\d+$/.test(releaseTag)) problems.push(`The release tag must look like vX.Y.Z (got ${releaseTag || 'none'}).`);
   else if (current && releaseTag.replace(/^v/, '') !== current) problems.push(`VERSION is ${current} but the tag is ${releaseTag}. Bump VERSION in the same commit you tag.`);
+  const manifestFile = path.join(directory, 'extension', 'manifest.json');
+  if (current && existsSync(manifestFile)) {
+    let extensionVersion = null;
+    try { extensionVersion = JSON.parse(readFileSync(manifestFile, 'utf8')).version; } catch {}
+    if (extensionVersion !== current) problems.push(`extension/manifest.json is ${extensionVersion || 'unreadable'} but VERSION is ${current}. Bump the extension version in the same commit.`);
+  }
   const file = releaseTag ? path.join(directory, 'docs', 'releases', `${releaseTag}.md`) : null;
   if (file && !existsSync(file)) problems.push(`Release notes are missing: docs/releases/${releaseTag}.md (the GitHub release workflow requires this file).`);
   let status = '';

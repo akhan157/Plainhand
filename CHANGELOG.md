@@ -1,5 +1,26 @@
 # Changelog
 
+## Unreleased
+
+### The extension works with Plainhand on your computer
+
+- **Connect to local Plainhand.** The Chrome/Edge extension now connects to the local
+  app with one click: click **Connect to local Plainhand**, then **Connect** on the page
+  Plainhand opens. Nothing to host and no address to type. A self-hosted website still
+  works under **Or connect your self-hosted website**.
+- **Only the extension can use it.** Each browser gets its own pairing key (only its
+  hash is stored, in `data/plainhand/extension-pairing.json`), tied to that extension.
+  Web pages are refused, and CORS is never opened to them. **Settings → Browser
+  extension** lists connected browsers and disconnects them.
+- **Ready for the Chrome Web Store.** The manifest version follows `VERSION`, host access
+  is limited to `127.0.0.1` and `localhost`, and [PRIVACY.md](PRIVACY.md) is the store's
+  privacy policy. [docs/store/chrome-web-store.md](docs/store/chrome-web-store.md) has the
+  submission steps.
+- **Tested in real Chromium.** `tests/test-extension-local-e2e.mjs` loads the Manifest V3
+  extension, pairs it with a live local Plainhand, and checks Save this job, Fill this page
+  (approved answers and resume in, sensitive fields left, Submit never pressed) and
+  I submitted this.
+
 ## 1.3.0 (2026-12-09)
 
 Release notes: [docs/releases/v1.3.0.md](docs/releases/v1.3.0.md).

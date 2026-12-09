@@ -7,6 +7,7 @@ import { agentClient } from './agent.mjs';
 import { localReleaseCommand } from './local-release.mjs';
 import { applyUpdate, checkForWebUpdate, MobileAppCard, usePwa } from './pwa.mjs';
 import { ConnectedApps } from './claude-connect.mjs';
+import { ExtensionCard } from './extension-card.mjs';
 
 async function copy(text) {
   try {
@@ -488,6 +489,7 @@ export function WorkspacePage() {
     <${RoleOrderCard} />
     <${AutonomyCard} />
     <${RemoteCard} />
+    <${ExtensionCard} />
     <div class="two-col">
       <${Card} title="Your files & context" icon="file" id="files-title">
         <p class="muted-text">Identity and targets are saved to <code>config/profile.yml</code>. Your resume stays in <code>cv.md</code>, and existing structured resume sources are respected. Conversation, voice, task history and application checkpoints live in <code>data/plainhand/workspace.json</code>.</p>
