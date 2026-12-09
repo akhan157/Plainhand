@@ -24,7 +24,7 @@ async function worker({ read = READ, granted = true } = {}) {
   const calls = [];
   globalThis.chrome = {
     storage: { local: { get: async keys => Object.fromEntries((Array.isArray(keys) ? keys : [keys]).map(k => [k, storage[k]])), set: async entries => Object.assign(storage, entries) } },
-    runtime: { onMessage: { addListener: fn => { listener = fn; } }, onInstalled: { addListener() {} }, onStartup: { addListener() {} } },
+    runtime: { id: 'plainhand-extension', getURL: path => 'chrome-extension://plainhand-extension' + path, onMessage: { addListener: fn => { listener = fn; } }, onInstalled: { addListener() {} }, onStartup: { addListener() {} } },
     action: { setBadgeBackgroundColor() {} },
     tabs: { query: async () => [{ id: 7, url: PAGE }] },
     permissions: { contains: async () => granted, request: async () => granted },
@@ -50,9 +50,18 @@ async function worker({ read = READ, granted = true } = {}) {
     return new Response(result.raw, { status: result.status, headers: { 'content-type': result.headers['content-type'] || 'application/json' } });
   };
   await import(`../extension/background/service-worker.js?run=${Math.random()}`);
-  const send = type => new Promise(resolve => listener({ type }, {}, resolve));
+  const send = (type, sender = { id: 'plainhand-extension', url: 'chrome-extension://plainhand-extension/popup/popup.html' }) => new Promise(resolve => listener({ type }, sender, resolve));
   return { send, calls, deps };
 }
+
+test('Only the popup can start an action: content scripts and other extensions are refused', async () => {
+  const { send, calls } = await worker();
+  for (const sender of [{ id: 'plainhand-extension', url: PAGE, tab: { id: 7 } }, { id: 'someone-else', url: 'chrome-extension://someone-else/popup.html' }, {}]) {
+    const response = await send('save-job', sender);
+    assert.equal(response.ok, false);
+  }
+  assert.deepEqual(calls, []);
+});
 
 test('Save this job saves the posting instead of throwing on the frame list', async () => {
   const { send } = await worker();

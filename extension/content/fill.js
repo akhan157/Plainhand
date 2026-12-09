@@ -256,7 +256,8 @@
   // posting's own JobPosting data first, then the page's heading and main text.
   function posting() {
     const text = node => norm(node?.innerText || node?.textContent || '');
-    const fromHtml = html => { const box = document.createElement('div'); box.innerHTML = String(html || ''); return (box.innerText || box.textContent || '').replace(/\n{3,}/g, '\n\n').trim(); };
+    // An inert document: markup from the page's JSON-LD loads no images and runs no handlers.
+    const fromHtml = html => (new DOMParser().parseFromString(String(html || ''), 'text/html').body?.textContent || '').replace(/\n{3,}/g, '\n\n').trim();
     let ld = null;
     for (const script of document.querySelectorAll('script[type="application/ld+json"]')) {
       try {

@@ -10,6 +10,8 @@ on:
   release:
     types: [published]
   workflow_dispatch:
+permissions:
+  contents: read
 jobs:
   # The installer from this branch on machines with no Node.js at all: it must
   # download its own, verify the checksum and start the app.
