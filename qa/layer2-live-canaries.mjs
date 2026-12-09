@@ -191,7 +191,7 @@ export async function run({ strict = false, skipForms = false } = {}) {
 
 export function canaryMarkdown(result) {
   const lines = ['# Plainhand QA — Layer 2 live canaries', '', `Checked ${new Date().toISOString()} · ${result.readOnly}`, '', layerMarkdown(result), '| Canary | Status | Target | Detail |', '| --- | --- | --- | --- |'];
-  for (const c of result.canaries) lines.push(`| ${c.id} | ${c.status === 'pass' ? 'pass' : c.status === 'transient' ? 'transient ⚠' : 'REGRESSION ✗'} | ${c.target || ''} | ${String(c.detail || '').replace(/\|/g, '\\|').slice(0, 200)} |`);
+  for (const c of result.canaries) lines.push(`| ${c.id} | ${c.status === 'pass' ? 'pass' : c.status === 'transient' ? 'transient ⚠' : 'REGRESSION ✗'} | ${c.target || ''} | ${String(c.detail || '').replace(/\\/g, '\\\\').replace(/\|/g, '\\|').slice(0, 200)} |`);
   return lines.join('\n') + '\n';
 }
 

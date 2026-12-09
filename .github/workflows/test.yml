@@ -140,7 +140,7 @@ jobs:
   # scripts/cloud/backup.sh and restore.sh, real age encryption and a local S3-compatible
   # server (moto) standing in for S3 or R2. Fictional users only. See tests/test-cloud-backup-restore.mjs.
   backup-restore:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     services:
       postgres:

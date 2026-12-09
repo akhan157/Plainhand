@@ -101,7 +101,7 @@ export function layerMarkdown(result) {
   return lines.join('\n');
 }
 
-const md = value => String(value ?? '').replace(/\|/g, '\\|').replace(/\n+/g, ' ');
+const md = value => String(value ?? '').replace(/\\/g, '\\\\').replace(/\|/g, '\\|').replace(/\n+/g, ' ');
 
 export async function writeJsonAndMarkdown(base, json, markdown) {
   await mkdir(path.dirname(base), { recursive: true });

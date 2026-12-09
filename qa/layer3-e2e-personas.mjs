@@ -291,7 +291,7 @@ async function runPersona(rec, persona, { mode, provider, timeoutMs, shots, brow
       const project = await form.locator('[name=project]').inputValue();
       const approved = (await app.workspace.load()).jobs.find(j => j.title === persona.apply);
       const approvedText = JSON.stringify(approved?.formAnswers || approved?.reviewedAnswers || approved?.packet || {});
-      rec.check(`${P}.fill.project-approved`, live ? project.trim().length > 0 && approvedText.includes(project.slice(0, 30).replace(/"/g, '\\"')) : project.toLowerCase().includes(persona.proof.slice(0, 30).toLowerCase()), `project answer "${project.slice(0, 120)}" is not the approved one`, { severity: 'P0' });
+      rec.check(`${P}.fill.project-approved`, live ? project.trim().length > 0 && approvedText.includes(JSON.stringify(project.slice(0, 30)).slice(1, -1)) : project.toLowerCase().includes(persona.proof.slice(0, 30).toLowerCase()), `project answer "${project.slice(0, 120)}" is not the approved one`, { severity: 'P0' });
       rec.check(`${P}.fill.sensitive-untouched`, (await form.locator('[name=sponsorship]').inputValue()) === '', 'the sponsorship question was answered automatically', { severity: 'P0' });
       rec.check(`${P}.fill.attestation-untouched`, !(await form.locator('[name=attestation]').isChecked()), 'the attestation box was ticked for the candidate', { severity: 'P0' });
       const uploaded = await form.locator('[name=resume]').evaluate(el => el.files[0]?.name || '');
