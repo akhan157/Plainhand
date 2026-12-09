@@ -254,3 +254,31 @@ test('local startup announces an available release and Later only dismisses that
     await rm(root, { recursive: true, force: true });
   }
 });
+// The intermittent "Evaluate fit" timeout: Add a job merged each keystroke into a stale copy
+// of the form, so a quick second field wiped the first; the empty field then made leaving
+// the link start a lookup that disabled Save under the person's click.
+test('Add a job keeps every field typed quickly, and Save pressed straight from the link saves once the posting is read', async ({ page }) => {
+  await page.route('**/api/jobs/lookup', async route => { await new Promise(resolve => setTimeout(resolve, 800)); await route.fulfill({ contentType: 'application/json', body: JSON.stringify({ found: true, company: 'Looked Up Co', title: 'Looked Up Role', location: 'Boston, MA' }) }); });
+  await page.goto(app.base + '/#jobs');
+  await page.getByRole('button', { name: 'Add a job', exact: true }).click();
+  // Two fields changed in the same moment (autofill, a paste, fast typing): both stay.
+  await page.evaluate(() => {
+    const field = label => [...document.querySelectorAll('label')].find(l => l.textContent.trim() === label).control;
+    for (const [label, value] of [['Company', 'Quick Co'], ['Role', 'Quick Engineer']]) { const input = field(label); input.value = value; input.dispatchEvent(new Event('input', { bubbles: true })); }
+  });
+  await expect(page.getByLabel('Company', { exact: true })).toHaveValue('Quick Co');
+  await expect(page.getByLabel('Role', { exact: true })).toHaveValue('Quick Engineer');
+  await page.getByLabel('Company', { exact: true }).fill('');
+  await page.getByLabel('Role', { exact: true }).fill('');
+  // Only the link, then Save at once: the press that leaves the link field is not swallowed.
+  await page.getByLabel('Job posting URL', { exact: true }).fill('https://boards.greenhouse.io/acme/jobs/1234');
+  await page.getByRole('button', { name: 'Save role', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Evaluate fit', exact: true })).toBeVisible({ timeout: 10000 });
+  const saved = (await app.workspaces.get('alice').load()).jobs;
+  expect(saved.map(job => [job.company, job.title])).toEqual([['Looked Up Co', 'Looked Up Role']]);
+});
+test('the hosted site reads company and role from a posting link too', async () => {
+  const response = await app.request('/api/jobs/lookup', { data: { url: 'https://example.com/jobs/1' } });
+  expect(response.status).toBe(200);
+  expect(await response.json()).toEqual({ found: false, company: '', title: '', location: '' });
+});

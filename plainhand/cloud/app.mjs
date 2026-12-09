@@ -35,7 +35,8 @@ import { exportWorkspace } from '../workspace-import.mjs';
 import { readConnectionCheck, readConnection } from './connection-check.mjs';
 import { handleWorkspaceTransfer } from './workspace-transfer.mjs';
 import { renderCloudPacket, verifyCloudJob } from './runtime.mjs';
-import { discover } from '../jobs.mjs';
+import { discover, jobUrl } from '../jobs.mjs';
+import { lookupPosting } from '../posting-lookup.mjs';
 import { publicPage } from './public-pages.mjs';
 import { reportServerError } from './diagnostics.mjs';
 import { setupCoverage } from '../web/ui/connect-data.mjs';
@@ -414,6 +415,13 @@ export function createCloudApp(deps) {
     if (p === '/api/understanding/feedback/remove') { await ui('understanding.removeFeedback', { id: input.id }); return json(res, 200, { ok: true }); }
     if (p === '/api/sources') { await ui('sources.add', { name: input.name, url: input.url }); return json(res, 200, { ok: true }); }
     if (p === '/api/sources/remove') { await ui('sources.remove', { sourceId: input.id }); return json(res, 200, { ok: true }); }
+    // Company, role and location from a Greenhouse, Lever or Ashby posting's public data
+    // (only those three fixed APIs are ever called). Nothing found is not an error.
+    if (p === '/api/jobs/lookup') {
+      let found = null;
+      try { found = await lookupPosting(jobUrl(cleanText(input.url, 2000))); } catch {}
+      return json(res, 200, { found: Boolean(found?.title), company: found?.company || '', title: found?.title || '', location: found?.location || '' });
+    }
     if (p === '/api/jobs') {
       const { id } = await ui('jobs.add', { company: input.company, title: input.title, url: input.url, description: input.description, location: input.location });
       return json(res, 201, { id });
