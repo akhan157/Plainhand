@@ -13,8 +13,8 @@ permissions:
 jobs:
   test:
     runs-on: ubuntu-latest
-    # The core suite with coverage plus the controlled benchmarks take 24-30 minutes.
-    timeout-minutes: 45
+    # The core suite with coverage plus the controlled benchmarks take 25-35 minutes.
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v6
         with:
@@ -48,6 +48,8 @@ jobs:
           sudo apt-get install -y --no-install-recommends poppler-utils xvfb
       - name: Run core regression suite
         run: xvfb-run -a npm run benchmark:suite -- --lane core --coverage --min-line-coverage 88
+        env:
+          QA_SELFTEST_QUICK: '1'
       - name: Run controlled benchmarks
         if: ${{ !cancelled() && steps.setup-tools.outcome == 'success' }}
         run: npm run benchmark:suite -- --lane benchmarks
@@ -75,16 +77,14 @@ jobs:
         run: node --test tests/test-qa-system.mjs
         env:
           QA_SELFTEST_QUICK: '1'
-      - name: QA Layer 1 — messy-input corpus and invariants
-        run: npm run qa:layer1
-      - name: QA Layer 4 — UX and copy critic
-        if: ${{ !cancelled() }}
-        run: npm run qa:layer4
+      - name: QA Layers 1, 3 and 4 — corpus, personas and UX critic
+        run: npm run qa:all
       - uses: actions/upload-artifact@v4
         if: ${{ !cancelled() }}
         with:
           name: qa-gates-evidence
           path: |
+            output/qa-report.*
             output/qa-layer*.json
             output/qa-layer*.md
             output/qa-screenshots/

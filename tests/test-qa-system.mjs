@@ -137,20 +137,22 @@ test('the scorecard fails on P0/P1 and passes with P2 only; jargon scan ignores 
   assert.deepEqual(scanJargon('Loaded {"ok":true,"jobs":[1,2]}').map(h => h.id), ['raw-json']);
 });
 
-test('npm run qa:all passes on this checkout (Layers 1, 3 and 4, deterministic)', { skip: process.env.QA_SELFTEST_QUICK === '1', timeout: 15 * 60 * 1000 }, async () => {
-  const out = await mkdtemp(path.join(tmpdir(), 'plainhand-qa-selftest-'));
-  try {
-    const code = await new Promise(resolve => {
-      const child = spawn(process.execPath, [path.join(ROOT, 'qa/run-qa.mjs'), '--layers', '1,3,4', '--out', out], { cwd: ROOT, stdio: ['ignore', 'pipe', 'pipe'] });
-      let log = '';
-      child.stdout.on('data', d => { log += d; });
-      child.stderr.on('data', d => { log += d; });
-      child.on('close', c => { if (c) console.log(log.slice(-3000)); resolve(c); });
-    });
-    const report = JSON.parse(await readFile(path.join(out, 'qa-report.json'), 'utf8'));
-    assert.equal(code, 0, JSON.stringify(report.findings.filter(f => f.severity !== 'P2'), null, 1));
-    assert.equal(report.passed, true);
-    assert.deepEqual(report.layers.map(l => l.layer), [1, 3, 4]);
-    assert.match(await readFile(path.join(out, 'qa-report.md'), 'utf8'), /Gate: PASS/);
-  } finally { await rm(out, { recursive: true, force: true }); }
-});
+if (process.env.QA_SELFTEST_QUICK !== '1') {
+  test('npm run qa:all passes on this checkout (Layers 1, 3 and 4, deterministic)', { timeout: 15 * 60 * 1000 }, async () => {
+    const out = await mkdtemp(path.join(tmpdir(), 'plainhand-qa-selftest-'));
+    try {
+      const code = await new Promise(resolve => {
+        const child = spawn(process.execPath, [path.join(ROOT, 'qa/run-qa.mjs'), '--layers', '1,3,4', '--out', out], { cwd: ROOT, stdio: ['ignore', 'pipe', 'pipe'] });
+        let log = '';
+        child.stdout.on('data', d => { log += d; });
+        child.stderr.on('data', d => { log += d; });
+        child.on('close', c => { if (c) console.log(log.slice(-3000)); resolve(c); });
+      });
+      const report = JSON.parse(await readFile(path.join(out, 'qa-report.json'), 'utf8'));
+      assert.equal(code, 0, JSON.stringify(report.findings.filter(f => f.severity !== 'P2'), null, 1));
+      assert.equal(report.passed, true);
+      assert.deepEqual(report.layers.map(l => l.layer), [1, 3, 4]);
+      assert.match(await readFile(path.join(out, 'qa-report.md'), 'utf8'), /Gate: PASS/);
+    } finally { await rm(out, { recursive: true, force: true }); }
+  });
+}
