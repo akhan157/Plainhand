@@ -5,8 +5,15 @@
 //                                 the frames on the page, for the popup
 //   __plainhand.fill(request)     enters the approved answers into this frame
 //   __plainhand.posting()         company, title and description of a job posting
+//   __plainhand.check()           whether a security check is showing in this frame
 //
-// It never submits. The only clicks it makes open a dropdown or choose one of its
+// It never submits. While fill() runs it holds a submission interlock: a capture-phase
+// submit listener that cancels any submit event, and (installed by the service worker
+// in the page's own world) a hold on form.submit() and form.requestSubmit(). A page
+// whose own handler tries to send the form when Plainhand picks an option or types a
+// value is stopped there, and fill() stops too and says so. The interlock is removed
+// when fill() ends, so the candidate's own Submit click works normally afterward.
+// The only clicks it makes open a dropdown or choose one of its
 // options. Each target must be a recognised form control (a combobox, listbox, option,
 // radio or checkbox, or a known application-site select wrapper), never a link, a
 // button that could send the form, or anything else, and the shared submit guard must
@@ -117,14 +124,39 @@
     if (V.isSubmitControl(facts)) { refusals.push(norm(facts.aria || facts.text || facts.value).slice(0, 80) || facts.tag); return false; }
     return true;
   }
+  // ── submission interlock ────────────────────────────────────────────────────
+  // Counts every submit the page tried while fill() was running. The service worker's
+  // page-world hold on form.submit()/requestSubmit() reports through the same counter
+  // with a 'plainhand:blocked-submit' event on the document.
+  let blockedSubmits = 0;
+  let filling = false;
+  const BLOCKED_EVENT = 'plainhand:blocked-submit';
+  const BLOCKED_SUBMIT = 'Something on this page tried to send the application while Plainhand was filling it. Plainhand blocked it and stopped, so nothing was sent. Check the form, finish it yourself, and submit it yourself when you are ready.';
+  function holdSubmit(event) {
+    if (!filling) return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    blockedSubmits++;
+  }
+  function noteBlocked() { if (filling) blockedSubmits++; }
+  class SubmitStop extends Error {}
+  function submitGuard() { if (blockedSubmits > 0) throw new SubmitStop(BLOCKED_SUBMIT); }
+
   function press(el) {
+    submitGuard();
     if (!safeToClick(el)) return false;
+    // A security check that appeared since the last look stops the click.
+    guard();
     const opts = { bubbles: true, cancelable: true, composed: true, view: window, button: 0 };
     el.dispatchEvent(new PointerEvent('pointerdown', opts));
     el.dispatchEvent(new MouseEvent('mousedown', opts));
     el.dispatchEvent(new PointerEvent('pointerup', opts));
     el.dispatchEvent(new MouseEvent('mouseup', opts));
+    submitGuard();
+    guard();
     el.dispatchEvent(new MouseEvent('click', opts));
+    // The page's click handler tried to send the form: stop here.
+    submitGuard();
     return true;
   }
   const key = (el, name) => el.dispatchEvent(new KeyboardEvent('keydown', { key: name, bubbles: true, cancelable: true }));
@@ -158,10 +190,13 @@
   // Radios and checkboxes: set checked, then a plain (non-activating) click event,
   // which is what React's onChange for these inputs listens for, plus input/change.
   function setChecked(el, checked) {
+    submitGuard();
     if (!safeToClick(el)) return false;
+    guard();
     nativeSet(el, 'checked', checked);
     el.dispatchEvent(new Event('click', { bubbles: true }));
     fire(el, 'input', 'change');
+    submitGuard();
     return el.checked === checked;
   }
 
@@ -241,9 +276,20 @@
   const CHALLENGE_WIDGET = '.g-recaptcha,.h-captcha,.cf-turnstile,#FunCaptcha,#arkose,[data-arkose],[data-plainhand-challenge]';
   const RESPONSE = 'textarea[name="g-recaptcha-response"],textarea[name="h-captcha-response"],input[name="cf-turnstile-response"],input[name="fc-token"],input[name="verification-token"]';
   const SECURITY_CHECK = 'This page has a security check. Complete it yourself, then click Fill this page again.';
+  // Every element matching selector in root and in every open shadow root under it. A
+  // challenge inside a web component (an open shadow root) counts like any other.
+  function queryAllDeep(root, selector, seen = new WeakSet()) {
+    if (!root || seen.has(root)) return [];
+    seen.add(root);
+    const found = [...root.querySelectorAll(selector)];
+    for (const el of root.querySelectorAll('*')) if (el.shadowRoot) found.push(...queryAllDeep(el.shadowRoot, selector, seen));
+    return found;
+  }
+  // The parent element, or the shadow host when el is at the top of a shadow root.
+  const upOf = node => node.parentElement || (node.parentNode instanceof ShadowRoot ? node.parentNode.host : null);
   function onScreen(el) {
     if (!el.isConnected) return false;
-    for (let node = el; node && node.nodeType === 1; node = node.parentElement) {
+    for (let node = el; node && node.nodeType === 1; node = upOf(node)) {
       const style = getComputedStyle(node);
       if (style.display === 'none' || style.visibility === 'hidden' || Number(style.opacity) === 0) return false;
     }
@@ -260,11 +306,11 @@
   }
   // Completed already: the widget's own response field holds a token.
   const solved = el => {
-    const scope = el.closest(CHALLENGE_WIDGET) || el.closest('form') || document;
-    return [...scope.querySelectorAll(RESPONSE)].some(input => norm(input.value));
+    const scope = el.closest(CHALLENGE_WIDGET) || el.closest('form') || el.getRootNode?.() || document;
+    return queryAllDeep(scope, RESPONSE).some(input => norm(input.value));
   };
   function securityCheck() {
-    for (const frame of document.querySelectorAll('iframe')) {
+    for (const frame of queryAllDeep(document, 'iframe')) {
       const vendor = challengeFrame(frame);
       if (!vendor || !onScreen(frame)) continue;
       // An open challenge (the picture puzzle an invisible widget pops up) is on screen
@@ -274,7 +320,7 @@
       // A checkbox widget is done once it holds a token.
       if (!solved(frame)) return true;
     }
-    for (const widget of document.querySelectorAll(CHALLENGE_WIDGET)) {
+    for (const widget of queryAllDeep(document, CHALLENGE_WIDGET)) {
       if (!widget.matches('[data-plainhand-challenge]') && (widget.matches('[data-size="invisible"]') || widget.closest('.grecaptcha-badge'))) continue;
       if (onScreen(widget) && !solved(widget)) return true;
     }
@@ -300,6 +346,23 @@
   //            files: { resume?: { name, base64 }, cover?: { name, base64 } },
   //            expectedUrl?, expectedOrigin? (the page the plan was made for) }
   async function fill(request) {
+    blockedSubmits = 0;
+    filling = true;
+    document.addEventListener('submit', holdSubmit, true);
+    document.addEventListener(BLOCKED_EVENT, noteBlocked, true);
+    try {
+      const result = await fillFields(request);
+      // A submit tried by the last field's own handlers, after its click or change.
+      if (blockedSubmits > 0 && !result.error) return { ...result, error: BLOCKED_SUBMIT, reason: 'submit-blocked', blocked: blockedSubmits };
+      return blockedSubmits > 0 ? { ...result, blocked: blockedSubmits } : result;
+    } finally {
+      filling = false;
+      document.removeEventListener('submit', holdSubmit, true);
+      document.removeEventListener(BLOCKED_EVENT, noteBlocked, true);
+    }
+  }
+
+  async function fillFields(request) {
     refusals.length = 0;
     const { fields = [], answers = {}, identity = [], files = {}, expectedUrl, expectedOrigin } = request || {};
     const filled = [], skipped = [], failed = [];
@@ -313,6 +376,7 @@
     if (!samePage(expectedUrl, expectedOrigin)) return stop('This page changed since Plainhand read it, so nothing was entered. Click Fill this page again.', 'page-changed');
     if (securityCheck()) return stop(SECURITY_CHECK, 'security-check');
     for (const field of fields) {
+      if (blockedSubmits > 0) return stop(BLOCKED_SUBMIT, 'submit-blocked');
       if (!samePage(expectedUrl, expectedOrigin)) { failed.push({ id: field.id, label: field.label }); continue; }
       if (securityCheck()) return stop(SECURITY_CHECK, 'security-check');
       const value = answers[field.id];
@@ -365,9 +429,12 @@
         else if (outcome === 'failed') failed.push({ id: field.id, label: field.label });
         else skip(field, outcome);
       } catch (error) {
+        if (error instanceof SubmitStop) return stop(BLOCKED_SUBMIT, 'submit-blocked');
         if (error instanceof SecurityStop) return stop(SECURITY_CHECK, 'security-check');
         failed.push({ id: field.id, label: field.label });
       }
+      // Typing or choosing set off the page's own submit (a change handler): stop here.
+      if (blockedSubmits > 0) return stop(BLOCKED_SUBMIT, 'submit-blocked');
     }
     return { url: location.href, filled, skipped, failed, refused: [...refusals] };
   }
@@ -395,5 +462,9 @@
     return { company: company.slice(0, 200), title: title.slice(0, 300), url: location.href, description };
   }
 
-  globalThis.__plainhand = Object.freeze({ read, fill, posting });
+  // For the service worker: is a security check showing in this frame? Asked of the top
+  // frame before an embedded form is filled, so a check around the form stops it too.
+  const check = () => ({ url: location.href, top: window === window.top, challenge: securityCheck() });
+
+  globalThis.__plainhand = Object.freeze({ read, fill, posting, check });
 })();

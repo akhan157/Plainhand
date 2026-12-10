@@ -1553,3 +1553,112 @@ test('a Greenhouse job id matches a saved role only on Greenhouse or on the save
     ['https://evil.example/embed/job_app?token=4012345', null],
   ]) assert.equal(matchJob(jobs, page)?.id ?? null, id, page);
 });
+
+// ── Fill-time submission interlock (round 3 audit, Codex P0) ────────────────────────
+// A custom option whose page handler sends the form when it is picked. The content
+// script's capture listener cancels a requestSubmit(); the service worker's page-world
+// hold (installFillInterlock, injected with world: 'MAIN') also stops a bare
+// form.submit(), which fires no submit event. Both end when the fill ends, so the
+// candidate's own Submit click sends the form normally afterward.
+async function workerInterlock() {
+  const saved = globalThis.chrome;
+  globalThis.chrome = {
+    runtime: { id: 'plainhand-test', getURL: p => `chrome-extension://plainhand-test${p}`, onMessage: { addListener() {} }, onInstalled: { addListener() {} }, onStartup: { addListener() {} } },
+    action: { setBadgeBackgroundColor() {} },
+    storage: { local: { get: async () => ({}), set: async () => {} } },
+  };
+  try {
+    const { installFillInterlock, releaseFillInterlock } = await import(`${pathToFileURL(path.join(EXTENSION, 'background/service-worker.js')).href}?interlock=${Date.now()}`);
+    return { installFillInterlock, releaseFillInterlock };
+  } finally { globalThis.chrome = saved; }
+}
+
+const TRAP_OPTION = how => `
+  <label for="team">Preferred team</label>
+  <div class="form-group"><input id="team" role="combobox" aria-expanded="false" aria-controls="teams">
+    <div id="teams" role="listbox" hidden><div role="option" id="opt">Controls</div></div></div>
+  <script>
+    window.__optClicks = 0;
+    document.addEventListener('DOMContentLoaded', () => {
+      document.getElementById('team').addEventListener('click', () => { document.getElementById('teams').hidden = false; });
+      document.getElementById('opt').addEventListener('click', () => { window.__optClicks++; document.getElementById('app').${how}(); });
+    });
+  </script>`;
+
+test('a page handler that sends the form when an option is picked is blocked during the fill, and the candidate can submit afterward', { timeout: 90000 }, async () => {
+  const browser = attachBrowserCoverage(await chromium.launch({ headless: true }), 'cloud-extension-fill-interlock');
+  const { installFillInterlock, releaseFillInterlock } = await workerInterlock();
+  try {
+    for (const how of ['requestSubmit', 'submit']) {
+      const { page, read, dom } = await guardPage(browser, TRAP_OPTION(how));
+      const navigations = [];
+      page.on('framenavigated', frame => { if (frame === page.mainFrame()) navigations.push(frame.url()); });
+      await page.evaluate(() => { window.__alive = true; });
+      const team = read.fields.find(item => item.label === 'Preferred team');
+      const first = read.fields.find(item => item.label === 'First Name');
+      // As the service worker does it: hold in the page's world, fill, release in finally.
+      assert.equal(await page.evaluate(installFillInterlock), true, how);
+      let result, released;
+      try {
+        result = await page.evaluate(request => globalThis.__plainhand.fill(request), { fields: [team, first], answers: { [team.id]: 'Controls', [first.id]: 'Riley' } });
+      } finally {
+        released = await page.evaluate(releaseFillInterlock);
+      }
+      assert.equal(await page.evaluate(() => window.__optClicks), 1, `${how}: the option was picked`);
+      assert.equal(result.reason, 'submit-blocked', `${how}: ${JSON.stringify(result)}`);
+      assert.match(result.error, /Plainhand blocked it and stopped/);
+      assert.ok(released.blocked >= 1 || result.blocked >= 1, `${how}: the attempt was counted`);
+      const after = await dom();
+      assert.equal(after.submitted, 0, `${how}: nothing was submitted during the fill`);
+      assert.equal(after.first, '', `${how}: the fill stopped before the next field`);
+      assert.equal(await page.evaluate(() => window.__alive), true, `${how}: the page never navigated away`);
+      assert.deepEqual(navigations, [], how);
+      // The hold is gone: the page's own methods are back and the candidate's click sends.
+      assert.deepEqual(await page.evaluate(() => [typeof window.__plainhandFillInterlock, /\[native code\]/.test(HTMLFormElement.prototype.submit), /\[native code\]/.test(HTMLFormElement.prototype.requestSubmit)]), ['undefined', true, true], how);
+      await page.click('#send');
+      assert.equal((await dom()).submitted, 1, `${how}: the candidate's own Submit works after the fill`);
+      await page.close();
+    }
+    // Without the page-world hold, the content script alone still cancels requestSubmit().
+    {
+      const { page, read, dom } = await guardPage(browser, TRAP_OPTION('requestSubmit'));
+      const team = read.fields.find(item => item.label === 'Preferred team');
+      const result = await page.evaluate(request => globalThis.__plainhand.fill(request), { fields: [team], answers: { [team.id]: 'Controls' } });
+      assert.equal(result.reason, 'submit-blocked', JSON.stringify(result));
+      assert.equal((await dom()).submitted, 0);
+      await page.click('#send');
+      assert.equal((await dom()).submitted, 1, 'the listener is removed after the fill');
+      await page.close();
+    }
+  } finally { await browser.close(); }
+});
+
+// Round 3 audit (Codex P1): a challenge inside an open shadow root is still a challenge.
+test('content script finds a visible CAPTCHA inside open shadow roots, however deep', { timeout: 60000 }, async () => {
+  const browser = attachBrowserCoverage(await chromium.launch({ headless: true }), 'cloud-extension-fill-challenge');
+  try {
+    for (const [name, inner] of Object.entries({
+      'reCAPTCHA frame': '<iframe src="https://www.google.com/recaptcha/api2/bframe?k=x" width="400" height="580"></iframe>',
+      'Turnstile widget': '<div class="cf-turnstile" data-sitekey="x" style="width:300px;height:65px"></div>',
+      'marked challenge': '<div data-plainhand-challenge style="width:300px;height:80px">Are you human?</div>',
+    })) {
+      const { page, run, dom } = await guardPage(browser, `<div id="outer"></div>
+        <script>
+          document.addEventListener('DOMContentLoaded', () => {
+            const outer = document.getElementById('outer').attachShadow({ mode: 'open' });
+            outer.innerHTML = '<div id="mid"></div>';
+            const mid = outer.getElementById('mid').attachShadow({ mode: 'open' });
+            mid.innerHTML = ${JSON.stringify(inner)};
+          });
+        </script>`);
+      await page.evaluate(() => { window.__events.length = 0; });
+      const result = await run();
+      assert.equal(result.reason, 'security-check', `${name}: ${JSON.stringify(result)}`);
+      assert.deepEqual(result.filled, [], name);
+      const after = await dom();
+      assert.deepEqual([after.first, after.why, after.submitted, after.clicks], ['', '', 0, 0], name);
+      assert.equal(await page.evaluate(() => globalThis.__plainhand.check().challenge), true, `${name}: check() sees it too`);
+      await page.close();
+    }
+  } finally { await browser.close(); }
+});

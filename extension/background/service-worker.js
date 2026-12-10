@@ -4,7 +4,9 @@
 // OAuth access token for a self-hosted Plainhand website), the script injection into
 // the active tab, and the multi-frame fill orchestration the popup starts. Nothing here
 // ever fills or submits a form on its own: every action starts from a popup click, and a
-// fill goes only to the one frame and document the matched form was read from.
+// fill goes only to the one frame and document the matched form was read from. While a
+// fill runs, that document's form.submit() and form.requestSubmit() are held in the
+// page's own world (installFillInterlock), and released the moment the fill settles.
 import { freshToken } from './oauth.js';
 import { NOT_RUNNING, startLocalPairing, waitForLocalApproval } from './local.js';
 
@@ -101,6 +103,99 @@ export async function blobToBase64(blob) {
   return btoa(binary);
 }
 
+// ── fill-time submission interlock ──────────────────────────────────────────
+// Runs in the page's own JavaScript world (world: 'MAIN'), where the page's handlers
+// call form.submit() and form.requestSubmit(). A page whose option or checkbox handler
+// sends the form when Plainhand picks a choice is held: nothing is sent, the attempt is
+// counted, and fill.js (in the extension's world) hears of it through a
+// 'plainhand:blocked-submit' event and stops. Self-contained: Chrome serialises it.
+export function installFillInterlock() {
+  const existing = window.__plainhandFillInterlock;
+  if (existing && existing.active) return true;
+  const proto = HTMLFormElement.prototype;
+  const state = { active: true, blocked: 0 };
+  const note = () => {
+    state.blocked++;
+    try { document.dispatchEvent(new CustomEvent('plainhand:blocked-submit')); } catch {}
+  };
+  const onSubmit = event => {
+    if (!state.active) return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    note();
+  };
+  const originals = {}, held = {};
+  for (const name of ['submit', 'requestSubmit']) {
+    const original = proto[name];
+    if (typeof original !== 'function') continue;
+    originals[name] = original;
+    held[name] = function (...args) {
+      if (state.active) { note(); return undefined; }
+      return original.apply(this, args);
+    };
+    proto[name] = held[name];
+  }
+  document.addEventListener('submit', onSubmit, true);
+  state.release = () => {
+    state.active = false;
+    // Put the page's own methods back (unless the page replaced them since; ours then
+    // passes straight through because it is no longer active).
+    for (const name of Object.keys(held)) if (proto[name] === held[name]) proto[name] = originals[name];
+    document.removeEventListener('submit', onSubmit, true);
+    return state.blocked;
+  };
+  window.__plainhandFillInterlock = state;
+  return true;
+}
+// Ends the interlock and says how many submits it held. Always run after a fill settles.
+export function releaseFillInterlock() {
+  const state = window.__plainhandFillInterlock;
+  if (!state) return { blocked: 0 };
+  let blocked = state.blocked || 0;
+  try { blocked = state.release ? state.release() : blocked; } catch {}
+  try { delete window.__plainhandFillInterlock; } catch { window.__plainhandFillInterlock = undefined; }
+  return { blocked };
+}
+async function inMainWorld(target, func) {
+  try {
+    const results = await chrome.scripting.executeScript({ target, world: 'MAIN', func });
+    return (results || []).map(result => result?.result);
+  } catch { return null; }
+}
+
+export const SUBMIT_BLOCKED = 'Something on this page tried to send the application while Plainhand was filling it. Plainhand blocked it and stopped, so nothing was sent. Check the form, finish it yourself, and submit it yourself when you are ready.';
+const SECURITY_CHECK = 'This page has a security check. Complete it yourself, then click Fill this page again.';
+const fieldCount = count => `${count} ${count === 1 ? 'field' : 'fields'}`;
+
+// ── an embedded form and the page around it ─────────────────────────────────
+// Application sites that employers embed in their own careers pages.
+const ATS_EMBED_HOST = /(^|\.)(greenhouse\.io|ashbyhq\.com|lever\.co|workable\.com|smartrecruiters\.com|jobvite\.com|icims\.com|myworkdayjobs\.com|bamboohr\.com|recruitee\.com|teamtailor\.com|breezy\.hr)$/i;
+// Query parameters through which an employer page names the posting it embeds.
+const TOP_POSTING_PARAM = /^(?:gh_jid|ashby_jid|lever_?id|job_?id|jid|posting_?id|req_?id|requisition_?id|job|id|opportunity_?id|token)$/i;
+// The registrable part of a host, roughly: the last two labels, or three for a
+// two-letter country code under a short second level (acme.co.uk).
+function siteOf(hostname) {
+  const labels = hostname.toLowerCase().split('.');
+  const keep = labels.length > 2 && labels.at(-1).length === 2 && labels.at(-2).length <= 3 ? 3 : 2;
+  return labels.slice(-keep).join('.');
+}
+// True when the page at topUrl plausibly embeds the application form at frameUrl: the
+// same site, or a known application site, and any posting id the page names appears in
+// the form's own address. Used only when the page around the form matches no saved role.
+export function embedsForm(topUrl, frameUrl) {
+  let top, frame;
+  try { top = new URL(topUrl); frame = new URL(frameUrl); } catch { return false; }
+  if (top.protocol !== 'https:' || frame.protocol !== 'https:') return false;
+  const named = new Set();
+  for (const [key, value] of top.searchParams) if (TOP_POSTING_PARAM.test(key) && value.trim()) named.add(value.trim().toLowerCase());
+  if (named.size) {
+    const own = new Set([...frame.searchParams.values(), ...frame.pathname.split('/')].map(part => part.trim().toLowerCase()).filter(Boolean));
+    if (![...named].some(id => own.has(id))) return false;
+  }
+  if (siteOf(top.hostname) === siteOf(frame.hostname)) return true;
+  return ATS_EMBED_HOST.test(frame.hostname);
+}
+
 // ── popup actions ───────────────────────────────────────────────────────────
 const actions = {
   async 'read-page'(tab) {
@@ -133,12 +228,21 @@ const actions = {
     const { match, text } = await matchResponse.json();
     if (!match) throw new Error(text || 'This page is not one of your saved roles.');
     // The form is matched by its own frame's full address (query ids such as ?token=
-    // or ?gh_jid= included). When it sits in an iframe and the page around it names a
-    // different saved role, the two disagree about which application this is: stop.
+    // or ?gh_jid= included). When it sits in an iframe, the page around it must agree:
+    // the same saved role, or no saved role at all on a page that really embeds this
+    // form. A page that names another role, contradicts the posting, or matches several
+    // roles stops the fill.
     const top = reads.find(r => r.top);
-    if (!main.top && top?.url && top.url !== main.url) {
-      const outer = await (await api('/api/extension/match', { method: 'POST', body: JSON.stringify({ url: top.url }) })).json();
-      if (outer.match && outer.match.jobId !== match.jobId) throw new Error('This page and the form inside it belong to different saved roles, so nothing was entered. Open the role\'s own application page and try again.');
+    const embedded = main.top === false || (Number.isInteger(main.frameId) && main.frameId !== 0);
+    if (embedded) {
+      const topUrl = top?.url || tab.url;
+      if (!topUrl) throw new Error('Plainhand could not read the page around this form, so nothing was entered. Open the role\'s own application page and try again.');
+      if (topUrl !== main.url) {
+        const outer = await (await api('/api/extension/match', { method: 'POST', body: JSON.stringify({ url: topUrl }) })).json();
+        if (outer.match && outer.match.jobId !== match.jobId) throw new Error('This page and the form inside it belong to different saved roles, so nothing was entered. Open the role\'s own application page and try again.');
+        if (!outer.match && (outer.reason === 'conflict' || outer.reason === 'ambiguous')) throw new Error('The page around this form names a different posting from your saved role, so nothing was entered. Open the role\'s own application page and try again.');
+        if (!outer.match && !embedsForm(topUrl, main.url)) throw new Error('Plainhand could not confirm that this page embeds your saved role\'s application form, so nothing was entered. Open the role\'s own application page and try again.');
+      }
     }
     if (match.packet !== 'approved') throw new Error(match.text || 'Approve the application in Plainhand first, then fill here.');
     const planResponse = await api('/api/extension/plan', { method: 'POST', body: JSON.stringify({ jobId: match.jobId, fields: planFields(main.fields) }) });
@@ -158,17 +262,47 @@ const actions = {
     try { expectedOrigin = new URL(main.url).origin; } catch { throw new Error('Plainhand lost track of the application form. Reload the page and click Fill this page again.'); }
     const fields = main.fields.filter(f => plan.answers[f.id] !== undefined);
     const results = [];
+    let blocked = 0;
     if (fields.length) {
-      const fill = await chrome.scripting.executeScript({
-        target,
-        func: (fields, answers, identity, files, expected) => globalThis.__plainhand ? globalThis.__plainhand.fill({ fields, answers, identity, files, ...expected }) : null,
-        args: [fields, plan.answers, plan.identity, files, { expectedUrl: main.url, expectedOrigin }],
-      });
-      for (const frame of fill || []) if (frame?.result) results.push(frame.result);
+      // A security check on the page around an embedded form stops it before anything
+      // is entered, like one inside the form.
+      if (embedded) {
+        const [outer] = await chrome.scripting.executeScript({
+          target: { tabId: tab.id, frameIds: [0] },
+          func: () => globalThis.__plainhand && globalThis.__plainhand.check ? globalThis.__plainhand.check() : null,
+        }).catch(() => []) || [];
+        if (outer?.result?.challenge) throw new Error(SECURITY_CHECK);
+      }
+      // Hold form.submit()/requestSubmit() in the form's document (and the top page, when
+      // the form is embedded) for exactly as long as the fill runs.
+      const held = [target];
+      if (embedded) held.push({ tabId: tab.id, frameIds: [0] });
+      const installed = await inMainWorld(target, installFillInterlock);
+      if (!installed || !installed.some(result => result === true)) {
+        await inMainWorld(target, releaseFillInterlock);
+        throw new Error('Plainhand could not hold this page\'s Submit button while filling, so nothing was entered. Reload the page and click Fill this page again.');
+      }
+      if (embedded) await inMainWorld(held[1], installFillInterlock);
+      try {
+        const fill = await chrome.scripting.executeScript({
+          target,
+          func: (fields, answers, identity, files, expected) => globalThis.__plainhand ? globalThis.__plainhand.fill({ fields, answers, identity, files, ...expected }) : null,
+          args: [fields, plan.answers, plan.identity, files, { expectedUrl: main.url, expectedOrigin }],
+        });
+        for (const frame of fill || []) if (frame?.result) results.push(frame.result);
+      } finally {
+        for (const where of held) {
+          const released = await inMainWorld(where, releaseFillInterlock);
+          for (const result of released || []) blocked += Number(result?.blocked) || 0;
+        }
+      }
     }
+    const filled = results.flatMap(r => r.filled || []), skipped = results.flatMap(r => r.skipped || []), failed = results.flatMap(r => r.failed || []);
+    const entered = filled.length ? `Entered ${fieldCount(filled.length)}, then ` : '';
     const stopped = results.find(r => r.error);
+    if (blocked > 0 || stopped?.reason === 'submit-blocked') throw new Error(filled.length ? `Entered ${fieldCount(filled.length)}, then stopped: ${SUBMIT_BLOCKED}` : SUBMIT_BLOCKED);
+    if (stopped?.reason === 'security-check' && filled.length) throw new Error(`${entered}stopped at a security check. Complete it and finish the rest yourself.`);
     if (stopped) throw new Error(stopped.error);
-    const filled = results.flatMap(r => r.filled), skipped = results.flatMap(r => r.skipped), failed = results.flatMap(r => r.failed);
     return { match, plan, filled, skipped, failed, left: plan.left || [] };
   },
 
