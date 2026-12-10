@@ -41,7 +41,8 @@ const CONTACT = /@|https?:\/\/|\+?\d[\d\s().-]{7,}\d/;
 const YEAR_ONLY = /^(?:19|20)\d{2}$/;
 
 const clean = value => String(value ?? '').trim();
-const normalize = value => clean(value).toLowerCase().replace(/[^a-z0-9]+/g, ' ').replace(/\s+/g, ' ').trim();
+// Unicode-aware: a Japanese or accented employer name normalizes to itself, not to nothing.
+const normalize = value => clean(value).toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').replace(/\s+/g, ' ').trim();
 const normalizedLine = value => normalize(value).replace(/\s+/g, ' ');
 
 // Content words: long enough to carry meaning, or a number. Shared with the
@@ -162,7 +163,9 @@ function stripEdgeJunk(part) {
 }
 const TITLE_WORD = /\b(?:manager|director|specialist|consultant|representative|rep|engineer|analyst|associate|coordinator|assistant|officer|developer|designer|intern|scientist|architect|administrator|executive|president|vp|ceo|cto|cfo|coo|founder|co-founder|teacher|instructor|professor|nurse|technician|supervisor|clerk|advisor|adviser|agent|accountant|attorney|lawyer|paralegal|editor|writer|researcher|strategist|recruiter|trainer|auditor|controller|apprentice|volunteer|freelancer|contractor|lead|head|csm|sdr|bdr|tutor|planner|buyer|operator|driver|mechanic|cashier|barista|fellow|postdoctoral|postdoc|lecturer|resident|chair|dean|provost|partner|owner)\b/i;
 const bulletLine = raw => /^\s*(?:[•·▪◦‣●■○*]|[-–—]\s)\s*\S/.test(raw);
-const titleish = text => TITLE_WORD.test(String(text || ''));
+// Japanese, Chinese and Korean titles carry no word boundaries ("シニアソフトウェアエンジニア").
+const CJK_TITLE = /(?:エンジニア|マネージャー|マネジャー|ディレクター|コンサルタント|アナリスト|デザイナー|プログラマー|リーダー|スペシャリスト|アーキテクト|プロデューサー|インターン|開発者|技術者|研究員|部長|課長|係長|主任|社長|取締役|執行役員|工程师|经理|總監|总监|研究员|엔지니어|매니저|개발자|디자이너)/u;
+const titleish = text => TITLE_WORD.test(String(text || '')) || CJK_TITLE.test(String(text || ''));
 const wordsOf = text => String(text || '').split(/\s+/).filter(Boolean);
 const containsDates = text => [...String(text || '').matchAll(DATES_RE)].some(match => parseDates(match[0]));
 const SEPARATOR_BEFORE = /[|,;·•—–(\[-]\s*$/;
@@ -172,8 +175,15 @@ const SEPARATOR_AFTER = /^\s*[|,;·•—–)\]-]/;
 // end of the line (even when only spaces set it apart) or between separators; a lone
 // year counts only when a separator or parentheses set it apart, so "Won the 2019
 // award" is not a date field.
+// East Asian dates ("2021年4月 - 現在", "2019年～2021年") read as the month/year forms the
+// date parser knows ("4/2021 - Present").
+const cjkDates = text => String(text || '')
+  .replace(/((?:19|20)\d{2})\s*年\s*(1[0-2]|0?[1-9])\s*月/gu, '$2/$1')
+  .replace(/((?:19|20)\d{2})\s*年/gu, '$1')
+  .replace(/\s*[～〜~]\s*/gu, ' - ')
+  .replace(/(?:現在まで|現在|現職|至今|在職中|현재)/gu, 'Present');
 function splitDates(line) {
-  const text = String(line || '');
+  const text = cjkDates(line);
   const found = [...text.matchAll(DATES_RE)].filter(match => parseDates(match[0]));
   for (const match of found.reverse()) {
     const before = text.slice(0, match.index), after = text.slice(match.index + match[0].length);
@@ -217,33 +227,105 @@ export function splitTopLevelCommas(text) {
     if (out.length && ENTITY_SUFFIX.test(part)) out[out.length - 1] = `${out[out.length - 1]}, ${part}`;
     else out.push(part);
   }
+  return mergePartnerFirms(out);
+}
+
+// A partner firm names its partners with commas: "Smith, Jones & Co.", "Cravath, Swaine &
+// Moore LLP", "Skadden, Arps, Slate, Meagher & Flom". The surnames before the "&" part are
+// one firm, not a title and an employer. Merged only when a title stays on the line, so
+// "Acme, Sales & Marketing" (an employer and its department) is left alone.
+const SURNAME = /^\p{Lu}[\p{L}'’-]+$/u;
+const FIRM_TAIL = /\s&\s/;
+function mergePartnerFirms(parts) {
+  const out = [...parts];
+  for (let i = out.length - 1; i > 0; i--) {
+    if (!FIRM_TAIL.test(out[i]) || titleish(out[i])) continue;
+    let start = i;
+    while (start > 0 && SURNAME.test(out[start - 1]) && !titleish(out[start - 1]) && !knownPlace(out[start - 1])) start--;
+    if (start === i) continue;
+    if (!out.slice(0, start).some(titleish)) continue;
+    out.splice(start, i - start + 1, out.slice(start, i + 1).join(', '));
+    i = start;
+  }
   return out;
 }
 
-// A parenthesized qualifier is a location when it names a place ("(Pune)", "(São Paulo)",
-// "(Bengaluru, Karnataka, India)") or a known place or work-mode abbreviation ("(NYC)",
-// "(Remote)"). An org acronym ("(IBM)") and a business, team or employment qualifier
-// ("(Enterprise)", "(Contract)") stay part of the employer.
-const LOCATION_ABBREVIATIONS = new Set(['nyc', 'sf', 'la', 'dc', 'uk', 'us', 'usa', 'uae', 'eu', 'remote', 'hybrid', 'on-site', 'onsite']);
-const NOT_A_LOCATION = new Set(['enterprise', 'platform', 'cloud', 'core', 'infrastructure', 'growth', 'consumer', 'retail', 'global', 'internal', 'product', 'engineering', 'research', 'finance', 'operations', 'contract', 'contractor', 'part-time', 'full-time', 'internship', 'intern', 'temporary', 'freelance', 'acquired', 'formerly', 'subsidiary', 'division', 'group', 'team', 'unit', 'holdings', 'labs', 'ventures', 'partners']);
+// Places and work modes a heading states after its employer. A gazetteer, not a guess:
+// a team or department in parentheses ("(Security)", "(Payments)") is not a place, and
+// a trailing comma field is peeled off as a location only when it is a known place, a
+// work mode, a city before a known country, or the field after a corporate entity
+// ("Tata Consultancy Services Pvt. Ltd., Pune").
+const WORK_MODES = new Set(['remote', 'hybrid', 'on-site', 'onsite', 'on site', 'in-office', 'in office', 'wfh', 'remote-first', 'fully remote', 'distributed']);
+const COUNTRIES = new Set(['usa', 'us', 'u.s.', 'u.s.a.', 'united states', 'united states of america', 'uk', 'u.k.', 'united kingdom', 'great britain', 'england', 'scotland', 'wales', 'northern ireland', 'ireland', 'canada', 'mexico', 'brazil', 'argentina', 'chile', 'colombia', 'peru', 'uruguay', 'germany', 'deutschland', 'france', 'spain', 'españa', 'portugal', 'italy', 'italia', 'netherlands', 'the netherlands', 'holland', 'belgium', 'luxembourg', 'switzerland', 'schweiz', 'suisse', 'austria', 'österreich', 'sweden', 'norway', 'denmark', 'finland', 'iceland', 'poland', 'czech republic', 'czechia', 'slovakia', 'hungary', 'romania', 'bulgaria', 'greece', 'croatia', 'serbia', 'slovenia', 'estonia', 'latvia', 'lithuania', 'ukraine', 'turkey', 'türkiye', 'israel', 'uae', 'u.a.e.', 'united arab emirates', 'saudi arabia', 'qatar', 'egypt', 'morocco', 'nigeria', 'kenya', 'ghana', 'south africa', 'india', 'pakistan', 'bangladesh', 'sri lanka', 'nepal', 'china', 'prc', 'hong kong', 'taiwan', 'japan', 'south korea', 'korea', 'singapore', 'malaysia', 'indonesia', 'philippines', 'thailand', 'vietnam', 'viet nam', 'australia', 'new zealand', 'eu', 'europe', 'emea', 'apac', 'latam', 'north america', 'asia', 'africa', 'middle east', '日本', '中国', '韓国', '한국', '台湾']);
+const CITIES = new Set(['new york', 'new york city', 'nyc', 'sf', 'la', 'dc', 'san francisco', 'bay area', 'sf bay area', 'los angeles', 'chicago', 'boston', 'seattle', 'austin', 'denver', 'atlanta', 'miami', 'dallas', 'houston', 'phoenix', 'philadelphia', 'washington', 'washington dc', 'washington, d.c.', 'san jose', 'san diego', 'mountain view', 'palo alto', 'menlo park', 'sunnyvale', 'cupertino', 'redmond', 'portland', 'minneapolis', 'pittsburgh', 'detroit', 'nashville', 'raleigh', 'salt lake city', 'toronto', 'vancouver', 'montreal', 'montréal', 'ottawa', 'calgary', 'waterloo', 'mexico city', 'são paulo', 'sao paulo', 'rio de janeiro', 'buenos aires', 'santiago', 'bogotá', 'bogota', 'lima', 'london', 'manchester', 'edinburgh', 'glasgow', 'cambridge', 'oxford', 'bristol', 'birmingham', 'leeds', 'belfast', 'dublin', 'cork', 'paris', 'lyon', 'marseille', 'toulouse', 'berlin', 'munich', 'münchen', 'muenchen', 'hamburg', 'frankfurt', 'cologne', 'köln', 'stuttgart', 'düsseldorf', 'dusseldorf', 'amsterdam', 'rotterdam', 'the hague', 'eindhoven', 'utrecht', 'brussels', 'antwerp', 'zurich', 'zürich', 'geneva', 'genève', 'basel', 'lausanne', 'bern', 'vienna', 'wien', 'madrid', 'barcelona', 'valencia', 'lisbon', 'lisboa', 'porto', 'milan', 'milano', 'rome', 'roma', 'turin', 'stockholm', 'gothenburg', 'oslo', 'copenhagen', 'helsinki', 'warsaw', 'kraków', 'krakow', 'wrocław', 'wroclaw', 'prague', 'budapest', 'bucharest', 'athens', 'istanbul', 'kyiv', 'kiev', 'tel aviv', 'jerusalem', 'haifa', 'dubai', 'abu dhabi', 'riyadh', 'doha', 'cairo', 'lagos', 'nairobi', 'cape town', 'johannesburg', 'bangalore', 'bengaluru', 'mumbai', 'bombay', 'delhi', 'new delhi', 'gurgaon', 'gurugram', 'noida', 'hyderabad', 'chennai', 'pune', 'kolkata', 'ahmedabad', 'kochi', 'jaipur', 'chandigarh', 'karachi', 'lahore', 'dhaka', 'colombo', 'beijing', 'shanghai', 'shenzhen', 'guangzhou', 'hangzhou', 'chengdu', 'taipei', 'tokyo', 'osaka', 'kyoto', 'yokohama', 'seoul', 'busan', 'kuala lumpur', 'jakarta', 'manila', 'bangkok', 'ho chi minh city', 'hanoi', 'sydney', 'melbourne', 'brisbane', 'perth', 'adelaide', 'canberra', 'auckland', 'wellington', '東京', '大阪', '京都', '横浜', '名古屋', '福岡', '札幌', '北京', '上海', '深圳', '서울']);
+const US_STATES = new Set(['al', 'ak', 'az', 'ar', 'ca', 'co', 'ct', 'de', 'fl', 'ga', 'hi', 'id', 'il', 'in', 'ia', 'ks', 'ky', 'la', 'me', 'md', 'ma', 'mi', 'mn', 'ms', 'mo', 'mt', 'ne', 'nv', 'nh', 'nj', 'nm', 'ny', 'nc', 'nd', 'oh', 'ok', 'or', 'pa', 'ri', 'sc', 'sd', 'tn', 'tx', 'ut', 'vt', 'va', 'wa', 'wv', 'wi', 'wy', 'dc']);
+const placeKey = text => clean(text).toLowerCase().replace(/\s+/g, ' ').replace(/[.]+$/, '');
+const isWorkMode = text => WORK_MODES.has(placeKey(text));
+const isCountry = text => COUNTRIES.has(placeKey(text)) || COUNTRIES.has(`${placeKey(text)}.`);
+const isCity = text => CITIES.has(placeKey(text));
+const isUsState = text => /^[A-Z]{2}$/.test(clean(text)) && US_STATES.has(placeKey(text));
+function knownPlace(text) { return isWorkMode(text) || isCountry(text) || isCity(text); }
+// A corporate entity suffix at the end of a field ("Siemens AG", "Tata Consultancy Services
+// Pvt. Ltd.", "Smith, Jones & Co.").
+const ENDS_WITH_ENTITY = /(?:^|[\s,])(?:inc\.?|incorporated|llc|l\.l\.c\.|llp|ltd\.?|limited|corp\.?|corporation|co\.|plc|gmbh|ag|se|sas|sarl|s\.a\.?|s\.a\.s\.|s\.r\.l\.|b\.v\.?|n\.v\.?|k\.k\.|pvt\.?\s+ltd\.?|pty\.?\s+ltd\.?|& co\.?|& company|株式会社)$/i;
+
+// Department, team and employment words that a parenthesized qualifier uses: never a place.
+const NOT_A_LOCATION = new Set(['enterprise', 'platform', 'cloud', 'core', 'infrastructure', 'infra', 'growth', 'consumer', 'retail', 'global', 'internal', 'product', 'products', 'engineering', 'research', 'finance', 'operations', 'contract', 'contractor', 'part-time', 'full-time', 'internship', 'intern', 'temporary', 'freelance', 'acquired', 'formerly', 'subsidiary', 'division', 'group', 'team', 'unit', 'holdings', 'labs', 'ventures', 'partners', 'security', 'payments', 'ai', 'ml', 'data', 'analytics', 'mobile', 'web', 'backend', 'frontend', 'devops', 'sre', 'sales', 'marketing', 'design', 'legal', 'hr', 'people', 'support', 'services', 'consulting', 'commerce', 'ads', 'search', 'devices', 'hardware', 'software', 'gaming', 'health', 'healthcare', 'media', 'studio', 'studios', 'it', 'risk', 'compliance', 'trust', 'safety', 'identity', 'networking', 'storage', 'compute', 'api', 'apis', 'integrations', 'billing', 'logistics', 'supply', 'chain', 'manufacturing', 'quality', 'qa', 'education', 'learning', 'foundation']);
+// A parenthesized qualifier is a location when it names a known place or work mode
+// ("(NYC)", "(Remote)", "(München)"), or a "City, Region" pair whose last part is a known
+// country or a US state ("(Bengaluru, Karnataka, India)", "(Austin, TX)"). An unknown
+// single word stays part of the employer unless it is a place name only a place has
+// (non-ASCII letters, as in "(São Paulo)"), so "(Security)" and "(Platform)" are teams.
 const PLACE_PART = /^\p{Lu}[\p{L}.'’-]*(?:\s+[\p{L}.'’-]+){0,3}$/u;
 function parenIsLocation(inner) {
   const value = clean(inner);
-  if (LOCATION_ABBREVIATIONS.has(value.toLowerCase())) return true;
+  if (knownPlace(value)) return true;
   if (/^[\p{Lu}0-9&./-]{2,6}$/u.test(value)) return false;
   const parts = value.split(/\s*,\s*/);
-  if (parts.length > 3 || !parts.every(part => PLACE_PART.test(part))) return false;
-  return !parts.some(part => part.split(/\s+/).some(word => NOT_A_LOCATION.has(word.toLowerCase().replace(/[.'’]+$/, ''))));
+  if (parts.length > 3 || !parts.every(part => PLACE_PART.test(part) || knownPlace(part))) return false;
+  if (parts.some(part => part.split(/\s+/).some(word => NOT_A_LOCATION.has(word.toLowerCase().replace(/[.'’]+$/, ''))))) return false;
+  if (parts.length >= 2) return parts.slice(1).every(part => knownPlace(part) || isUsState(part) || PLACE_PART.test(part)) && (knownPlace(parts.at(-1)) || isUsState(parts.at(-1)) || parts.some(knownPlace));
+  return /[^\x00-\x7F]/.test(value);
 }
 
-// "Brightline Payroll, Chicago, IL" or "Example Motors (Pune)" is an employer and its location.
+// Peel trailing location fields off comma-separated parts: "Siemens AG, Munich, Germany",
+// "Shopify, Toronto, Canada", "Goldman Sachs, Remote". A field goes only while an employer
+// (a part that is not a job title) remains, so "Engineer, Phoenix" keeps its employer.
+function peelLocation(parts) {
+  const rest = [...parts];
+  const peeled = [];
+  const canPeel = () => rest.length >= 2 && rest.slice(0, -1).some(part => !titleish(part));
+  let afterCountry = false, cityTaken = false;
+  while (canPeel()) {
+    const last = rest.at(-1);
+    if (titleish(last) || /\d/.test(last)) break;
+    if (isWorkMode(last) || isCountry(last)) { peeled.unshift(rest.pop()); afterCountry = isCountry(last); continue; }
+    if (!cityTaken && (isCity(last) || (afterCountry && PLACE_PART.test(last)) || ENDS_WITH_ENTITY.test(rest.at(-2)) && PLACE_PART.test(last) && !ENDS_WITH_ENTITY.test(last) && !FIRM_TAIL.test(last))) {
+      peeled.unshift(rest.pop()); cityTaken = true; afterCountry = false; continue;
+    }
+    break;
+  }
+  return { rest, location: peeled.join(', ') };
+}
+
+// "Brightline Payroll, Chicago, IL", "Example Motors (Pune)" or "Siemens AG, Munich,
+// Germany" is an employer and its location.
 function orgAndLocation(text) {
   const value = clean(text).replace(/^[\s|,;-]+|[\s|,;-]+$/g, '');
   const match = value.match(/^(.+?),\s*((?:[A-Z][\w.'’-]*\s+)*[A-Z][\w.'’-]*,\s*[A-Z]{2}(?:\s+\d{5}(?:-\d{4})?)?)$/);
-  if (match && /[A-Za-z]{3}/.test(match[1])) return { org: match[1].trim(), location: match[2].trim() };
+  if (match && /[A-Za-z]{3}/.test(match[1])) {
+    // "London, UK" is a city and a country like "Chicago, IL"; what is left may still end in
+    // a place ("Smith, Jones & Co., London, UK").
+    return { org: match[1].trim(), location: match[2].trim() };
+  }
   const paren = value.match(/^(.+?)\s*\(([^()]+)\)$/);
   if (paren && /\p{L}{3}/u.test(paren[1]) && parenIsLocation(paren[2])) {
     return { org: paren[1].trim(), location: paren[2].trim() };
+  }
+  const parts = splitTopLevelCommas(value);
+  if (parts.length >= 2) {
+    const peeled = peelLocation(parts);
+    if (peeled.location) return { org: peeled.rest.join(', '), location: peeled.location };
   }
   return { org: value, location: '' };
 }
@@ -251,7 +333,7 @@ function orgAndLocation(text) {
 const sentenceLike = text => /[.!?]\s+\S/.test(clean(text).replace(/\b(?:Inc|Ltd|Co|Corp|LLC|St|Mr|Ms|Dr|Jr|Sr)\./g, '')) || wordsOf(text).length > 14;
 function confident({ org, title }) {
   if (!org || org.length > 90 || title.length > 110) return false;
-  return [org, title].every(field => !field || (/[A-Za-z]{2}/.test(field) && !/\|/.test(field) && !sentenceLike(field) && !containsDates(field)));
+  return [org, title].every(field => !field || (/\p{L}{2}/u.test(field) && !/\|/.test(field) && !sentenceLike(field) && !containsDates(field)));
 }
 
 function roleItem({ org, title, location = '', dates, sourceId, line, dateLine, at }) {
@@ -834,6 +916,30 @@ function storyQuote(sources, candidate) {
   return source ? { sourceId: source.id, quote: wanted } : null;
 }
 
+// The duplicate-role safety net. A role the parser reports missing is still held when a
+// master entry has the same dates and its employer or its title is named, word for word,
+// on the source line the role was read from: the parser split that line differently
+// ("Smith, Jones & Co." read as "Jones & Co."), but the master already states the job, and
+// injecting a second row would print it twice.
+const tokenIn = (field, line) => {
+  const want = normalize(field);
+  return want.length >= 2 && ` ${normalize(line)} `.includes(` ${want} `);
+};
+function sameDates(role, headingDates) {
+  const stated = String(headingDates ?? '').split(/\s*;\s*/).map(part => parseDates(cjkDates(part))).filter(Boolean);
+  return stated.some(dates => dates.start === role.start && (role.ongoing ? dates.ongoing : !dates.ongoing && dates.end === role.end));
+}
+export function roleAlreadyHeld(role, master) {
+  const line = [role?.line, role?.dateLine].filter(Boolean).join(' ');
+  if (!line || !Number.isFinite(role?.start)) return false;
+  return (Array.isArray(master) ? master : []).some(entry => {
+    const heading = entryHeading(entry);
+    if (!heading.org && !heading.title) return false;
+    if (!sameDates(role, heading.dates)) return false;
+    return tokenIn(heading.org, line) || tokenIn(String(heading.org ?? '').split(',')[0], line) || tokenIn(heading.title, line);
+  });
+}
+
 export function completeMasterResume(sources, master) {
   const entries = Array.isArray(master) ? [...master] : [];
   const report = masterCompleteness(sources, entries);
@@ -886,6 +992,7 @@ export function completeMasterResume(sources, master) {
       // A heading must be read with confidence from the source: a role with no employer
       // or no dates is reported, never added as a row the reviewer would reject.
       if (!item.org || !item.dates) continue;
+      if (roleAlreadyHeld(item, entries)) continue;
       const stated = exactQuote(sources, item.sourceId, item.line) || exactQuote(sources, item.sourceId, item.dateLine) || exactQuote(sources, item.sourceId, item.label);
       if (!stated) continue;
       entries.push({ section: 'Experience', heading: { org: item.org, title: item.title, location: item.location || '', dates: item.dates }, text: '', evidence: [stated] });
