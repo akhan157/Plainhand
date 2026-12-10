@@ -1210,7 +1210,9 @@ test('plainhand-update status, migrate and rollback guards work on a synthetic w
 // checkout's code, so PLAINHAND_APP_ROOT can point the real updater at it.
 function linkCode(dir) {
   mkdirSync(path.join(dir, 'lib'), { recursive: true });
-  symlinkSync(path.join(ROOT, 'lib', 'plainhand-update.mjs'), path.join(dir, 'lib', 'plainhand-update.mjs'));
+  for (const file of ['plainhand-update.mjs', 'update-lock.mjs', 'npm-command.mjs']) {
+    symlinkSync(path.join(ROOT, 'lib', file), path.join(dir, 'lib', file));
+  }
   symlinkSync(path.join(ROOT, 'plainhand'), path.join(dir, 'plainhand'));
 }
 function plainhandCheckout() {
@@ -1309,6 +1311,8 @@ test('plainhand-update drives the installer for installs without git history', (
   const app = workspace('ph-installer');
   linkCode(app);
   write(path.join(app, 'VERSION'), '1.0.0\n');
+  write(path.join(app, 'plainhand-server.mjs'), '');
+  mkdirSync(path.join(app, 'node_modules'), { recursive: true });
   // The stand-in installer "installs" the requested version by rewriting VERSION.
   write(path.join(app, 'install.sh'), `[ -n "$FAKE_INSTALL_STATUS" ] && exit "$FAKE_INSTALL_STATUS"
 v="\${PLAINHAND_VERSION#v}"; [ "$v" = "latest" ] && v=2.0.0
