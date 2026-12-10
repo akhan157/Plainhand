@@ -163,15 +163,16 @@ on. The kit always works, including for LinkedIn and Indeed postings, which
 Plainhand's browser never opens or automates.
 
 **The browser extension.** The Chrome/Edge extension fills the application page
-open in your own browser from the same approved answers. Until it is in the
-Chrome Web Store, load `extension/` as an unpacked extension
-(`chrome://extensions` → **Developer mode** → **Load unpacked**). With Plainhand
-running, click the extension, click **Connect to local Plainhand**, then click
-**Connect** on the page Plainhand opens. That's all. **Settings → Browser
-extension** shows connected browsers and disconnects them. If you started
-Plainhand on another port, open **Change local port** first. If you host your
-own website, use **Or connect your self-hosted website** instead. You still make
-the final submit click.
+open in your own browser from the same approved answers and lets you save jobs
+and log submissions in one click. Install it from the Chrome Web Store (works
+in Chrome and Microsoft Edge; developers can also load `extension/` unpacked
+via `chrome://extensions` → **Developer mode** → **Load unpacked**). With
+Plainhand running, click the extension, click **Connect to local Plainhand**,
+then click **Connect** on the page Plainhand opens. That's all. **Settings →
+Browser extension** shows connected browsers and disconnects them. If you
+started Plainhand on another port, open **Change local port** first. If you
+host your own website, use **Or connect your self-hosted website** instead. You
+still make the final submit click.
 
 ## 8. After applying
 
