@@ -1,5 +1,24 @@
 # Changelog
 
+## 1.4.1 (2026-12-10)
+
+Release notes: [docs/releases/v1.4.1.md](docs/releases/v1.4.1.md).
+
+### Hardening for one-click Update & Restart and installers
+
+- **Process-tree quiescence and fail-closed update locks.** Added atomic install and workspace locking (`lib/update-lock.mjs`) with boot-id and process start-time PID-reuse protection, server write-freeze and drain handshake (`/api/internal/freeze-drain`), durable boot-scoped locks around `npm ci` and installer runs, shared process-tree stopping (`lib/process-tree.mjs`) loaded before checkout switches, single-read protected lock release, fail-closed `EIO` lock and `ESRCH`-only POSIX liveness handling, aligned in-app timeout/grace budgets, and a single shared deadline across Windows `taskkill` and snapshot checks.
+- **Safer installers and rollback.** Hardened `install.sh` and `install.ps1` with atomic `.prev` swaps, serialized lock recovery, real ESM entry startup checks (`PLAINHAND_CHECK_ENTRY`), Windows `renameWithRetry`, and PowerShell 5.1 `taskkill.exe /T /F` fallback. Rollback always restores code before workspace state and undoes interrupted rollbacks cleanly.
+
+### Chrome & Edge extension safety and posting-match hardening
+
+- **Never-submit interlock and frame-bound fills.** Added MAIN-world + isolated-world submission interlocks with synchronous elapsed-time expiry, ancestor submit/reset/link rejection across shadow DOM and slots, mid-fill and open-shadow-root CAPTCHA detection, per-tab fill serialization, live `#/` route checks, and fail-closed embedded-frame `documentId` binding.
+- **Exact posting-URL matching and revocation.** Hardened posting matching across ATS query parameters, opaque case-sensitive IDs, and SPA `#/` hash routes so a different role's packet is never filled by mistake; restricted fixed host access to `127.0.0.1` only; added 90-day bearer token expiry and allowed disconnecting/revoking paired browsers even while an update freeze is active.
+
+### Resume parser and QA harness improvements
+
+- **International and multi-role resume parsing.** Improved `plainhand/master-completeness.mjs` for sequential same-year roles, partner/international firm formats, CJK/international layouts, and French/Spanish section headers and dates.
+- **Stricter 4-layer QA gates.** Hardened `qa/` to fail on invalid `--layers` flags, reject `--layers 1 --vision` mismatches, flag unreadable vision output, detect unexpected network calls while reading postings, and separate Layer 2 reachability from extraction.
+
 ## 1.4.0 (2026-12-09)
 
 Release notes: [docs/releases/v1.4.0.md](docs/releases/v1.4.0.md).
