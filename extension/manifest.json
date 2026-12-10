@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "Plainhand",
   "short_name": "Plainhand",
-  "version": "1.4.0",
+  "version": "1.4.1",
   "description": "Save jobs to Plainhand, fill application pages with your approved answers, and record what you submitted. It never submits for you.",
   "homepage_url": "https://github.com/akhan157/Plainhand",
   "minimum_chrome_version": "120",
