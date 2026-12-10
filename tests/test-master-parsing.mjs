@@ -6,7 +6,7 @@
 // data is fictional.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { masterCompleteness, completeMasterResume, namesCredential } from '../plainhand/master-completeness.mjs';
+import { masterCompleteness, completeMasterResume, namesCredential, sourceRoleLines } from '../plainhand/master-completeness.mjs';
 import { masterCoverage } from '../plainhand/standard.mjs';
 import { titleCaseName, contactFromResume } from '../plainhand/web/ui/resume-contact.mjs';
 import { failedMasterTask } from '../plainhand/web/ui/master-status.mjs';
@@ -258,4 +258,35 @@ test('an all-caps name is title-cased on import, and a typed name is left alone'
   for (const typed of ['Dana McDonald', 'DeShawn Wright', "Sinead O'Neil", 'Ana de la Cruz', 'dana whitfield']) assert.equal(titleCaseName(typed), typed);
   assert.equal(contactFromResume('DANA WHITFIELD\nChicago, IL | dana@example.com\n').name, 'Dana Whitfield');
   assert.equal(contactFromResume('Dana McDonald\nChicago, IL\n').name, 'Dana McDonald');
+});
+
+test('parenthesized locations on role lines stay balanced and never inject duplicate malformed orgs', () => {
+  const cv = [
+    'EXPERIENCE',
+    'Design Intern, Example Motors (Pune)    May 2025 – Jul 2025',
+    '• Built and tested a 3D-printed battery bracket that cut assembly time by 20%.',
+    'Software Engineer, Acme Corp (San Francisco, CA) — Jan 2023 – Apr 2025',
+    '• Shipped a new API.',
+    'Analyst, International Business Machines (IBM) | 2021 – 2022',
+    '• Built reports.',
+  ].join('\n');
+  const sources = [{ id: 'cv', text: cv }];
+  const roles = sourceRoleLines(sources)[0].roles;
+  assert.equal(roles.length, 3);
+  assert.deepEqual(
+    roles.map(r => ({ org: r.org, title: r.title, location: r.location, dates: r.dates })),
+    [
+      { org: 'Example Motors', title: 'Design Intern', location: 'Pune', dates: 'May 2025 – Jul 2025' },
+      { org: 'Acme Corp', title: 'Software Engineer', location: 'San Francisco, CA', dates: 'Jan 2023 – Apr 2025' },
+      { org: 'International Business Machines (IBM)', title: 'Analyst', location: '', dates: '2021 – 2022' },
+    ],
+  );
+  const draft = [
+    { section: 'Experience', heading: { org: 'Example Motors', title: 'Design Intern', location: 'Pune', dates: 'May 2025 – Jul 2025' }, text: 'Built and tested a 3D-printed battery bracket that cut assembly time by 20%.', evidence: [{ sourceId: 'cv', quote: 'Built and tested a 3D-printed battery bracket that cut assembly time by 20%.' }] },
+    { section: 'Experience', heading: { org: 'Acme Corp', title: 'Software Engineer', location: 'San Francisco, CA', dates: 'Jan 2023 – Apr 2025' }, text: 'Shipped a new API.', evidence: [{ sourceId: 'cv', quote: 'Shipped a new API.' }] },
+    { section: 'Experience', heading: { org: 'International Business Machines (IBM)', title: 'Analyst', location: '', dates: '2021 – 2022' }, text: 'Built reports.', evidence: [{ sourceId: 'cv', quote: 'Built reports.' }] },
+  ];
+  const completed = completeMasterResume(sources, draft);
+  assert.equal(completed.added.length, 0, 'cleanly separated org/location must not trigger a duplicate heading');
+  assert.equal(completed.completeness.counts.roles.missing, 0);
 });

@@ -85,7 +85,7 @@ export async function docxText(buffer) {
   // Loaded when a Word file is first imported, so starting Plainhand never pays for it.
   let mammoth;
   try { ({ default: mammoth } = await import('mammoth')); }
-  catch { throw new DocxError('UNAVAILABLE', `Plainhand's Word reader is not installed here. ${HOW}`); }
+  catch { throw new DocxError('UNAVAILABLE', `Plainhand's Word reader is not installed here. Open it in Word, choose File → Save As → PDF, and import that.`); }
   let result;
   // Pictures (a photo, a logo) are skipped: they carry no text and can be large.
   try { result = await mammoth.convertToHtml({ buffer }, { convertImage: mammoth.images.imgElement(async () => ({ src: '' })) }); }
