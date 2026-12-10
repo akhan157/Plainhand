@@ -1569,7 +1569,11 @@ async function workerInterlock() {
   };
   try {
     const { installFillInterlock, releaseFillInterlock, fillDeadline } = await import(`${pathToFileURL(path.join(EXTENSION, 'background/service-worker.js')).href}?interlock=${Date.now()}`);
-    return { installFillInterlock, releaseFillInterlock, fillDeadline };
+    // As the worker runs them, in the page's own world: the hold is named by an id, and
+    // only a release with that id ends it.
+    const hold = (page, ms = 120000, id = 'fill-a') => page.evaluate(`(${installFillInterlock})(${JSON.stringify(ms)}, ${JSON.stringify(id)})`);
+    const unhold = (page, id = 'fill-a') => page.evaluate(`(${releaseFillInterlock})(${JSON.stringify(id)})`);
+    return { installFillInterlock, releaseFillInterlock, fillDeadline, hold, unhold };
   } finally { globalThis.chrome = saved; }
 }
 
@@ -1587,7 +1591,7 @@ const TRAP_OPTION = how => `
 
 test('a page handler that sends the form when an option is picked is blocked during the fill, and the candidate can submit afterward', { timeout: 90000 }, async () => {
   const browser = attachBrowserCoverage(await chromium.launch({ headless: true }), 'cloud-extension-fill-interlock');
-  const { installFillInterlock, releaseFillInterlock } = await workerInterlock();
+  const { hold, unhold } = await workerInterlock();
   try {
     for (const how of ['requestSubmit', 'submit']) {
       const { page, read, dom } = await guardPage(browser, TRAP_OPTION(how));
@@ -1597,12 +1601,12 @@ test('a page handler that sends the form when an option is picked is blocked dur
       const team = read.fields.find(item => item.label === 'Preferred team');
       const first = read.fields.find(item => item.label === 'First Name');
       // As the service worker does it: hold in the page's world, fill, release in finally.
-      assert.equal(await page.evaluate(installFillInterlock), true, how);
+      assert.equal(await hold(page), true, how);
       let result, released;
       try {
         result = await page.evaluate(request => globalThis.__plainhand.fill(request), { fields: [team, first], answers: { [team.id]: 'Controls', [first.id]: 'Riley' } });
       } finally {
-        released = await page.evaluate(releaseFillInterlock);
+        released = await unhold(page);
       }
       assert.equal(await page.evaluate(() => window.__optClicks), 1, `${how}: the option was picked`);
       assert.equal(result.reason, 'submit-blocked', `${how}: ${JSON.stringify(result)}`);
@@ -1636,7 +1640,7 @@ test('a page handler that sends the form when an option is picked is blocked dur
 // Round 4 audit (Codex P0): the page-world hold is all or nothing, and ends by itself.
 test('a hold that cannot cover requestSubmit puts submit back exactly, and an unreleased hold expires', { timeout: 60000 }, async () => {
   const browser = attachBrowserCoverage(await chromium.launch({ headless: true }), 'cloud-extension-fill-interlock-atomic');
-  const { installFillInterlock, releaseFillInterlock } = await workerInterlock();
+  const { hold, unhold } = await workerInterlock();
   try {
     const page = await browser.newPage();
     await page.setContent('<form id="app" action="about:blank"><input name="x"><button id="send">Send</button></form><script>window.__sent = 0; document.getElementById("app").addEventListener("submit", e => { e.preventDefault(); window.__sent++; });</script>');
@@ -1645,7 +1649,7 @@ test('a hold that cannot cover requestSubmit puts submit back exactly, and an un
       window.__nativeSubmit = HTMLFormElement.prototype.submit;
       Object.defineProperty(HTMLFormElement.prototype, 'requestSubmit', { value: HTMLFormElement.prototype.requestSubmit, writable: false, configurable: false });
     });
-    const refused = await page.evaluate(installFillInterlock).then(() => 'installed', error => `threw: ${error.message}`);
+    const refused = await hold(page).then(() => 'installed', error => `threw: ${error.message}`);
     assert.match(String(refused), /threw: .*requestSubmit/, String(refused));
     assert.deepEqual(await page.evaluate(() => [HTMLFormElement.prototype.submit === window.__nativeSubmit, typeof window.__plainhandFillInterlock]), [true, 'undefined'], 'submit is the exact original and no hold is left');
     await page.click('#send');
@@ -1655,7 +1659,7 @@ test('a hold that cannot cover requestSubmit puts submit back exactly, and an un
     // A worker that never comes back to release the hold: it ends by itself.
     const second = await browser.newPage();
     await second.setContent('<form id="app" action="about:blank"><button id="send">Send</button></form><script>window.__sent = 0; document.getElementById("app").addEventListener("submit", e => { e.preventDefault(); window.__sent++; });</script>');
-    assert.equal(await second.evaluate(installFillInterlock, 300), true);
+    assert.equal(await hold(second, 300), true);
     await second.click('#send');
     assert.equal(await second.evaluate(() => window.__sent), 0, 'held while the fill runs');
     assert.equal(await second.evaluate(() => /\[native code\]/.test(HTMLFormElement.prototype.submit)), false);
@@ -1663,14 +1667,14 @@ test('a hold that cannot cover requestSubmit puts submit back exactly, and an un
     assert.deepEqual(await second.evaluate(() => [/\[native code\]/.test(HTMLFormElement.prototype.submit), /\[native code\]/.test(HTMLFormElement.prototype.requestSubmit)]), [true, true], 'the page\'s own methods are back');
     await second.click('#send');
     assert.equal(await second.evaluate(() => window.__sent), 1, 'the candidate\'s own Submit works without a release call');
-    assert.deepEqual(await second.evaluate(releaseFillInterlock), { blocked: 0 }, 'a late release finds nothing to do');
+    assert.deepEqual(await unhold(second), { blocked: 0 }, 'a late release finds nothing to do');
     // A normal release cancels the timer.
-    assert.equal(await second.evaluate(installFillInterlock, 200), true);
-    assert.deepEqual(await second.evaluate(releaseFillInterlock), { blocked: 0 });
-    assert.equal(await second.evaluate(installFillInterlock, 60000), true);
+    assert.equal(await hold(second, 200, 'fill-b'), true);
+    assert.deepEqual(await unhold(second, 'fill-b'), { blocked: 0 });
+    assert.equal(await hold(second, 60000, 'fill-c'), true);
     await new Promise(resolve => setTimeout(resolve, 400));
     assert.equal(await second.evaluate(() => window.__plainhandFillInterlock?.active), true, 'the earlier timer did not end the newer hold');
-    await second.evaluate(releaseFillInterlock);
+    await unhold(second, 'fill-c');
     await second.close();
   } finally { await browser.close(); }
 });
@@ -1772,7 +1776,7 @@ const SLOW_COMBO = `
 
 test('content script stops filling before a short submission hold expires, and never writes a field after it', { timeout: 60000 }, async () => {
   const browser = attachBrowserCoverage(await chromium.launch({ headless: true }), 'cloud-extension-fill-deadline');
-  const { installFillInterlock, releaseFillInterlock, fillDeadline } = await workerInterlock();
+  const { fillDeadline, hold, unhold } = await workerInterlock();
   try {
     {
       const { page, read, dom } = await guardPage(browser, SLOW_COMBO);
@@ -1782,7 +1786,7 @@ test('content script stops filling before a short submission hold expires, and n
       // As the service worker does it: the time before the install, a 300 ms hold, and a
       // deadline strictly before that hold can expire.
       const installedAt = Date.now();
-      assert.equal(await page.evaluate(installFillInterlock, 300), true);
+      assert.equal(await hold(page, 300), true);
       const interlockDeadline = fillDeadline(installedAt, 300);
       assert.ok(interlockDeadline < installedAt + 300);
       const { result, heldAtReturn } = await page.evaluate(async request => {
@@ -1800,7 +1804,7 @@ test('content script stops filling before a short submission hold expires, and n
       assert.equal(after.first, '', 'the later text field was never written');
       assert.equal(after.events.some(event => event.endsWith(':first')), false, after.events.join(' '));
       assert.equal(await page.evaluate(() => window.__optClicks), 0, 'no option was picked after the deadline');
-      assert.deepEqual(await page.evaluate(releaseFillInterlock), { blocked: 0 });
+      assert.deepEqual(await unhold(page), { blocked: 0 });
       await page.close();
     }
     // Control: the same form with a normal hold fills both fields.
@@ -1809,11 +1813,11 @@ test('content script stops filling before a short submission hold expires, and n
       const team = read.fields.find(item => item.label === 'Preferred team');
       const first = read.fields.find(item => item.label === 'First Name');
       const installedAt = Date.now();
-      assert.equal(await page.evaluate(installFillInterlock, 120000), true);
+      assert.equal(await hold(page, 120000), true);
       let result;
       try {
         result = await page.evaluate(request => globalThis.__plainhand.fill(request), { fields: [team, first], answers: { [team.id]: 'Controls', [first.id]: 'Riley' }, interlockDeadline: fillDeadline(installedAt, 120000) });
-      } finally { await page.evaluate(releaseFillInterlock); }
+      } finally { await unhold(page); }
       assert.equal(result.error, undefined, JSON.stringify(result));
       assert.deepEqual(result.filled.map(item => item.label).sort(), ['First Name', 'Preferred team']);
       assert.equal((await dom()).first, 'Riley');
@@ -1828,5 +1832,105 @@ test('content script stops filling before a short submission hold expires, and n
       assert.deepEqual(await dom().then(d => [d.first, d.why, d.events]), ['', '', []]);
       await page.close();
     }
+  } finally { await browser.close(); }
+});
+
+// ── Round 6 audit (Codex P1 #1): a route change inside the field's own focus handler ──
+// Reproduced in Chromium: focusing the field ran the page's handler, which routed
+// #/jobs/1 to #/jobs/2, and the old role's answer was written anyway.
+test('content script writes nothing when a field\'s own focus handler routes the page to another role', { timeout: 60000 }, async () => {
+  const browser = attachBrowserCoverage(await chromium.launch({ headless: true }), 'cloud-extension-fill-focus-route');
+  const ORIGIN = 'https://employer.example';
+  try {
+    for (const [name, extra, field] of [
+      ['text input', '', 'First Name'],
+      ['combobox', `<label for="team">Preferred team</label>
+        <div class="form-group"><input id="team" role="combobox" aria-expanded="false" aria-controls="teams">
+        <div id="teams" role="listbox" hidden><div role="option" id="opt">Controls</div></div></div>
+        <script>window.__optClicks = 0; document.addEventListener('DOMContentLoaded', () => {
+          document.getElementById('team').addEventListener('click', () => { document.getElementById('teams').hidden = false; });
+          document.getElementById('opt').addEventListener('click', () => { window.__optClicks++; });
+        });</script>`, 'Preferred team'],
+    ]) {
+      const id = field === 'First Name' ? 'first' : 'team';
+      const { page, read, dom } = await guardPage(browser, `${extra}<script>
+        document.addEventListener('DOMContentLoaded', () => document.getElementById('${id}').addEventListener('focus', () => history.replaceState(null, '', '#/jobs/2')));
+      </script>`);
+      await page.evaluate(() => history.replaceState(null, '', '#/jobs/1'));
+      await page.evaluate(() => { window.__events.length = 0; });
+      const target = read.fields.find(item => item.label === field);
+      const answer = field === 'First Name' ? 'Riley' : 'Controls';
+      const result = await page.evaluate(request => globalThis.__plainhand.fill(request), {
+        fields: [target], answers: { [target.id]: answer }, expectedUrl: `${ORIGIN}/apply#/jobs/1`, expectedOrigin: ORIGIN,
+      });
+      assert.equal(result.reason, 'page-changed', `${name}: ${JSON.stringify(result)}`);
+      assert.deepEqual(result.filled, [], name);
+      assert.equal(await page.evaluate(i => document.getElementById(i).value, id), '', `${name}: the old role's answer was never written`);
+      const events = (await dom()).events.filter(event => event.endsWith(`:${id}`));
+      assert.deepEqual(events.filter(event => !event.startsWith('focus:')), [], `${name}: no input, change or click after focus: ${events.join(' ')}`);
+      if (id === 'team') assert.equal(await page.evaluate(() => window.__optClicks), 0, 'no option was picked');
+      await page.close();
+    }
+  } finally { await browser.close(); }
+});
+
+// ── Round 6 audit (Codex P1 #2 + Claude P2-2): overlapping fills and the hold's owner ──
+// Reproduced in Chromium: fill A waited on a slow combobox while fill B installed and
+// released its own hold on the same document, so fill A picked the option with native
+// submit already back. Now fill B is refused, and only fill A's own id ends fill A's hold.
+test('an overlapping fill is refused, and only the fill that set the hold can end it', { timeout: 60000 }, async () => {
+  const browser = attachBrowserCoverage(await chromium.launch({ headless: true }), 'cloud-extension-fill-overlap');
+  const { releaseFillInterlock, hold, unhold } = await workerInterlock();
+  const heldNow = () => window.__plainhandFillInterlock?.active === true && !/\[native code\]/.test(HTMLFormElement.prototype.submit) && !/\[native code\]/.test(HTMLFormElement.prototype.requestSubmit);
+  try {
+    const { page, read, dom } = await guardPage(browser, `${SLOW_COMBO}<script>
+      document.addEventListener('DOMContentLoaded', () => document.getElementById('opt').addEventListener('click', () => {
+        window.__heldAtPick = window.__plainhandFillInterlock?.active === true && !/\\[native code\\]/.test(HTMLFormElement.prototype.submit) && !/\\[native code\\]/.test(HTMLFormElement.prototype.requestSubmit);
+      }));
+    </script>`);
+    const team = read.fields.find(item => item.label === 'Preferred team');
+    const first = read.fields.find(item => item.label === 'First Name');
+    const why = read.fields.find(item => item.label === 'Why do you want this role?');
+    assert.equal(await hold(page, 120000, 'fill-a'), true);
+    // Fill A starts and waits on the slow combobox (its options open after 600 ms).
+    await page.evaluate(request => { window.__fillA = globalThis.__plainhand.fill(request); }, { fields: [team, first], answers: { [team.id]: 'Controls', [first.id]: 'Riley' } });
+    await new Promise(resolve => setTimeout(resolve, 150));
+    // Fill B on the same document is refused outright and touches nothing.
+    const b = await page.evaluate(request => globalThis.__plainhand.fill(request), { fields: [why], answers: { [why.id]: 'Fill B text' } });
+    assert.equal(b.reason, 'busy', JSON.stringify(b));
+    assert.equal(b.error, 'Plainhand is already filling this page. Wait a moment for it to finish.');
+    assert.equal((await dom()).why, '', 'fill B wrote nothing');
+    // Fill B's worker cannot take over or end fill A's hold.
+    assert.deepEqual(await hold(page, 120000, 'fill-b'), { ok: false, reason: 'busy' });
+    assert.deepEqual(await unhold(page, 'fill-b'), { blocked: 0, released: false });
+    assert.deepEqual(await unhold(page, 'wrong-id'), { blocked: 0, released: false });
+    assert.deepEqual(await page.evaluate(`(${releaseFillInterlock})()`), { blocked: 0, released: false }, 'a release with no id does nothing');
+    assert.equal(await page.evaluate(() => window.__plainhandFillInterlock.release()), false, 'the page cannot end it without the id');
+    assert.equal(await page.evaluate(heldNow), true, 'fill A\'s hold is still on');
+    assert.equal(await page.evaluate(() => Object.keys(window).includes('__plainhandFillInterlock')), false, 'the hold record is not enumerable');
+    // Fill A finishes with the hold on the whole way through the option pick.
+    const a = await page.evaluate(() => window.__fillA);
+    assert.equal(a.error, undefined, JSON.stringify(a));
+    assert.deepEqual(a.filled.map(item => item.label).sort(), ['First Name', 'Preferred team']);
+    assert.equal(await page.evaluate(() => window.__optClicks), 1);
+    assert.equal(await page.evaluate(() => window.__heldAtPick), true, 'native submit was still held when fill A picked the option');
+    assert.deepEqual(await unhold(page, 'fill-a'), { blocked: 0 });
+    assert.equal(await page.evaluate(heldNow), false, 'fill A\'s own release ends it');
+    assert.deepEqual(await page.evaluate(() => [typeof window.__plainhandFillInterlock, /\[native code\]/.test(HTMLFormElement.prototype.submit)]), ['undefined', true]);
+    // With A done, a new fill runs normally.
+    const c = await page.evaluate(request => globalThis.__plainhand.fill(request), { fields: [why], answers: { [why.id]: 'I build tested hardware.' } });
+    assert.equal(c.error, undefined, JSON.stringify(c));
+    await page.close();
+
+    // A page that replaces setTimeout/clearTimeout after the hold went on cannot keep it
+    // from expiring by itself.
+    const shim = await browser.newPage();
+    await shim.setContent('<form id="app"><button id="send">Send</button></form><script>window.__sent = 0; document.getElementById("app").addEventListener("submit", e => { e.preventDefault(); window.__sent++; });</script>');
+    assert.equal(await hold(shim, 300, 'fill-s'), true);
+    await shim.evaluate(() => { window.setTimeout = () => 0; window.clearTimeout = () => {}; });
+    await shim.waitForFunction(() => window.__plainhandFillInterlock === undefined, null, { timeout: 5000 });
+    await shim.click('#send');
+    assert.equal(await shim.evaluate(() => window.__sent), 1, 'the hold ended on time despite the page\'s timer shim');
+    await shim.close();
   } finally { await browser.close(); }
 });

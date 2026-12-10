@@ -70,18 +70,22 @@ these buttons.
   its hiring system, such as Greenhouse or Lever), so whatever is in it is handled
   under their privacy policy, exactly as if you had typed it. The extension does this
   only when you click **Fill this page**, and it never submits the application. While
-  it fills, it holds the browser's built-in ways of sending a form: the shared
-  `HTMLFormElement.prototype.submit` and `requestSubmit` methods, plus a listener on
-  the page's `window` that catches every submit event first (in the capture phase). If
-  the page tries to send the form that way, the extension blocks it and stops. The hold
-  ends when filling ends, or after two minutes at most. The extension stops filling a
-  few seconds before that time limit, so it never enters anything once the hold is off.
-  Then only **you** send the application, with the employer's Submit button. Two limits:
-  a page script that saved its own copy of the built-in `submit()` before the fill
-  started can still call that copy, and a page can send data with its own background
-  requests (for example `fetch` or `XMLHttpRequest`) without going through the form.
-  A content script can't intercept either of those without much broader access to your
-  browser's network traffic, which the extension doesn't ask for.
+  it fills, it temporarily holds two of the browser's built-in ways of sending a form:
+  the shared `HTMLFormElement.prototype.submit` and `requestSubmit` methods, and any
+  `submit` event that reaches the extension's capture-phase listener on the page's
+  `window`. If the page tries to send the form that way, the extension blocks it and
+  stops. Only one fill runs on a page at a time, and only the fill that set the hold
+  can end it. The hold ends when filling ends, or after two minutes at most. The
+  extension stops filling a few seconds before that time limit, so it never enters
+  anything once the hold is off. Then only **you** send the application, with the
+  employer's Submit button. Some things are outside what the extension can catch: a
+  capture listener the page put on `window` before the fill started runs before the
+  extension's own; a page script that saved its own copy of the built-in `submit()`
+  before the fill started can still call that copy; a page script can tamper with the
+  hold itself; and a page can send data with its own background requests (for example
+  `fetch` or `XMLHttpRequest`) without going through the form. A content script can't
+  intercept those without much broader access to your browser's network traffic,
+  which the extension doesn't ask for.
 
 The extension doesn't read your browsing history or watch the pages you visit, and it
 doesn't run on any page until you click a button. It doesn't send data to us, and it

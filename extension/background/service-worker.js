@@ -7,6 +7,8 @@
 // fill goes only to the one frame and document the matched form was read from. While a
 // fill runs, that document's form.submit() and form.requestSubmit() are held in the
 // page's own world (installFillInterlock), and released the moment the fill settles.
+// Only one fill runs per tab at a time, and each hold carries its own id, so one fill
+// can never end another's hold.
 // The fill itself stops at a deadline set safely before that hold could expire, so no
 // field is ever written once native submission is back in the page's hands.
 import { freshToken } from './oauth.js';
@@ -117,19 +119,35 @@ export async function blobToBase64(blob) {
 // back to the worker, which then fills nothing. And it ends by itself after expiryMs, so
 // a worker that Chrome stops between install and release never leaves the page's own
 // Submit dead until reload.
-export function installFillInterlock(expiryMs = 120000) {
-  const existing = window.__plainhandFillInterlock;
-  // A hold left over from a fill whose worker never released it: end it, then start a
-  // fresh one with its own full expiry.
-  if (existing && typeof existing.release === 'function') { try { existing.release(); } catch {} }
+//
+// Each hold belongs to one fill, named by holdId. Only releaseFillInterlock(holdId) with
+// that same id ends it: a release with no id, or another fill's id, does nothing. And a
+// hold already on the page that belongs to another fill is never taken over or ended:
+// the install answers { ok: false, reason: 'busy' } and the worker fills nothing.
+export function installFillInterlock(expiryMs = 120000, holdId = null) {
+  const KEY = '__plainhandFillInterlock';
+  if (typeof holdId !== 'string' || !holdId) return { ok: false, reason: 'no-id' };
+  const existing = window[KEY];
+  if (existing && typeof existing.owns === 'function') {
+    let mine = false;
+    try { mine = existing.owns(holdId) === true; } catch {}
+    // Already held for this very fill: nothing to add. Held for another: never touched.
+    if (mine && existing.active) return true;
+    if (!mine && existing.active) return { ok: false, reason: 'busy' };
+  }
+  // The page's own timer functions as they are now, so a page that later replaces
+  // window.setTimeout or clearTimeout cannot keep the expiry from running or cancel it.
+  const setTimer = window.setTimeout.bind(window);
+  const clearTimer = window.clearTimeout.bind(window);
   const proto = HTMLFormElement.prototype;
   const state = { active: true, blocked: 0, timer: null };
   const note = () => {
     state.blocked++;
     try { document.dispatchEvent(new CustomEvent('plainhand:blocked-submit')); } catch {}
   };
-  // On window, in the capture phase: the first stop a submit event makes, so a page
-  // listener on document cannot stop it before Plainhand sees it.
+  // On window, in the capture phase: a submit event reaches this before any listener
+  // on document or the form. (A capture listener the page put on window before this
+  // one still runs first.)
   const onSubmit = event => {
     if (!state.active) return;
     event.preventDefault();
@@ -167,31 +185,51 @@ export function installFillInterlock(expiryMs = 120000) {
     restore();
     throw error;
   }
-  state.release = () => {
-    if (state.timer !== null) { try { clearTimeout(state.timer); } catch {} state.timer = null; }
+  const end = () => {
+    if (state.timer !== null) { try { clearTimer(state.timer); } catch {} state.timer = null; }
     state.active = false;
     // Put the page's own methods back (unless the page replaced them since; ours then
     // passes straight through because it is no longer active).
     restore();
     return state.blocked;
   };
+  // The record the page sees: no id, no way to end it without the id.
+  const record = Object.freeze({
+    get active() { return state.active; },
+    get blocked() { return state.blocked; },
+    owns: id => id === holdId,
+    release: id => (id === holdId ? end() : false),
+  });
+  const forget = () => {
+    if (window[KEY] !== record) return;
+    try { delete window[KEY]; } catch {}
+  };
   const wait = Number(expiryMs);
-  state.timer = setTimeout(() => {
+  state.timer = setTimer(() => {
     state.timer = null;
-    try { state.release(); } catch {}
-    if (window.__plainhandFillInterlock === state) { try { delete window.__plainhandFillInterlock; } catch { window.__plainhandFillInterlock = undefined; } }
+    try { end(); } catch {}
+    forget();
   }, Number.isFinite(wait) && wait > 0 ? wait : 120000);
-  window.__plainhandFillInterlock = state;
+  try {
+    Object.defineProperty(window, KEY, { configurable: true, enumerable: false, writable: false, value: record });
+  } catch (error) {
+    end();
+    throw error;
+  }
+  if (window[KEY] !== record) { end(); throw new Error('Plainhand could not record its hold on this page.'); }
   return true;
 }
-// Ends the interlock and says how many submits it held. Always run after a fill settles.
-export function releaseFillInterlock() {
-  const state = window.__plainhandFillInterlock;
-  if (!state) return { blocked: 0 };
-  let blocked = state.blocked || 0;
-  try { blocked = state.release ? state.release() : blocked; } catch {}
-  try { delete window.__plainhandFillInterlock; } catch { window.__plainhandFillInterlock = undefined; }
-  return { blocked };
+// Ends this fill's interlock (named by holdId) and says how many submits it held. Always
+// run after a fill settles. Another fill's hold is left exactly as it is.
+export function releaseFillInterlock(holdId = null) {
+  const KEY = '__plainhandFillInterlock';
+  const record = window[KEY];
+  if (!record || typeof record.release !== 'function') return { blocked: 0 };
+  let blocked;
+  try { blocked = record.release(holdId); } catch { return { blocked: 0, released: false }; }
+  if (blocked === false) return { blocked: 0, released: false };
+  if (window[KEY] === record) { try { delete window[KEY]; } catch {} }
+  return { blocked: Number(blocked) || 0 };
 }
 // Runs func in the page's own world in exactly the target document. Throws when Chrome
 // could not run it, so a caller that needs it to have worked can refuse.
@@ -211,32 +249,45 @@ export function fillDeadline(installedAt, holdMs = FILL_HOLD_MS) {
   const hold = Number(holdMs) > 0 ? Math.floor(Number(holdMs)) : FILL_HOLD_MS;
   return installedAt + Math.max(1, hold - Math.min(5000, Math.max(1, Math.floor(hold / 4))));
 }
-// Holds submit in every target or in none. Returns the time just before the first
-// install started (so every hold's expiry is no earlier than that time plus holdMs), or
-// null when any install could not be confirmed.
-async function holdSubmit(targets, holdMs = FILL_HOLD_MS) {
+// Holds submit in every target or in none, each hold named by holdId. Returns
+// { installedAt }: the time just before the first install started (so every hold's
+// expiry is no earlier than that time plus holdMs). Returns { busy: true } when a target
+// already carries another fill's hold, and null when any install could not be
+// confirmed; either way every hold this call set is released again (by holdId, so
+// another fill's hold is never touched).
+async function holdSubmit(targets, holdId, holdMs = FILL_HOLD_MS) {
   const done = [];
   let installedAt = null;
+  let busy = false;
   try {
     for (const target of targets) {
       done.push(target);
       const at = Date.now();
       if (installedAt === null || at < installedAt) installedAt = at;
-      const results = await mainWorld(target, installFillInterlock, [holdMs]);
+      const results = await mainWorld(target, installFillInterlock, [holdMs, holdId]);
+      if (results.some(result => result?.reason === 'busy')) busy = true;
       if (!results.length || !results.every(result => result === true)) throw new Error('not held');
     }
-    return installedAt;
+    return { installedAt };
   } catch {
-    for (const target of done) await inMainWorld(target, releaseFillInterlock);
-    return null;
+    for (const target of done) await inMainWorld(target, releaseFillInterlock, [holdId]);
+    return busy ? { busy: true } : null;
   }
 }
+// A new id for each fill's hold.
+const newHoldId = () => (globalThis.crypto?.randomUUID ? globalThis.crypto.randomUUID() : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}-${Math.random().toString(36).slice(2)}`);
+// The tabs a fill is running in right now. A second Fill this page on the same tab waits
+// its turn rather than racing the first: two fills on one document could otherwise
+// release each other's hold on Submit.
+const activeTabFills = new Set();
+export const FILL_BUSY = 'Plainhand is already filling this page. Wait a moment for it to finish.';
 
 export const SUBMIT_BLOCKED = 'Something on this page tried to send the application while Plainhand was filling it. Plainhand blocked it and stopped, so nothing was sent. Check the form, finish it yourself, and submit it yourself when you are ready.';
 const SECURITY_CHECK = 'This page has a security check. Complete it yourself, then click Fill this page again.';
 const AROUND_UNCHECKED = 'Plainhand could not check the page around this form for a security check, so nothing was entered. Reload the page and click Fill this page again.';
 const AROUND_UNBOUND = 'Plainhand lost track of the page around this form, so nothing was entered. Reload the page and click Fill this page again.';
 const AROUND_MOVED = 'The page around this form moved to a different role, so Plainhand stopped. Check the form, then click Fill this page again.';
+const AROUND_MOVED_EARLY = 'The page around this form moved to a different role while Plainhand was getting ready, so nothing was entered. Check the form, then click Fill this page again.';
 const AROUND_LOST = 'Plainhand could not confirm the page around this form stayed on the same role, so it stopped. Check the form, then click Fill this page again.';
 const STOPS_MIDWAY = new Set(['hold-expiring', 'page-changed', 'around-changed']);
 const fieldCount = count => `${count} ${count === 1 ? 'field' : 'fields'}`;
@@ -299,6 +350,146 @@ export function embedsForm(topUrl, frameUrl) {
   return ATS_EMBED_HOST.test(frame.hostname);
 }
 
+// "Fill this page": read the form, match the role, plan answers, fill. Run through
+// the fill-page action, which lets only one fill run per tab.
+async function fillPage(tab) {
+  await ensureInjected(tab.id);
+  const reads = await callPlainhand(tab.id, 'read');
+  const withFields = reads.filter(r => r.fields.length);
+  if (!withFields.length) throw new Error('No application form was found on this page.');
+  const needsAccess = await missingFrameAccess(withFields.flatMap(r => r.frames || []));
+  if (needsAccess.length) return { needsAccess };
+  const main = withFields.sort((a, b) => b.fields.length - a.fields.length)[0];
+  const matchResponse = await api('/api/extension/match', { method: 'POST', body: JSON.stringify({ url: main.url }) });
+  const { match, text } = await matchResponse.json();
+  if (!match) throw new Error(text || 'This page is not one of your saved roles.');
+  // The form is matched by its own frame's full address (query ids such as ?token=
+  // or ?gh_jid= included). When it sits in an iframe, the page around it must agree:
+  // the same saved role, or no saved role at all on a page that really embeds this
+  // form. A page that names another role, contradicts the posting, or matches several
+  // roles stops the fill.
+  const top = reads.find(r => r.frameId === 0) || reads.find(r => r.top);
+  const embedded = main.top === false || (Number.isInteger(main.frameId) && main.frameId !== 0);
+  if (embedded) {
+    const topUrl = top?.url || tab.url;
+    if (!topUrl) throw new Error('Plainhand could not read the page around this form, so nothing was entered. Open the role\'s own application page and try again.');
+    if (topUrl !== main.url) {
+      const outer = await (await api('/api/extension/match', { method: 'POST', body: JSON.stringify({ url: topUrl }) })).json();
+      if (outer.match && outer.match.jobId !== match.jobId) throw new Error('This page and the form inside it belong to different saved roles, so nothing was entered. Open the role\'s own application page and try again.');
+      if (!outer.match && (outer.reason === 'conflict' || outer.reason === 'ambiguous')) throw new Error('The page around this form names a different posting from your saved role, so nothing was entered. Open the role\'s own application page and try again.');
+      if (!outer.match && !embedsForm(topUrl, main.url)) throw new Error('Plainhand could not confirm that this page embeds your saved role\'s application form, so nothing was entered. Open the role\'s own application page and try again.');
+    }
+  }
+  if (match.packet !== 'approved') throw new Error(match.text || 'Approve the application in Plainhand first, then fill here.');
+  const planResponse = await api('/api/extension/plan', { method: 'POST', body: JSON.stringify({ jobId: match.jobId, fields: planFields(main.fields) }) });
+  const plan = await planResponse.json();
+  const files = {};
+  if (plan.files.resume) {
+    const resume = await (await api(`/api/extension/file?jobId=${encodeURIComponent(match.jobId)}&kind=resume`, { headers: {} })).blob();
+    files.resume = { name: 'resume.pdf', base64: await blobToBase64(resume) };
+  }
+  if (plan.files.cover) {
+    const cover = await (await api(`/api/extension/file?jobId=${encodeURIComponent(match.jobId)}&kind=cover`)).blob();
+    files.cover = { name: 'cover-letter.pdf', base64: await blobToBase64(cover) };
+  }
+  // Fill only the frame the plan was made for, and only if it is still the same page.
+  const target = fillTarget(tab.id, main);
+  let expectedOrigin = null;
+  try { expectedOrigin = new URL(main.url).origin; } catch { throw new Error('Plainhand lost track of the application form. Reload the page and click Fill this page again.'); }
+  const fields = main.fields.filter(f => plan.answers[f.id] !== undefined);
+  const results = [];
+  let blocked = 0;
+  if (fields.length) {
+    // The page around an embedded form, bound to the document it was read from (so a
+    // navigation in between reaches nothing rather than another page). Where Chrome
+    // names documents (the form's read carries a documentId), a top frame without one
+    // cannot be bound, and the fill is refused rather than sent to whatever is there.
+    let around = null;
+    if (embedded) {
+      if (main.documentId && !(typeof top?.documentId === 'string' && top.documentId)) throw new Error(AROUND_UNBOUND);
+      around = top ? fillTarget(tab.id, top) : { tabId: tab.id, frameIds: [0] };
+    }
+    const aroundKey = embedded ? pageKey(top?.url || tab.url) : null;
+    // Asks the page around the form whether a security check shows, and where it is.
+    const lookAround = async () => {
+      const [outer] = await chrome.scripting.executeScript({
+        target: around,
+        func: () => globalThis.__plainhand && globalThis.__plainhand.check ? globalThis.__plainhand.check() : null,
+      }) || [];
+      const seen = outer?.result;
+      return seen && typeof seen === 'object' && typeof seen.challenge === 'boolean' ? seen : null;
+    };
+    // A security check on the page around an embedded form stops it before anything
+    // is entered, like one inside the form. A check that could not run, or did not
+    // answer, stops it too: nothing is entered on a page Plainhand could not look at.
+    // The page around the form must also still be on the route it was read at.
+    if (embedded) {
+      let seen;
+      try { seen = await lookAround(); } catch { throw new Error(AROUND_UNCHECKED); }
+      if (!seen) throw new Error(AROUND_UNCHECKED);
+      if (seen.challenge) throw new Error(SECURITY_CHECK);
+      if (!aroundKey || pageKey(seen.url) !== aroundKey) throw new Error('The page around this form changed since Plainhand read it, so nothing was entered. Click Fill this page again.');
+    }
+    // Hold form.submit()/requestSubmit() in the form's document (and the top page, when
+    // the form is embedded) for exactly as long as the fill runs. Both or neither: if
+    // either hold cannot be set, the other is released and nothing is entered.
+    // Each hold is named for this fill, so only this fill's release ends it.
+    const held = embedded ? [target, around] : [target];
+    const holdId = newHoldId();
+    const holding = await holdSubmit(held, holdId, FILL_HOLD_MS);
+    if (holding?.busy) throw new Error(FILL_BUSY);
+    if (!holding) throw new Error('Plainhand could not hold this page\'s Submit button while filling, so nothing was entered. Reload the page and click Fill this page again.');
+    // The fill stops writing before the earliest hold could expire.
+    const interlockDeadline = fillDeadline(holding.installedAt, FILL_HOLD_MS);
+    try {
+      // The page around an embedded form can route to another role while the holds go
+      // on (the form's own frame keeps its address). Looked at again now, with every
+      // hold in place and before any field is written: if it moved, nothing is entered.
+      if (embedded) {
+        let seen = null;
+        try { seen = await lookAround(); } catch {}
+        if (!seen) throw new Error(AROUND_UNCHECKED);
+        if (seen.challenge) throw new Error(SECURITY_CHECK);
+        if (pageKey(seen.url) !== aroundKey) throw new Error(AROUND_MOVED_EARLY);
+      }
+      const fill = await chrome.scripting.executeScript({
+        target,
+        func: (fields, answers, identity, files, expected) => globalThis.__plainhand ? globalThis.__plainhand.fill({ fields, answers, identity, files, ...expected }) : null,
+        // The full address, routed fragment (#/jobs/1) included: the content script
+        // refuses to write once the frame routes to another role.
+        args: [fields, plan.answers, plan.identity, files, { expectedUrl: main.url, expectedOrigin, interlockDeadline }],
+      });
+      for (const frame of fill || []) if (frame?.result) results.push(frame.result);
+      // The page around an embedded form, looked at again while the hold is still on:
+      // if it routed to another role during the fill, say so rather than report success.
+      if (embedded) {
+        let seen = null;
+        try { seen = await lookAround(); } catch {}
+        if (!results.some(r => r.error)) {
+          if (!seen) results.push({ error: AROUND_LOST, reason: 'around-changed' });
+          else if (pageKey(seen.url) !== aroundKey) results.push({ error: AROUND_MOVED, reason: 'around-changed' });
+          else if (seen.challenge) results.push({ error: SECURITY_CHECK, reason: 'security-check' });
+        }
+      }
+    } finally {
+      for (const where of held) {
+        const released = await inMainWorld(where, releaseFillInterlock, [holdId]);
+        for (const result of released || []) blocked += Number(result?.blocked) || 0;
+      }
+    }
+  }
+  const filled = results.flatMap(r => r.filled || []), skipped = results.flatMap(r => r.skipped || []), failed = results.flatMap(r => r.failed || []);
+  const entered = filled.length ? `Entered ${fieldCount(filled.length)}, then ` : '';
+  const stopped = results.find(r => r.error);
+  if (blocked > 0 || stopped?.reason === 'submit-blocked') throw new Error(filled.length ? `Entered ${fieldCount(filled.length)}, then stopped: ${SUBMIT_BLOCKED}` : SUBMIT_BLOCKED);
+  if (stopped?.reason === 'security-check' && filled.length) throw new Error(`${entered}stopped at a security check. Complete it and finish the rest yourself.`);
+  // A fill that stopped because the hold was about to end or the page moved says how
+  // far it got, like a security check midway.
+  if (stopped && filled.length && STOPS_MIDWAY.has(stopped.reason)) throw new Error(`Entered ${fieldCount(filled.length)}, then stopped: ${stopped.error}`);
+  if (stopped) throw new Error(stopped.error);
+  return { match, plan, filled, skipped, failed, left: plan.left || [] };
+}
+
 // ── popup actions ───────────────────────────────────────────────────────────
 const actions = {
   async 'read-page'(tab) {
@@ -320,128 +511,11 @@ const actions = {
 
   // "Fill this page": read the form, match the role, plan answers, fill.
   async 'fill-page'(tab) {
-    await ensureInjected(tab.id);
-    const reads = await callPlainhand(tab.id, 'read');
-    const withFields = reads.filter(r => r.fields.length);
-    if (!withFields.length) throw new Error('No application form was found on this page.');
-    const needsAccess = await missingFrameAccess(withFields.flatMap(r => r.frames || []));
-    if (needsAccess.length) return { needsAccess };
-    const main = withFields.sort((a, b) => b.fields.length - a.fields.length)[0];
-    const matchResponse = await api('/api/extension/match', { method: 'POST', body: JSON.stringify({ url: main.url }) });
-    const { match, text } = await matchResponse.json();
-    if (!match) throw new Error(text || 'This page is not one of your saved roles.');
-    // The form is matched by its own frame's full address (query ids such as ?token=
-    // or ?gh_jid= included). When it sits in an iframe, the page around it must agree:
-    // the same saved role, or no saved role at all on a page that really embeds this
-    // form. A page that names another role, contradicts the posting, or matches several
-    // roles stops the fill.
-    const top = reads.find(r => r.frameId === 0) || reads.find(r => r.top);
-    const embedded = main.top === false || (Number.isInteger(main.frameId) && main.frameId !== 0);
-    if (embedded) {
-      const topUrl = top?.url || tab.url;
-      if (!topUrl) throw new Error('Plainhand could not read the page around this form, so nothing was entered. Open the role\'s own application page and try again.');
-      if (topUrl !== main.url) {
-        const outer = await (await api('/api/extension/match', { method: 'POST', body: JSON.stringify({ url: topUrl }) })).json();
-        if (outer.match && outer.match.jobId !== match.jobId) throw new Error('This page and the form inside it belong to different saved roles, so nothing was entered. Open the role\'s own application page and try again.');
-        if (!outer.match && (outer.reason === 'conflict' || outer.reason === 'ambiguous')) throw new Error('The page around this form names a different posting from your saved role, so nothing was entered. Open the role\'s own application page and try again.');
-        if (!outer.match && !embedsForm(topUrl, main.url)) throw new Error('Plainhand could not confirm that this page embeds your saved role\'s application form, so nothing was entered. Open the role\'s own application page and try again.');
-      }
-    }
-    if (match.packet !== 'approved') throw new Error(match.text || 'Approve the application in Plainhand first, then fill here.');
-    const planResponse = await api('/api/extension/plan', { method: 'POST', body: JSON.stringify({ jobId: match.jobId, fields: planFields(main.fields) }) });
-    const plan = await planResponse.json();
-    const files = {};
-    if (plan.files.resume) {
-      const resume = await (await api(`/api/extension/file?jobId=${encodeURIComponent(match.jobId)}&kind=resume`, { headers: {} })).blob();
-      files.resume = { name: 'resume.pdf', base64: await blobToBase64(resume) };
-    }
-    if (plan.files.cover) {
-      const cover = await (await api(`/api/extension/file?jobId=${encodeURIComponent(match.jobId)}&kind=cover`)).blob();
-      files.cover = { name: 'cover-letter.pdf', base64: await blobToBase64(cover) };
-    }
-    // Fill only the frame the plan was made for, and only if it is still the same page.
-    const target = fillTarget(tab.id, main);
-    let expectedOrigin = null;
-    try { expectedOrigin = new URL(main.url).origin; } catch { throw new Error('Plainhand lost track of the application form. Reload the page and click Fill this page again.'); }
-    const fields = main.fields.filter(f => plan.answers[f.id] !== undefined);
-    const results = [];
-    let blocked = 0;
-    if (fields.length) {
-      // The page around an embedded form, bound to the document it was read from (so a
-      // navigation in between reaches nothing rather than another page). Where Chrome
-      // names documents (the form's read carries a documentId), a top frame without one
-      // cannot be bound, and the fill is refused rather than sent to whatever is there.
-      let around = null;
-      if (embedded) {
-        if (main.documentId && !(typeof top?.documentId === 'string' && top.documentId)) throw new Error(AROUND_UNBOUND);
-        around = top ? fillTarget(tab.id, top) : { tabId: tab.id, frameIds: [0] };
-      }
-      const aroundKey = embedded ? pageKey(top?.url || tab.url) : null;
-      // Asks the page around the form whether a security check shows, and where it is.
-      const lookAround = async () => {
-        const [outer] = await chrome.scripting.executeScript({
-          target: around,
-          func: () => globalThis.__plainhand && globalThis.__plainhand.check ? globalThis.__plainhand.check() : null,
-        }) || [];
-        const seen = outer?.result;
-        return seen && typeof seen === 'object' && typeof seen.challenge === 'boolean' ? seen : null;
-      };
-      // A security check on the page around an embedded form stops it before anything
-      // is entered, like one inside the form. A check that could not run, or did not
-      // answer, stops it too: nothing is entered on a page Plainhand could not look at.
-      // The page around the form must also still be on the route it was read at.
-      if (embedded) {
-        let seen;
-        try { seen = await lookAround(); } catch { throw new Error(AROUND_UNCHECKED); }
-        if (!seen) throw new Error(AROUND_UNCHECKED);
-        if (seen.challenge) throw new Error(SECURITY_CHECK);
-        if (!aroundKey || pageKey(seen.url) !== aroundKey) throw new Error('The page around this form changed since Plainhand read it, so nothing was entered. Click Fill this page again.');
-      }
-      // Hold form.submit()/requestSubmit() in the form's document (and the top page, when
-      // the form is embedded) for exactly as long as the fill runs. Both or neither: if
-      // either hold cannot be set, the other is released and nothing is entered.
-      const held = embedded ? [target, around] : [target];
-      const installedAt = await holdSubmit(held, FILL_HOLD_MS);
-      if (installedAt === null) throw new Error('Plainhand could not hold this page\'s Submit button while filling, so nothing was entered. Reload the page and click Fill this page again.');
-      // The fill stops writing before the earliest hold could expire.
-      const interlockDeadline = fillDeadline(installedAt, FILL_HOLD_MS);
-      try {
-        const fill = await chrome.scripting.executeScript({
-          target,
-          func: (fields, answers, identity, files, expected) => globalThis.__plainhand ? globalThis.__plainhand.fill({ fields, answers, identity, files, ...expected }) : null,
-          // The full address, routed fragment (#/jobs/1) included: the content script
-          // refuses to write once the frame routes to another role.
-          args: [fields, plan.answers, plan.identity, files, { expectedUrl: main.url, expectedOrigin, interlockDeadline }],
-        });
-        for (const frame of fill || []) if (frame?.result) results.push(frame.result);
-        // The page around an embedded form, looked at again while the hold is still on:
-        // if it routed to another role during the fill, say so rather than report success.
-        if (embedded) {
-          let seen = null;
-          try { seen = await lookAround(); } catch {}
-          if (!results.some(r => r.error)) {
-            if (!seen) results.push({ error: AROUND_LOST, reason: 'around-changed' });
-            else if (pageKey(seen.url) !== aroundKey) results.push({ error: AROUND_MOVED, reason: 'around-changed' });
-            else if (seen.challenge) results.push({ error: SECURITY_CHECK, reason: 'security-check' });
-          }
-        }
-      } finally {
-        for (const where of held) {
-          const released = await inMainWorld(where, releaseFillInterlock);
-          for (const result of released || []) blocked += Number(result?.blocked) || 0;
-        }
-      }
-    }
-    const filled = results.flatMap(r => r.filled || []), skipped = results.flatMap(r => r.skipped || []), failed = results.flatMap(r => r.failed || []);
-    const entered = filled.length ? `Entered ${fieldCount(filled.length)}, then ` : '';
-    const stopped = results.find(r => r.error);
-    if (blocked > 0 || stopped?.reason === 'submit-blocked') throw new Error(filled.length ? `Entered ${fieldCount(filled.length)}, then stopped: ${SUBMIT_BLOCKED}` : SUBMIT_BLOCKED);
-    if (stopped?.reason === 'security-check' && filled.length) throw new Error(`${entered}stopped at a security check. Complete it and finish the rest yourself.`);
-    // A fill that stopped because the hold was about to end or the page moved says how
-    // far it got, like a security check midway.
-    if (stopped && filled.length && STOPS_MIDWAY.has(stopped.reason)) throw new Error(`Entered ${fieldCount(filled.length)}, then stopped: ${stopped.error}`);
-    if (stopped) throw new Error(stopped.error);
-    return { match, plan, filled, skipped, failed, left: plan.left || [] };
+    // One fill per tab at a time. Checked and claimed before the first await, so two
+    // clicks that arrive together cannot both get past it.
+    if (activeTabFills.has(tab.id)) throw new Error(FILL_BUSY);
+    activeTabFills.add(tab.id);
+    try { return await fillPage(tab); } finally { activeTabFills.delete(tab.id); }
   },
 
   // "I submitted this": records Applied on the matched role. Candidate only.

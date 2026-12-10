@@ -13,6 +13,8 @@
 // whose own handler tries to send the form when Plainhand picks an option or types a
 // value is stopped there, and fill() stops too and says so. The interlock is removed
 // when fill() ends, so the candidate's own Submit click works normally afterward.
+// Only one fill() runs in a document at a time: a second call while one is running
+// enters nothing and leaves the first one's interlock alone.
 // The only clicks it makes open a dropdown or choose one of its
 // options. Each target must be a recognised form control (a combobox, listbox, option,
 // radio or checkbox, or a known application-site select wrapper), never a link, a
@@ -177,9 +179,18 @@
   }
   const fire = (el, ...types) => { for (const type of types) el.dispatchEvent(new Event(type, { bubbles: true })); };
 
+  // Focusing a field runs the page's own focus handlers, which can route the page to
+  // another role, show a security check or try to send the form. So every helper looks
+  // again right after focus(), before it writes anything.
+  function focusThenGuard(el) {
+    el.focus?.();
+    submitGuard();
+    guard();
+  }
+
   function setText(el, value) {
     guard();
-    el.focus?.();
+    focusThenGuard(el);
     if (el.isContentEditable) {
       el.textContent = value;
       el.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: value }));
@@ -212,6 +223,7 @@
     let index = V.pickComboboxOption(options.map(o => o.textContent), value);
     if (index < 0) index = options.findIndex(o => norm(o.value).toLowerCase() === norm(value).toLowerCase());
     if (index < 0) return 'no-match';
+    submitGuard();
     guard();
     nativeSet(el, 'value', options[index].value);
     fire(el, 'input', 'change');
@@ -251,18 +263,33 @@
   }
   async function setCombobox(el, value) {
     guard();
-    el.focus?.();
+    focusThenGuard(el);
     if (!press(el)) return 'refused';
+    // The opener's click handlers ran: look again before typing.
+    submitGuard();
     guard();
-    if (el.tagName === 'INPUT') { nativeSet(el, 'value', value.slice(0, 200)); el.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: value })); }
+    if (el.tagName === 'INPUT') {
+      nativeSet(el, 'value', value.slice(0, 200));
+      submitGuard();
+      guard();
+      el.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: value }));
+    }
     let options = [];
-    for (let i = 0; i < 20 && !options.length; i++) { await sleep(75); guard(); options = optionsFor(el); }
+    for (let i = 0; i < 20 && !options.length; i++) { await sleep(75); submitGuard(); guard(); options = optionsFor(el); }
     const index = V.pickComboboxOption(options.map(o => o.textContent), value);
-    const close = () => { guard(); if (el.tagName === 'INPUT' && el.value) { nativeSet(el, 'value', ''); fire(el, 'input'); } key(el, 'Escape'); };
+    const close = () => {
+      submitGuard();
+      guard();
+      if (el.tagName === 'INPUT' && el.value) { nativeSet(el, 'value', ''); fire(el, 'input'); }
+      guard();
+      key(el, 'Escape');
+    };
     if (index < 0) { close(); return 'no-match'; }
+    submitGuard();
     guard();
     if (!press(options[index])) { close(); return 'refused'; }
     await sleep(50);
+    submitGuard();
     guard();
     return comboboxShows(el, value) ? 'filled' : 'failed';
   }
@@ -272,6 +299,8 @@
     const bytes = Uint8Array.from(atob(file.base64), c => c.charCodeAt(0));
     const transfer = new DataTransfer();
     transfer.items.add(new File([bytes], file.name, { type: 'application/pdf' }));
+    submitGuard();
+    guard();
     el.files = transfer.files;
     fire(el, 'input', 'change');
     return el.files?.[0]?.name === file.name;
@@ -385,7 +414,16 @@
   //            files: { resume?: { name, base64 }, cover?: { name, base64 } },
   //            expectedUrl?, expectedOrigin? (the page the plan was made for),
   //            interlockDeadline? (epoch ms: nothing is written from then on) }
+  // One fill at a time in this document. A second fill() while one runs returns at once,
+  // touching no field and leaving the running fill's submit listener and counters alone.
+  let fillInFlight = false;
+  const FILL_BUSY = 'Plainhand is already filling this page. Wait a moment for it to finish.';
   async function fill(request) {
+    if (fillInFlight) return { url: location.href, error: FILL_BUSY, reason: 'busy', filled: [], skipped: [], failed: [], refused: [] };
+    fillInFlight = true;
+    try { return await fillOnce(request); } finally { fillInFlight = false; }
+  }
+  async function fillOnce(request) {
     blockedSubmits = 0;
     filling = true;
     const deadline = Number(request?.interlockDeadline);
