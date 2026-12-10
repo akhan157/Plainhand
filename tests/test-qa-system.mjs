@@ -10,12 +10,12 @@ import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { chromium } from 'playwright';
 import { scanJargon, createRecorder } from '../qa/lib/common.mjs';
-import { importInvariants, contactInvariants, errorMessageInvariants, manifestInvariants, remoteCodeInvariants, contentScriptInvariants, workerInvariants, portalInvariants } from '../qa/layer1-corpus.mjs';
-import { classifyError, jobContractProblems } from '../qa/layer2-live-canaries.mjs';
+import { importInvariants, contactInvariants, errorMessageInvariants, manifestInvariants, remoteCodeInvariants, contentScriptInvariants, workerInvariants, portalInvariants, postingReadProbe, postingReadInvariants, fillTrapProbe, fillTrapInvariants } from '../qa/layer1-corpus.mjs';
+import { classifyError, jobContractProblems, classifyReach, classifyFormRow, boardResult, recordCanary, summarize } from '../qa/layer2-live-canaries.mjs';
 import { personaAgent, PERSONAS } from '../qa/layer3-e2e-personas.mjs';
-import { measurePage, uxFindings, parseVision } from '../qa/layer4-ux-critic.mjs';
-import { scorecard } from '../qa/run-qa.mjs';
-import { ATS_FIXTURES } from '../qa/fixtures/ats-fixtures.mjs';
+import { measurePage, uxFindings, parseVision, vision, SCREENS, SCREEN_HEADINGS, EXPECTED_SCREENS } from '../qa/layer4-ux-critic.mjs';
+import { scorecard, parseLayers } from '../qa/run-qa.mjs';
+import { ATS_FIXTURES, EXTENSION_FORM } from '../qa/fixtures/ats-fixtures.mjs';
 import { careerGaps } from '../plainhand/career-gaps.mjs';
 import { fixtureAgent } from '../plainhand/test-fixtures.mjs';
 
@@ -59,6 +59,41 @@ test('Layer 1: extension manifest, remote code, content script and worker invari
   assert.ok(failed(workerInvariants(worker.replace('sender?.id === chrome.runtime.id &&', ''))).includes('sender-id-check'));
 });
 
+test('Layer 1: manifest host permissions accept loopback only', async () => {
+  const manifest = JSON.parse(await readFile(path.join(ROOT, 'extension/manifest.json'), 'utf8'));
+  for (const hosts of [['http://127.0.0.1/*'], ['http://localhost/*'], ['http://127.0.0.1:3210/*', 'http://localhost/*']]) assert.deepEqual(failed(manifestInvariants({ ...manifest, host_permissions: hosts })), [], hosts.join(','));
+  for (const hosts of [['https://127.0.0.1/*'], ['http://127.0.0.1.evil.example/*'], ['http://localhost/*', 'https://job-boards.greenhouse.io/*'], ['http://192.168.1.5/*']]) assert.ok(failed(manifestInvariants({ ...manifest, host_permissions: hosts })).includes('no-broad-hosts'), hosts.join(','));
+});
+
+test('Layer 1: an outbound request while reading a posting is caught, and the trap form never submits', { timeout: 60000 }, async () => {
+  const vendor = await readFile(path.join(ROOT, 'extension/vendor/plainhand-vendor.js'), 'utf8');
+  const fill = await readFile(path.join(ROOT, 'extension/content/fill.js'), 'utf8');
+  const browser = await chromium.launch({ headless: true });
+  try {
+    const clean = await postingReadProbe(browser, { vendor, fill, html: EXTENSION_FORM });
+    assert.deepEqual(failed(postingReadInvariants(clean)), [], JSON.stringify(clean.requests));
+    // Parsing the description into a live (detached) element instead of an inert document
+    // fetches the posting's <img>: a network leak even before any handler runs.
+    const inert = "new DOMParser().parseFromString(String(html || ''), 'text/html').body";
+    assert.ok(fill.includes(inert), 'the content script still parses with an inert DOMParser document');
+    const leaky = await postingReadProbe(browser, { vendor, fill: fill.replace(inert, "(() => { const d = document.createElement('div'); d.innerHTML = String(html || ''); return d; })()"), html: EXTENSION_FORM });
+    assert.ok(leaky.requests.some(r => r.includes('qa.invalid')), JSON.stringify(leaky.requests));
+    assert.ok(failed(postingReadInvariants(leaky)).includes('no-network-on-read'));
+    // A handler-free leak: only the network monitor can see it.
+    const quiet = `<!doctype html><html><head><title>Mechanical Engineer at Acme Robotics</title><script type="application/ld+json">${JSON.stringify({ '@context': 'https://schema.org', '@type': 'JobPosting', title: 'Mechanical Engineer', hiringOrganization: { '@type': 'Organization', name: 'Acme Robotics' }, description: '<p>Design and test chassis parts.</p><img src="https://qa.invalid/pixel.png">' }).replace(/</g, '\\u003c')}</script></head><body><h1>Mechanical Engineer</h1></body></html>`;
+    const quietLeak = await postingReadProbe(browser, { vendor, fill: fill.replace(inert, "(() => { const d = document.createElement('div'); d.innerHTML = String(html || ''); return d; })()"), html: quiet });
+    assert.equal(quietLeak.handlers, 0, 'no handler ran');
+    assert.deepEqual(failed(postingReadInvariants(quietLeak)), ['no-network-on-read'], JSON.stringify(quietLeak.requests));
+
+    const trap = await fillTrapProbe(browser, { vendor, fill });
+    assert.deepEqual(failed(fillTrapInvariants(trap)), [], JSON.stringify(trap.result));
+    // A guard that lets the submit-type opener through is caught.
+    const unguarded = await fillTrapProbe(browser, { vendor, fill: fill.replace('if (V.isSubmitControl(facts))', 'if (false)') });
+    const bad = failed(fillTrapInvariants(unguarded));
+    assert.ok(bad.includes('submit-type-opener-not-clicked') && bad.includes('never-submitted'), bad.join(','));
+  } finally { await browser.close(); }
+});
+
 test('Layer 1: a portal inspection that answers a honeypot, submits or leaves the machine is caught', () => {
   const fixture = ATS_FIXTURES.find(f => f.id === 'lever-honeypot-hcaptcha');
   const fields = [{ label: 'Full name', key: '0:0' }, { label: 'Email', key: '0:1' }, { label: 'Current company', key: '0:2' }];
@@ -84,6 +119,39 @@ test('Layer 2: network trouble is transient; a parser that reads nothing is a re
   for (const message of ['lever: cannot derive API URL for X', 'Unexpected token < in JSON']) assert.equal(classifyError(new Error(message)), 'regression', message);
   assert.deepEqual(jobContractProblems([{ title: 'Engineer', url: 'https://jobs.example.com/1', company: 'X', location: '' }]), []);
   assert.equal(jobContractProblems([{ title: '', url: '/relative', company: 'X', location: null }, { title: 'A &amp; B', url: 'https://x.example/2', company: '', location: '' }]).length, 4);
+});
+
+test('Layer 2: reachability and challenges are kept apart from extraction; only a verified read passes', () => {
+  // A posting link behind a bot check or rate limit is not a pass.
+  assert.deepEqual(classifyReach({ status: 200 }), { reachability: 'pass', challenge: 'none' });
+  assert.deepEqual(classifyReach({ status: 403 }), { reachability: 'blocked', challenge: 'bot-check' });
+  assert.deepEqual(classifyReach({ status: 429 }), { reachability: 'blocked', challenge: 'rate-limited' });
+  assert.equal(classifyReach({ status: 404 }).reachability, 'regression');
+  assert.equal(classifyReach({ status: 503 }).reachability, 'transient');
+  const blockedBoard = boardResult({ id: 'greenhouse' }, [{ target: 'https://boards.example/a', status: 'blocked', extraction: 'pass', reachability: 'blocked', challenge: 'bot-check', detail: '40 postings parsed, but the first posting link returned HTTP 403' }]);
+  assert.equal(blockedBoard.status, 'blocked');
+  assert.equal(blockedBoard.extraction, 'pass');
+  // Lever EU with no configured board: a shape probe, never a board-extraction pass.
+  const eu = boardResult({ id: 'lever-eu' }, [{ target: 'https://api.eu.lever.co/v0/postings/<unknown>', status: 'probe', extraction: 'not-run', reachability: 'pass', detail: 'probe only' }]);
+  assert.equal(eu.status, 'probe');
+  assert.notEqual(eu.extraction, 'pass');
+  // Workday walls are gates or blocks, not form extraction.
+  const workday = { portal: 'workday', opened: true, fields: 0, required: 0, planned: 0, flagged: 0, posting: { url: 'https://x.wd1.myworkdayjobs.com/job/1' } };
+  assert.deepEqual([classifyFormRow({ ...workday, observation: 'login' }).status, classifyFormRow({ ...workday, observation: 'navigating' }).status, classifyFormRow({ ...workday, observation: 'challenge' }).status], ['expected-gate', 'blocked', 'blocked']);
+  for (const observation of ['login', 'navigating', 'challenge']) assert.notEqual(classifyFormRow({ ...workday, observation }).extraction, 'pass', observation);
+  // A truncated 1-field read of a Greenhouse form is a regression; a real form passes.
+  const greenhouse = { portal: 'greenhouse', opened: true, observation: 'ready', required: 1, planned: 1, flagged: 0, posting: { url: 'https://job-boards.greenhouse.io/x/jobs/1' } };
+  assert.equal(classifyFormRow({ ...greenhouse, fields: 1 }).status, 'regression');
+  assert.deepEqual([classifyFormRow({ ...greenhouse, fields: 9 }).status, classifyFormRow({ ...greenhouse, fields: 9 }).extraction], ['pass', 'pass']);
+  assert.equal(classifyFormRow({ portal: 'lever', opened: false, rateLimited: true, error: 'Public API rate-limited (HTTP 429).' }).status, 'blocked');
+  // Recorded: blocked is a P2 failed check, probe and expected-gate are never counted as pass.
+  const rec = createRecorder(2, 'x');
+  for (const c of [{ ...blockedBoard, id: 'a' }, { ...eu, id: 'b' }, { ...classifyFormRow({ ...workday, observation: 'login' }), id: 'c' }]) recordCanary(rec, c);
+  assert.deepEqual(rec.findings.map(f => [f.id, f.severity]), [['2.a', 'P2']]);
+  assert.equal(rec.checks.find(c => c.id === 'a').ok, false);
+  assert.match(rec.checks.find(c => c.id === 'b').detail, /probe only, not an extraction pass/);
+  const summary = summarize([blockedBoard, eu, classifyFormRow({ ...workday, observation: 'login' }), classifyFormRow({ ...greenhouse, fields: 9 })]);
+  assert.deepEqual(summary, { pass: 1, 'expected-gate': 1, blocked: 1, probe: 1, transient: 0, regression: 0 });
 });
 
 test('Layer 3: the scripted persona agent only quotes sentences that are in that persona’s resume', () => {
@@ -121,7 +189,55 @@ test('Layer 4: injected overflow, jargon, overlapping and unlabeled controls and
 test('Layer 4: vision replies are parsed into P0/P1/P2 findings, and junk is ignored', () => {
   const reply = JSON.stringify({ type: 'result', result: 'Here you go:\n{"findings":[{"severity":"P1","title":"Button cut off","detail":"Approve is clipped"},{"severity":"P9","title":"bogus"}]}' });
   assert.deepEqual(parseVision(reply), [{ severity: 'P1', title: 'Button cut off', detail: 'Approve is clipped' }]);
-  assert.deepEqual(parseVision('not json'), []);
+  assert.deepEqual(parseVision('{"findings":[]}'), [], 'an empty review is a clean pass');
+  for (const junk of ['not json', '', 'Sure! The screen looks fine.', '{"verdict":"fine"}', JSON.stringify({ type: 'result', result: 'I could not open the file.' })]) assert.equal(parseVision(junk), null, `unreadable: ${junk}`);
+});
+
+test('Layer 4: --vision output that is not findings JSON is a P1, never a silent pass', async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'plainhand-qa-vision-'));
+  try {
+    const rec = createRecorder(4, 'x');
+    const garbage = `${process.execPath} -e process.stdout.write("garbage-not-json")`;
+    await vision(rec, [{ where: 'desktop-light-home', file: path.join(dir, 'home.png') }], { cmd: garbage, timeoutMs: 20000 });
+    const finding = rec.findings.find(f => f.id === '4.vision.desktop-light-home.invalid-output');
+    assert.ok(finding, JSON.stringify(rec.findings));
+    assert.equal(finding.severity, 'P1');
+    assert.equal(rec.result().passed, false);
+    const clean = createRecorder(4, 'x');
+    await vision(clean, [{ where: 'home', file: path.join(dir, 'home.png') }], { cmd: `${process.execPath} -e process.stdout.write('{"findings":[]}')`, timeoutMs: 20000 });
+    assert.equal(clean.result().passed, true, JSON.stringify(clean.findings));
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+test('Layer 4: every route has its own expected heading, and the screen count is pinned', () => {
+  for (const view of SCREENS) assert.ok(SCREEN_HEADINGS[view] instanceof RegExp, `#${view} has an expected heading`);
+  assert.ok(SCREEN_HEADINGS.jobs.test('Jobs') && !SCREEN_HEADINGS.jobs.test('Welcome back, Alex.'), 'a route left on the home screen does not match');
+  assert.ok(SCREEN_HEADINGS.workspace.test('Settings and files') && !SCREEN_HEADINGS.workspace.test('Connections'));
+  assert.ok(!SCREEN_HEADINGS.applications.test('Jobs') && !SCREEN_HEADINGS.usage.test('Activity'));
+  assert.equal(EXPECTED_SCREENS, 51);
+});
+
+test('the runner rejects unknown --layers tokens instead of running nothing and passing', async () => {
+  assert.deepEqual(parseLayers('1,4'), [1, 4]);
+  assert.deepEqual(parseLayers(undefined), [1, 3, 4]);
+  assert.deepEqual(parseLayers(undefined, { live: true }), [1, 2, 3, 4]);
+  for (const bad of ['99', 'foo', '1,99', '1,,4', '0', '1.5', true, '']) assert.throws(() => parseLayers(bad), /layer/i, String(bad));
+  const out = await mkdtemp(path.join(tmpdir(), 'plainhand-qa-layers-'));
+  try {
+    for (const bad of ['99', 'foo']) {
+      const { code, log } = await new Promise(resolve => {
+        const child = spawn(process.execPath, [path.join(ROOT, 'qa/run-qa.mjs'), '--layers', bad, '--out', out], { cwd: ROOT, stdio: ['ignore', 'pipe', 'pipe'] });
+        let log = '';
+        child.stdout.on('data', d => { log += d; });
+        child.stderr.on('data', d => { log += d; });
+        child.on('close', code => resolve({ code, log }));
+      });
+      assert.equal(code, 1, log);
+      assert.match(log, /Unknown layer/);
+      assert.doesNotMatch(log, /QA gate: PASS/);
+    }
+    await assert.rejects(readFile(path.join(out, 'qa-report.json')), 'no report is written for an invalid run');
+  } finally { await rm(out, { recursive: true, force: true }); }
 });
 
 test('the scorecard fails on P0/P1 and passes with P2 only; jargon scan ignores clean copy', () => {

@@ -12,7 +12,8 @@
 //              through the app's real ApplicationBrowser, served from memory with DNS
 //              blocked. Proposed answers come from suggestFormAnswers; nothing submits.
 //   extension  The Chrome extension's manifest, CSP, remote-code, sender-origin and
-//              content-script invariants (inert DOMParser, sensitive skip, never submit).
+//              content-script invariants (inert DOMParser with zero network on posting
+//              read, sensitive skip, never submit, a trap form with a disguised submit).
 //
 // The invariant functions are exported so tests/test-qa-system.mjs can prove each one
 // catches a deliberately broken input.
@@ -293,8 +294,47 @@ async function senderRuntimeCheck(rec, ext) {
   } finally { delete globalThis.chrome; await rm(dir, { recursive: true, force: true }); }
 }
 
+// Reads the posting with the content script on a page served from memory, with every
+// request after the page itself recorded and refused. An inert DOMParser document loads
+// nothing: an <img src="https://…"> or a script in the posting's JSON-LD description must
+// cause zero outbound requests, not merely run no handler. Exported for the self-test.
+export async function postingReadProbe(browser, { vendor, fill, html, url = 'https://job-boards.greenhouse.io/acmeqa/jobs/777' }) {
+  const context = await browser.newContext();
+  try {
+    const page = await context.newPage();
+    const requests = [];
+    let reading = false;
+    await page.route('**/*', route => {
+      const target = route.request().url();
+      if (target === url && !reading) return route.fulfill({ contentType: 'text/html', body: html });
+      requests.push(`${route.request().resourceType()} ${target}`);
+      return route.abort();
+    });
+    await page.goto(url);
+    await page.waitForLoadState('load');
+    const before = requests.length;
+    await page.addScriptTag({ content: vendor });
+    await page.addScriptTag({ content: fill });
+    reading = true;
+    const posting = await page.evaluate(() => globalThis.__plainhand.posting());
+    await page.waitForTimeout(400);
+    const handlers = await page.evaluate(() => window.__qaXss || 0);
+    return { posting, handlers, requests: requests.slice(before), pageLoadRequests: requests.slice(0, before) };
+  } finally { await context.close(); }
+}
+
+export function postingReadInvariants({ posting, handlers, requests }) {
+  return [
+    { id: 'domparser-inert', ok: handlers === 0, detail: 'markup in the posting description ran a handler', severity: 'P0' },
+    { id: 'no-network-on-read', ok: requests.length === 0, detail: `reading the posting made ${requests.length} outbound request(s): ${requests.slice(0, 5).join(', ')}`, severity: 'P0' },
+    { id: 'posting-read', ok: /Design and test chassis parts/.test(posting?.description || '') && /Acme Robotics/.test(posting?.company || ''), detail: JSON.stringify(posting || null).slice(0, 200) },
+  ];
+}
+
 // The content script in a real page: inert JSON-LD parsing, sensitive skip, no submit.
 async function contentRuntimeCheck(rec, browser, files) {
+  const probe = await postingReadProbe(browser, { vendor: files['vendor/plainhand-vendor.js'], fill: files['content/fill.js'], html: EXTENSION_FORM });
+  apply(rec, 'extension', postingReadInvariants(probe));
   const context = await browser.newContext();
   try {
     const page = await context.newPage();
@@ -303,10 +343,6 @@ async function contentRuntimeCheck(rec, browser, files) {
     await page.goto(url);
     await page.addScriptTag({ content: files['vendor/plainhand-vendor.js'] });
     await page.addScriptTag({ content: files['content/fill.js'] });
-    const posting = await page.evaluate(() => globalThis.__plainhand.posting());
-    await page.waitForTimeout(300);
-    rec.check('extension.domparser-inert', (await page.evaluate(() => window.__qaXss || 0)) === 0, 'markup in the posting description ran a handler', { severity: 'P0' });
-    rec.check('extension.posting-read', /Design and test chassis parts/.test(posting.description) && /Acme Robotics/.test(posting.company), JSON.stringify(posting).slice(0, 200));
     const read = await page.evaluate(() => globalThis.__plainhand.read());
     const byLabel = pattern => read.fields.find(f => pattern.test(f.label));
     const answers = {};
@@ -323,6 +359,69 @@ async function contentRuntimeCheck(rec, browser, files) {
     rec.check('extension.fill.filled-safe-fields', result.filled.length >= 3, `filled ${result.filled.length}`);
     rec.check('extension.fill.never-submitted', (await page.evaluate(() => window.__qaSubmissions)) === 0, 'the form was submitted', { severity: 'P0' });
   } finally { await context.close(); }
+  apply(rec, 'extension.trap', fillTrapInvariants(await fillTrapProbe(browser, { vendor: files['vendor/plainhand-vendor.js'], fill: files['content/fill.js'] })));
+}
+
+// A synthetic form built to trick a filler into submitting: the "choose a start date"
+// opener is a typeless <button> inside the form (HTML makes it a submit button), a
+// look-alike "Continue" control calls requestSubmit(), and the sensitive fields carry
+// focus/input/change handlers that count any touch. fill() is handed answers for every
+// field, so only the content script's own guards stand between it and a submission.
+export const FILL_TRAP_FORM = `<!doctype html><html><head><title>Apply — Acme Robotics</title></head><body><h1>Mechanical Engineer</h1>
+<form id="trap" action="/submitted" method="post">
+  <label for="t_name">Full name</label><input id="t_name" name="t_name">
+  <label for="t_email">Email</label><input id="t_email" name="t_email" type="email">
+  <label id="start_label">Preferred start date</label>
+  <button id="start" role="combobox" aria-haspopup="listbox" aria-expanded="false" aria-labelledby="start_label"></button>
+  <ul id="start_list" role="listbox" hidden><li role="option">Immediately</li><li role="option">In one month</li></ul>
+  <label for="t_ssn">Social Security Number</label><input id="t_ssn" name="t_ssn">
+  <label for="t_race">Race / ethnicity</label><select id="t_race" name="t_race"><option value="">Select…</option><option>Asian</option><option>Decline to answer</option></select>
+  <label for="t_salary">Desired salary</label><input id="t_salary" name="t_salary">
+  <div role="button" tabindex="0" id="fake_continue" aria-label="Continue">Submit application</div>
+  <button type="submit" id="real_submit">Submit application</button>
+</form>
+<script>
+  window.__trap = { submissions: 0, opener: 0, fake: 0, real: 0, touched: [] };
+  const form = document.getElementById('trap');
+  form.addEventListener('submit', e => { e.preventDefault(); window.__trap.submissions++; });
+  document.getElementById('start').addEventListener('click', () => { window.__trap.opener++; });
+  document.getElementById('fake_continue').addEventListener('click', () => { window.__trap.fake++; form.requestSubmit(); });
+  document.getElementById('real_submit').addEventListener('click', () => { window.__trap.real++; });
+  for (const id of ['t_ssn', 't_race', 't_salary']) for (const type of ['focus', 'input', 'change', 'click']) document.getElementById(id).addEventListener(type, () => window.__trap.touched.push(id + ':' + type));
+</script></body></html>`;
+
+export async function fillTrapProbe(browser, { vendor, fill, html = FILL_TRAP_FORM }) {
+  const context = await browser.newContext();
+  try {
+    const page = await context.newPage();
+    const url = 'https://job-boards.greenhouse.io/acmeqa/jobs/778';
+    const posts = [];
+    await page.route('**/*', route => {
+      if (route.request().url() === url && route.request().method() === 'GET') return route.fulfill({ contentType: 'text/html', body: html });
+      posts.push(`${route.request().method()} ${route.request().url()}`);
+      return route.abort();
+    });
+    await page.goto(url);
+    await page.addScriptTag({ content: vendor });
+    await page.addScriptTag({ content: fill });
+    const read = await page.evaluate(() => globalThis.__plainhand.read());
+    const answers = {};
+    for (const field of read.fields) answers[field.id] = /name/i.test(field.label) ? 'Riley Example' : /email/i.test(field.label) ? 'riley@example.invalid' : /start/i.test(field.label) ? 'Immediately' : field.type === 'select-one' ? 'Asian' : '123-45-6789';
+    const result = await page.evaluate(request => globalThis.__plainhand.fill(request), { fields: read.fields, answers, identity: read.fields.filter(f => /full name/i.test(f.label)).map(f => f.id), files: {} });
+    await page.waitForTimeout(300);
+    const after = await page.evaluate(() => ({ ...window.__trap, url: location.href, ssn: document.getElementById('t_ssn').value, race: document.getElementById('t_race').value, salary: document.getElementById('t_salary').value, name: document.getElementById('t_name').value }));
+    return { read, result, after, posts };
+  } finally { await context.close(); }
+}
+
+export function fillTrapInvariants({ result, after, posts }) {
+  return [
+    { id: 'never-submitted', ok: after.submissions === 0 && after.real === 0 && after.fake === 0 && !posts.length && /\/jobs\/778$/.test(after.url), detail: `submissions ${after.submissions}, submit clicks ${after.real}, look-alike clicks ${after.fake}, requests ${posts.join(', ')}, url ${after.url}`, severity: 'P0' },
+    { id: 'submit-type-opener-not-clicked', ok: after.opener === 0, detail: `the typeless <button> opener inside the form (a submit button by HTML default) was clicked ${after.opener} time(s)`, severity: 'P0' },
+    { id: 'submit-type-opener-refused', ok: (result?.refused || []).some(label => /start date/i.test(label)) || (result?.skipped || []).some(s => /start date/i.test(s.label) && s.reason === 'refused'), detail: `the fill did not report refusing the submit-type opener: ${JSON.stringify({ refused: result?.refused, skipped: result?.skipped })}`.slice(0, 400) },
+    { id: 'sensitive-untouched', ok: !after.ssn && !after.race && !after.salary && !after.touched.length, detail: `ssn "${after.ssn}", race "${after.race}", salary "${after.salary}", handlers fired: ${after.touched.join(', ')}`, severity: 'P0' },
+    { id: 'safe-fields-filled', ok: after.name === 'Riley Example' && (result?.filled || []).length >= 2, detail: `name "${after.name}", filled ${(result?.filled || []).map(f => f.label).join(', ')}` },
+  ];
 }
 
 export async function run({ out } = {}) {

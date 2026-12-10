@@ -6,7 +6,7 @@
 // data is fictional.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { masterCompleteness, completeMasterResume, namesCredential, sourceRoleLines } from '../plainhand/master-completeness.mjs';
+import { masterCompleteness, completeMasterResume, namesCredential, sourceRoleLines, splitTopLevelCommas } from '../plainhand/master-completeness.mjs';
 import { masterCoverage } from '../plainhand/standard.mjs';
 import { titleCaseName, contactFromResume } from '../plainhand/web/ui/resume-contact.mjs';
 import { failedMasterTask } from '../plainhand/web/ui/master-status.mjs';
@@ -289,4 +289,38 @@ test('parenthesized locations on role lines stay balanced and never inject dupli
   const completed = completeMasterResume(sources, draft);
   assert.equal(completed.added.length, 0, 'cleanly separated org/location must not trigger a duplicate heading');
   assert.equal(completed.completeness.counts.roles.missing, 0);
+});
+
+test('splitTopLevelCommas never splits inside brackets and keeps entity suffixes on the employer', () => {
+  assert.deepEqual(splitTopLevelCommas('Software Engineer, Acme Corp (San Francisco, CA)'), ['Software Engineer', 'Acme Corp (San Francisco, CA)']);
+  assert.deepEqual(splitTopLevelCommas('Senior Engineer (Backend, Infra), Acme [EU, Remote]'), ['Senior Engineer (Backend, Infra)', 'Acme [EU, Remote]']);
+  assert.deepEqual(splitTopLevelCommas('Engineer, Acme, Inc.'), ['Engineer', 'Acme, Inc.']);
+  for (const suffix of ['Inc', 'LLC', 'L.L.C.', 'Ltd.', 'Ltd', 'Corp.', 'Corp', 'Co.', 'PLC', 'GmbH', 'S.A.', 'B.V.', 'Pvt. Ltd.', 'Pty Ltd']) {
+    assert.deepEqual(splitTopLevelCommas(`Engineer, Acme, ${suffix}`), ['Engineer', `Acme, ${suffix}`], suffix);
+  }
+});
+
+test('role headings: parenthesized locations, Unicode cities, abbreviations, qualifiers and entity suffixes', () => {
+  const cases = [
+    ['Design Intern, Example Motors (Pune)    May 2025 – Jul 2025', { org: 'Example Motors', title: 'Design Intern', location: 'Pune' }],
+    ['Senior Engineer (Backend), Acme Corp (NYC) — 2022 – 2024', { org: 'Acme Corp', title: 'Senior Engineer (Backend)', location: 'NYC' }],
+    ['Data Engineer, Nubank (São Paulo) | 2021 – 2023', { org: 'Nubank', title: 'Data Engineer', location: 'São Paulo' }],
+    ['Systems Engineer, Siemens (München) — 2020 – 2022', { org: 'Siemens', title: 'Systems Engineer', location: 'München' }],
+    ['Platform Engineer, Example Bank (Zürich) — 2018 – 2020', { org: 'Example Bank', title: 'Platform Engineer', location: 'Zürich' }],
+    ['Engineer, Initech (Bengaluru, Karnataka, India) — 2019 – 2020', { org: 'Initech', title: 'Engineer', location: 'Bengaluru, Karnataka, India' }],
+    ['Support Engineer, Acme (Remote) — 2019 – 2020', { org: 'Acme', title: 'Support Engineer', location: 'Remote' }],
+    ['Account Executive, Acme (Enterprise) — 2022 – 2024', { org: 'Acme (Enterprise)', title: 'Account Executive', location: '' }],
+    ['Engineer, Acme (Contract) — 2022 – 2024', { org: 'Acme (Contract)', title: 'Engineer', location: '' }],
+    ['Engineer, Acme (Cloud Platform) — 2022 – 2024', { org: 'Acme (Cloud Platform)', title: 'Engineer', location: '' }],
+    ['Engineer, Acme, Inc. — 2021 – 2023', { org: 'Acme, Inc.', title: 'Engineer', location: '' }],
+    ['Engineer, Acme Holdings, LLC — 2021 – 2023', { org: 'Acme Holdings, LLC', title: 'Engineer', location: '' }],
+    ['Analyst, International Business Machines (IBM) | 2021 – 2022', { org: 'International Business Machines (IBM)', title: 'Analyst', location: '' }],
+    ['Cloud Architect, Amazon Web Services (AWS) | 2021 – 2022', { org: 'Amazon Web Services (AWS)', title: 'Cloud Architect', location: '' }],
+    ['Product Manager, Acme (UK) Ltd — 2021 – 2023', { org: 'Acme (UK) Ltd', title: 'Product Manager', location: '' }],
+    ['Senior Engineer (Backend, Infra), Acme Corp (San Francisco, CA) — 2022 – 2024', { org: 'Acme Corp', title: 'Senior Engineer (Backend, Infra)', location: 'San Francisco, CA' }],
+  ];
+  for (const [line, expected] of cases) {
+    const found = sourceRoleLines([{ id: 'cv', text: `EXPERIENCE\n${line}` }])[0].roles.map(({ org, title, location }) => ({ org, title, location }));
+    assert.deepEqual(found, [expected], line);
+  }
 });

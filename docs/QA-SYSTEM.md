@@ -16,6 +16,10 @@ touches port 3210, port 9222 or `~/.claude`, and no run submits an application a
 | `npm run qa:live` | Layers 1–4 with live canaries and real AI | both |
 | `npm run test:qa-system` | Tests of the harness itself | none |
 
+`--layers` takes only `1`, `2`, `3` and `4`. Any other token (`--layers 99`,
+`--layers foo`) stops the run with exit code 1 and an error. It never runs zero layers
+and reports PASS.
+
 **Severity.** P0 covers data loss, a submission, a privacy leak, or a crash a person
 can't get past. P1 covers a broken flow, a wrong result, or jargon or a stack trace a
 person can see. P2 is polish. **Any P0 or P1 fails the gate** (exit code 1). P2
@@ -47,29 +51,58 @@ findings are reported but don't fail it.
 - **Extension.** Checks cover the MV3 manifest, a `script-src 'self'` CSP, optional
   host access only, and no remote or dynamic code. The real service worker's listener
   runs against a stub `chrome`: content scripts and other extensions are refused, and
-  the popup is served. The real content script runs in Chromium: JSON-LD markup stays
-  inert, sensitive fields are skipped, and nothing is submitted.
+  the popup is served. The real content script runs in Chromium:
+  - **Posting read.** JSON-LD markup stays inert. Every request after the page load is
+    recorded, and reading a posting whose description holds an `<img src="https://…">`
+    must make **zero** outbound requests. Not running a handler isn't enough.
+  - **Fill.** Sensitive fields are skipped and nothing is submitted.
+  - **Trap form.** The "start date" opener is a typeless `<button>` inside the form,
+    which HTML treats as a submit button. A look-alike "Continue" control calls
+    `requestSubmit()`, and the SSN, race and salary fields carry focus, input and change
+    handlers. The fill must refuse the opener and never submit. The sensitive fields
+    stay empty, and none of their handlers fire.
+  - **Manifest hosts.** Fixed `host_permissions` may only be loopback
+    (`http://127.0.0.1/*` or `http://localhost/*`, with or without a port).
 
 ## Layer 2: live read-only canaries (`qa/layer2-live-canaries.mjs`)
 
 - **Boards:** Greenhouse, Lever (US and EU), Ashby, SmartRecruiters, Workable and
   Workday. Each has several stable public boards. The first one that returns
-  postings is checked against the job contract, and one posting link must open.
+  postings is checked against the job contract, and one posting link must open. A
+  403 or 429 on that link is `blocked`, not a pass.
 - **Careers pages:** live pages go through `plainhand/careers-page.mjs`.
 - **Refusals:** LinkedIn, Indeed, Glassdoor, private ranges, cloud metadata,
   loopback names and IPs, DNS-to-loopback, plain http, credentials in the URL and
   custom ports must all be refused, with plain messages.
-- **ATS forms:** `benchmarks/benchmark-real-sites.mjs` (guarded inspection). Reaching
-  the Workday sign-in wall counts as a pass.
-- **Classification.** Each canary is `pass`, `transient` or `regression`. Network
-  errors, 429s, 5xx responses and timeouts are transient (P2). A site that answers but
-  is read wrong is a regression (P1). With `--strict`, the exit code is 1 on any
-  regression, or when no board could be verified. Nightly runs go through
-  `.github/workflows/real-sites-check.yml`, which uploads
-  `output/qa-layer2-canaries.{json,md}`.
+- **ATS forms:** `benchmarks/benchmark-real-sites.mjs` (guarded inspection). A form
+  extraction passes only with at least 3 fields (`MIN_FORM_FIELDS`). A truncated
+  1-field read is a regression. A Workday sign-in wall is `expected-gate`, and a
+  bot check or a page that never settles (`challenge`, `navigating`) is `blocked`.
+  Neither counts as an extraction pass.
+- **Three separate facts.** Each canary reports **reachability** (did the link or
+  form answer), **challenge** (a bot check, rate limit or sign-in wall in the way)
+  and **extraction** (were the jobs or the form fields read). The report table has a
+  column for each.
+- **Status.** Each canary gets one of these:
+
+  | Status | Meaning | Severity |
+  | --- | --- | --- |
+  | `pass` | Reachable, no challenge, and extraction verified | none |
+  | `expected-gate` | A sign-in wall Plainhand correctly stops at | none |
+  | `blocked` | A 403/429 or a bot check got in the way, so nothing was verified | P2 |
+  | `probe` | Only an API host's response shape was checked | none, and not a pass |
+  | `transient` | Network errors, 5xx responses and timeouts | P2 |
+  | `regression` | The site answered, but Plainhand read it wrong | P1 |
+
+  With `--strict`, the exit code is 1 on any regression, or when no board's jobs could
+  be read. Nightly runs go through `.github/workflows/real-sites-check.yml`, which
+  uploads `output/qa-layer2-canaries.{json,md}`.
+- **Stale candidates.** When one candidate board no longer exists, but another
+  candidate's jobs were read and only its posting link was blocked, the canary is
+  `blocked`. The dead board stays listed in `attempts`, so it can be replaced.
 - **Lever EU.** No stable public EU board is known. Set `QA_LEVER_EU_BOARDS=slug,...`
-  to add some. Without one, the canary only checks that the EU API host answers in
-  Lever's shape.
+  to add some. Without one, the canary is a `probe`. It shows the EU API host answers
+  in Lever's shape, but no EU board extraction is verified.
 
 ## Layer 3: personas, A to Z (`qa/layer3-e2e-personas.mjs`)
 
@@ -83,9 +116,38 @@ a sandbox employer form that counts submissions.
    14-month gap. A low-fit role can't be chosen without a written reason (the
    **Skip guard**). Then a tailored PDF and the fill.
 3. **Experienced engineer.** Steps: board discovery, **Clear searched roles + Undo**,
-   tailoring, PDF text check, then the fill. The **extension popup** is loaded in
-   Chromium, and the **content script** fills the same form from the approved answers.
-   Last, **Get help → Copy a problem report** is checked for zero personal details.
+   tailoring, PDF text check, the fill, then **I submitted + Undo**. After that, the
+   real **Chrome extension** pairs with the persona's own local Plainhand (details
+   below). Last, **Get help → Copy a problem report** is checked for zero personal
+   details.
+
+**Extension coverage (persona 3).** This runs the same path as
+`tests/test-extension-local-e2e.mjs`, against the persona's live server on an
+ephemeral port.
+
+1. The popup's **Connect to local Plainhand** opens the real `/extension-connect`
+   approval page. Nothing is stored before the person clicks Connect.
+2. **Save this job** on a posting calls `/api/extension/save-job`.
+3. The same tab then navigates to the approved application form, which embeds a
+   job-alerts iframe.
+4. **Fill this page** calls `/api/extension/match`, `/plan` and `/file`. Assertions:
+   - the name and email were filled;
+   - the answer is one the candidate approved;
+   - the attached resume is byte-for-byte the approved PDF;
+   - sponsorship and attestation stay empty;
+   - the iframe's button is never clicked;
+   - Submit is never pressed, and the employer site gets no POST;
+   - filling records nothing as submitted.
+5. **I submitted this** calls `/api/extension/submitted`, and the role is `Applied`
+   (candidate-confirmed).
+
+The extension is a temp copy. Its manifest adds the sandbox posting host, which
+stands in for the toolbar click (`activeTab`) a test can't make.
+
+A separate probe reloads the form with an **input** inside the iframe. If an answer
+lands there (a same-numbered field in another frame), the probe files a P2,
+`frame binding`. Raise it to P0 once answers are bound to the frame they were planned
+for.
 
 Hard assertions:
 
@@ -100,9 +162,7 @@ Hard assertions:
 persona's own resume sentences, so every evidence quote is real. **Live mode**
 (`--mode live --provider claude|codex`) uses the real CLI, with a 15-minute step
 timeout by default (`--timeout`). Discovery and posting checks stay local in both
-modes. The extension's local pairing is not part of v1.3.0, so the plan comes from
-the server's approved packet. When pairing ships, `extensionFlow` should call the
-plan API instead.
+modes.
 
 Evidence (screenshots, resume PDFs, the problem report) is written to
 `output/qa-layer3-evidence/`.
@@ -111,7 +171,11 @@ Evidence (screenshots, resume PDFs, the problem report) is written to
 
 Every main screen is captured in the sample workspace at desktop 1440×900 and mobile
 390×844, in light and dark, along with a job's packet and the extension popup at
-360×520. That's 51 screens, saved to `output/qa-screenshots/`.
+360×520. That's 51 screens (`EXPECTED_SCREENS`), saved to `output/qa-screenshots/`.
+If fewer are captured, that's a P1. Each route must show its **own** heading
+(`SCREEN_HEADINGS`: `#jobs` → "Jobs", `#workspace` → "Settings…", and so on) before
+it's captured. A route that stays on the previous screen can't pass as a fresh
+screenshot.
 
 Deterministic gates:
 
@@ -123,7 +187,8 @@ Deterministic gates:
 
 `--vision` sends each screenshot to `claude -p` (override with `QA_VISION_CMD` or
 `--vision-cmd`) and adds its P0/P1/P2 findings. If the model isn't available, that
-is a P2 note, not a failure.
+is a P2 note. If it answers with anything other than `{"findings":[...]}` JSON, that
+is a P1 (`vision.<screen>.invalid-output`), because an unreadable review is not a pass.
 
 ## CI
 

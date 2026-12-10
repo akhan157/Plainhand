@@ -197,14 +197,52 @@ function looksLikeHeadingText(text) {
   return letters.length > 0 && letters.filter(word => /^[^a-z]*[A-Z0-9]/.test(word)).length / letters.length >= 0.6;
 }
 
+// Comma-separated heading parts, split only at bracket depth zero so "Acme Corp (San
+// Francisco, CA)" or "Senior Engineer (Backend, Infra)" stay whole, and with a corporate
+// entity suffix kept on its employer: "Engineer, Acme, Inc." is ["Engineer", "Acme, Inc."].
+const ENTITY_SUFFIX = /^(?:inc\.?|incorporated|llc|l\.l\.c\.|llp|ltd\.?|limited|corp\.?|co\.|plc|gmbh|ag|s\.a\.?|b\.v\.?|n\.v\.?|pvt\.?\s+ltd\.?|pty\.?\s+ltd\.?)$/i;
+export function splitTopLevelCommas(text) {
+  const value = String(text ?? '');
+  const parts = [];
+  let depth = 0, start = 0;
+  for (let i = 0; i < value.length; i++) {
+    const ch = value[i];
+    if (ch === '(' || ch === '[') depth++;
+    else if ((ch === ')' || ch === ']') && depth > 0) depth--;
+    else if (ch === ',' && depth === 0) { parts.push(value.slice(start, i)); start = i + 1; }
+  }
+  parts.push(value.slice(start));
+  const out = [];
+  for (const part of parts.map(item => item.trim()).filter(Boolean)) {
+    if (out.length && ENTITY_SUFFIX.test(part)) out[out.length - 1] = `${out[out.length - 1]}, ${part}`;
+    else out.push(part);
+  }
+  return out;
+}
+
+// A parenthesized qualifier is a location when it names a place ("(Pune)", "(São Paulo)",
+// "(Bengaluru, Karnataka, India)") or a known place or work-mode abbreviation ("(NYC)",
+// "(Remote)"). An org acronym ("(IBM)") and a business, team or employment qualifier
+// ("(Enterprise)", "(Contract)") stay part of the employer.
+const LOCATION_ABBREVIATIONS = new Set(['nyc', 'sf', 'la', 'dc', 'uk', 'us', 'usa', 'uae', 'eu', 'remote', 'hybrid', 'on-site', 'onsite']);
+const NOT_A_LOCATION = new Set(['enterprise', 'platform', 'cloud', 'core', 'infrastructure', 'growth', 'consumer', 'retail', 'global', 'internal', 'product', 'engineering', 'research', 'finance', 'operations', 'contract', 'contractor', 'part-time', 'full-time', 'internship', 'intern', 'temporary', 'freelance', 'acquired', 'formerly', 'subsidiary', 'division', 'group', 'team', 'unit', 'holdings', 'labs', 'ventures', 'partners']);
+const PLACE_PART = /^\p{Lu}[\p{L}.'’-]*(?:\s+[\p{L}.'’-]+){0,3}$/u;
+function parenIsLocation(inner) {
+  const value = clean(inner);
+  if (LOCATION_ABBREVIATIONS.has(value.toLowerCase())) return true;
+  if (/^[\p{Lu}0-9&./-]{2,6}$/u.test(value)) return false;
+  const parts = value.split(/\s*,\s*/);
+  if (parts.length > 3 || !parts.every(part => PLACE_PART.test(part))) return false;
+  return !parts.some(part => part.split(/\s+/).some(word => NOT_A_LOCATION.has(word.toLowerCase().replace(/[.'’]+$/, ''))));
+}
+
 // "Brightline Payroll, Chicago, IL" or "Example Motors (Pune)" is an employer and its location.
-const PAREN_LOCATION = /^(.+?)\s*\(([A-Z][A-Za-z.'’-]+(?:\s+[A-Za-z.'’-]+){0,3}(?:,\s*[A-Za-z.'’-]+(?:\s+[A-Za-z.'’-]+){0,2})?)\)$/;
 function orgAndLocation(text) {
   const value = clean(text).replace(/^[\s|,;-]+|[\s|,;-]+$/g, '');
   const match = value.match(/^(.+?),\s*((?:[A-Z][\w.'’-]*\s+)*[A-Z][\w.'’-]*,\s*[A-Z]{2}(?:\s+\d{5}(?:-\d{4})?)?)$/);
   if (match && /[A-Za-z]{3}/.test(match[1])) return { org: match[1].trim(), location: match[2].trim() };
-  const paren = value.match(PAREN_LOCATION);
-  if (paren && /[A-Za-z]{3}/.test(paren[1]) && !/^[A-Z0-9&./-]{2,6}$/.test(paren[2].trim())) {
+  const paren = value.match(/^(.+?)\s*\(([^()]+)\)$/);
+  if (paren && /\p{L}{3}/u.test(paren[1]) && parenIsLocation(paren[2])) {
     return { org: paren[1].trim(), location: paren[2].trim() };
   }
   return { org: value, location: '' };
@@ -256,7 +294,7 @@ function readHeading(found, above, context) {
     const place = orgAndLocation(text);
     const baseText = place.location ? place.org : text;
     const baseLoc = place.location || '';
-    const commas = baseText.split(/,\s*/).map(part => part.trim()).filter(Boolean);
+    const commas = splitTopLevelCommas(baseText);
     if (commas.length >= 2) {
       const [first, ...rest] = commas;
       // "Principal Engineer, Aerospace Structures, Northwind Aerospace": a title with its

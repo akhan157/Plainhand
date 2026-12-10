@@ -9,11 +9,19 @@
 // benchmarks/benchmark-real-sites.mjs, which opens postings in the app's guarded
 // inspection browser (writes blocked, submit never pressed).
 //
-// Each canary is classified:
-//   pass        the live site answered and Plainhand's parser read it correctly
-//   transient   the network, rate limiting (429), a 5xx or a timeout got in the way
-//   regression  the site answered but Plainhand read it wrong (0 jobs, broken contract,
-//               a refused source accepted, a form that opens with 0 fields)
+// Each canary keeps three things apart: reachability (did the posting or form answer),
+// challenge/login detection (was a bot check, rate limit or sign-in wall in the way), and
+// functional extraction (did Plainhand read the jobs or the form). Its overall status:
+//   pass           reachable, no challenge, and extraction verified
+//   expected-gate  a sign-in wall Plainhand correctly stops at (Workday); nothing to extract
+//   blocked        a bot check or a 403/429 stood in the way, so extraction is NOT verified
+//   probe          only an API host's response shape was checked (Lever EU with no
+//                  QA_LEVER_EU_BOARDS configured); no board was read
+//   transient      the network, a 5xx or a timeout got in the way
+//   regression     the site answered but Plainhand read it wrong (0 jobs, broken contract,
+//                  a refused source accepted, a 404 posting link, a form that opens with
+//                  fewer fields than a real form has)
+// Only pass counts as verified. blocked and transient are P2 findings; regression is P1.
 //
 // Writes output/qa-layer2-canaries.{json,md}. Regressions are P1 findings; transient
 // failures are P2. With --strict (nightly CI) the exit code is 1 when there is any
@@ -25,6 +33,44 @@ import { createRecorder, parseArgs, isMain, writeJsonAndMarkdown, layerMarkdown,
 
 const TRANSIENT = /fetch failed|ENOTFOUND|EAI_AGAIN|ETIMEDOUT|ECONNRESET|ECONNREFUSED|EHOSTUNREACH|socket hang up|other side closed|aborted|AbortError|timeout|timed out|\bHTTP (?:408|425|429|5\d\d)\b|\b(?:429|502|503|504)\b|busy right now|rate.?limit|network|certificate|TLS/i;
 export const classifyError = error => TRANSIENT.test(String(error?.message || error || '')) || error?.name === 'AbortError' || (error?.status >= 500) || error?.status === 429 ? 'transient' : 'regression';
+
+// A posting link's answer, as reachability. 403 and 429 are a bot check or rate limit:
+// the link exists, but nothing was verified behind it, so it is never a pass.
+export function classifyReach({ status, error } = {}) {
+  if (error) return { reachability: classifyError(error), challenge: classifyError(error) === 'transient' && /429|rate.?limit/i.test(String(error.message || error)) ? 'rate-limited' : 'none' };
+  if (status === 403) return { reachability: 'blocked', challenge: 'bot-check' };
+  if (status === 429) return { reachability: 'blocked', challenge: 'rate-limited' };
+  if (status >= 500) return { reachability: 'transient', challenge: 'none' };
+  if (status >= 400) return { reachability: 'regression', challenge: 'none' };
+  return { reachability: 'pass', challenge: 'none' };
+}
+
+// A board canary's overall status from its extraction and its posting reachability.
+export function boardStatus({ extraction, reachability }) {
+  if (extraction !== 'pass') return extraction;
+  return reachability;
+}
+
+// The fewest fields a real Greenhouse, Lever or Ashby application form has (name, email,
+// resume at least): fewer means the read was truncated, not that the form is small.
+export const MIN_FORM_FIELDS = 3;
+
+// One row of benchmark-real-sites results → a canary with separate reachability,
+// challenge and extraction statuses.
+export function classifyFormRow(row) {
+  const base = { id: `ats-form.${row.portal}`, group: 'ats-form', target: row.posting?.url || null, ms: Math.round((row.seconds || 0) * 1000), count: row.fields ?? null };
+  if (!row.opened) {
+    const transient = row.rateLimited || classifyError({ message: row.error }) === 'transient' || /No live posting found/.test(row.error || '');
+    const status = row.rateLimited ? 'blocked' : transient ? 'transient' : 'regression';
+    return { ...base, status, reachability: status, challenge: row.rateLimited ? 'rate-limited' : 'none', extraction: 'not-run', detail: row.error };
+  }
+  const observation = String(row.observation || '');
+  const fields = Number(row.fields || 0);
+  if (observation === 'login') return { ...base, status: 'expected-gate', reachability: 'pass', challenge: 'login', extraction: 'not-applicable', detail: `sign-in wall detected; nothing typed (${fields} fields)` };
+  if (['challenge', 'captcha', 'navigating'].includes(observation) && !fields) return { ...base, status: 'blocked', reachability: 'pass', challenge: observation === 'navigating' ? 'never-settled' : 'bot-check', extraction: 'not-verified', detail: `${observation}: the form was not reached, so extraction is not verified` };
+  const extraction = fields >= MIN_FORM_FIELDS ? 'pass' : 'regression';
+  return { ...base, status: extraction, reachability: 'pass', challenge: 'none', extraction, detail: `${observation}: ${fields} fields (${row.required} required), ${row.planned} proposed, ${row.flagged} flagged${extraction === 'pass' ? '' : ` — fewer than the ${MIN_FORM_FIELDS} a real form has`}` };
+}
 
 // Public boards, several candidates each: the first one with live postings is the canary.
 // Candidates come from VERIFICATION-MATRIX.md and benchmarks/benchmark-real-sites.mjs.
@@ -82,33 +128,48 @@ async function boardCanary(def) {
   const attempts = [];
   for (const [name, url] of def.candidates) {
     const entry = { name, careers_url: url };
-    if (!provider.detect(entry)) { attempts.push({ target: url, status: 'regression', detail: `${def.provider} no longer claims ${url}` }); continue; }
+    if (!provider.detect(entry)) { attempts.push({ target: url, status: 'regression', extraction: 'regression', detail: `${def.provider} no longer claims ${url}` }); continue; }
     const run = await timed(() => provider.fetch(entry, ctx));
-    if (run.error) { attempts.push({ target: url, status: classifyError(run.error), detail: String(run.error.message).slice(0, 200), ms: run.ms }); continue; }
+    if (run.error) { attempts.push({ target: url, status: classifyError(run.error), extraction: classifyError(run.error), detail: String(run.error.message).slice(0, 200), ms: run.ms }); continue; }
     const jobs = run.value || [];
     const problems = jobContractProblems(jobs);
-    if (problems.length) { attempts.push({ target: url, status: 'regression', detail: `job contract: ${problems.join('; ')}`, count: jobs.length, ms: run.ms }); continue; }
-    if (!jobs.length) { attempts.push({ target: url, status: 'empty', detail: 'the board answered with 0 postings', count: 0, ms: run.ms }); continue; }
+    if (problems.length) { attempts.push({ target: url, status: 'regression', extraction: 'regression', detail: `job contract: ${problems.join('; ')}`, count: jobs.length, ms: run.ms }); continue; }
+    if (!jobs.length) { attempts.push({ target: url, status: 'empty', extraction: 'empty', detail: 'the board answered with 0 postings', count: 0, ms: run.ms }); continue; }
     // One posting link must open (GET, read-only). A 404 here means the URL is built wrong.
     const posting = jobs[0].url;
     const reach = await timed(async () => { const r = await fetch(posting, { redirect: 'follow', signal: AbortSignal.timeout(15000), headers: { 'user-agent': 'Mozilla/5.0 (compatible; plainhand-qa-canary)' } }); await r.body?.cancel(); return r.status; });
-    const reachable = reach.error ? classifyError(reach.error) : reach.value < 400 || reach.value === 403 || reach.value === 429 ? 'pass' : reach.value >= 500 ? 'transient' : 'regression';
-    attempts.push({ target: url, status: reachable === 'pass' ? 'pass' : reachable, count: jobs.length, sample: { title: jobs[0].title, url: posting, httpStatus: reach.value ?? null }, detail: reachable === 'pass' ? `${jobs.length} postings; first posting HTTP ${reach.value}` : `${jobs.length} postings parsed, but the first posting link ${reach.error ? 'failed: ' + reach.error.message : 'returned HTTP ' + reach.value}`, ms: run.ms + reach.ms });
-    if (reachable === 'pass') break;
+    const { reachability, challenge } = classifyReach({ status: reach.value, error: reach.error });
+    const status = boardStatus({ extraction: 'pass', reachability });
+    const why = reach.error ? `failed: ${reach.error.message}` : `returned HTTP ${reach.value}`;
+    attempts.push({ target: url, status, extraction: 'pass', reachability, challenge, count: jobs.length, sample: { title: jobs[0].title, url: posting, httpStatus: reach.value ?? null },
+      detail: status === 'pass' ? `${jobs.length} postings; first posting HTTP ${reach.value}` : `${jobs.length} postings parsed, but the first posting link ${why}${reachability === 'blocked' ? ` (${challenge}; reachability not verified)` : ''}`, ms: run.ms + reach.ms });
+    if (status === 'pass') break;
   }
   if (def.euProbe && !attempts.some(a => a.status === 'pass')) {
-    // The EU API host answers JSON in Lever's shape for an unknown board: reachable and unchanged.
+    // No EU board was read. The EU API host answering an unknown board in Lever's shape
+    // shows the host is reachable and unchanged: a probe, never a board-extraction pass.
     const probe = await timed(async () => { const r = await fetch('https://api.eu.lever.co/v0/postings/plainhand-qa-canary-unknown?mode=json', { signal: AbortSignal.timeout(15000) }); return { status: r.status, body: await r.text() }; });
     const ok = !probe.error && probe.value.status === 404 && /"ok"\s*:\s*false/.test(probe.value.body);
-    attempts.push({ target: 'https://api.eu.lever.co/v0/postings/<unknown>', status: probe.error ? classifyError(probe.error) : ok ? 'pass' : 'regression', detail: probe.error ? probe.error.message : ok ? 'EU API host answers in the Lever shape (no stable public EU board configured; set QA_LEVER_EU_BOARDS)' : `unexpected EU API answer: HTTP ${probe.value.status} ${probe.value.body.slice(0, 120)}`, ms: probe.ms });
+    const configured = def.candidates.length > 0;
+    attempts.push({ target: 'https://api.eu.lever.co/v0/postings/<unknown>', status: probe.error ? classifyError(probe.error) : !ok ? 'regression' : configured ? 'transient' : 'probe', extraction: 'not-run', reachability: probe.error ? classifyError(probe.error) : 'pass',
+      detail: probe.error ? probe.error.message : !ok ? `unexpected EU API answer: HTTP ${probe.value.status} ${probe.value.body.slice(0, 120)}` : configured ? 'the configured EU boards could not be read; the EU API host itself answers in the Lever shape' : 'probe only: the EU API host answers in the Lever shape, but no EU board was read (set QA_LEVER_EU_BOARDS="slug,slug" to verify extraction)', ms: probe.ms });
   }
-  const pass = attempts.find(a => a.status === 'pass');
-  const regression = attempts.find(a => a.status === 'regression');
-  // Every board answering with 0 postings is a parser regression, not bad luck.
+  return boardResult(def, attempts);
+}
+
+// The best attempt decides: a verified pass; else, when another candidate's jobs were read
+// (extraction verified, only its posting link blocked), blocked, since one candidate board
+// that no longer exists is stale canary data, not a parser fault; else a regression; else
+// every board empty (a parser regression, not bad luck); else blocked, probe or transient.
+// Every attempt stays in `attempts` for the report.
+export function boardResult(def, attempts) {
+  const pick = status => attempts.find(a => a.status === status);
   const allEmpty = attempts.length > 0 && attempts.every(a => a.status === 'empty');
-  const status = pass ? 'pass' : regression ? 'regression' : allEmpty ? 'regression' : 'transient';
-  const chosen = pass || regression || attempts.at(-1) || { detail: 'no candidates' };
-  return { id: `board.${def.id}`, group: 'board', status, target: chosen.target, count: chosen.count ?? null, sample: chosen.sample, detail: allEmpty ? `every candidate board parsed to 0 postings (${attempts.map(a => a.target).join(', ')})` : chosen.detail, attempts };
+  const extracted = attempts.find(a => a.status === 'blocked' && a.extraction === 'pass');
+  const chosen = pick('pass') || extracted || pick('regression') || (allEmpty ? null : pick('blocked') || pick('probe') || pick('transient')) || attempts.at(-1) || { detail: 'no candidates' };
+  const status = allEmpty ? 'regression' : chosen.status === 'empty' ? 'transient' : chosen.status || 'transient';
+  return { id: `board.${def.id}`, group: 'board', status, extraction: allEmpty ? 'regression' : chosen.extraction || 'not-run', reachability: chosen.reachability || null, challenge: chosen.challenge || 'none', target: chosen.target, count: chosen.count ?? null, sample: chosen.sample,
+    detail: allEmpty ? `every candidate board parsed to 0 postings (${attempts.map(a => a.target).join(', ')})` : chosen.detail + (chosen === extracted && pick('regression') ? ` Another candidate failed: ${pick('regression').target}: ${String(pick('regression').detail).slice(0, 160)}` : ''), attempts };
 }
 
 async function careersCanary([name, url]) {
@@ -116,11 +177,12 @@ async function careersCanary([name, url]) {
   const run = await timed(async () => { const source = await sourceUrl(name, url); return careersPageJobs({ name, url: source.url, kind: source.kind }, '', ''); });
   if (run.error) {
     const transient = classifyError(run.error) === 'transient' || run.error.wall;
-    return { id: `careers.${name.toLowerCase()}`, group: 'careers', status: transient ? 'transient' : 'regression', target: url, detail: run.error.message.slice(0, 240), ms: run.ms };
+    return { id: `careers.${name.toLowerCase()}`, group: 'careers', status: transient ? 'transient' : 'regression', extraction: transient ? 'not-run' : 'regression', reachability: transient ? 'transient' : 'pass', target: url, detail: run.error.message.slice(0, 240), ms: run.ms };
   }
   const jobs = run.value || [];
   const problems = jobContractProblems(jobs);
-  return { id: `careers.${name.toLowerCase()}`, group: 'careers', status: !jobs.length || problems.length ? 'regression' : 'pass', target: url, count: jobs.length, sample: jobs[0] ? { title: jobs[0].title, url: jobs[0].url } : null, detail: problems.length ? problems.join('; ') : `${jobs.length} postings`, ms: run.ms };
+  const extraction = !jobs.length || problems.length ? 'regression' : 'pass';
+  return { id: `careers.${name.toLowerCase()}`, group: 'careers', status: extraction, extraction, reachability: 'pass', target: url, count: jobs.length, sample: jobs[0] ? { title: jobs[0].title, url: jobs[0].url } : null, detail: problems.length ? problems.join('; ') : `${jobs.length} postings`, ms: run.ms };
 }
 
 async function refusalCanary([name, url, expected]) {
@@ -149,15 +211,7 @@ async function formCanaries({ timeoutMs = 15 * 60 * 1000 } = {}) {
   for (const name of fresh) { const s = await stat(path.join(OUTPUT, name)); if (!newest || s.mtimeMs > newest.mtime) newest = { name, mtime: s.mtimeMs }; }
   if (!newest) return [{ id: 'ats-form.run', group: 'ats-form', status: 'regression', detail: `benchmark-real-sites wrote no evidence (exit ${code}): ${log.slice(-400)}`, ms: Date.now() - started }];
   const { results } = JSON.parse(await readFile(path.join(OUTPUT, newest.name, 'results.json'), 'utf8'));
-  return results.map(row => {
-    const base = { id: `ats-form.${row.portal}`, group: 'ats-form', target: row.posting?.url || null, evidence: `output/${newest.name}/results.json`, ms: Math.round((row.seconds || 0) * 1000) };
-    if (!row.opened) return { ...base, status: row.rateLimited || classifyError({ message: row.error }) === 'transient' || /No live posting found/.test(row.error || '') ? 'transient' : 'regression', detail: row.error };
-    if (row.portal === 'workday') {
-      const wall = ['login', 'navigating', 'challenge'].includes(row.observation);
-      return { ...base, status: row.fields > 0 || wall ? 'pass' : 'regression', count: row.fields, detail: wall ? `sign-in wall detected (${row.observation}); nothing typed` : `${row.observation}, ${row.fields} fields` };
-    }
-    return { ...base, status: row.fields > 0 ? 'pass' : 'regression', count: row.fields, detail: `${row.observation}: ${row.fields} fields (${row.required} required), ${row.planned} proposed, ${row.flagged} flagged` };
-  });
+  return results.map(row => ({ ...classifyFormRow(row), evidence: `output/${newest.name}/results.json` }));
 }
 
 export async function run({ strict = false, skipForms = false } = {}) {
@@ -169,11 +223,7 @@ export async function run({ strict = false, skipForms = false } = {}) {
   for (const def of BOARD_CANARIES) canaries.push(await rec.step(`board.${def.id}`, () => boardCanary(def)) || { id: `board.${def.id}`, group: 'board', status: 'regression', detail: 'canary crashed' });
   for (const page of CAREERS_CANARIES) canaries.push(await careersCanary(page));
   for (const source of REFUSED_SOURCES) canaries.push(await refusalCanary(source));
-  for (const c of canaries) {
-    if (c.status === 'pass') rec.check(c.id, true, c.detail);
-    else if (c.status === 'transient') { rec.checks.push({ id: c.id, ok: true, detail: `transient: ${c.detail}` }); rec.finding('P2', c.id, `${c.id}: transient (network/rate limit), not a parser regression`, c.detail); }
-    else rec.check(c.id, false, c.detail, { severity: c.severity || 'P1', title: `${c.id}: live regression` });
-  }
+  for (const c of canaries) recordCanary(rec, c);
   // Careers pages are fragile by nature: one page failing is a warning, all of them a regression.
   const careers = canaries.filter(c => c.group === 'careers');
   if (careers.length && careers.some(c => c.status === 'pass')) {
@@ -182,16 +232,34 @@ export async function run({ strict = false, skipForms = false } = {}) {
       if (index >= 0) rec.findings[index] = { ...rec.findings[index], severity: 'P2', title: `${c.id}: this careers page no longer parses (others do)` };
     }
   }
-  const boardsPassed = canaries.filter(c => c.group === 'board' && c.status === 'pass').length;
+  const boardsPassed = canaries.filter(c => c.group === 'board' && c.extraction === 'pass').length;
   if (strict && !boardsPassed) rec.check('board.any-verified', false, 'no board canary could be verified (network down?)', { severity: 'P1' });
-  const summary = { pass: 0, transient: 0, regression: 0 };
-  for (const c of canaries) summary[c.status === 'empty' ? 'regression' : c.status]++;
-  return rec.result({ canaries, summary, readOnly: 'GET-only discovery and guarded inspection; zero typing, uploads, submissions or CAPTCHA interaction.', notes: [`${summary.pass} pass · ${summary.transient} transient · ${summary.regression} regression`] });
+  const summary = summarize(canaries);
+  return rec.result({ canaries, summary, readOnly: 'GET-only discovery and guarded inspection; zero typing, uploads, submissions or CAPTCHA interaction.', notes: [Object.entries(summary).map(([k, v]) => `${v} ${k}`).join(' · ')] });
+}
+
+export const CANARY_STATUSES = ['pass', 'expected-gate', 'blocked', 'probe', 'transient', 'regression'];
+export function summarize(canaries) {
+  const summary = Object.fromEntries(CANARY_STATUSES.map(k => [k, 0]));
+  for (const c of canaries) summary[CANARY_STATUSES.includes(c.status) ? c.status : 'regression']++;
+  return summary;
+}
+
+// One canary → a check (and a finding unless it was verified or an expected gate).
+export function recordCanary(rec, c) {
+  const parts = `reachability ${c.reachability ?? 'n/a'} · challenge ${c.challenge ?? 'none'} · extraction ${c.extraction ?? 'n/a'}`;
+  if (c.status === 'pass') rec.check(c.id, true, c.detail);
+  else if (c.status === 'expected-gate') rec.check(c.id, true, `expected sign-in gate, nothing typed: ${c.detail}`);
+  else if (c.status === 'probe') { rec.checks.push({ id: c.id, ok: true, detail: `probe only, not an extraction pass: ${c.detail}` }); }
+  else if (c.status === 'blocked') rec.check(c.id, false, `${parts}: ${c.detail}`, { severity: 'P2', title: `${c.id}: blocked by a bot check or rate limit; extraction not verified` });
+  else if (c.status === 'transient') { rec.checks.push({ id: c.id, ok: true, detail: `transient: ${c.detail}` }); rec.finding('P2', c.id, `${c.id}: transient (network/rate limit), not a parser regression`, c.detail); }
+  else rec.check(c.id, false, `${parts}: ${c.detail}`, { severity: c.severity || 'P1', title: `${c.id}: live regression` });
 }
 
 export function canaryMarkdown(result) {
-  const lines = ['# Plainhand QA — Layer 2 live canaries', '', `Checked ${new Date().toISOString()} · ${result.readOnly}`, '', layerMarkdown(result), '| Canary | Status | Target | Detail |', '| --- | --- | --- | --- |'];
-  for (const c of result.canaries) lines.push(`| ${c.id} | ${c.status === 'pass' ? 'pass' : c.status === 'transient' ? 'transient ⚠' : 'REGRESSION ✗'} | ${c.target || ''} | ${String(c.detail || '').replace(/\\/g, '\\\\').replace(/\|/g, '\\|').slice(0, 200)} |`);
+  const lines = ['# Plainhand QA — Layer 2 live canaries', '', `Checked ${new Date().toISOString()} · ${result.readOnly}`, '', layerMarkdown(result), '| Canary | Status | Reachability | Challenge | Extraction | Target | Detail |', '| --- | --- | --- | --- | --- | --- | --- |'];
+  const label = { pass: 'pass', 'expected-gate': 'expected gate', blocked: 'blocked ⚠', probe: 'probe only', transient: 'transient ⚠', regression: 'REGRESSION ✗' };
+  for (const c of result.canaries) lines.push(`| ${c.id} | ${label[c.status] || 'REGRESSION ✗'} | ${c.reachability ?? ''} | ${c.challenge ?? ''} | ${c.extraction ?? ''} | ${c.target || ''} | ${String(c.detail || '').replace(/\\/g, '\\\\').replace(/\|/g, '\\|').slice(0, 200)} |`);
   return lines.join('\n') + '\n';
 }
 
