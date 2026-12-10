@@ -8,20 +8,22 @@
 // - restart-error.json reaches the update status, the problem report and the page.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
-import { mkdir, mkdtemp, readFile, rm, utimes, writeFile } from 'node:fs/promises';
+import { spawn, spawnSync } from 'node:child_process';
+import { existsSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import http from 'node:http';
+import { mkdir, mkdtemp, readFile, rm, symlink, utimes, writeFile } from 'node:fs/promises';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createPlainhand } from '../plainhand-server.mjs';
 import { Workspace } from '../plainhand/store.mjs';
-import { createLocalUpdater, friendlyUpdateError, runApplyProcess, spawnRestartHelper } from '../plainhand/local-update.mjs';
+import { createLocalUpdater, friendlyUpdateError, runApplyProcess, spawnRestartHelper, stopProcessTree, UPDATE_STUCK_MESSAGE } from '../plainhand/local-update.mjs';
+import { probeServer } from '../lib/plainhand-restart.mjs';
 import { REMOTE_FILE, startAutoPublish } from '../plainhand/remote.mjs';
 import { buildProblemReport } from '../plainhand/support-report.mjs';
 import {
-  acquireLockFile, acquireUpdateLock, handoffUpdateLock, isUpdateLockActive, readLockFile, releaseLockFile, updateLockPath,
+  acquireInstallLock, acquireLockFile, acquireUpdateLock, handoffUpdateLock, installLockPath, isUpdateLockActive, readLockFile, releaseLockFile, updateLockPath,
 } from '../lib/update-lock.mjs';
 import { candidate, fixtureAgent, fixtureProviders } from '../plainhand/test-fixtures.mjs';
 
@@ -289,7 +291,6 @@ test('a CLI update holding the disk lock freezes the running server, with a read
     const before = await s.call('state');
     const cli = acquireUpdateLock(s.root, { source: 'cli:apply' });
     try {
-      await sleep(300); // past the server's short lock-check cache
       const profile = await s.call('profile', { profile: { ...before.body.profile, ...candidate }, revision: before.body.revision });
       assert.equal(profile.status, 409);
       assert.equal(profile.body.code, 'UPDATE_IN_PROGRESS');
@@ -453,5 +454,253 @@ test('the hardened log opener refuses a symlinked folder between the workspace a
     closeSync(fd);
     assert.equal(statSync(path.join(clean, 'data', 'plainhand', 'server.log')).mode & 0o777, 0o600);
     writeFileSync(path.join(clean, 'data', 'plainhand', 'server.log'), 'x');
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+// ── round 3 audit ────────────────────────────────────────────────
+
+// A literal grandchild: ignores SIGTERM and appends a marker every 20 ms (paths from env).
+const STUBBORN_GRANDCHILD = "const { appendFileSync, writeFileSync } = require('node:fs'); process.on('SIGTERM', () => {}); writeFileSync(process.env.GRANDCHILD_PID, String(process.pid)); setInterval(() => appendFileSync(process.env.MARKERS, 'x'), 20);";
+// A literal updater: starts the grandchild in its own process group and exits at once.
+const QUICK_EXIT_UPDATER = `
+import { spawn } from 'node:child_process';
+import { existsSync } from 'node:fs';
+const stdio = process.env.GRANDCHILD_STDIO === 'inherit' ? 'inherit' : 'ignore';
+spawn(process.execPath, ['-e', process.env.GRANDCHILD_SCRIPT], { stdio, env: process.env });
+const deadline = Date.now() + 5000;
+while (!existsSync(process.env.GRANDCHILD_PID) && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 10));
+process.exit(0);
+`;
+
+for (const stdio of ['inherit', 'ignore']) {
+  test(`a SIGTERM-ignoring grandchild is killed before the run settles, even after the updater exits (grandchild stdio ${stdio})`, { skip: process.platform === 'win32', timeout: 30000 }, async () => {
+    const work = await mkdtemp(path.join(os.tmpdir(), 'plainhand-quiesce-'));
+    try {
+      const script = path.join(work, 'quick-exit.mjs');
+      await writeFile(script, QUICK_EXIT_UPDATER);
+      const markers = path.join(work, 'markers');
+      const pidFile = path.join(work, 'grandchild.pid');
+      await writeFile(markers, '');
+      const env = { ...process.env, GRANDCHILD_SCRIPT: STUBBORN_GRANDCHILD, GRANDCHILD_PID: pidFile, MARKERS: markers, GRANDCHILD_STDIO: stdio };
+      const started = Date.now();
+      // inherit: the grandchild holds the output pipes, so only the timeout ends the run;
+      // ignore: the updater "finishes", and the leftover grandchild is found and stopped.
+      await assert.rejects(
+        runApplyProcess({ appRoot: work, dataRoot: work, script, args: [], timeoutMs: stdio === 'inherit' ? 400 : 10_000, killGraceMs: 300, closeWaitMs: 5000, env }),
+        stdio === 'inherit' ? /timed out/ : /without returning a status/,
+      );
+      const settledAfter = Date.now() - started;
+      const grandchild = Number(readFileSync(pidFile, 'utf8'));
+      assert.equal(alive(grandchild), false, 'the grandchild was gone before the run settled');
+      assert.ok(settledAfter >= 300, 'the SIGTERM was ignored, so the run waited for the SIGKILL');
+      const size = statSync(markers).size;
+      assert.ok(size > 0, 'the grandchild did run');
+      await sleep(200);
+      assert.equal(statSync(markers).size, size, 'no marker was written after the run settled');
+    } finally { await rm(work, { recursive: true, force: true }); }
+  });
+}
+
+test('stopProcessTree reports a process group that will not die, and never gives up early because the direct child exited', async () => {
+  const signals = [];
+  let exited = false;
+  const child = { pid: 424242, exitCode: null, signalCode: null, kill: () => { exited = true; } };
+  const quiet = await stopProcessTree(child, {
+    platform: 'linux', graceMs: 60, closeWaitMs: 120, pollMs: 10,
+    childExited: () => exited,
+    kill: (pid, signal) => { signals.push([pid, signal]); if (signal === 0) return true; },
+  });
+  assert.equal(quiet, false, 'a group still alive after SIGKILL is reported, not ignored');
+  assert.ok(signals.some(([pid, signal]) => pid === -424242 && signal === 'SIGTERM'));
+  assert.ok(signals.some(([pid, signal]) => pid === -424242 && signal === 'SIGKILL'), 'escalated to SIGKILL even though the direct child had exited');
+});
+
+test('a stuck update keeps the lock and the write freeze until Plainhand restarts', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'plainhand-stuck-'));
+  try {
+    const released = [];
+    const updater = createLocalUpdater({
+      appRoot: root, dataRoot: root,
+      lock: { acquire: () => ({ token: 'held' }), release: token => released.push(token) },
+      applyFn: async () => { throw Object.assign(new Error('The updater (pid 1) is still running after it was stopped.'), { code: 'UPDATE_STUCK' }); },
+    });
+    await updater.start();
+    await updater.whenIdle();
+    const status = updater.status();
+    assert.equal(status.state, 'failed');
+    assert.equal(status.stuck, true);
+    assert.equal(status.error, UPDATE_STUCK_MESSAGE);
+    assert.match(status.error, /restarted|open it again/);
+    assert.deepEqual(released, [], 'the lock is not released');
+    assert.equal(updater.isUpdating(), true, 'writes stay frozen');
+    await assert.rejects(updater.start(), error => error.code === 'UPDATE_STUCK' && error.statusCode === 409);
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+test('friendlyUpdateError says honestly that the update timed out, and at which step', () => {
+  const timedOut = friendlyUpdateError('The update timed out (last step: Updating required components…). Plainhand stopped waiting for it.');
+  assert.doesNotMatch(timedOut, /internet|connection|was not changed/i);
+  assert.match(timedOut, /took too long/);
+  assert.match(timedOut, /Updating required components/);
+  assert.match(timedOut, /next update finishes or undoes it/);
+  assert.match(friendlyUpdateError('The update timed out. Plainhand stopped waiting for it.'), /took too long, so Plainhand stopped waiting for it and stopped/);
+  assert.equal(friendlyUpdateError('The updater (pid 9) is still running after it was stopped.'), UPDATE_STUCK_MESSAGE);
+  // A real connection failure still reads as one.
+  assert.match(friendlyUpdateError('git fetch failed: Could not resolve host: github.com'), /could not reach the internet/);
+});
+
+test('the lock check fails closed: an unreadable fresh lock or a symlinked lock counts as active', { skip: process.platform === 'win32' }, async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'plainhand-lock-closed-'));
+  try {
+    const file = updateLockPath(root);
+    await mkdir(path.dirname(file), { recursive: true });
+    await writeFile(file, '');
+    assert.equal(isUpdateLockActive(file, { ignoreRestart: true }), true, 'a fresh empty lock may be mid-write');
+    const old = new Date(Date.now() - 60_000);
+    await utimes(file, old, old);
+    assert.equal(isUpdateLockActive(file), false, 'an empty lock past the grace period is abandoned');
+    await rm(file);
+
+    // A lock file that is a symbolic link is never read or written through.
+    const elsewhere = path.join(root, 'elsewhere.lock');
+    await writeFile(elsewhere, JSON.stringify({ pid: 999999, startedAt: new Date().toISOString(), token: 'x' }));
+    await symlink(elsewhere, file);
+    assert.equal(isUpdateLockActive(file), true);
+    assert.throws(() => acquireUpdateLock(root), error => error.code === 'UNSAFE_LOCK_PATH');
+    await rm(file);
+
+    // Nor through a symbolically linked folder between the workspace and the lock.
+    const other = await mkdtemp(path.join(os.tmpdir(), 'plainhand-lock-target-'));
+    try {
+      await rm(path.join(root, 'data'), { recursive: true, force: true });
+      await symlink(other, path.join(root, 'data'));
+      assert.throws(() => acquireUpdateLock(root), error => error.code === 'UNSAFE_LOCK_PATH');
+      assert.equal(existsSync(path.join(other, 'plainhand', 'update.lock')), false, 'nothing was written through the link');
+    } finally { await rm(other, { recursive: true, force: true }); }
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+test('the install lock is shared by every workspace using the same app folder, and survives the app folder being swapped', async () => {
+  const home = await mkdtemp(path.join(os.tmpdir(), 'plainhand-install-lock-'));
+  try {
+    const app = path.join(home, 'app');
+    await mkdir(app, { recursive: true });
+    assert.equal(installLockPath(app), path.join(home, '.app.update.lock'), 'beside the app folder, not inside it');
+    const checkout = path.join(home, 'checkout');
+    await mkdir(path.join(checkout, '.git'), { recursive: true });
+    assert.equal(installLockPath(checkout), path.join(checkout, '.git', 'plainhand-install.lock'));
+
+    // Two workspaces, one app: the second code switch waits for the first.
+    const first = acquireInstallLock(app, { source: 'cli:apply' });
+    acquireUpdateLock(path.join(home, 'workspace-a')).release();
+    assert.throws(() => acquireInstallLock(app, { source: 'cli:apply' }), error => error.code === 'UPDATE_LOCKED');
+    first.release();
+    acquireInstallLock(app).release();
+  } finally { await rm(home, { recursive: true, force: true }); }
+});
+
+test('probeServer bounds the whole request, body included, and accepts only a real Plainhand health answer', async () => {
+  let mode = 'slow-body';
+  const server = http.createServer((req, res) => {
+    if (mode === 'slow-body') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.flushHeaders();
+      setTimeout(() => res.end(JSON.stringify({ ok: true, version: '9.9.9' })), 500);
+    } else if (mode === 'impostor') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ status: 'fine' }));
+    } else {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ ok: true, app: 'plainhand', version: 'v1.4.2' }));
+    }
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address();
+  try {
+    const started = Date.now();
+    const slow = await probeServer({ port, timeoutMs: 100 });
+    const took = Date.now() - started;
+    assert.equal(slow.ok, false, 'headers alone are not a healthy answer');
+    assert.ok(took < 400, `the deadline covers the body too (took ${took} ms)`);
+    mode = 'impostor';
+    assert.equal((await probeServer({ port, timeoutMs: 1000 })).ok, false, 'a 200 that is not Plainhand is not healthy');
+    mode = 'real';
+    assert.deepEqual(await probeServer({ port, timeoutMs: 1000 }), { ok: true, version: '1.4.2' });
+    assert.deepEqual(await probeServer(port, { timeoutMs: 1000 }), { ok: true, version: '1.4.2' }, 'the older call shape still works');
+  } finally {
+    server.closeAllConnections?.();
+    await new Promise(resolve => server.close(resolve));
+  }
+});
+
+test('a CLI update freezes the running server at once and waits for its admitted writes (freeze-drain)', { timeout: 60000 }, async () => {
+  const s = await startTestServer();
+  try {
+    await waitFor('local-api.json', async () => existsSync(path.join(s.root, 'data', 'plainhand', 'local-api.json')));
+    const info = JSON.parse(await readFile(path.join(s.root, 'data', 'plainhand', 'local-api.json'), 'utf8'));
+    const freeze = token => fetch(`${s.base}/api/internal/freeze-drain`, { method: 'POST', headers: { 'content-type': 'application/json', ...(token ? { 'x-plainhand-mcp-token': token } : {}) }, body: '{}' });
+    assert.equal((await freeze(null)).status, 403);
+    assert.equal((await freeze(s.app.token)).status, 403, 'the page session token is not enough');
+
+    // The real CLI: it takes the locks, asks the server to freeze and drain, and only then
+    // goes on (here it stops at once: an installer update needs the network).
+    const appDir = await mkdtemp(path.join(os.tmpdir(), 'plainhand-drain-app-'));
+    const gate = deferred();
+    s.app.workspace.track(gate.promise);
+    const cli = spawn(process.execPath, [path.join(ROOT, 'lib', 'plainhand-update.mjs'), 'apply', '--data-root', s.root, '--offline', '--json'], {
+      env: { ...process.env, PLAINHAND_APP_ROOT: appDir, PLAINHAND_UPDATE_LOCK_TOKEN: '' }, stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    let stderr = '';
+    cli.stderr.on('data', chunk => { stderr += chunk; });
+    const exited = new Promise(resolve => cli.once('close', resolve));
+    try {
+      await waitFor('the CLI to take the lock', async () => isUpdateLockActive(updateLockPath(s.root)));
+      await sleep(400);
+      assert.equal(cli.exitCode, null, 'the CLI waits while an admitted write is still running');
+      const before = await s.call('state');
+      assert.equal((await s.call('profile', { profile: { ...before.body.profile, ...candidate }, revision: before.body.revision })).status, 409, 'new writes are refused at once');
+      gate.resolve();
+      assert.equal(await exited, 1);
+      assert.match(stderr, /needs the network/);
+    } finally {
+      gate.resolve();
+      if (cli.exitCode === null) cli.kill('SIGKILL');
+      await rm(appDir, { recursive: true, force: true });
+    }
+    assert.equal(existsSync(updateLockPath(s.root)), false);
+    const after = await s.call('state');
+    assert.equal((await s.call('profile', { profile: { ...after.body.profile, ...candidate }, revision: after.body.revision })).status, 200, 'the freeze lifts with the lock');
+    assert.equal(info.mcpToken.length > 0, true);
+  } finally { await s.stop(); }
+});
+
+test('automatic publishing can be drained, and re-checks the freeze right before it publishes', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'plainhand-autopub-drain-'));
+  try {
+    const workspace = new Workspace(root);
+    await workspace.write(REMOTE_FILE, JSON.stringify({ enabled: true, url: 'https://example.invalid' }));
+    let frozen = false;
+    let reads = 0;
+    const gate = deferred();
+    const entered = deferred();
+    const read = workspace.read.bind(workspace);
+    workspace.read = async (file, fallback) => {
+      if (file === REMOTE_FILE && ++reads === 2) { entered.resolve(); await gate.promise; }
+      return read(file, fallback);
+    };
+    const logs = [];
+    const stop = await startAutoPublish({ workspace, intervalMs: 60_000, firstDelayMs: 5, isUpdateFrozen: () => frozen, log: line => logs.push(line) });
+    try {
+      assert.equal(typeof stop, 'function', 'still a stop function for existing callers');
+      assert.equal(typeof stop.drain, 'function');
+      await entered.promise; // a tick is running
+      frozen = true; // an update starts mid-tick
+      const drained = stop.drain().then(() => 'drained');
+      assert.equal(await Promise.race([drained, sleep(80).then(() => 'waiting')]), 'waiting', 'drain waits for the running tick');
+      gate.resolve();
+      assert.equal(await drained, 'drained');
+      assert.deepEqual(logs.filter(line => /Remote publish failed/.test(line)), [], 'the tick saw the freeze and did not publish');
+      assert.equal(JSON.parse(await read(REMOTE_FILE)).lastError, undefined, 'nothing was saved during the freeze');
+    } finally { stop(); }
   } finally { await rm(root, { recursive: true, force: true }); }
 });

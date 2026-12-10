@@ -143,14 +143,22 @@ app_ok() {
   [ -f "$1/VERSION" ] && [ -f "$1/plainhand-server.mjs" ] && [ -d "$1/node_modules" ]
 }
 
-# The app in $1 actually starts: its VERSION has a version in it and Node can parse its
-# server entry. Skipped (but app_ok still required) when node is not on the PATH.
+# The app in $1 actually starts: its VERSION has a version in it, its launcher is there,
+# and Node can load its server module together with every module that imports (its own
+# files and node_modules), without starting it. The path goes in through the environment,
+# never as argv[1], so the server's "run as main" check stays false: nothing listens on a
+# port and no workspace is touched. Skipped (but app_ok still required) when node is not
+# on the PATH.
+APP_IMPORT_CHECK="import { pathToFileURL } from 'node:url'; const m = await import(pathToFileURL(process.env.PLAINHAND_CHECK_ENTRY).href); if (typeof m.createPlainhand !== 'function') process.exit(1); process.exit(0);"
 app_starts() {
   app_ok "$1" || return 1
   [ -n "$(head -n 1 "$1/VERSION" 2>/dev/null | tr -d '[:space:]')" ] || return 1
+  [ -f "$1/bin/plainhand.mjs" ] || return 1
   command -v node >/dev/null 2>&1 || return 0
   node --check "$1/plainhand-server.mjs" >/dev/null 2>&1 || return 1
-  if [ -f "$1/bin/plainhand.mjs" ]; then node --check "$1/bin/plainhand.mjs" >/dev/null 2>&1 || return 1; fi
+  node --check "$1/bin/plainhand.mjs" >/dev/null 2>&1 || return 1
+  entry_dir=$(cd "$1" 2>/dev/null && pwd) || return 1
+  ( cd / && PLAINHAND_CHECK_ENTRY="$entry_dir/plainhand-server.mjs" node --input-type=module -e "$APP_IMPORT_CHECK" ) </dev/null >/dev/null 2>&1 || return 1
   return 0
 }
 
@@ -174,7 +182,11 @@ acquire_install_lock() {
     fi
     # No owner yet may mean it is being created right now: wait before calling it abandoned.
     if [ -z "$owner" ]; then sleep 1; owner=$(cat "$lock/pid" 2>/dev/null || echo ""); fi
-    if [ -z "$owner" ] || ! kill -0 "$owner" 2>/dev/null; then rm -rf "$lock"; fi
+    if [ -z "$owner" ] || ! kill -0 "$owner" 2>/dev/null; then
+      # Renamed aside first (one atomic step), then removed: two installers clearing the
+      # same abandoned lock can never remove a lock the other has just created.
+      if mv "$lock" "$lock.stale.$$" 2>/dev/null; then rm -rf "$lock.stale.$$"; fi
+    fi
   done
   echo "$$" > "$lock/pid"
   INSTALL_LOCK="$lock"
@@ -186,17 +198,30 @@ release_install_lock() {
 }
 
 # A swap interrupted earlier (power loss, killed terminal) can leave the previous app in
-# $APP.prev. Put it back before anything else. If it cannot be moved back, stop: $APP.prev
-# may be the only working copy, so it is never deleted here.
+# $APP.prev. Put it back before anything else. $APP.prev may be the only working copy, so
+# it is deleted only once $APP itself is proven to start, and every move is checked: if
+# one fails, nothing more is changed.
 recover_prev() {
   [ -d "$APP.prev" ] || return 0
-  if [ -d "$APP" ] && app_ok "$APP"; then
+  if [ -d "$APP" ] && app_starts "$APP"; then
     # The swap finished; only its cleanup was cut off.
     rm -rf "$APP.prev"
     return 0
   fi
-  if ! app_ok "$APP.prev"; then
-    # Not a working app either way; move it out of the swap's path (never into it).
+  if ! app_starts "$APP.prev"; then
+    if [ -e "$APP" ]; then
+      # Neither copy starts. Keep both where they are (the download about to be installed
+      # replaces $APP through the normal swap) and say so.
+      echo "Neither $APP nor the earlier copy $APP.prev starts. Both were left in place; installing the download over $APP." >&2
+      rm -rf "$APP.old"
+      if ! mv "$APP.prev" "$APP.old"; then
+        echo "Plainhand could not move the earlier copy $APP.prev out of the way. Nothing was changed." >&2
+        return 1
+      fi
+      return 0
+    fi
+    # No app at all and an earlier copy that does not start: move it out of the swap's
+    # path (never delete it).
     rm -rf "$APP.old"
     if ! mv "$APP.prev" "$APP.old"; then
       echo "Plainhand could not move the incomplete earlier copy $APP.prev out of the way. Nothing was changed." >&2
@@ -204,18 +229,23 @@ recover_prev() {
     fi
     return 0
   fi
+  # $APP.prev starts and $APP does not (or is missing): move the broken one aside, then
+  # put the working copy back.
+  broken=""
   if [ -e "$APP" ]; then
-    rm -rf "$APP.failed"
-    if ! mv "$APP" "$APP.failed"; then
+    broken="$APP.broken.$$"
+    rm -rf "$broken"
+    if ! mv "$APP" "$broken"; then
       echo "Plainhand could not move the broken app folder $APP aside to restore $APP.prev. Nothing else was changed. Close Plainhand and try again." >&2
       return 1
     fi
   fi
   if ! mv "$APP.prev" "$APP"; then
     echo "Plainhand could not restore the previous app from $APP.prev. It was kept there: rename it to $APP to use it again, then run the installer again." >&2
+    if [ -n "$broken" ] && [ ! -e "$APP" ]; then mv "$broken" "$APP" 2>/dev/null || true; fi
     return 1
   fi
-  rm -rf "$APP.failed"
+  if [ -n "$broken" ]; then rm -rf "$broken"; fi
   return 0
 }
 
@@ -231,7 +261,6 @@ swap_app() {
     rm -rf "$NEW"
     return 1
   fi
-  rm -rf "$APP.old"
   if [ -d "$APP" ]; then
     if ! mv "$APP" "$APP.prev"; then
       echo "Plainhand could not move the current app folder aside (is Plainhand still running?). Your current Plainhand was not changed." >&2
@@ -240,7 +269,8 @@ swap_app() {
     fi
   fi
   if mv "$NEW" "$APP" && app_starts "$APP"; then
-    rm -rf "$APP.prev"
+    # Earlier copies are removed only now that a working app is in place.
+    rm -rf "$APP.prev" "$APP.old"
     return 0
   fi
   echo "Plainhand could not put the new version in place. Restoring the previous version." >&2

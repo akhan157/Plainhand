@@ -168,15 +168,23 @@ export async function createPlainhand({ root = APP_ROOT, workflowOptions = {}, b
   // migrating it, and work started now would be cut off by the restart. That covers this
   // server's own Update & Restart and a CLI `plainhand update` / `rollback` holding the
   // install lock on disk. A lock handed to the restart helper is ignored: the server it
-  // starts is the update's result. The disk check is cached briefly (it is per request).
+  // starts is the update's result. The disk lock is read on every check, never cached: a
+  // write must never slip through because an earlier check said "no update".
+  // externalFreeze is set by a CLI update's freeze-drain request (below) the moment it
+  // arrives, and lifts by itself once that update's lock is gone.
   const lockFile = updateLockPath(workspace.root);
-  let diskLock = { at: 0, active: false };
-  const diskLockActive = () => {
-    const at = Date.now();
-    if (at - diskLock.at > 250) diskLock = { at, active: isUpdateLockActive(lockFile, { ignoreRestart: true }) };
-    return diskLock.active;
+  const diskLockActive = () => isUpdateLockActive(lockFile, { ignoreRestart: true });
+  let externalFreeze = false;
+  const updateFrozen = () => {
+    if (localUpdater.isUpdating?.()) return true;
+    if (externalFreeze) {
+      if (isUpdateLockActive(lockFile)) return true;
+      externalFreeze = false;
+    }
+    return diskLockActive();
   };
-  const updateFrozen = () => Boolean(localUpdater.isUpdating?.()) || diskLockActive();
+  let remotePublisher = null;
+  const drainAutoPublish = () => Promise.resolve(remotePublisher?.drain?.());
   workspace.writeGuard = () => (updateFrozen() ? UPDATE_IN_PROGRESS_MESSAGE : null);
   const updateInProgressError = () => Object.assign(new Error(UPDATE_IN_PROGRESS_MESSAGE), { statusCode: 409, code: 'UPDATE_IN_PROGRESS' });
   const enqueueTask = workflow.enqueue.bind(workflow);
@@ -259,6 +267,18 @@ export async function createPlainhand({ root = APP_ROOT, workflowOptions = {}, b
         return json(res, 403, { error: typed ? `Open Plainhand at http://127.0.0.1:${typed[1]} instead.` : 'Open Plainhand using its 127.0.0.1 address.' });
       }
       const url = new URL(req.url, `http://${host}`);
+      if (url.pathname === '/api/internal/freeze-drain') {
+        // A CLI update or rollback (lib/plainhand-update.mjs) holding the install lock asks
+        // this server to stop accepting changes now and to finish the ones it already
+        // started. Only a process that can read the owner-only local-api.json may ask.
+        const suppliedMcp = Buffer.from(req.headers['x-plainhand-mcp-token'] || '');
+        if (suppliedMcp.length !== mcpToken.length || !timingSafeEqual(suppliedMcp, Buffer.from(mcpToken))) return json(res, 403, { error: 'Unknown client.' });
+        if (req.method !== 'POST') return json(res, 405, { error: 'Use POST.' });
+        if (req.headers.origin) return json(res, 403, { error: 'Cross-origin requests are not permitted.' });
+        externalFreeze = true;
+        await Promise.all([workspace.drain(), drainAutoPublish()]);
+        return json(res, 200, { ok: true, frozen: updateFrozen() });
+      }
       if (!READ_ONLY_METHODS.has(req.method) && url.pathname.startsWith('/api/') && url.pathname !== '/api/update/apply' && updateFrozen()) {
         if (url.pathname.startsWith('/api/extension/')) extensionUpdateCors(req, res);
         return json(res, 409, { error: UPDATE_IN_PROGRESS_MESSAGE, code: 'UPDATE_IN_PROGRESS' });
@@ -854,7 +874,7 @@ export async function createPlainhand({ root = APP_ROOT, workflowOptions = {}, b
   if (startFeatures) {
     for (const feature of features) { const stop = await feature.start?.({ workspace, workflow, registry, emit: broadcast }); if (stop) stops.push(stop); }
     const stopRemote = await startAutoPublish({ workspace, emit: broadcast, isUpdateFrozen: updateFrozen });
-    if (stopRemote) stops.push(stopRemote);
+    if (stopRemote) { remotePublisher = stopRemote; stops.push(stopRemote); }
   }
   return { server, workspace, workflow, registry, agent, token, close, chatgpt, localUpdater };
 }

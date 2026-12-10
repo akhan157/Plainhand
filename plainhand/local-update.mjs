@@ -19,14 +19,20 @@ const RESTART_SCRIPT_SOURCE = readFileSync(RESTART_SCRIPT_PATH, 'utf8');
 const UPDATE_LOCK_SOURCE = readFileSync(path.join(DEFAULT_APP_ROOT, 'lib', 'update-lock.mjs'), 'utf8');
 
 const CHECK_CACHE_MS = 60_000;
-// The updater child gives `npm ci` NPM_CI_TIMEOUT_MS (lib/plainhand-update.mjs); the
-// whole run gets longer than that, so the child's own, clearer timeout always fires first.
-export const NPM_CI_TIMEOUT_MS = 10 * 60_000;
-export const APPLY_TIMEOUT_MS = 16 * 60_000;
-// After a timeout: SIGTERM, then SIGKILL after KILL_GRACE_MS; if the child still has not
-// closed CLOSE_WAIT_MS later, the run is settled anyway (and says so in the log).
+// The updater child gives each `npm ci` NPM_CI_TIMEOUT_MS (lib/plainhand-update.mjs). A
+// failed npm ci is followed by a second one that puts the previous version's components
+// back, so the whole run gets room for two of them plus git and the migration: the
+// child's own, clearer timeout always fires first.
+export const NPM_CI_TIMEOUT_MS = 7 * 60_000;
+export const APPLY_TIMEOUT_MS = 18 * 60_000;
+// After a timeout: SIGTERM to the updater's whole process group, then SIGKILL after
+// KILL_GRACE_MS if anything in it is still alive, then up to CLOSE_WAIT_MS more for it to
+// go. If something still runs after that, the update is "stuck": the lock and the write
+// freeze stay on until Plainhand is restarted.
 const KILL_GRACE_MS = 5_000;
 const CLOSE_WAIT_MS = 15_000;
+const QUIESCE_POLL_MS = 50;
+export const UPDATE_STUCK_MESSAGE = 'The update was stopped, but part of it is still running and could not be ended. To keep your saved work safe, Plainhand will not save changes or start another update until it is restarted. Quit Plainhand (type plainhand stop in Terminal, or restart your computer), then open it again.';
 const MAX_CAPTURE_BYTES = 32 * 1024;
 
 export const isCheckoutRoot = appRoot => existsSync(path.join(appRoot, '.git'));
@@ -48,6 +54,13 @@ export function parseUpdateStep(line) {
 
 export function friendlyUpdateError(rawMessage, kind = 'installer') {
   const text = String(rawMessage || '').trim();
+  if (/still running after it was stopped|UPDATE_STUCK/i.test(text)) return UPDATE_STUCK_MESSAGE;
+  // Our own timeout: never mistaken for a connection problem, and never promises that
+  // nothing changed (the update may have got part-way).
+  if (/^The update timed out/i.test(text)) {
+    const step = /\(last step: ([^)]+)\)/i.exec(text)?.[1]?.trim();
+    return `The update took too long, so Plainhand stopped waiting for it${step ? ` (it was at: ${step.replace(/[.…]+$/, '')})` : ''} and stopped everything it had started. If it got part-way, the next update finishes or undoes it cleanly. Try Update again, or restart Plainhand.`;
+  }
   if (/changes to versioned files/i.test(text)) {
     return 'This Plainhand folder has uncommitted changes, so the update stopped before touching anything. Commit or stash your changes, then try again.';
   }
@@ -102,38 +115,68 @@ function defaultCheck(appRoot) {
   }).then(({ stdout }) => JSON.parse(stdout)).catch(() => ({ latest: null }));
 }
 
-// Stops a process and everything it started. The updater runs npm, git and the installer
-// (which runs npm and Playwright); a timeout must not leave any of them running.
+// Is anything in process group `pgid` still alive? (POSIX.) EPERM means a member exists
+// that we may not signal, which still counts as alive.
+export function processGroupAlive(pgid, { kill = process.kill.bind(process) } = {}) {
+  if (!Number.isInteger(pgid) || pgid <= 0) return false;
+  try { kill(-pgid, 0); return true; } catch (error) { return error?.code === 'EPERM'; }
+}
+
+// Stops a process and everything it started, and resolves only once all of it is gone
+// (true) or the time is up with something still running (false). The updater runs npm,
+// git and the installer (which runs npm and Playwright); a timeout must not leave any of
+// them writing files after the lock is released.
 // POSIX: the child leads its own process group (spawned detached), so the group is
-// signalled. Windows: taskkill /T ends the whole tree.
-export function killProcessTree(child, { platform = process.platform, graceMs = 3000, kill = process.kill.bind(process), taskkill = null } = {}) {
+// signalled and polled until it is empty, even after the direct child has exited (a
+// grandchild that ignores SIGTERM keeps the group alive). Windows: taskkill /T /F ends
+// the whole tree.
+export async function stopProcessTree(child, { platform = process.platform, graceMs = KILL_GRACE_MS, closeWaitMs = CLOSE_WAIT_MS, pollMs = QUIESCE_POLL_MS, kill = process.kill.bind(process), taskkill = null, childExited = () => child?.exitCode !== null && child?.exitCode !== undefined || (child?.signalCode ?? null) !== null } = {}) {
   const pid = child?.pid;
-  if (!Number.isInteger(pid) || pid <= 0) return;
+  if (!Number.isInteger(pid) || pid <= 0) return true;
+  const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+  const waitUntil = async (done, ms) => {
+    const deadline = Date.now() + ms;
+    while (!done()) {
+      if (Date.now() >= deadline) return false;
+      await sleep(pollMs);
+    }
+    return true;
+  };
   if (platform === 'win32') {
     const run = taskkill || (args => spawnSync('taskkill', args, { windowsHide: true, stdio: 'ignore' }));
     try { run(['/PID', String(pid), '/T', '/F']); } catch { /* fall back below */ }
     try { child.kill?.(); } catch { /* already gone */ }
-    return () => {};
+    return waitUntil(childExited, graceMs + closeWaitMs);
   }
   const signalGroup = signal => {
-    try { kill(-pid, signal); return true; } catch {
-      try { child.kill?.(signal); return true; } catch { return false; }
-    }
+    try { kill(-pid, signal); } catch { /* group already empty */ }
+    if (!childExited()) { try { child.kill?.(signal); } catch { /* already gone */ } }
   };
+  const quiet = () => childExited() && !processGroupAlive(pid, { kill });
   signalGroup('SIGTERM');
-  const timer = setTimeout(() => signalGroup('SIGKILL'), graceMs);
-  timer.unref?.();
-  return () => clearTimeout(timer);
+  if (await waitUntil(quiet, graceMs)) return true;
+  signalGroup('SIGKILL');
+  return waitUntil(quiet, closeWaitMs);
 }
 
-// Runs the updater child. The promise settles only after the child (and, on a timeout,
-// everything it started) has exited, so the lock and the write freeze are never released
-// while an updater process is still changing files.
-export function runApplyProcess({ appRoot, dataRoot, onStep, timeoutMs = APPLY_TIMEOUT_MS, npmTimeoutMs = NPM_CI_TIMEOUT_MS, killGraceMs = KILL_GRACE_MS, closeWaitMs = CLOSE_WAIT_MS, signal = null, env = process.env, lockToken = null, script: scriptOverride = null, args: argsOverride = null, log = null }) {
+// Kept for older callers: starts stopping the tree and returns a no-op canceller. The
+// stop itself always runs to the end (it is never cancelled by the child exiting).
+export function killProcessTree(child, options = {}) {
+  stopProcessTree(child, options).catch(() => {});
+  return () => {};
+}
+
+// Runs the updater child. The promise settles only after the child and everything it
+// started (on a timeout, or anything left behind after a normal exit) has exited, so the
+// lock and the write freeze are never released while an updater process is still
+// changing files. If something cannot be stopped, it rejects with code UPDATE_STUCK.
+export function runApplyProcess({ appRoot, dataRoot, onStep, timeoutMs = APPLY_TIMEOUT_MS, npmTimeoutMs = NPM_CI_TIMEOUT_MS, killGraceMs = KILL_GRACE_MS, closeWaitMs = CLOSE_WAIT_MS, signal = null, env = process.env, lockToken = null, script: scriptOverride = null, args: argsOverride = null, log = null, platform = process.platform }) {
   return new Promise((resolve, reject) => {
     const script = scriptOverride || path.join(appRoot, 'lib', 'plainhand-update.mjs');
     const cwd = isCheckoutRoot(appRoot) ? appRoot : os.tmpdir();
-    const childEnv = { ...env, PLAINHAND_APP_ROOT: appRoot, PLAINHAND_NPM_CI_TIMEOUT_MS: String(Math.min(npmTimeoutMs, Math.max(1000, timeoutMs - 60_000))) };
+    // Room for a failed npm ci plus the npm ci that puts the previous version back.
+    const npmBudget = Math.min(npmTimeoutMs, Math.max(1000, Math.floor((timeoutMs - 60_000) / 2)));
+    const childEnv = { ...env, PLAINHAND_APP_ROOT: appRoot, PLAINHAND_NPM_CI_TIMEOUT_MS: String(npmBudget) };
     if (lockToken) childEnv[LOCK_TOKEN_ENV] = lockToken;
     if (!childEnv.PLAINHAND_HOME && !isCheckoutRoot(appRoot) && path.basename(appRoot) === 'app') {
       childEnv.PLAINHAND_HOME = path.dirname(appRoot);
@@ -144,21 +187,21 @@ export function runApplyProcess({ appRoot, dataRoot, onStep, timeoutMs = APPLY_T
       stdio: ['ignore', 'pipe', 'pipe'],
       windowsHide: true,
       // Its own process group on POSIX, so a timeout can stop npm/git/installer children too.
-      detached: process.platform !== 'win32',
+      detached: platform !== 'win32',
     });
     let stdout = '';
     let stderr = '';
     let stderrLine = '';
     let settled = false;
-    let stopReason = null;
-    let cancelEscalation = null;
-    let closeWait = null;
+    let stopping = null;
+    let lastStep = null;
+    let exited = false;
+    child.once('exit', () => { exited = true; });
+    const childExited = () => exited || child.exitCode !== null || child.signalCode !== null;
     const finish = fn => value => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      clearTimeout(closeWait);
-      cancelEscalation?.();
       signal?.removeEventListener?.('abort', onAbort);
       fn(value);
     };
@@ -166,22 +209,31 @@ export function runApplyProcess({ appRoot, dataRoot, onStep, timeoutMs = APPLY_T
       const next = current + chunk;
       return next.length > MAX_CAPTURE_BYTES ? next.slice(-MAX_CAPTURE_BYTES) : next;
     };
-    // Stop the whole tree, then wait for it to close before settling.
-    const stop = reason => {
-      if (stopReason || settled) return;
-      stopReason = reason;
-      cancelEscalation = killProcessTree(child, { graceMs: killGraceMs }) || null;
-      closeWait = setTimeout(() => {
-        log?.(`The updater (pid ${child.pid}) did not close ${Math.round((killGraceMs + closeWaitMs) / 1000)} seconds after it was stopped.`);
-        finish(reject)(reason);
-      }, killGraceMs + closeWaitMs);
-      closeWait.unref?.();
+    const stuckError = () => Object.assign(new Error(`The updater (pid ${child.pid}) is still running after it was stopped.`), { code: 'UPDATE_STUCK', pid: child.pid });
+    // Stops the whole tree and settles only once it is gone. `outcome` is what the run
+    // settles with when the tree is quiet: a rejection reason, or { value } to resolve.
+    const stopTree = outcome => {
+      if (stopping || settled) return stopping;
+      stopping = stopProcessTree(child, { platform, graceMs: killGraceMs, closeWaitMs, childExited })
+        .catch(() => false)
+        .then(quiet => {
+          if (!quiet) {
+            log?.(`The updater (pid ${child.pid}) or something it started was still running ${Math.round((killGraceMs + closeWaitMs) / 1000)} seconds after it was stopped. Writes stay paused until Plainhand restarts.`);
+            finish(reject)(stuckError());
+          } else if (outcome instanceof Error) finish(reject)(outcome);
+          else finish(resolve)(outcome.value);
+        });
+      return stopping;
     };
-    const timer = setTimeout(() => stop(new Error('The update timed out while downloading or installing.')), timeoutMs);
-    const onAbort = () => stop(new Error('The update was stopped.'));
+    const timer = setTimeout(() => stopTree(new Error(`The update timed out${lastStep ? ` (last step: ${lastStep})` : ''}. Plainhand stopped waiting for it.`)), timeoutMs);
+    const onAbort = () => stopTree(new Error('The update was stopped.'));
     if (signal?.aborted) queueMicrotask(onAbort);
     else signal?.addEventListener?.('abort', onAbort, { once: true });
 
+    const reportStep = line => {
+      const step = parseUpdateStep(line);
+      if (step) { lastStep = step; onStep?.(step); }
+    };
     child.stdout.on('data', chunk => {
       stdout = appendBounded(stdout, String(chunk));
     });
@@ -191,32 +243,31 @@ export function runApplyProcess({ appRoot, dataRoot, onStep, timeoutMs = APPLY_T
       stderrLine += text;
       const lines = stderrLine.split(/\r?\n/);
       stderrLine = lines.pop() ?? '';
-      for (const line of lines) {
-        const step = parseUpdateStep(line);
-        if (step) onStep?.(step);
-      }
+      for (const line of lines) reportStep(line);
     });
-    child.once('error', error => { if (!stopReason) finish(reject)(error); });
+    child.once('error', error => { if (!stopping) finish(reject)(error); });
     child.once('close', code => {
-      if (stopReason) { finish(reject)(stopReason); return; }
-      if (stderrLine.trim()) {
-        const step = parseUpdateStep(stderrLine);
-        if (step) onStep?.(step);
+      if (stopping) return; // the stop settles the run once the whole tree is gone
+      if (stderrLine.trim()) reportStep(stderrLine);
+      let outcome;
+      if (code !== 0) outcome = new Error(stderr.trim() || stdout.trim() || `Updater exited with status ${code}`);
+      else {
+        const line = stdout.trim().split(/\r?\n/).filter(Boolean).pop();
+        if (!line) outcome = new Error('The updater finished without returning a status.');
+        else {
+          try { outcome = { value: JSON.parse(line) }; }
+          catch { outcome = new Error('The updater returned an unreadable status.'); }
+        }
       }
-      if (code !== 0) {
-        finish(reject)(new Error(stderr.trim() || stdout.trim() || `Updater exited with status ${code}`));
+      // Something the updater started may still be running in its process group (POSIX):
+      // stop it before the lock and the write freeze are released.
+      if (platform !== 'win32' && processGroupAlive(child.pid)) {
+        log?.(`The updater exited but left processes running in its group (pid ${child.pid}); stopping them.`);
+        stopTree(outcome);
         return;
       }
-      const line = stdout.trim().split(/\r?\n/).filter(Boolean).pop();
-      if (!line) {
-        finish(reject)(new Error('The updater finished without returning a status.'));
-        return;
-      }
-      try {
-        finish(resolve)(JSON.parse(line));
-      } catch {
-        finish(reject)(new Error('The updater returned an unreadable status.'));
-      }
+      if (outcome instanceof Error) finish(reject)(outcome);
+      else finish(resolve)(outcome.value);
     });
   });
 }
@@ -331,9 +382,14 @@ export function createLocalUpdater({
     releaseCheckedAt = 0;
   }
 
-  const isUpdating = () => reserving || job.state === 'updating' || job.state === 'restarting';
+  // A stuck update (something it started could not be stopped) keeps the freeze on and
+  // the lock held until Plainhand restarts: nothing may write over a running updater.
+  const isUpdating = () => reserving || job.state === 'updating' || job.state === 'restarting' || job.stuck === true;
 
   async function start() {
+    if (job.stuck) {
+      throw Object.assign(new Error(UPDATE_STUCK_MESSAGE), { statusCode: 409, code: 'UPDATE_STUCK' });
+    }
     if (job.state === 'updating' || job.state === 'restarting') {
       return { started: false, status: snapshot() };
     }
@@ -428,8 +484,16 @@ export function createLocalUpdater({
         if (!effectiveRestart && !onRestart) throw new Error('No restart handler is configured.');
         if (onRestart) await onRestart(result);
       } catch (error) {
-        releaseLock();
         clearCheckCache();
+        if (error?.code === 'UPDATE_STUCK') {
+          // The lock stays held (by this process) and writes stay frozen: the state is
+          // shown as failed, with stuck: true, until Plainhand is restarted.
+          lockToken = null;
+          log?.(`Local update stuck: ${error.message}`);
+          setJob({ state: 'failed', stuck: true, kind, error: UPDATE_STUCK_MESSAGE, fallbackCommand: fallbackCommandForKind(kind), finishedAt: now() });
+          return;
+        }
+        releaseLock();
         const alreadyInstalled = job.state === 'restarting';
         const message = alreadyInstalled
           ? 'The update was installed, but Plainhand could not restart automatically. Stop Plainhand and open it again to finish.'

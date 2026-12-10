@@ -463,35 +463,49 @@ export async function publishDashboard(workspace, options = {}) {
 }
 
 // isUpdateFrozen: while Plainhand is updating (in-app or CLI), ticks are skipped; the
-// workspace may be mid-migration and the publish would be cut off by the restart.
+// workspace may be mid-migration and the publish would be cut off by the restart. The
+// freeze is checked again right before publishing and before saving an error, since a
+// tick spends time reading the workspace first.
+// Returns a stop function (as before) that also carries drain(): it resolves once the
+// tick (and any publish) already running has finished, so an update can wait for it.
 export async function startAutoPublish({ workspace, emit = null, intervalMs = 15 * 60 * 1000, log = console.log, isUpdateFrozen = () => false, firstDelayMs = 30_000 } = {}) {
   const config = await loadRemote(workspace);
   if (!config.enabled || !config.url) return null;
-  let stopped = false, running = false, timer = null, first = null;
+  let stopped = false, timer = null, first = null;
+  let active = null;
   const tick = async () => {
-    if (stopped || running) return;
     if (isUpdateFrozen()) return;
     const current = await loadRemote(workspace);
     if (!current.enabled || !current.url) return;
     const currentFingerprint = await fingerprint(workspace);
     if (currentFingerprint === current.lastFingerprint) return;
-    running = true;
+    if (stopped || isUpdateFrozen()) return;
     try {
       await publishDashboard(workspace, { reason: 'automatic publish', log });
       emit?.('state', { remote: 'published' });
     } catch (error) {
-      if (error?.code !== 'UPDATE_IN_PROGRESS') await saveRemote(workspace, { lastError: error.message }).catch(() => {});
+      if (error?.code !== 'UPDATE_IN_PROGRESS' && !isUpdateFrozen()) await saveRemote(workspace, { lastError: error.message }).catch(() => {});
       emit?.('state', { remote: 'error' });
       log(`Remote publish failed: ${error.message}`);
-    } finally {
-      running = false;
     }
   };
   // A tick never rejects unhandled (a frozen workspace or an unreadable file just logs).
-  const safeTick = () => tick().catch(error => log(`Remote publish skipped: ${error.message}`));
+  const safeTick = () => {
+    if (stopped || active) return active;
+    active = tick()
+      .catch(error => log(`Remote publish skipped: ${error.message}`))
+      .finally(() => { active = null; });
+    return active;
+  };
   timer = setInterval(safeTick, intervalMs);
   timer.unref?.();
   first = setTimeout(safeTick, firstDelayMs);
   first.unref?.();
-  return () => { stopped = true; clearInterval(timer); clearTimeout(first); };
+  const stop = () => { stopped = true; clearInterval(timer); clearTimeout(first); };
+  stop.drain = async () => {
+    while (active || activePublish) {
+      await Promise.allSettled([active, activePublish].filter(Boolean));
+    }
+  };
+  return stop;
 }

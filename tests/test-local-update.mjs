@@ -320,7 +320,7 @@ test('real child-process Update & Restart updates a local git checkout, restarts
     await mkdir(connectors, { recursive: true });
 
     // Copy the minimal runtime needed for plainhand-server.mjs + plainhand-update.mjs.
-    for (const item of ['plainhand-server.mjs', 'package.json', 'package-lock.json', 'VERSION', 'plainhand', 'providers', 'adapters', 'lib', 'dashboard/node', 'dashboard-web']) {
+    for (const item of ['plainhand-server.mjs', 'package.json', 'package-lock.json', 'VERSION', 'bin', 'plainhand', 'providers', 'adapters', 'lib', 'dashboard/node', 'dashboard-web']) {
       await mkdir(path.dirname(path.join(repo, item)), { recursive: true });
       await cp(path.join(ROOT, item), path.join(repo, item), { recursive: true });
     }
@@ -602,11 +602,12 @@ test('the install-level update lock is exclusive, recovers stale locks, and only
     assert.notEqual(afterDead.token, 'old');
     afterDead.release();
 
-    // A lock older than 30 minutes is stale even if its pid is alive (pid reuse).
+    // A lock whose owner is still alive is never taken over, however old it is (a long
+    // npm ci must not let a second updater in).
     await writeFile(updateLockPath(root), JSON.stringify({ pid: process.pid, startedAt: new Date(Date.now() - 31 * 60_000).toISOString(), source: 'cli', token: 'ancient' }));
-    const afterOld = acquireUpdateLock(root, { source: 'app' });
-    assert.equal(readUpdateLock(root).token, afterOld.token);
-    afterOld.release();
+    assert.throws(() => acquireUpdateLock(root, { source: 'app' }), error => error.code === 'UPDATE_LOCKED');
+    assert.equal(readUpdateLock(root).token, 'ancient', 'the live owner keeps its lock');
+    await rm(updateLockPath(root));
 
     // An unreadable lock is stale only once it has sat unreadable past the grace period
     // (it may be mid-write); a fresh live one is not.
@@ -867,6 +868,16 @@ test('the restart helper is staged in a private 0700 folder and refuses symlinke
   });
 });
 
+// A stand-in installed app: app_starts imports its plainhand-server.mjs, which must load
+// (with everything it imports) and export createPlainhand.
+async function makeInstalledApp(dir, version, { modules = true, server = 'export function createPlainhand() {}\n' } = {}) {
+  await mkdir(path.join(dir, 'bin'), { recursive: true });
+  await writeFile(path.join(dir, 'VERSION'), `${version}\n`);
+  await writeFile(path.join(dir, 'plainhand-server.mjs'), server);
+  await writeFile(path.join(dir, 'bin', 'plainhand.mjs'), '');
+  if (modules) await mkdir(path.join(dir, 'node_modules'), { recursive: true });
+}
+
 // Literal scripts (paths come from the environment), loaded with PLAINHAND_INSTALL_LIB=1.
 const LOCK_SCRIPT = 'PLAINHAND_INSTALL_LIB=1 . ./install.sh; HOME_DIR="$PLAINHAND_HOME"; acquire_install_lock || exit 1; echo locked; release_install_lock';
 
@@ -874,12 +885,7 @@ const LOCK_SCRIPT = 'PLAINHAND_INSTALL_LIB=1 . ./install.sh; HOME_DIR="$PLAINHAN
 test('install.sh swaps the app folder atomically and restores the previous app on failure', { skip: process.platform === 'win32' }, async () => {
   const home = await mkdtemp(path.join(os.tmpdir(), 'plainhand-swap-'));
   const app = path.join(home, 'app');
-  const makeApp = async (dir, version, { modules = true } = {}) => {
-    await mkdir(dir, { recursive: true });
-    await writeFile(path.join(dir, 'VERSION'), `${version}\n`);
-    await writeFile(path.join(dir, 'plainhand-server.mjs'), '');
-    if (modules) await mkdir(path.join(dir, 'node_modules'), { recursive: true });
-  };
+  const makeApp = (dir, version, options) => makeInstalledApp(dir, version, options);
   const SWAP_SCRIPT = 'PLAINHAND_INSTALL_LIB=1 . ./install.sh; swap_app';
   const SWAP_FAIL_MV_SCRIPT = 'PLAINHAND_INSTALL_LIB=1 . ./install.sh; mv() { case "$1" in *app.new) return 1 ;; esac; command mv "$@"; }; swap_app';
   const SWAP_FAIL_PREV_SCRIPT = 'PLAINHAND_INSTALL_LIB=1 . ./install.sh; mv() { case "$1" in *app.prev) return 1 ;; esac; command mv "$@"; }; swap_app';
@@ -956,6 +962,90 @@ test('install.sh swaps the app folder atomically and restores the previous app o
   } finally { await rm(home, { recursive: true, force: true }); }
 });
 
+// Literal scripts; the app folder comes in through the environment.
+const APP_STARTS_SCRIPT = 'PLAINHAND_INSTALL_LIB=1 . ./install.sh; app_starts "$CHECK_APP"';
+const RECOVER_SCRIPT = 'PLAINHAND_INSTALL_LIB=1 . ./install.sh; recover_prev';
+
+test('install.sh parses under both bash and sh', { skip: process.platform === 'win32' }, () => {
+  for (const shell of ['bash', 'sh']) {
+    const result = spawnSync(shell, ['-n', 'install.sh'], { cwd: ROOT, encoding: 'utf8' });
+    assert.equal(result.status, 0, `${shell} -n install.sh: ${result.stderr}`);
+  }
+});
+
+test('install.sh app_starts loads the server with everything it imports, without starting it', { skip: process.platform === 'win32' }, async () => {
+  const home = await mkdtemp(path.join(os.tmpdir(), 'plainhand-app-starts-'));
+  const check = dir => spawnSync('sh', ['-c', APP_STARTS_SCRIPT], { cwd: ROOT, encoding: 'utf8', env: { ...process.env, PLAINHAND_HOME: home, HOME: home, CHECK_APP: dir } });
+  try {
+    const good = path.join(home, 'good');
+    // If the check ran the server as the main program, it would leave this marker.
+    await makeInstalledApp(good, '1.5.0', { server: "import { writeFileSync } from 'node:fs';\nimport path from 'node:path';\nimport { fileURLToPath } from 'node:url';\nif (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) writeFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), 'STARTED'), 'yes');\nexport function createPlainhand() {}\n" });
+    assert.equal(check(good).status, 0);
+    assert.equal(existsSync(path.join(good, 'STARTED')), false, 'the server was imported, never started');
+
+    const missingFile = path.join(home, 'missing-file');
+    await makeInstalledApp(missingFile, '1.5.0', { server: "import './plainhand/gone.mjs';\nexport function createPlainhand() {}\n" });
+    assert.equal(check(missingFile).status, 1, 'a server importing a missing module does not start');
+
+    const missingPackage = path.join(home, 'missing-package');
+    await makeInstalledApp(missingPackage, '1.5.0', { server: "import 'plainhand-no-such-package';\nexport function createPlainhand() {}\n" });
+    assert.equal(check(missingPackage).status, 1, 'a broken node_modules does not start');
+
+    const noExport = path.join(home, 'no-export');
+    await makeInstalledApp(noExport, '1.5.0', { server: 'export const nothing = 1;\n' });
+    assert.equal(check(noExport).status, 1);
+
+    const noLauncher = path.join(home, 'no-launcher');
+    await makeInstalledApp(noLauncher, '1.5.0');
+    await rm(path.join(noLauncher, 'bin'), { recursive: true });
+    assert.equal(check(noLauncher).status, 1, 'an app without bin/plainhand.mjs does not start');
+  } finally { await rm(home, { recursive: true, force: true }); }
+});
+
+test('install.sh recover_prev restores a working $APP.prev over a broken $APP, and never deletes the only working copy', { skip: process.platform === 'win32' }, async () => {
+  const home = await mkdtemp(path.join(os.tmpdir(), 'plainhand-recover-'));
+  const app = path.join(home, 'app');
+  const recover = () => spawnSync('sh', ['-c', RECOVER_SCRIPT], { cwd: ROOT, encoding: 'utf8', env: { ...process.env, PLAINHAND_HOME: home, HOME: home } });
+  const version = async dir => (await readFile(path.join(dir, 'VERSION'), 'utf8')).trim();
+  const broken = "import './plainhand/gone.mjs';\nexport function createPlainhand() {}\n";
+  const leftovers = () => readdirSync(home).filter(name => name.includes('.broken.') || name.endsWith('.failed'));
+  try {
+    // $APP has all its files but does not start; $APP.prev starts: $APP.prev comes back.
+    await makeInstalledApp(app, '1.5.0', { server: broken });
+    await makeInstalledApp(`${app}.prev`, '1.4.2');
+    let result = recover();
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(await version(app), '1.4.2', 'the working copy was restored');
+    assert.equal(existsSync(`${app}.prev`), false);
+    assert.deepEqual(leftovers(), [], 'the broken folder was removed once the working copy was back');
+
+    // $APP starts: the swap had finished, so the leftover $APP.prev is removed.
+    await makeInstalledApp(`${app}.prev`, '1.4.1');
+    result = recover();
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(await version(app), '1.4.2');
+    assert.equal(existsSync(`${app}.prev`), false);
+
+    // Neither starts: nothing is deleted; $APP.prev is moved out of the swap's path.
+    await rm(app, { recursive: true });
+    await makeInstalledApp(app, '1.5.0', { server: broken });
+    await makeInstalledApp(`${app}.prev`, '1.4.2', { server: broken });
+    result = recover();
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stderr, /Neither .* starts/);
+    assert.equal(await version(app), '1.5.0');
+    assert.equal(await version(`${app}.old`), '1.4.2', 'the earlier copy was kept');
+
+    // Restoring fails half-way: $APP.prev is kept and the broken app is put back.
+    await rm(`${app}.old`, { recursive: true });
+    await makeInstalledApp(`${app}.prev`, '1.4.2');
+    result = spawnSync('sh', ['-c', 'PLAINHAND_INSTALL_LIB=1 . ./install.sh; mv() { case "$1" in *app.prev) return 1 ;; esac; command mv "$@"; }; recover_prev'], { cwd: ROOT, encoding: 'utf8', env: { ...process.env, PLAINHAND_HOME: home, HOME: home } });
+    assert.equal(result.status, 1);
+    assert.equal(await version(`${app}.prev`), '1.4.2', 'the only working copy is kept');
+    assert.equal(await version(app), '1.5.0', 'the broken app was moved back, not lost');
+  } finally { await rm(home, { recursive: true, force: true }); }
+});
+
 test('install.sh takes an install lock: a second install fails cleanly while one is running', { skip: process.platform === 'win32' }, async () => {
   const home = await mkdtemp(path.join(os.tmpdir(), 'plainhand-install-lock-'));
   const env = { ...process.env, PLAINHAND_HOME: home, HOME: home };
@@ -977,5 +1067,6 @@ test('install.sh takes an install lock: a second install fails cleanly while one
     assert.equal(taken.status, 0, taken.stderr);
     assert.match(taken.stdout, /locked/);
     assert.equal(existsSync(path.join(home, '.install.lock')), false);
+    assert.deepEqual(readdirSync(home).filter(name => name.includes('.stale.')), [], 'the abandoned lock was renamed aside, then removed');
   } finally { await rm(home, { recursive: true, force: true }); }
 });

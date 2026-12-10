@@ -88,7 +88,12 @@ for ($try = 0; -not $ownsInstallLock; $try++) {
     if (-not $owner) { Start-Sleep -Seconds 1 }
     try { $owner = [int](Get-Content -Path (Join-Path $installLock "pid") -ErrorAction Stop | Select-Object -First 1) } catch { $owner = $null }
     if (-not $owner -or -not (Get-Process -Id $owner -ErrorAction SilentlyContinue)) {
-      Remove-Item -Path $installLock -Recurse -Force -ErrorAction SilentlyContinue
+      # Renamed aside first (one atomic step), then removed: two installers clearing the
+      # same abandoned lock can never remove a lock the other has just created.
+      $staleLock = "$installLock.stale.$PID"
+      $movedAside = $false
+      try { Move-Item -Path $installLock -Destination $staleLock -ErrorAction Stop; $movedAside = $true } catch { }
+      if ($movedAside) { Remove-Item -Path $staleLock -Recurse -Force -ErrorAction SilentlyContinue }
     }
   }
 }
@@ -163,46 +168,67 @@ try {
   function Test-PlainhandApp([string]$Dir) {
     (Test-Path (Join-Path $Dir "VERSION")) -and (Test-Path (Join-Path $Dir "plainhand-server.mjs")) -and (Test-Path (Join-Path $Dir "node_modules"))
   }
+  # The app actually starts: its VERSION has a version, its launcher is there, and Node can
+  # load its server module with every module that imports (its own files and
+  # node_modules) without starting it. The path goes in through the environment, never as
+  # argv[1], so the server's "run as main" check stays false: no port, no workspace.
   function Test-PlainhandStarts([string]$Dir) {
     if (-not (Test-PlainhandApp $Dir)) { return $false }
     $first = (Get-Content -Path (Join-Path $Dir "VERSION") -ErrorAction SilentlyContinue | Select-Object -First 1)
     if (-not $first -or -not $first.Trim()) { return $false }
+    $cli = Join-Path $Dir "bin\plainhand.mjs"
+    if (-not (Test-Path $cli)) { return $false }
     if (-not (Get-Command node -ErrorAction SilentlyContinue)) { return $true }
     $ErrorActionPreference = "Continue"
-    & node --check (Join-Path $Dir "plainhand-server.mjs") 2>&1 | Out-Null
+    $server = (Resolve-Path (Join-Path $Dir "plainhand-server.mjs")).Path
+    & node --check $server 2>&1 | Out-Null
     if ($LASTEXITCODE -ne 0) { return $false }
-    $cli = Join-Path $Dir "bin\plainhand.mjs"
-    if (Test-Path $cli) {
-      & node --check $cli 2>&1 | Out-Null
-      if ($LASTEXITCODE -ne 0) { return $false }
+    & node --check $cli 2>&1 | Out-Null
+    if ($LASTEXITCODE -ne 0) { return $false }
+    $importCheck = 'import { pathToFileURL } from ''node:url''; const m = await import(pathToFileURL(process.env.PLAINHAND_CHECK_ENTRY).href); if (typeof m.createPlainhand !== ''function'') process.exit(1); process.exit(0);'
+    $previousEntry = $env:PLAINHAND_CHECK_ENTRY
+    $env:PLAINHAND_CHECK_ENTRY = $server
+    try {
+      & node --input-type=module -e $importCheck 2>&1 | Out-Null
+      $loaded = ($LASTEXITCODE -eq 0)
+    } finally {
+      $env:PLAINHAND_CHECK_ENTRY = $previousEntry
     }
-    return $true
+    return $loaded
   }
   $prevApp = "$App.prev"
   # A swap interrupted earlier can leave the previous app in $App.prev. Put it back first.
-  # If it cannot be moved back, stop: $App.prev may be the only working copy, so it is
-  # never deleted here.
+  # $App.prev may be the only working copy: it is deleted only once $App itself is proven
+  # to start, and if any move fails, nothing more is changed.
   if (Test-Path $prevApp) {
-    if ((Test-Path $App) -and (Test-PlainhandApp $App)) {
+    if ((Test-Path $App) -and (Test-PlainhandStarts $App)) {
+      # The swap finished; only its cleanup was cut off.
       Remove-Item -Path $prevApp -Recurse -Force -ErrorAction SilentlyContinue
-    } elseif (Test-PlainhandApp $prevApp) {
+    } elseif (Test-PlainhandStarts $prevApp) {
+      $brokenApp = $null
       if (Test-Path $App) {
-        try { Move-Item -Path $App -Destination "$App.failed" -ErrorAction Stop }
+        $brokenApp = "$App.broken.$PID"
+        if (Test-Path $brokenApp) { Remove-Item -Path $brokenApp -Recurse -Force -ErrorAction SilentlyContinue }
+        try { Move-Item -Path $App -Destination $brokenApp -ErrorAction Stop }
         catch { Fail "Plainhand could not move the broken app folder $App aside to restore $prevApp (is Plainhand still running?). Nothing else was changed." }
       }
       try { Move-Item -Path $prevApp -Destination $App -ErrorAction Stop }
-      catch { Fail "Plainhand could not restore the previous app from $prevApp. It was kept there: rename it to $App to use it again, then run the installer again." }
-      Remove-Item -Path "$App.failed" -Recurse -Force -ErrorAction SilentlyContinue
+      catch {
+        if ($brokenApp -and -not (Test-Path $App)) { try { Move-Item -Path $brokenApp -Destination $App -ErrorAction Stop } catch { } }
+        Fail "Plainhand could not restore the previous app from $prevApp. It was kept there: rename it to $App to use it again, then run the installer again."
+      }
+      if ($brokenApp) { Remove-Item -Path $brokenApp -Recurse -Force -ErrorAction SilentlyContinue }
     } else {
+      # Neither copy starts (or there is no app): keep the earlier copy out of the swap's
+      # path in $App.old, never deleted before a working app is in place.
       if (Test-Path "$App.old") { Remove-Item -Path "$App.old" -Recurse -Force -ErrorAction SilentlyContinue }
       try { Move-Item -Path $prevApp -Destination "$App.old" -ErrorAction Stop }
-      catch { Fail "Plainhand could not move the incomplete earlier copy $prevApp out of the way. Nothing was changed." }
+      catch { Fail "Plainhand could not move the earlier copy $prevApp out of the way. Nothing was changed." }
     }
   }
   if (-not (Test-PlainhandStarts $newApp)) {
     Fail "The downloaded Plainhand is incomplete, so it was not installed. Your current Plainhand was not changed."
   }
-  if (Test-Path "$App.old") { Remove-Item -Path "$App.old" -Recurse -Force -ErrorAction SilentlyContinue }
   if (Test-Path $App) {
     try { Move-Item -Path $App -Destination $prevApp -ErrorAction Stop }
     catch {
@@ -229,7 +255,9 @@ try {
     }
     Fail "Plainhand could not put the new version in place. The previous version was restored."
   }
+  # Earlier copies are removed only now that a working app is in place.
   if (Test-Path $prevApp) { Remove-Item -Path $prevApp -Recurse -Force -ErrorAction SilentlyContinue }
+  if (Test-Path "$App.old") { Remove-Item -Path "$App.old" -Recurse -Force -ErrorAction SilentlyContinue }
 
   New-Item -ItemType Directory -Path $Workspace -Force | Out-Null
   New-Item -ItemType Directory -Path $BinDir -Force | Out-Null
