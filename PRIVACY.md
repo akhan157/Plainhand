@@ -75,7 +75,8 @@ these buttons.
   `submit` event that reaches the extension's capture-phase listener on the page's
   `window`. If the page tries to send the form that way, the extension blocks it and
   stops. Only one fill runs on a page at a time, and only the fill that set the hold
-  can end it. The hold ends when filling ends, or after two minutes at most. The
+  can end it. The hold ends when filling ends, or two minutes after it was set at
+  the latest, even if the page keeps the browser busy past that time. The
   extension stops filling a few seconds before that time limit, so it never enters
   anything once the hold is off. Then only **you** send the application, with the
   employer's Submit button. Some things are outside what the extension can catch: a

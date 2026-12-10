@@ -188,18 +188,21 @@
     guard();
   }
 
+  // Set once setText has put a value into the field (before change fires), so a stop that
+  // comes between input and change still reports that field as entered.
+  let wroteText = false;
   function setText(el, value) {
     guard();
     focusThenGuard(el);
-    if (el.isContentEditable) {
-      el.textContent = value;
-      el.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: value }));
-      fire(el, 'change');
-    } else {
-      nativeSet(el, 'value', value);
-      el.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: value }));
-      fire(el, 'change');
-    }
+    if (el.isContentEditable) el.textContent = value;
+    else nativeSet(el, 'value', value);
+    wroteText = true;
+    el.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: value }));
+    // An input handler may route the page elsewhere, show a security check or try to send
+    // the form: look again before firing change on what may now be a stale field.
+    submitGuard();
+    guard();
+    fire(el, 'change');
     el.blur?.();
     return norm(el.isContentEditable ? el.textContent : el.value) === norm(value);
   }
@@ -460,6 +463,7 @@
     if (!samePage(expectedUrl, expectedOrigin)) return stop(filled.length ? PAGE_MOVED : PAGE_CHANGED, 'page-changed');
     if (securityCheck()) return stop(SECURITY_CHECK, 'security-check');
     for (const field of fields) {
+      wroteText = false;
       if (blockedSubmits > 0) return stop(BLOCKED_SUBMIT, 'submit-blocked');
       if (pastDeadline()) return stop(HOLD_ENDING, 'hold-expiring');
       if (!samePage(expectedUrl, expectedOrigin)) return stop(filled.length ? PAGE_MOVED : PAGE_CHANGED, 'page-changed');
@@ -514,6 +518,8 @@
         else if (outcome === 'failed') failed.push({ id: field.id, label: field.label });
         else skip(field, outcome);
       } catch (error) {
+        // The value went in before the stop (an input handler set it off): say so.
+        if (wroteText) filled.push({ id: field.id, label: field.label });
         if (error instanceof SubmitStop) return stop(BLOCKED_SUBMIT, 'submit-blocked');
         if (error instanceof SecurityStop) return stop(SECURITY_CHECK, 'security-check');
         if (error instanceof DeadlineStop) return stop(HOLD_ENDING, 'hold-expiring');

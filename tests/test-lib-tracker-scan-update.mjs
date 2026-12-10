@@ -13,6 +13,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import http from 'node:http';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { isLockStale, isUpdateLockActive } from '../lib/update-lock.mjs';
 
 import { normalizeReportLink } from '../lib/tracker-links.mjs';
 import { classifyLiveness, stripHtmlToText } from '../lib/liveness-core.mjs';
@@ -1632,6 +1633,185 @@ test('on Windows a timed-out npm ci whose descendant survives is reported, not c
   const killed = calls.filter(line => line !== 'snapshot');
   assert.ok(killed.length >= 1 && killed.every(line => /^\/PID \d+ \/T \/F$/.test(line)), `taskkill was asked to end npm's tree: ${killed.join(' | ')}`);
   assert.ok(!killed.some(line => line.includes('999990')), 'the possible orphan was never killed blindly');
+});
+
+// Round 7 audit (Codex P1 #1, #2): the same Windows setup (taskkill exits 128, the snapshot
+// keeps listing a possible orphan), used to check that a run which cannot be confirmed
+// stopped always ends stuck with both locks still holding after the CLI exits: when the
+// journal or the locks cannot be rewritten (a full disk), and when the run is stopped
+// with Ctrl+C instead of timing out.
+function windowsStuckSetup(label) {
+  const bin = path.join(TMP, `win32-${label}-bin`);
+  mkdirSync(bin, { recursive: true });
+  const preload = path.join(bin, 'preload-win32.mjs');
+  const npmCli = path.join(bin, 'npm-cli.js');
+  writeFileSync(preload, WIN32_PRELOAD);
+  writeFileSync(npmCli, HANGING_NPM_CLI);
+  writeFileSync(path.join(bin, 'taskkill'), FAKE_TASKKILL);
+  writeFileSync(path.join(bin, 'powershell.exe'), FAKE_SNAPSHOT);
+  chmodSync(path.join(bin, 'taskkill'), 0o755);
+  chmodSync(path.join(bin, 'powershell.exe'), 0o755);
+  const taskkillLog = path.join(bin, 'taskkill.log');
+  const npmRuns = path.join(bin, 'npm-runs.log');
+  writeFileSync(taskkillLog, '');
+  writeFileSync(npmRuns, '');
+  const app = plainhandCheckout();
+  const ws = workspace(`ph-win32-${label}`);
+  const env = {
+    PLAINHAND_APP_ROOT: app,
+    PATH: `${bin}${path.delimiter}${FAKEBIN}${path.delimiter}${process.env.PATH}`,
+    NODE_OPTIONS: `--import=${pathToFileURL(preload).href}`,
+    npm_execpath: npmCli,
+    PLAINHAND_NPM_CI_TIMEOUT_MS: '1000', PLAINHAND_NPM_KILL_GRACE_MS: '200', PLAINHAND_NPM_CLOSE_WAIT_MS: '1000',
+    TASKKILL_LOG: taskkillLog, SNAPSHOT_SCRIPT, NPM_RUNS: npmRuns,
+  };
+  const npmCount = () => read(npmRuns).split('\n').filter(Boolean).length;
+  const locks = () => ({ workspace: path.join(ws, 'data/plainhand/update.lock'), install: path.join(app, '.git', 'plainhand-install.lock') });
+  return { app, ws, env, npmCount, locks, taskkillLog };
+}
+// The fake PowerShell reports this boot for the locks' boot id.
+const FAKE_BOOT = 'boottime-2026-12-10T08:00:00.0000000Z';
+function assertLocksHeldAfterExit(locks, what) {
+  for (const [name, file] of Object.entries(locks)) {
+    const holder = JSON.parse(read(file));
+    assert.ok(holder.durable === true || holder.stuck === true, `${what}: the ${name} lock is durable or stuck: ${JSON.stringify(holder)}`);
+    assert.throws(() => process.kill(holder.pid, 0), error => error.code === 'ESRCH', `${what}: the ${name} lock's owner (the CLI) has exited`);
+    assert.equal(isLockStale(holder, { bootId: () => FAKE_BOOT }), false, `${what}: the ${name} lock is not stale in the same boot`);
+    assert.equal(isUpdateLockActive(file, { bootId: () => FAKE_BOOT }), true, `${what}: the ${name} lock is active`);
+    assert.equal(isLockStale(holder, { bootId: () => 'another-boot' }), true, `${what}: the ${name} lock is released by a restart`);
+  }
+}
+
+test('on Windows a stuck npm ci stays stuck when the journal cannot be rewritten (disk full)', { skip: process.platform === 'win32', timeout: 180000 }, async () => {
+  const { app, ws, env, npmCount, locks } = windowsStuckSetup('enospc-journal');
+  const result = await runAsync('plainhand-update.mjs', ['apply', '--version', 'v1.1.0', '--no-migrate', '--data-root', ws], { timeout: 170000, env: { ...env, PLAINHAND_TEST_FAIL_STUCK_WRITES: 'journal' } });
+  assert.equal(result.status, 1, result.out);
+  assert.match(result.stderr, /npm ci could not be confirmed stopped/, result.out);
+  assert.match(result.stderr, /^stuck: UPDATE_STUCK$/m, 'the ENOSPC on the journal did not mask the stuck run');
+  assert.doesNotMatch(result.stderr, /^ENOSPC/m);
+  assert.match(result.stderr, /could not mark the update record as stuck/);
+  assert.equal(npmCount(), 1, 'no second npm ci ran');
+  assert.equal(git(app, 'rev-parse', 'HEAD'), git(app, 'rev-parse', 'v1.1.0'), 'the checkout was not switched back');
+  const journals = readdirSync(path.join(ws, 'data/plainhand/backups')).filter(name => name.startsWith('update-'));
+  assert.equal(JSON.parse(read(path.join(ws, 'data/plainhand/backups', journals[0], 'UPDATE.json'))).status, 'switching', 'the journal from before the switch stays');
+  assertLocksHeldAfterExit(locks(), 'journal ENOSPC');
+  for (const file of Object.values(locks())) assert.equal(JSON.parse(read(file)).stuck, true, 'the locks could still be marked stuck');
+});
+
+test('on Windows a stuck npm ci keeps both locks held when they cannot be marked stuck (disk full), in apply and in rollback', { skip: process.platform === 'win32', timeout: 240000 }, async () => {
+  const { app, ws, env, npmCount, locks } = windowsStuckSetup('enospc-lock');
+  const failing = { ...env, PLAINHAND_TEST_FAIL_STUCK_WRITES: 'lock,journal' };
+  const result = await runAsync('plainhand-update.mjs', ['apply', '--version', 'v1.1.0', '--no-migrate', '--data-root', ws], { timeout: 170000, env: failing });
+  assert.equal(result.status, 1, result.out);
+  assert.match(result.stderr, /^stuck: UPDATE_STUCK$/m, result.out);
+  assert.match(result.stderr, /could not mark .* as stuck; it stays armed/);
+  assert.equal(npmCount(), 1, 'no second npm ci ran');
+  for (const file of Object.values(locks())) {
+    const holder = JSON.parse(read(file));
+    assert.notEqual(holder.stuck, true, 'the stuck rewrite did fail');
+    assert.equal(holder.durable, true, 'the lock armed before npm ci still says durable');
+    assert.equal(holder.durableBootId, FAKE_BOOT);
+  }
+  assertLocksHeldAfterExit(locks(), 'apply lock ENOSPC');
+  const again = await runAsync('plainhand-update.mjs', ['apply', '--version', 'v1.1.0', '--no-migrate', '--data-root', ws], { timeout: 60000, env });
+  assert.equal(again.status, 1, again.out);
+  assert.match(again.stderr, /could not stop everything it started.*Restart your computer/, again.out);
+  assert.equal(npmCount(), 1, 'the refused run started nothing');
+
+  // Rollback: a finished update on another checkout, then a rollback whose npm ci hangs.
+  const second = windowsStuckSetup('enospc-lock-rollback');
+  const updated = await runAsync('plainhand-update.mjs', ['apply', '--version', 'v1.1.0', '--no-migrate', '--data-root', second.ws], { timeout: 60000, env: { PLAINHAND_APP_ROOT: second.app } });
+  assert.equal(updated.status, 0, updated.out);
+  const rolled = await runAsync('plainhand-update.mjs', ['rollback', '--version', 'v1.0.0', '--data-root', second.ws], { timeout: 170000, env: { ...second.env, PLAINHAND_TEST_FAIL_STUCK_WRITES: 'lock,journal' } });
+  assert.equal(rolled.status, 1, rolled.out);
+  assert.match(rolled.stderr, /npm ci could not be confirmed stopped/, rolled.out);
+  assert.match(rolled.stderr, /^stuck: UPDATE_STUCK$/m, rolled.out);
+  assert.equal(second.npmCount(), 1, 'the rollback ran no second npm ci');
+  assert.equal(git(second.app, 'rev-parse', 'HEAD'), git(second.app, 'rev-parse', 'v1.0.0'), 'the code was left where the rollback stopped');
+  for (const file of Object.values(second.locks())) assert.equal(JSON.parse(read(file)).durable, true);
+  assertLocksHeldAfterExit(second.locks(), 'rollback lock ENOSPC');
+});
+
+test('on Windows Ctrl+C during npm ci stops it the same way a timeout does, and keeps the locks when that cannot be confirmed', { skip: process.platform === 'win32', timeout: 180000 }, async () => {
+  const { app, ws, env, npmCount, locks, taskkillLog } = windowsStuckSetup('sigint');
+  // A long npm ci timeout: only the signal stops it.
+  const child = spawn(process.execPath, [path.join(LIB, 'plainhand-update.mjs'), 'apply', '--version', 'v1.1.0', '--no-migrate', '--data-root', ws], {
+    cwd: TMP, stdio: ['ignore', 'pipe', 'pipe'],
+    env: { ...process.env, CAREER_OPS_TRACKER: '', CAREER_OPS_ADDITIONS: '', CAREER_OPS_ROOT: '', ...env, PLAINHAND_NPM_CI_TIMEOUT_MS: '600000' },
+  });
+  let stdout = '', stderr = '';
+  child.stdout.on('data', chunk => { stdout += chunk; });
+  child.stderr.on('data', chunk => { stderr += chunk; });
+  const closed = new Promise(resolve => child.once('close', (code, signal) => resolve({ code, signal })));
+  const deadline = Date.now() + 60_000;
+  while (npmCount() < 1 && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 50));
+  assert.equal(npmCount(), 1, 'npm ci started');
+  // Both locks were armed before npm ci started.
+  for (const file of Object.values(locks())) assert.equal(JSON.parse(read(file)).durable, true, 'armed before npm ci');
+  child.kill('SIGINT');
+  const { code } = await closed;
+  const out = stdout + stderr;
+  assert.equal(code, 130, out);
+  assert.match(stderr, /Stopping npm ci before exiting \(SIGINT\)/, out);
+  assert.match(stderr, /npm ci could not be confirmed stopped/, out);
+  assert.match(stderr, /^stuck: UPDATE_STUCK$/m, out);
+  const calls = read(taskkillLog).split('\n').filter(Boolean);
+  assert.ok(calls.includes('snapshot'), 'the process tree was checked before exiting');
+  assert.ok(calls.some(line => /^\/PID \d+ \/T \/F$/.test(line)), 'taskkill was asked to end npm\'s tree');
+  assert.ok(!calls.some(line => line.includes('999990')), 'the possible orphan was never killed blindly');
+  assert.equal(npmCount(), 1, 'no second npm ci ran');
+  assert.equal(git(app, 'rev-parse', 'HEAD'), git(app, 'rev-parse', 'v1.1.0'), 'the checkout was not switched back');
+  for (const file of Object.values(locks())) assert.equal(JSON.parse(read(file)).stuck, true, 'marked stuck');
+  assertLocksHeldAfterExit(locks(), 'SIGINT');
+});
+
+// Round 7 audit (Codex P1 #1): the locks are armed before npm ci starts. If that cannot be
+// written (a full disk), npm ci never starts, the code goes back, and the locks are released.
+test('plainhand-update does not start npm ci when the locks cannot be armed first', { timeout: 120000 }, async () => {
+  const app = plainhandCheckout();
+  const ws = workspace('ph-arm-fail');
+  const log = path.join(TMP, 'ph-arm-fail.log');
+  writeFileSync(log, '');
+  const result = await runAsync('plainhand-update.mjs', ['apply', '--version', 'v1.1.0', '--no-migrate', '--data-root', ws], { env: { PLAINHAND_APP_ROOT: app, FAKE_LOG: log, PLAINHAND_TEST_FAIL_STUCK_WRITES: 'arm' } });
+  assert.equal(result.status, 1, result.out);
+  assert.match(result.stderr, /npm ci was not started: Plainhand could not record the update in its lock file/);
+  assert.doesNotMatch(result.stderr, /stuck: UPDATE_STUCK/);
+  assert.doesNotMatch(read(log), /npm ci/, 'npm ci never ran');
+  assert.equal(git(app, 'rev-parse', 'HEAD'), git(app, 'rev-parse', 'v1.0.0'), 'the code went back');
+  assert.equal(existsSync(path.join(ws, 'data/plainhand/update.lock')), false, 'the workspace lock was released');
+  assert.equal(existsSync(path.join(app, '.git', 'plainhand-install.lock')), false, 'the install lock was released');
+});
+
+// Ctrl+C during npm ci that is confirmed stopped: the run ends with 130, the locks are
+// released, the journal is left for the next run to undo, and no second npm ci runs.
+test('Ctrl+C during npm ci exits only after npm is stopped, and leaves the update for the next run to undo', { skip: process.platform === 'win32', timeout: 120000 }, async () => {
+  const bin = path.join(TMP, 'sigint-npm-bin');
+  mkdirSync(bin, { recursive: true });
+  const runs = path.join(bin, 'runs.log');
+  writeFileSync(runs, '');
+  writeFileSync(path.join(bin, 'npm'), '#!/bin/sh\necho "$*" >> "$NPM_RUNS"\nexec sleep 600\n');
+  chmodSync(path.join(bin, 'npm'), 0o755);
+  const app = plainhandCheckout();
+  const ws = workspace('ph-sigint-posix');
+  const child = spawn(process.execPath, [path.join(LIB, 'plainhand-update.mjs'), 'apply', '--version', 'v1.1.0', '--no-migrate', '--data-root', ws], {
+    cwd: TMP, stdio: ['ignore', 'pipe', 'pipe'],
+    env: { ...process.env, PLAINHAND_APP_ROOT: app, PATH: `${bin}${path.delimiter}${FAKEBIN}${path.delimiter}${process.env.PATH}`, NPM_RUNS: runs },
+  });
+  let out = '';
+  child.stdout.on('data', chunk => { out += chunk; });
+  child.stderr.on('data', chunk => { out += chunk; });
+  const closed = new Promise(resolve => child.once('close', code => resolve(code)));
+  const deadline = Date.now() + 60_000;
+  while (!read(runs).trim() && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 50));
+  child.kill('SIGINT');
+  assert.equal(await closed, 130, out);
+  assert.match(out, /The update was stopped \(SIGINT\) while npm ci ran/);
+  assert.doesNotMatch(out, /stuck: UPDATE_STUCK/);
+  assert.equal(read(runs).split('\n').filter(Boolean).length, 1, 'no second npm ci ran');
+  assert.equal(existsSync(path.join(ws, 'data/plainhand/update.lock')), false, 'the workspace lock was released');
+  assert.equal(existsSync(path.join(app, '.git', 'plainhand-install.lock')), false, 'the install lock was released');
+  const journals = readdirSync(path.join(ws, 'data/plainhand/backups')).filter(name => name.startsWith('update-'));
+  assert.equal(JSON.parse(read(path.join(ws, 'data/plainhand/backups', journals[0], 'UPDATE.json'))).status, 'switching', 'left for the next run to undo');
 });
 
 // Round 5 audit (Claude P2-2): a local-api.json left behind by a server that is gone, whose

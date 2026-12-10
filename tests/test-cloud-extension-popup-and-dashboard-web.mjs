@@ -1679,6 +1679,78 @@ test('a hold that cannot cover requestSubmit puts submit back exactly, and an un
   } finally { await browser.close(); }
 });
 
+// Round 7 audit (Codex P2): the hold's two-minute limit is enforced by the clock, not only
+// by its timer. Reproduced in Chromium: a 100 ms hold still blocked a submit at 150 ms
+// because the page kept its thread busy and the expiry timer had not run yet. Now every
+// submit event and every held method checks the time first and, once it is up, ends the
+// hold and lets that very submit through.
+test('an expired hold lets a submit through even when a busy page kept its expiry timer from running', { timeout: 60000 }, async () => {
+  const browser = attachBrowserCoverage(await chromium.launch({ headless: true }), 'cloud-extension-fill-interlock-clock');
+  const { hold, unhold } = await workerInterlock();
+  try {
+    const page = await browser.newPage();
+    await page.setContent('<form id="app" action="about:blank"><button id="send">Send</button></form><script>window.__sent = 0; document.getElementById("app").addEventListener("submit", e => { e.preventDefault(); window.__sent++; });</script>');
+    // The submit event, dispatched before the page yields to its event loop.
+    assert.equal(await hold(page, 100, 'fill-busy'), true);
+    const viaEvent = await page.evaluate(() => {
+      const start = performance.now();
+      while (performance.now() - start < 150) { /* the page keeps the thread busy */ }
+      const form = document.getElementById('app');
+      form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+      return {
+        sent: window.__sent,
+        hold: typeof window.__plainhandFillInterlock,
+        native: [/\[native code\]/.test(HTMLFormElement.prototype.submit), /\[native code\]/.test(HTMLFormElement.prototype.requestSubmit)],
+      };
+    });
+    assert.deepEqual(viaEvent, { sent: 1, hold: 'undefined', native: [true, true] }, 'the submit went through, and the page\'s own methods are back at once');
+    // The held method, called first, before the page yields.
+    assert.equal(await hold(page, 100, 'fill-busy-2'), true);
+    const viaMethod = await page.evaluate(() => {
+      const start = performance.now();
+      while (performance.now() - start < 150) { /* busy */ }
+      document.getElementById('app').requestSubmit();
+      return { sent: window.__sent, hold: typeof window.__plainhandFillInterlock, native: /\[native code\]/.test(HTMLFormElement.prototype.requestSubmit) };
+    });
+    assert.deepEqual(viaMethod, { sent: 2, hold: 'undefined', native: true }, 'requestSubmit() went through once the time was up');
+    // Within its time the hold still blocks, busy page or not.
+    assert.equal(await hold(page, 60000, 'fill-live'), true);
+    const live = await page.evaluate(() => {
+      const start = performance.now();
+      while (performance.now() - start < 150) { /* busy */ }
+      document.getElementById('app').dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+      document.getElementById('app').requestSubmit();
+      return { sent: window.__sent, active: window.__plainhandFillInterlock?.active };
+    });
+    assert.deepEqual(live, { sent: 2, active: true }, 'a hold within its time blocks both');
+    assert.deepEqual(await unhold(page, 'fill-live'), { blocked: 2 });
+    await page.close();
+  } finally { await browser.close(); }
+});
+
+// Round 7 audit (Claude nit): an input handler that routes the page to another role stops
+// the fill before change is fired on the now stale field.
+test('content script fires no change on a field whose input handler routed the page to another role', { timeout: 60000 }, async () => {
+  const browser = attachBrowserCoverage(await chromium.launch({ headless: true }), 'cloud-extension-fill-input-route');
+  const ORIGIN = 'https://employer.example';
+  try {
+    const { page, read, dom } = await guardPage(browser, `<script>
+      document.addEventListener('DOMContentLoaded', () => document.getElementById('first').addEventListener('input', () => history.replaceState(null, '', '#/jobs/2')));
+    </script>`);
+    await page.evaluate(() => history.replaceState(null, '', '#/jobs/1'));
+    await page.evaluate(() => { window.__events.length = 0; });
+    const target = read.fields.find(item => item.label === 'First Name');
+    const result = await page.evaluate(request => globalThis.__plainhand.fill(request), {
+      fields: [target], answers: { [target.id]: 'Riley' }, expectedUrl: `${ORIGIN}/apply#/jobs/1`, expectedOrigin: ORIGIN,
+    });
+    assert.equal(result.reason, 'page-changed', JSON.stringify(result));
+    const events = (await dom()).events.filter(event => event.endsWith(':first'));
+    assert.ok(events.some(event => event.startsWith('input:')), `the input was written: ${events.join(' ')}`);
+    assert.ok(!events.some(event => event.startsWith('change:')), `no change was fired after the route moved: ${events.join(' ')}`);
+    await page.close();
+  } finally { await browser.close(); }
+});
+
 // Round 3 audit (Codex P1): a challenge inside an open shadow root is still a challenge.
 test('content script finds a visible CAPTCHA inside open shadow roots, however deep', { timeout: 60000 }, async () => {
   const browser = attachBrowserCoverage(await chromium.launch({ headless: true }), 'cloud-extension-fill-challenge');

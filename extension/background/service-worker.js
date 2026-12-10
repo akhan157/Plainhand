@@ -139,8 +139,16 @@ export function installFillInterlock(expiryMs = 120000, holdId = null) {
   // window.setTimeout or clearTimeout cannot keep the expiry from running or cancel it.
   const setTimer = window.setTimeout.bind(window);
   const clearTimer = window.clearTimeout.bind(window);
+  // The clock as it is now, for the same reason. The hold ends at expiresAt even when the
+  // page keeps its thread busy past it and the expiry timer has not run yet: every submit
+  // and every held method checks the time itself first.
+  const clock = Date.now.bind(Date);
+  const wait = Number(expiryMs) > 0 && Number.isFinite(Number(expiryMs)) ? Number(expiryMs) : 120000;
+  const expiresAt = clock() + wait;
   const proto = HTMLFormElement.prototype;
   const state = { active: true, blocked: 0, timer: null };
+  // Ends the hold (and lets this submit through) once its time is up. Defined below.
+  let expireIfDue = () => false;
   const note = () => {
     state.blocked++;
     try { document.dispatchEvent(new CustomEvent('plainhand:blocked-submit')); } catch {}
@@ -149,7 +157,7 @@ export function installFillInterlock(expiryMs = 120000, holdId = null) {
   // on document or the form. (A capture listener the page put on window before this
   // one still runs first.)
   const onSubmit = event => {
-    if (!state.active) return;
+    if (!state.active || expireIfDue()) return;
     event.preventDefault();
     event.stopImmediatePropagation();
     note();
@@ -171,7 +179,7 @@ export function installFillInterlock(expiryMs = 120000, holdId = null) {
       const original = proto[name];
       if (typeof original !== 'function') continue;
       const hold = function (...args) {
-        if (state.active) { note(); return undefined; }
+        if (state.active && !expireIfDue()) { note(); return undefined; }
         return original.apply(this, args);
       };
       originals[name] = original;
@@ -195,7 +203,7 @@ export function installFillInterlock(expiryMs = 120000, holdId = null) {
   };
   // The record the page sees: no id, no way to end it without the id.
   const record = Object.freeze({
-    get active() { return state.active; },
+    get active() { return state.active && !expireIfDue(); },
     get blocked() { return state.blocked; },
     owns: id => id === holdId,
     release: id => (id === holdId ? end() : false),
@@ -204,12 +212,17 @@ export function installFillInterlock(expiryMs = 120000, holdId = null) {
     if (window[KEY] !== record) return;
     try { delete window[KEY]; } catch {}
   };
-  const wait = Number(expiryMs);
+  expireIfDue = () => {
+    if (clock() < expiresAt) return false;
+    try { end(); } catch {}
+    forget();
+    return true;
+  };
   state.timer = setTimer(() => {
     state.timer = null;
     try { end(); } catch {}
     forget();
-  }, Number.isFinite(wait) && wait > 0 ? wait : 120000);
+  }, wait);
   try {
     Object.defineProperty(window, KEY, { configurable: true, enumerable: false, writable: false, value: record });
   } catch (error) {

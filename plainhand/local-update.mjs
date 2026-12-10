@@ -37,6 +37,9 @@ const QUIESCE_POLL_MS = 50;
 // (after stopping that leftover) instead of waiting for the overall timeout.
 const EXIT_STDIO_WAIT_MS = 2_000;
 export const UPDATE_STUCK_MESSAGE = 'The update was stopped, but part of it is still running and could not be ended. To keep your saved work safe, Plainhand will not save changes or start another update until it is restarted. Quit Plainhand (type plainhand stop in Terminal, or restart your computer), then open it again.';
+// The CLI updater reported itself stuck (its "stuck: UPDATE_STUCK" marker): it kept both
+// update locks on disk, marked for this boot, so quitting Plainhand does not lift the pause.
+export const UPDATE_STUCK_REBOOT_MESSAGE = 'The update was stopped, but part of it may still be running and could not be confirmed stopped. To keep your saved work safe, Plainhand will not save changes or start another update until your computer restarts. Restart your computer, then open Plainhand and run the update again.';
 const MAX_CAPTURE_BYTES = 32 * 1024;
 
 export const isCheckoutRoot = appRoot => existsSync(path.join(appRoot, '.git'));
@@ -58,6 +61,7 @@ export function parseUpdateStep(line) {
 
 export function friendlyUpdateError(rawMessage, kind = 'installer') {
   const text = String(rawMessage || '').trim();
+  if (/^stuck: UPDATE_STUCK\s*$/m.test(text)) return UPDATE_STUCK_REBOOT_MESSAGE;
   if (/still running after it was stopped|UPDATE_STUCK/i.test(text)) return UPDATE_STUCK_MESSAGE;
   // Our own timeout: never mistaken for a connection problem, and never promises that
   // nothing changed (the update may have got part-way).
@@ -195,22 +199,24 @@ export async function stopProcessTree(child, { platform = process.platform, grac
 
 // Windows: the pids of processes descended from `rootPid` that are still running, false
 // when there are none, or null when it cannot be told. Windows does not re-parent orphans,
-// so a process whose parent is the exited updater still names it as its parent.
-// A parent id only counts while a process with that id is running AND was created no
-// later than the child: a pid is recycled, and a process created after the child cannot
-// be its parent (the real parent exited and the child is an orphan). The same rule keeps
-// the walk from adopting the children of a newer process that reused a pid in the tree.
-// A descendant whose own parent (an intermediate npm or cmd) already exited names a
-// parent that is no longer running, so no walk from the root reaches it. When the
-// updater's launch time is known (`since`, epoch ms, or the root's own creation time), any
-// process started at or after it (or with no creation time) whose parent is not running is
-// counted too, with everything under it, as possibly the updater's: those pids are listed
-// in `.unowned` on the result, so the caller waits for them but never kills them.
-// `childExited`: the root itself has exited, so a process now running with its pid is
-// someone else. The root pid is then never reported (nobody may kill it), and only
-// processes created before that newcomer are taken as the root's children.
+// so a process whose parent exited still names that parent's (possibly reused) pid.
+//
+// Only a process proven to be the updater's may be killed: the root itself while it is
+// still running (`childExited` false and present in the snapshot), and processes reached
+// from it through parents that are all running, each created no earlier than its parent,
+// and (when the launch time `since`, epoch ms, is known) no earlier than the launch. A pid
+// is recycled, so a parent id alone proves nothing: a process created before the launch
+// cannot have been started by this updater and is ignored altogether.
+//
+// Everything else that may be the updater's is listed in `.unowned`: the caller waits for
+// it (the update stays stuck while it runs) but never kills it. That is any process
+// started at or after the launch (or with no creation time) whose parent is not running,
+// with everything under it. Once the root has exited (`childExited`), nothing is owned any
+// more: its children still name its pid, which may now be another program's, so they are
+// at most unowned. A process now running under the root's pid is someone else (it is never
+// reported); its own children, created after it, have a running parent and are not
+// orphans of the updater.
 const FILETIME_EPOCH_OFFSET_MS = 11_644_473_600_000;
-const SNAPSHOT_SLACK_100NS = 2_000 * 10_000;
 export const epochMsToFileTime = ms => (ms + FILETIME_EPOCH_OFFSET_MS) * 10_000;
 export function windowsTreeAlive(rootPid, { exec = null, since = null, self = process.pid, childExited = false } = {}) {
   const query = "Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId,@{n='Created';e={$_.CreationDate.ToFileTimeUtc()}} | ConvertTo-Json -Compress";
@@ -234,27 +240,28 @@ export function windowsTreeAlive(rootPid, { exec = null, since = null, self = pr
     children.get(parent).push(row);
   }
   const createdOf = row => Number(row?.Created) || 0;
-  // Is `row`'s parent the process that is running under that pid now?
+  const sinceMs = Number(since);
+  // No backward slack: the launch time is taken before the updater is spawned.
+  const launch = Number.isFinite(sinceMs) && sinceMs > 0 ? epochMsToFileTime(sinceMs) : null;
+  const liveRoot = childExited ? null : byPid.get(rootPid) || null;
+  const rootCreated = createdOf(liveRoot) || null;
+  // Is `row`'s parent the process that is running under that pid now? For the root's pid
+  // after it exited, that needs both creation times: the newcomer must be no newer than
+  // the child.
   const parentLive = row => {
     const parentId = Number(row?.ParentProcessId);
-    if (childExited && parentId === rootPid) return false;
     const parent = byPid.get(parentId);
     if (!parent) return false;
     const parentCreated = createdOf(parent);
     const created = createdOf(row);
+    if (parentId === rootPid && !liveRoot) return Boolean(parentCreated && created && parentCreated <= created);
     return !(parentCreated && created && parentCreated > created);
   };
-  const liveRoot = childExited ? null : byPid.get(rootPid) || null;
-  // After the root exited, a process now holding its pid marks where its children end.
-  const reuser = childExited ? byPid.get(rootPid) || null : null;
   const found = [];
-  if (liveRoot) found.push(rootPid);
-  const rootCreated = createdOf(liveRoot) || null;
-  const sinceMs = Number(since);
-  const sinceCutoff = Number.isFinite(sinceMs) && sinceMs > 0 ? epochMsToFileTime(sinceMs) - SNAPSHOT_SLACK_100NS : null;
-  const cutoff = rootCreated || sinceCutoff;
+  const unowned = [];
   const seen = new Set([rootPid]);
-  const walk = (start, startCreated, { before = 0, after = 0 } = {}) => {
+  // Unowned: everything under `start` (fail closed on a missing creation time).
+  const walkUnowned = (start, startCreated) => {
     const queue = [[start, startCreated]];
     while (queue.length) {
       const [at, atCreated] = queue.shift();
@@ -262,37 +269,53 @@ export function windowsTreeAlive(rootPid, { exec = null, since = null, self = pr
         const id = Number(row.ProcessId);
         if (!Number.isInteger(id) || seen.has(id)) continue;
         const created = createdOf(row);
-        // Created before its supposed parent: the child of an earlier holder of that pid.
         if (atCreated && created && created < atCreated) continue;
-        if (at === start && after && created && created < after) continue;
-        if (at === start && before && created && created >= before) continue;
+        seen.add(id);
+        found.push(id);
+        unowned.push(id);
+        queue.push([id, created]);
+      }
+    }
+  };
+  // Owned: the live root and what it started, through running parents only.
+  if (liveRoot) {
+    found.push(rootPid);
+    const queue = [[rootPid, rootCreated]];
+    while (queue.length) {
+      const [at, atCreated] = queue.shift();
+      for (const row of children.get(at) || []) {
+        const id = Number(row.ProcessId);
+        if (!Number.isInteger(id) || seen.has(id)) continue;
+        const created = createdOf(row);
+        // No creation time: it may be ours, but that is not proven (waited for, not killed).
+        if (!created) { seen.add(id); found.push(id); unowned.push(id); walkUnowned(id, 0); continue; }
+        // Older than its supposed parent or the launch: the child of an earlier holder of
+        // that pid, never killed (the orphan pass below decides whether it matters).
+        if ((atCreated && created < atCreated) || (launch && created < launch)) continue;
         seen.add(id);
         found.push(id);
         queue.push([id, created]);
       }
     }
-  };
-  if (liveRoot) walk(rootPid, rootCreated);
-  else {
-    // The root is gone: its children still name it. Only those started after it was
-    // launched (when that is known), and before any newcomer took its pid, are its own.
-    walk(rootPid, 0, { after: sinceCutoff || 0, before: createdOf(reuser) });
   }
-  const unowned = [];
-  if (cutoff) {
-    for (const row of rows) {
-      const id = Number(row?.ProcessId);
-      // 0 and 4 are the idle and System processes; this process is the one asking.
-      if (!Number.isInteger(id) || id <= 4 || id === self || seen.has(id) || parentLive(row)) continue;
-      if (childExited && id === rootPid) continue;
-      const created = createdOf(row);
+  const cutoff = launch || rootCreated;
+  for (const row of rows) {
+    const id = Number(row?.ProcessId);
+    // 0 and 4 are the idle and System processes; this process is the one asking.
+    if (!Number.isInteger(id) || id <= 4 || id === self || seen.has(id) || parentLive(row)) continue;
+    if (id === rootPid) continue; // a newcomer under the exited root's pid
+    const created = createdOf(row);
+    if (cutoff) {
+      // Started before the launch: never this updater's.
       if (created && created < cutoff) continue;
-      const before = found.length;
-      seen.add(id);
-      found.push(id);
-      walk(id, created);
-      unowned.push(...found.slice(before));
+    } else if (Number(row?.ParentProcessId) !== rootPid) {
+      // Launch time unknown: only processes naming the root are suspects.
+      continue;
     }
+    seen.add(id);
+    found.push(id);
+    unowned.push(id);
+    walkUnowned(id, created);
   }
   if (!found.length) return false;
   if (unowned.length) Object.defineProperty(found, 'unowned', { value: unowned });
@@ -401,7 +424,7 @@ export function runApplyProcess({ appRoot, dataRoot, onStep, timeoutMs = APPLY_T
       let outcome;
       // The CLI updater could not stop something it started (npm ci) and kept its locks:
       // the run is stuck, not merely failed.
-      if (code !== 0 && /^stuck: UPDATE_STUCK\s*$/m.test(stderr)) outcome = Object.assign(new Error(stderr.trim()), { code: 'UPDATE_STUCK' });
+      if (code !== 0 && /^stuck: UPDATE_STUCK\s*$/m.test(stderr)) outcome = Object.assign(new Error(stderr.trim()), { code: 'UPDATE_STUCK', bootScoped: true });
       else if (code !== 0) outcome = new Error(stderr.trim() || stdout.trim() || `Updater exited with status ${code}`);
       else {
         const line = stdout.trim().split(/\r?\n/).filter(Boolean).pop();
@@ -556,7 +579,7 @@ export function createLocalUpdater({
 
   async function start() {
     if (job.stuck) {
-      throw Object.assign(new Error(UPDATE_STUCK_MESSAGE), { statusCode: 409, code: 'UPDATE_STUCK' });
+      throw Object.assign(new Error(job.error || UPDATE_STUCK_MESSAGE), { statusCode: 409, code: 'UPDATE_STUCK' });
     }
     if (job.state === 'updating' || job.state === 'restarting') {
       return { started: false, status: snapshot() };
@@ -658,7 +681,7 @@ export function createLocalUpdater({
           // shown as failed, with stuck: true, until Plainhand is restarted.
           lockToken = null;
           log?.(`Local update stuck: ${error.message}`);
-          setJob({ state: 'failed', stuck: true, kind, error: UPDATE_STUCK_MESSAGE, fallbackCommand: fallbackCommandForKind(kind), finishedAt: now() });
+          setJob({ state: 'failed', stuck: true, kind, error: error.bootScoped ? UPDATE_STUCK_REBOOT_MESSAGE : UPDATE_STUCK_MESSAGE, fallbackCommand: fallbackCommandForKind(kind), finishedAt: now() });
           return;
         }
         releaseLock();
