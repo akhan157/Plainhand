@@ -475,6 +475,9 @@ test('landing page: every demo works by mouse and keyboard — documents, calibr
       for (const key of ['ArrowRight', 'ArrowRight', 'ArrowLeft']) stage.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }));
     });
     assert.equal(await count.textContent(), 'Step 2 of 6');
+    assert.equal(await page.locator('#how').getAttribute('data-route'), 'local', 'local install is the default route');
+    await page.locator('label:has(input[name="route"][value="web"])').click();
+    await said(page, /steps for the website/);
     await page.locator('label:has(input[name="route"][value="local"])').click();
     await said(page, /steps for your own computer/);
     await page.locator('label:has(input[name="route"][value="web"])').click();
