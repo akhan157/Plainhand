@@ -124,7 +124,18 @@ const QUERY_POSTING_ID = /^(?:gh_jid|job_?id|jid|posting_?id|req_?id|requisition
 const TRACKING_PARAM = /^(?:utm_.*|source|src|ref|referrer|gh_src|lever-source|lever-origin|fbclid|gclid|mc_cid|mc_eid|lang|locale|hl)$/i;
 const GREENHOUSE_HOST = /(^|\.)greenhouse\.io$/i;
 const GREENHOUSE_ID = /^\d{4,20}$/;
-const EMPTY = Object.freeze({ keys: [], ghId: null, ghSlug: null, postingId: null, base: null, params: null, host: null });
+const EMPTY = Object.freeze({ keys: [], ghId: null, ghSlug: null, postingId: null, base: null, params: null, host: null, route: null });
+// A single-page careers site that routes by fragment (/careers#/jobs/1, /careers#!/jobs/1)
+// names its posting there, so the route is part of the posting's identity. Any other
+// fragment (#apply, #section-2) is a place on the page and is ignored.
+function hashRoute(value) {
+  let hash;
+  try { hash = new URL(value).hash; } catch { return null; }
+  const route = hash.match(/^#!?(\/.*)$/)?.[1];
+  if (!route) return null;
+  const clean = route.replace(/\/+$/, '');
+  return clean || '/';
+}
 export function postingKeys(value) {
   let href;
   try { href = jobUrl(value); } catch { return { ...EMPTY }; }
@@ -135,6 +146,7 @@ export function postingKeys(value) {
     const id = boardId(url);
     return { ...EMPTY, keys: id ? [`${host.replace(/^www\./, '')}:${id}`] : [], host };
   }
+  const route = hashRoute(value);
   const stepless = path.replace(/\/(apply|application)$/i, '');
   const base = url.origin + stepless;
   // Greenhouse ids only where they are Greenhouse's: ?gh_jid= on any site (an employer
@@ -143,21 +155,33 @@ export function postingKeys(value) {
   const greenhouse = GREENHOUSE_HOST.test(host);
   const embed = greenhouse && /^\/embed\/job_app$/i.test(path);
   const boardPath = greenhouse ? stepless.match(/^\/([^/]+)\/jobs\/(\d{4,20})$/) : null;
-  const ghSlug = (embed ? url.searchParams.get('for') : boardPath && boardPath[1].toLowerCase() !== 'embed' ? boardPath[1] : null)?.toLowerCase() || null;
   const ghIds = new Set();
   const queryIds = new Set();
-  // Every non-tracking parameter, by lowercased name, with its lowercased value(s).
+  // Every non-tracking parameter, by name exactly as written, with its value(s) exactly
+  // as written: an opaque posting id or token is case-sensitive (?token=ABC12 is not
+  // ?token=abc12). A name repeated with different values (?for=acme&for=beta,
+  // ?job=1&job=2) names two things at once, and such an address is no single posting.
   const params = new Map();
+  let repeated = false;
   for (const [key, raw] of url.searchParams) {
-    const id = raw.trim().toLowerCase();
+    const id = raw.trim();
     const name = key.toLowerCase();
-    if (!TRACKING_PARAM.test(key)) params.set(name, [...(params.get(name) || []), id].sort());
+    if (!TRACKING_PARAM.test(key)) {
+      const seen = params.get(key);
+      if (seen && seen !== id) repeated = true;
+      params.set(key, id);
+    }
     if (!id) continue;
     if (QUERY_POSTING_ID.test(key) || (embed && name === 'token')) {
       queryIds.add(id);
       if ((name === 'gh_jid' || name === 'token') && GREENHOUSE_ID.test(id)) ghIds.add(id);
     }
   }
+  if (repeated) return { ...EMPTY, host, contradictory: true };
+  const slugs = embed ? url.searchParams.getAll('for').map(slug => slug.trim().toLowerCase()).filter(Boolean) : [];
+  if (new Set(slugs).size > 1) return { ...EMPTY, host, contradictory: true };
+  // A company slug is a name, not an opaque id: Greenhouse treats it case-insensitively.
+  const ghSlug = (embed ? slugs[0] : boardPath && boardPath[1].toLowerCase() !== 'embed' ? boardPath[1] : null)?.toLowerCase() || null;
   if (boardPath) ghIds.add(boardPath[2]);
   const ids = new Set([...ghIds, ...queryIds]);
   // Two different ids in one address are not one posting: match nothing.
@@ -166,17 +190,22 @@ export function postingKeys(value) {
   const ghId = ghIds.size ? [...ghIds][0] : null;
   // With an id in the query, the queryless path names every posting on the site, so
   // it is never a key: only the whole address and the id under this page are.
-  const keys = queryIds.size ? [href, `${base}#posting=${postingId}`] : [href, url.origin + path, base];
-  return { keys, ghId, ghSlug, postingId, queryId: queryIds.size > 0, base, params, host, greenhouse };
+  let keys = queryIds.size ? [href, `${base}#posting=${postingId}`] : [href, url.origin + path, base];
+  // A routed fragment is part of every key: /careers#/jobs/1 is not /careers#/jobs/2.
+  if (route) keys = keys.map(key => `${key}#route=${route}`);
+  return { keys, ghId, ghSlug, postingId, queryId: queryIds.size > 0, base, params, host, greenhouse, route };
 }
-// A Greenhouse company slug and an employer's own host agree when one names the other
-// ("acme" and careers.acme.example). Letters and digits only, so "acme-robotics" and
-// acmerobotics.example agree too.
+// A Greenhouse company slug and an employer's own host agree when the slug is one of the
+// host's whole labels, or one whole hyphen-separated part of a label ("acme" and
+// acme.example, careers.acme.example, acme-inc.example), or the same letters and digits
+// as a whole label ("acme-robotics" and acmerobotics.example). A shorter piece of a
+// label ("ac" in careers.acme.example) is not the employer's name.
 const alnum = value => String(value || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+const GENERIC_LABEL = new Set(['www', 'com', 'jobs', 'job', 'careers', 'career', 'boards', 'apply', 'example', 'inc', 'co', 'net', 'org', 'io']);
 function slugFitsHost(slug, host) {
   const name = alnum(slug);
-  if (!name || name.length < 2) return false;
-  return host.split('.').some(label => { const part = alnum(label); return part.length >= 2 && (part === name || part.includes(name) || name.includes(part)) && !['www', 'com', 'jobs', 'careers', 'boards', 'example'].includes(part); });
+  if (name.length < 2 || GENERIC_LABEL.has(name)) return false;
+  return String(host || '').toLowerCase().split('.').some(label => alnum(label) === name || label.split('-').some(part => alnum(part) === name));
 }
 // A Greenhouse job id says which saved role a page is only when both addresses carry a
 // real Greenhouse id and Greenhouse itself serves the page, or the page is on the saved
@@ -194,17 +223,19 @@ function ghIdTrusted(page, known) {
   if (known.greenhouse) return true;
   return !page.ghSlug || slugFitsHost(page.ghSlug, known.host);
 }
-// Two addresses on the same path whose non-tracking query parameters disagree (any
-// parameter both carry with different values), or where only one names its posting.
+// Two addresses on the same path whose non-tracking query parameters disagree: a
+// parameter both carry with different values, or one only one of them carries
+// (?token=ABC12 against the bare path, ?posting=aa against bare /apply), or whose
+// fragment routes differ (/careers#/jobs/1 against #/jobs/2, or against no route).
 function queryContradiction(page, known) {
   if (!page.params || !known.params || !page.base || page.base !== known.base) return false;
-  for (const [name, values] of page.params) {
-    const other = known.params.get(name);
-    if (other && other.join('\u0000') !== values.join('\u0000')) return true;
+  if ((page.route || null) !== (known.route || null)) return true;
+  if (page.params.size !== known.params.size) return true;
+  for (const [name, value] of page.params) {
+    if (!known.params.has(name) || known.params.get(name) !== value) return true;
   }
   return false;
 }
-const postingIdOnOneSide = (page, known) => page.base && page.base === known.base && Boolean(page.queryId) !== Boolean(known.queryId);
 // 'match', 'conflict' (the same site or Greenhouse posting family, contradicting ids,
 // parameters or company), or 'none'.
 function relation(page, known) {
@@ -215,7 +246,6 @@ function relation(page, known) {
   if (page.ghId && known.ghId && page.ghId !== known.ghId) return related ? 'conflict' : 'none';
   if (page.ghSlug && known.ghSlug && page.ghSlug !== known.ghSlug) return page.ghId && page.ghId === known.ghId ? 'conflict' : 'none';
   if (queryContradiction(page, known)) return 'conflict';
-  if (postingIdOnOneSide(page, known)) return 'none';
   if (known.keys.some(key => page.keys.includes(key)) || ghIdTrusted(page, known)) return 'match';
   // A Greenhouse address and an employer page carrying the same Greenhouse id whose
   // company does not fit the employer: the same id claimed by two companies.

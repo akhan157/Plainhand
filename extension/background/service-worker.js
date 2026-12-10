@@ -109,15 +109,25 @@ export async function blobToBase64(blob) {
 // sends the form when Plainhand picks a choice is held: nothing is sent, the attempt is
 // counted, and fill.js (in the extension's world) hears of it through a
 // 'plainhand:blocked-submit' event and stops. Self-contained: Chrome serialises it.
-export function installFillInterlock() {
+//
+// All or nothing: if either method cannot be held (a page that made it read-only), the
+// one already held is put back and the submit listener removed before the error goes
+// back to the worker, which then fills nothing. And it ends by itself after expiryMs, so
+// a worker that Chrome stops between install and release never leaves the page's own
+// Submit dead until reload.
+export function installFillInterlock(expiryMs = 120000) {
   const existing = window.__plainhandFillInterlock;
-  if (existing && existing.active) return true;
+  // A hold left over from a fill whose worker never released it: end it, then start a
+  // fresh one with its own full expiry.
+  if (existing && typeof existing.release === 'function') { try { existing.release(); } catch {} }
   const proto = HTMLFormElement.prototype;
-  const state = { active: true, blocked: 0 };
+  const state = { active: true, blocked: 0, timer: null };
   const note = () => {
     state.blocked++;
     try { document.dispatchEvent(new CustomEvent('plainhand:blocked-submit')); } catch {}
   };
+  // On window, in the capture phase: the first stop a submit event makes, so a page
+  // listener on document cannot stop it before Plainhand sees it.
   const onSubmit = event => {
     if (!state.active) return;
     event.preventDefault();
@@ -125,25 +135,50 @@ export function installFillInterlock() {
     note();
   };
   const originals = {}, held = {};
-  for (const name of ['submit', 'requestSubmit']) {
-    const original = proto[name];
-    if (typeof original !== 'function') continue;
-    originals[name] = original;
-    held[name] = function (...args) {
-      if (state.active) { note(); return undefined; }
-      return original.apply(this, args);
-    };
-    proto[name] = held[name];
+  const restore = () => {
+    for (const name of Object.keys(held)) {
+      if (proto[name] !== held[name]) continue;
+      try { proto[name] = originals[name]; } catch {}
+      if (proto[name] === held[name]) {
+        try { Object.defineProperty(proto, name, { value: originals[name], writable: true, configurable: true, enumerable: false }); } catch {}
+      }
+    }
+    window.removeEventListener('submit', onSubmit, true);
+  };
+  window.addEventListener('submit', onSubmit, true);
+  try {
+    for (const name of ['submit', 'requestSubmit']) {
+      const original = proto[name];
+      if (typeof original !== 'function') continue;
+      const hold = function (...args) {
+        if (state.active) { note(); return undefined; }
+        return original.apply(this, args);
+      };
+      originals[name] = original;
+      held[name] = hold;
+      proto[name] = hold;
+      // A read-only method ignores the assignment outside strict mode: check it took.
+      if (proto[name] !== hold) { delete held[name]; throw new Error(`Plainhand could not hold form.${name}().`); }
+    }
+  } catch (error) {
+    state.active = false;
+    restore();
+    throw error;
   }
-  document.addEventListener('submit', onSubmit, true);
   state.release = () => {
+    if (state.timer !== null) { try { clearTimeout(state.timer); } catch {} state.timer = null; }
     state.active = false;
     // Put the page's own methods back (unless the page replaced them since; ours then
     // passes straight through because it is no longer active).
-    for (const name of Object.keys(held)) if (proto[name] === held[name]) proto[name] = originals[name];
-    document.removeEventListener('submit', onSubmit, true);
+    restore();
     return state.blocked;
   };
+  const wait = Number(expiryMs);
+  state.timer = setTimeout(() => {
+    state.timer = null;
+    try { state.release(); } catch {}
+    if (window.__plainhandFillInterlock === state) { try { delete window.__plainhandFillInterlock; } catch { window.__plainhandFillInterlock = undefined; } }
+  }, Number.isFinite(wait) && wait > 0 ? wait : 120000);
   window.__plainhandFillInterlock = state;
   return true;
 }
@@ -156,22 +191,55 @@ export function releaseFillInterlock() {
   try { delete window.__plainhandFillInterlock; } catch { window.__plainhandFillInterlock = undefined; }
   return { blocked };
 }
-async function inMainWorld(target, func) {
+// Runs func in the page's own world in exactly the target document. Throws when Chrome
+// could not run it, so a caller that needs it to have worked can refuse.
+async function mainWorld(target, func, args = []) {
+  const results = await chrome.scripting.executeScript({ target, world: 'MAIN', func, args });
+  return (results || []).map(result => result?.result);
+}
+async function inMainWorld(target, func, args = []) {
+  try { return await mainWorld(target, func, args); } catch { return null; }
+}
+// Holds submit in every target or in none: true only when each install confirmed.
+async function holdSubmit(targets) {
+  const done = [];
   try {
-    const results = await chrome.scripting.executeScript({ target, world: 'MAIN', func });
-    return (results || []).map(result => result?.result);
-  } catch { return null; }
+    for (const target of targets) {
+      done.push(target);
+      const results = await mainWorld(target, installFillInterlock);
+      if (!results.length || !results.every(result => result === true)) throw new Error('not held');
+    }
+    return true;
+  } catch {
+    for (const target of done) await inMainWorld(target, releaseFillInterlock);
+    return false;
+  }
 }
 
 export const SUBMIT_BLOCKED = 'Something on this page tried to send the application while Plainhand was filling it. Plainhand blocked it and stopped, so nothing was sent. Check the form, finish it yourself, and submit it yourself when you are ready.';
 const SECURITY_CHECK = 'This page has a security check. Complete it yourself, then click Fill this page again.';
+const AROUND_UNCHECKED = 'Plainhand could not check the page around this form for a security check, so nothing was entered. Reload the page and click Fill this page again.';
 const fieldCount = count => `${count} ${count === 1 ? 'field' : 'fields'}`;
 
 // ── an embedded form and the page around it ─────────────────────────────────
 // Application sites that employers embed in their own careers pages.
 const ATS_EMBED_HOST = /(^|\.)(greenhouse\.io|ashbyhq\.com|lever\.co|workable\.com|smartrecruiters\.com|jobvite\.com|icims\.com|myworkdayjobs\.com|bamboohr\.com|recruitee\.com|teamtailor\.com|breezy\.hr)$/i;
-// Query parameters through which an employer page names the posting it embeds.
-const TOP_POSTING_PARAM = /^(?:gh_jid|ashby_jid|lever_?id|job_?id|jid|posting_?id|req_?id|requisition_?id|job|id|opportunity_?id|token)$/i;
+// Query parameters through which a page names the posting it is or embeds: the same
+// names the matcher on the Plainhand side reads (plainhand/cloud/extension-api.mjs
+// QUERY_POSTING_ID, plus the ATS names an employer page passes to its embed).
+const TOP_POSTING_PARAM = /^(?:gh_jid|ashby_jid|lever_?id|job_?id|jid|posting_?id|req_?id|requisition_?id|job|id|opportunity_?id|career_job_req_id|job_?req_?id|pid|token)$/i;
+// The posting ids an address names in its query, exactly as written (opaque ids are
+// case-sensitive: ABC12 is not abc12). null when it names two different ones, by two
+// names or by one name repeated (?job=1&job=2): such an address is no single posting.
+export function postingIdsOf(url) {
+  const ids = new Set();
+  for (const [key, value] of url.searchParams) {
+    if (!TOP_POSTING_PARAM.test(key)) continue;
+    const id = value.trim();
+    if (id) ids.add(id);
+  }
+  return ids.size > 1 ? null : ids;
+}
 // The registrable part of a host, roughly: the last two labels, or three for a
 // two-letter country code under a short second level (acme.co.uk).
 function siteOf(hostname) {
@@ -180,17 +248,20 @@ function siteOf(hostname) {
   return labels.slice(-keep).join('.');
 }
 // True when the page at topUrl plausibly embeds the application form at frameUrl: the
-// same site, or a known application site, and any posting id the page names appears in
-// the form's own address. Used only when the page around the form matches no saved role.
+// same site, or a known application site, and any posting id the page names is the one
+// the form's own address names (or, for a form that names none in its query, appears as
+// a whole segment of its path). Used only when the page around the form matches no
+// saved role.
 export function embedsForm(topUrl, frameUrl) {
   let top, frame;
   try { top = new URL(topUrl); frame = new URL(frameUrl); } catch { return false; }
   if (top.protocol !== 'https:' || frame.protocol !== 'https:') return false;
-  const named = new Set();
-  for (const [key, value] of top.searchParams) if (TOP_POSTING_PARAM.test(key) && value.trim()) named.add(value.trim().toLowerCase());
+  const named = postingIdsOf(top), own = postingIdsOf(frame);
+  if (!named || !own) return false;
   if (named.size) {
-    const own = new Set([...frame.searchParams.values(), ...frame.pathname.split('/')].map(part => part.trim().toLowerCase()).filter(Boolean));
-    if (![...named].some(id => own.has(id))) return false;
+    const [id] = named;
+    if (own.size) { if (!own.has(id)) return false; }
+    else if (!new Set(frame.pathname.split('/').map(part => { try { return decodeURIComponent(part).trim(); } catch { return part.trim(); } })).has(id)) return false;
   }
   if (siteOf(top.hostname) === siteOf(frame.hostname)) return true;
   return ATS_EMBED_HOST.test(frame.hostname);
@@ -232,7 +303,7 @@ const actions = {
     // the same saved role, or no saved role at all on a page that really embeds this
     // form. A page that names another role, contradicts the posting, or matches several
     // roles stops the fill.
-    const top = reads.find(r => r.top);
+    const top = reads.find(r => r.frameId === 0) || reads.find(r => r.top);
     const embedded = main.top === false || (Number.isInteger(main.frameId) && main.frameId !== 0);
     if (embedded) {
       const topUrl = top?.url || tab.url;
@@ -264,25 +335,29 @@ const actions = {
     const results = [];
     let blocked = 0;
     if (fields.length) {
+      // The page around an embedded form, bound to the document it was read from (so a
+      // navigation in between reaches nothing rather than another page).
+      const around = embedded ? (top ? fillTarget(tab.id, top) : { tabId: tab.id, frameIds: [0] }) : null;
       // A security check on the page around an embedded form stops it before anything
-      // is entered, like one inside the form.
+      // is entered, like one inside the form. A check that could not run, or did not
+      // answer, stops it too: nothing is entered on a page Plainhand could not look at.
       if (embedded) {
-        const [outer] = await chrome.scripting.executeScript({
-          target: { tabId: tab.id, frameIds: [0] },
-          func: () => globalThis.__plainhand && globalThis.__plainhand.check ? globalThis.__plainhand.check() : null,
-        }).catch(() => []) || [];
-        if (outer?.result?.challenge) throw new Error(SECURITY_CHECK);
+        let outer;
+        try {
+          [outer] = await chrome.scripting.executeScript({
+            target: around,
+            func: () => globalThis.__plainhand && globalThis.__plainhand.check ? globalThis.__plainhand.check() : null,
+          }) || [];
+        } catch { throw new Error(AROUND_UNCHECKED); }
+        const seen = outer?.result;
+        if (!seen || typeof seen !== 'object' || typeof seen.challenge !== 'boolean') throw new Error(AROUND_UNCHECKED);
+        if (seen.challenge) throw new Error(SECURITY_CHECK);
       }
       // Hold form.submit()/requestSubmit() in the form's document (and the top page, when
-      // the form is embedded) for exactly as long as the fill runs.
-      const held = [target];
-      if (embedded) held.push({ tabId: tab.id, frameIds: [0] });
-      const installed = await inMainWorld(target, installFillInterlock);
-      if (!installed || !installed.some(result => result === true)) {
-        await inMainWorld(target, releaseFillInterlock);
-        throw new Error('Plainhand could not hold this page\'s Submit button while filling, so nothing was entered. Reload the page and click Fill this page again.');
-      }
-      if (embedded) await inMainWorld(held[1], installFillInterlock);
+      // the form is embedded) for exactly as long as the fill runs. Both or neither: if
+      // either hold cannot be set, the other is released and nothing is entered.
+      const held = embedded ? [target, around] : [target];
+      if (!(await holdSubmit(held))) throw new Error('Plainhand could not hold this page\'s Submit button while filling, so nothing was entered. Reload the page and click Fill this page again.');
       try {
         const fill = await chrome.scripting.executeScript({
           target,

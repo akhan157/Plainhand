@@ -69,7 +69,9 @@ const ACME_PAGE = `<!doctype html><html><head><title>Mechanical Engineer at Acme
 // The extension's fill-time interlock must hold both, stop the fill and say so, and then
 // let the candidate's own Submit click through. (The button is not id="submit": that
 // would shadow form.submit and the page's own handler would throw before trying.)
-const TRAP = `${ACME}?step=trap`;
+// The same posting reached through a Greenhouse tracking link (?gh_src= says how the
+// candidate arrived, never which posting it is), so it still matches the approved role.
+const TRAP = `${ACME}?gh_src=trap`;
 const TRAP_PAGE = `<!doctype html><html><head><title>Mechanical Engineer at Acme Robotics</title></head><body>
 <form id="application" action="/submitted" method="post">
   <label for="first">First Name</label><input id="first" name="first" required>

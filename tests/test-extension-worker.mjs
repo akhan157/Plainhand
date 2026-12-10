@@ -18,9 +18,11 @@ const READ = {
 };
 
 // interlock: what the page-world submission hold does ('ok', 'fails', or { blocked: n }
-// reported on release). topChallenge: the top frame shows a security check. fillResult:
-// replaces what the content script's fill() returns, or 'throws'.
-async function worker({ read = READ, reads = null, granted = true, interlock = 'ok', topChallenge = false, fillResult = null } = {}) {
+// reported on release; 'top-fails': only the hold on the top page fails). topChallenge:
+// the top frame shows a security check. topCheck: 'throws' when Chrome cannot run the
+// check there, 'silent' when it answers nothing. fillResult: replaces what the content
+// script's fill() returns, or 'throws'.
+async function worker({ read = READ, reads = null, granted = true, interlock = 'ok', topChallenge = false, topCheck = 'ok', fillResult = null } = {}) {
   const deps = await approvedWorkspace();
   const storage = { token: 'test-token', site: 'https://plainhand.test' };
   let listener = null;
@@ -38,12 +40,15 @@ async function worker({ read = READ, reads = null, granted = true, interlock = '
           calls.push({ main: func.name, target });
           if (func.name === 'installFillInterlock') {
             if (interlock === 'fails') throw new Error('Cannot access contents of the page.');
+            if (interlock === 'top-fails' && target.frameIds?.[0] === 0) throw new Error('Cannot access contents of the page.');
             return [{ frameId: target.frameIds?.[0] ?? 0, result: true }];
           }
           return [{ frameId: target.frameIds?.[0] ?? 0, result: { blocked: interlock?.blocked || 0 } }];
         }
         if (!args) {
           calls.push({ check: target });
+          if (topCheck === 'throws') throw new Error('Cannot access contents of the page.');
+          if (topCheck === 'silent') return [{ frameId: 0, result: null }];
           return [{ frameId: 0, result: { url: PAGE, top: true, challenge: topChallenge } }];
         }
         const [method, rest] = args;
@@ -266,4 +271,63 @@ test('embedsForm: same site, or a known application site whose address carries t
   assert.equal(embedsForm('https://acme.co.uk/jobs', 'https://other.co.uk/form'), false, 'country-code domains are not one site');
   assert.equal(embedsForm('http://acme.example/jobs', EMBED), false);
   assert.equal(embedsForm('https://acme.example/careers?ashby_jid=1b2c3d4e', 'https://jobs.ashbyhq.com/acme/1b2c3d4e/application'), true);
+});
+
+// Round 4 audit (Codex P0): the page around an embedded form is checked and held, or
+// nothing is entered. Neither step's failure is swallowed.
+test('a security check on the page around an embedded form that cannot run, or answers nothing, stops the fill', async () => {
+  for (const topCheck of ['throws', 'silent']) {
+    const w = await embeddedIn('https://careers.acme.example/openings?gh_jid=4012345', { topCheck });
+    const response = await w.send('fill-page');
+    assert.equal(response.ok, false, topCheck);
+    assert.match(response.error, /could not check the page around this form/, topCheck);
+    assert.equal(w.calls.some(c => Array.isArray(c?.fill)), false, `${topCheck}: no field is filled`);
+    assert.equal(w.calls.some(c => c?.main === 'installFillInterlock'), false, `${topCheck}: no hold is set`);
+  }
+});
+
+test('when the hold on the page around an embedded form fails, nothing is filled and the form\'s own hold is released', async () => {
+  const w = await embeddedIn('https://careers.acme.example/openings?gh_jid=4012345', { interlock: 'top-fails' });
+  const response = await w.send('fill-page');
+  assert.equal(response.ok, false);
+  assert.match(response.error, /could not hold this page's Submit button/);
+  assert.equal(w.calls.some(c => Array.isArray(c?.fill)), false, 'no field is filled');
+  const main = w.calls.filter(c => c?.main);
+  assert.deepEqual(main.map(c => [c.main, c.target.frameIds?.[0]]), [
+    ['installFillInterlock', 4], ['installFillInterlock', 0], ['releaseFillInterlock', 4], ['releaseFillInterlock', 0],
+  ], 'the form frame\'s hold is released (and the failed one cleared)');
+});
+
+test('checks, holds, fill and release go to the exact documents the form and the page were read from', async () => {
+  const w = await worker({ reads: [
+    { frameId: 0, documentId: 'doc-top', result: { url: 'https://careers.acme.example/openings?gh_jid=4012345', title: 'Acme', top: true, frames: [EMBED], fields: [] } },
+    { frameId: 4, documentId: 'doc-form', result: { ...READ, url: EMBED, top: false } },
+  ] });
+  const response = await w.send('fill-page');
+  assert.equal(response.ok, true, response.error);
+  const targets = w.calls.filter(c => c?.main || c?.check).map(c => c.target || c.check);
+  for (const target of targets) assert.ok(Array.isArray(target.documentIds) && !target.frameIds, JSON.stringify(target));
+  assert.deepEqual([...new Set(targets.map(t => t.documentIds[0]))].sort(), ['doc-form', 'doc-top']);
+});
+
+test('an unmatched page naming another posting by any ATS parameter never wraps a known form', async () => {
+  const ATS = 'https://jobs.acme.example/career?company=acme&career_job_req_id=111';
+  const { embedsForm, postingIdsOf } = await import(`../extension/background/service-worker.js?ids=${Math.random()}`);
+  assert.equal(embedsForm('https://careers.acme.example/openings?career_job_req_id=222', ATS), false);
+  assert.equal(embedsForm('https://careers.acme.example/openings?career_job_req_id=111', ATS), true);
+  assert.equal(embedsForm('https://careers.acme.example/openings?jobReqId=222', ATS), false);
+  assert.equal(embedsForm('https://careers.acme.example/openings?pid=222', ATS), false);
+  assert.equal(embedsForm('https://careers.acme.example/openings?gh_jid=4012345', 'https://boards.greenhouse.io/embed/job_app?for=acme&token=4012346'), false);
+  assert.equal(embedsForm('https://careers.acme.example/openings?token=ABC12', 'https://jobs.acme.example/form?token=abc12'), false, 'opaque ids are case-sensitive');
+  assert.equal(embedsForm('https://careers.acme.example/openings?token=ABC12', 'https://jobs.acme.example/form?token=ABC12'), true);
+  assert.equal(embedsForm('https://careers.acme.example/openings?job=1&job=2', 'https://jobs.acme.example/form?job=1'), false, 'a page naming two postings');
+  assert.equal(embedsForm('https://careers.acme.example/openings?job=1', 'https://jobs.acme.example/form?job=1&id=2'), false, 'a form naming two postings');
+  assert.equal(postingIdsOf(new URL('https://a.example/?opportunityId=X&utm_source=y')).has('X'), true);
+  // Through the whole fill: the outer page is no saved role and names posting 222 by
+  // career_job_req_id; the saved role's Greenhouse form inside it is another posting.
+  const w = await embeddedIn('https://careers.acme.example/openings?career_job_req_id=222');
+  const response = await w.send('fill-page');
+  assert.equal(response.ok, false);
+  assert.match(response.error, /could not confirm that this page embeds/);
+  assert.equal(w.calls.some(c => Array.isArray(c?.fill)), false, 'nothing is filled');
 });
