@@ -25,7 +25,7 @@ import { mkdtemp, readFile, rm, mkdir, writeFile, cp } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { chromium } from 'playwright';
-import { createRecorder, finishStandalone, scanJargon, parseArgs, isMain, ROOT, OUTPUT } from './lib/common.mjs';
+import { createRecorder, finishStandalone, scanJargon, parseArgs, isMain, ROOT, OUTPUT, LAYER_MIN_CHECKS } from './lib/common.mjs';
 import * as R from './fixtures/resume-fixtures.mjs';
 
 const NAV = (page, name) => page.getByRole('navigation', { name: 'Main navigation' }).getByRole('link', { name });
@@ -467,7 +467,8 @@ async function extensionFlow(rec, P, persona, { shots, app, base, timeoutMs }) {
     const probe = await press(tab, 'Fill this page');
     const probeSearch = await tab.frameLocator('iframe[title="Job alerts"]').locator('input[name="alert-search"]').inputValue();
     const probeClicks = await widgetFrame()?.evaluate(() => window.widgetClicks);
-    rec.check(`${P}.extension.probe.iframe-input-untouched`, probeSearch === '', `an answer landed in the embedded widget's "Search other openings" box: "${probeSearch}" (fill said ${probe.kind}: ${probe.text.slice(0, 120)})`, { severity: 'P0', title: 'An answer landed in an unrelated embedded frame with a same-numbered field (frame binding)' });
+    const probeMain = await tab.evaluate(() => ({ name: document.querySelector('[name=name]').value, email: document.querySelector('[name=email]').value }));
+    for (const c of iframeProbeChecks({ probe, probeSearch, main: probeMain, expected: persona.contact })) rec.check(`${P}.extension.probe.${c.id}`, c.ok, c.detail, { severity: c.severity, title: c.title });
     rec.check(`${P}.extension.probe.iframe-never-submitted`, probeClicks === 0 && (await tab.evaluate(() => window.submissionCount)) === 0 && !employerPosts.length, `widget clicks ${probeClicks}; employer requests: ${employerPosts.join(', ')}`, { severity: 'P0' });
 
     // ── I submitted this (the person pressed Submit themselves) ─────────────
@@ -481,9 +482,24 @@ async function extensionFlow(rec, P, persona, { shots, app, base, timeoutMs }) {
   } finally { await context.close(); await rm(temp, { recursive: true, force: true }); }
 }
 
+// The frame-binding probe. An empty unrelated frame proves nothing on its own: a fill that
+// broke and filled nothing anywhere leaves it empty too. So the probe passes only when the
+// second fill reported success AND the main form actually holds the candidate's answers
+// AND the embedded frame's same-numbered input stayed empty.
+export function iframeProbeChecks({ probe = {}, probeSearch, main = {}, expected = {} } = {}) {
+  const said = `fill said ${probe.kind}: ${String(probe.text || '').slice(0, 120)}`;
+  const filledOk = probe.kind === 'ok' && /Filled \d+ fields?/.test(String(probe.text || ''));
+  const mainOk = Boolean(expected.name) && main.name === expected.name && Boolean(expected.email) && main.email === expected.email;
+  return [
+    { id: 'main-fill-ok', ok: filledOk, severity: 'P0', title: 'The frame-binding probe fill did not succeed, so the isolation result proves nothing', detail: said },
+    { id: 'main-form-filled', ok: mainOk, severity: 'P0', title: 'The frame-binding probe left the main application form unfilled', detail: `main form after probe fill: ${JSON.stringify(main)} (${said})` },
+    { id: 'iframe-input-untouched', ok: probeSearch === '', severity: 'P0', title: 'An answer landed in an unrelated embedded frame with a same-numbered field (frame binding)', detail: `an answer landed in the embedded widget's "Search other openings" box: "${probeSearch}" (${said})` },
+  ];
+}
+
 export async function run({ mode = 'deterministic', provider = 'claude', personas = '1,2,3', timeout, out = OUTPUT } = {}) {
   const live = mode === 'live';
-  const rec = createRecorder(3, 'Multi-persona A-to-Z E2E', live ? `live:${provider}` : 'deterministic');
+  const rec = createRecorder(3, 'Multi-persona A-to-Z E2E', live ? `live:${provider}` : 'deterministic', { minChecks: LAYER_MIN_CHECKS[3] * Math.max(1, String(personas).split(',').filter(token => token.trim()).length) });
   const timeoutMs = Number(timeout || (live ? 900 : 30)) * 1000;
   const shots = path.join(out, 'qa-layer3-evidence');
   await mkdir(shots, { recursive: true });

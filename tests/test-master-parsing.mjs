@@ -324,3 +324,80 @@ test('role headings: parenthesized locations, Unicode cities, abbreviations, qua
     assert.deepEqual(found, [expected], line);
   }
 });
+
+// --- Round 2 audit: international headings, partner firms, teams, CJK, duplicate roles ---
+
+const heading = line => sourceRoleLines([{ id: 'cv', text: `EXPERIENCE\n${line}` }])[0].roles.map(({ org, title, location, dates }) => ({ org, title, location, dates }));
+
+test('non-US cities, countries and work modes after the employer are a location, never the employer', () => {
+  const cases = [
+    ['Engineer, Siemens AG, Munich, Germany, 2010 - 2012', { org: 'Siemens AG', title: 'Engineer', location: 'Munich, Germany', dates: '2010 - 2012' }],
+    ['Lead Engineer, Tata Consultancy Services Pvt. Ltd., Pune, 2015 - 2019', { org: 'Tata Consultancy Services Pvt. Ltd.', title: 'Lead Engineer', location: 'Pune', dates: '2015 - 2019' }],
+    ['Software Engineer, Shopify, Toronto, Canada, 2019 - 2021', { org: 'Shopify', title: 'Software Engineer', location: 'Toronto, Canada', dates: '2019 - 2021' }],
+    ['Analyst, Goldman Sachs, Remote, 2020 - 2022', { org: 'Goldman Sachs', title: 'Analyst', location: 'Remote', dates: '2020 - 2022' }],
+    ['Engineer, Acme, Hybrid, 2020 - 2022', { org: 'Acme', title: 'Engineer', location: 'Hybrid', dates: '2020 - 2022' }],
+    ['Engineer, Acme, Berlin, Germany — 2020 – 2022', { org: 'Acme', title: 'Engineer', location: 'Berlin, Germany', dates: '2020 – 2022' }],
+    ['Engineer, Acme Rockets, Smallville, Germany, 2010 - 2012', { org: 'Acme Rockets', title: 'Engineer', location: 'Smallville, Germany', dates: '2010 - 2012' }],
+    ['Engineer, Foo GmbH, Ulm, 2010 - 2012', { org: 'Foo GmbH', title: 'Engineer', location: 'Ulm', dates: '2010 - 2012' }],
+  ];
+  for (const [line, expected] of cases) assert.deepEqual(heading(line), [expected], line);
+  // A known city that is the only possible employer stays the employer field; nothing is peeled away from a bare title.
+  assert.deepEqual(heading('Engineer, Germany, 2010 - 2012').map(role => role.title), ['Engineer']);
+});
+
+test('comma-containing partner firms stay one employer', () => {
+  const cases = [
+    ['Manager, Smith, Jones & Co., London, UK, 2018 - 2020', { org: 'Smith, Jones & Co.', title: 'Manager', location: 'London, UK', dates: '2018 - 2020' }],
+    ['Manager, Smith, Jones & Co., 2018 - 2020', { org: 'Smith, Jones & Co.', title: 'Manager', location: '', dates: '2018 - 2020' }],
+    ['Associate, Cravath, Swaine & Moore LLP, New York, NY, 2015 - 2018', { org: 'Cravath, Swaine & Moore LLP', title: 'Associate', location: 'New York, NY', dates: '2015 - 2018' }],
+    ['Associate, Skadden, Arps, Slate, Meagher & Flom, 2012 - 2015', { org: 'Skadden, Arps, Slate, Meagher & Flom', title: 'Associate', location: '', dates: '2012 - 2015' }],
+  ];
+  for (const [line, expected] of cases) assert.deepEqual(heading(line), [expected], line);
+  assert.deepEqual(splitTopLevelCommas('Manager, Smith, Jones & Co.'), ['Manager', 'Smith, Jones & Co.']);
+  // Without a title on the line, an employer and its department are not merged into one firm.
+  assert.deepEqual(splitTopLevelCommas('Acme, Sales & Marketing'), ['Acme', 'Sales & Marketing']);
+});
+
+test('a parenthesized team or department is part of the employer, a parenthesized place is a location', () => {
+  for (const team of ['Security', 'Platform', 'Cloud', 'Payments', 'Infra', 'AI', 'Contract', 'Data']) {
+    assert.deepEqual(heading(`Engineer, Acme (${team}), 2020 - 2022`), [{ org: `Acme (${team})`, title: 'Engineer', location: '', dates: '2020 - 2022' }], team);
+    assert.deepEqual(heading(`Engineer, Acme (${team}) — 2020 – 2022`).map(role => role.location), [''], team);
+  }
+  for (const place of ['Remote', 'NYC', 'San Francisco, CA', 'London, UK', 'Pune', 'Tokyo']) {
+    assert.deepEqual(heading(`Engineer, Acme (${place}) — 2020 – 2022`), [{ org: 'Acme', title: 'Engineer', location: place, dates: '2020 – 2022' }], place);
+  }
+});
+
+test('Japanese role headings read with Unicode-aware confidence and East Asian dates', () => {
+  assert.deepEqual(heading('シニアソフトウェアエンジニア | 株式会社サンプル | 2021年4月 - 現在'), [{ org: '株式会社サンプル', title: 'シニアソフトウェアエンジニア', location: '', dates: '4/2021 - Present' }]);
+  assert.deepEqual(heading('ソフトウェアエンジニア, 株式会社テック, 東京, 2020 - 2023'), [{ org: '株式会社テック', title: 'ソフトウェアエンジニア', location: '東京', dates: '2020 - 2023' }]);
+  const [role] = masterCompleteness([{ id: 'cv', text: 'EXPERIENCE\nシニアソフトウェアエンジニア | 株式会社サンプル | 2021年4月 - 現在' }], []).roles;
+  assert.equal(role.start, 2021);
+  assert.equal(role.ongoing, true);
+  // The completed master holds the role it added, with its exact source line as evidence.
+  const sources = [{ id: 'cv', text: 'EXPERIENCE\nシニアソフトウェアエンジニア | 株式会社サンプル | 2021年4月 - 現在' }];
+  const done = completeMasterResume(sources, []);
+  assert.equal(done.added.length, 1);
+  assert.ok(sources[0].text.includes(done.added[0].evidence[0].quote));
+  assert.equal(done.completeness.counts.roles.missing, 0);
+});
+
+test('duplicate-role safety net: a master row with the same dates and an employer or title on the source line is not duplicated', () => {
+  // "Smallville" is an unknown place the parser cannot tell from an employer, so it reads the
+  // line differently from the master; the master still states the job.
+  const sources = [{ id: 'cv', text: 'EXPERIENCE\nEngineer, Acme Rockets, Smallville, 2010 - 2012' }];
+  const master = [{ section: 'Experience', heading: { org: 'Acme Rockets', title: 'Engineer', location: 'Smallville', dates: '2010 - 2012' }, text: 'Built engines.' }];
+  assert.equal(masterCompleteness(sources, master).counts.roles.missing, 1, 'the parser reads the heading differently from the master');
+  const done = completeMasterResume(sources, master);
+  assert.equal(done.added.length, 0, 'no second row for a role the master already holds');
+  assert.equal(done.resume.length, 1);
+  // Title match with the same dates counts too.
+  const byTitle = [{ section: 'Experience', heading: { org: 'Acme Rocket Co', title: 'Engineer', location: '', dates: '2010 – 2012' }, text: '' }];
+  assert.equal(completeMasterResume(sources, byTitle).added.length, 0);
+  // Different dates: the role is genuinely missing and still added.
+  const otherDates = [{ section: 'Experience', heading: { org: 'Acme Rockets', title: 'Engineer', location: '', dates: '2014 - 2016' }, text: '' }];
+  assert.equal(completeMasterResume(sources, otherDates).added.length, 1);
+  // Same dates, but neither employer nor title appears on the source line: still added.
+  const unrelated = [{ section: 'Experience', heading: { org: 'Globex', title: 'Accountant', location: '', dates: '2010 - 2012' }, text: '' }];
+  assert.equal(completeMasterResume(sources, unrelated).added.length, 1);
+});

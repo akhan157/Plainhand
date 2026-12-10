@@ -46,8 +46,34 @@ export function scanJargon(text, { allow = [] } = {}) {
 
 export const snippet = (text, index, width = 80) => String(text).slice(Math.max(0, index - width / 2), index + width / 2).replace(/\s+/g, ' ').trim();
 
+// The fewest checks a layer must execute before its result can count as a pass. A layer
+// that ran nothing (a skipped loop, an empty persona list, a crashed setup that returned
+// early) has verified nothing, so a green result would be a lie. The floors sit well under
+// what each layer runs today (Layer 1 ~216, Layer 3 ~39 per persona, Layer 4 ~54) and catch
+// a layer that silently stopped running most of its checks.
+export const DEFAULT_MIN_CHECKS = 1;
+export const LAYER_MIN_CHECKS = { 1: 150, 2: 20, 3: 20, 4: 40 };
+export const minChecksFinding = (layer, executed, minChecks) => ({
+  id: `${layer}.min-checks`, layer, severity: 'P1',
+  title: `Layer ${layer} ran ${executed} check${executed === 1 ? '' : 's'}, below its floor of ${minChecks}`,
+  detail: `A layer that executes fewer than ${minChecks} checks has not verified enough to pass; something stopped it from running its checks.`,
+});
+
+// Fails a finished layer result that ran fewer checks than its floor. Idempotent: a result
+// that already carries the floor finding is returned as it is.
+export function enforceMinChecks(result, minChecks = DEFAULT_MIN_CHECKS) {
+  const floor = Math.max(DEFAULT_MIN_CHECKS, Number(minChecks) || 0);
+  const executed = Array.isArray(result?.checks) ? result.checks.length : 0;
+  const findings = Array.isArray(result?.findings) ? result.findings : [];
+  if (executed >= floor || findings.some(f => f.id === `${result?.layer}.min-checks`)) return result;
+  const all = [...findings, minChecksFinding(result?.layer, executed, floor)];
+  const counts = countSeverities(all);
+  return { ...result, findings: all, counts, passed: false, minChecks: floor };
+}
+
 // A layer's working result. check() records a pass/fail; a failure also files a finding.
-export function createRecorder(layer, name, mode = 'deterministic') {
+// result() fails the layer when fewer than `minChecks` checks ran (at least one, always).
+export function createRecorder(layer, name, mode = 'deterministic', { minChecks = DEFAULT_MIN_CHECKS } = {}) {
   const started = Date.now();
   const checks = [];
   const findings = [];
@@ -65,7 +91,7 @@ export function createRecorder(layer, name, mode = 'deterministic') {
   };
   const result = (extra = {}) => {
     const counts = countSeverities(findings);
-    return { layer, name, mode, passed: counts.P0 === 0 && counts.P1 === 0, durationMs: Date.now() - started, counts, checks, findings, ...extra };
+    return enforceMinChecks({ layer, name, mode, passed: counts.P0 === 0 && counts.P1 === 0, durationMs: Date.now() - started, counts, checks, findings: [...findings], ...extra }, minChecks);
   };
   return { check, finding, step, result, checks, findings };
 }

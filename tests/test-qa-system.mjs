@@ -9,12 +9,12 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { chromium } from 'playwright';
-import { scanJargon, createRecorder } from '../qa/lib/common.mjs';
+import { scanJargon, createRecorder, enforceMinChecks, LAYER_MIN_CHECKS } from '../qa/lib/common.mjs';
 import { importInvariants, contactInvariants, errorMessageInvariants, manifestInvariants, remoteCodeInvariants, contentScriptInvariants, workerInvariants, portalInvariants, postingReadProbe, postingReadInvariants, fillTrapProbe, fillTrapInvariants } from '../qa/layer1-corpus.mjs';
-import { classifyError, jobContractProblems, classifyReach, classifyFormRow, boardResult, recordCanary, summarize } from '../qa/layer2-live-canaries.mjs';
-import { personaAgent, PERSONAS } from '../qa/layer3-e2e-personas.mjs';
-import { measurePage, uxFindings, parseVision, vision, SCREENS, SCREEN_HEADINGS, EXPECTED_SCREENS } from '../qa/layer4-ux-critic.mjs';
-import { scorecard, parseLayers } from '../qa/run-qa.mjs';
+import { classifyError, jobContractProblems, classifyReach, classifyFormRow, boardResult, recordCanary, summarize, postingFinderFindings, strictReachabilityFindings } from '../qa/layer2-live-canaries.mjs';
+import { personaAgent, PERSONAS, iframeProbeChecks } from '../qa/layer3-e2e-personas.mjs';
+import { measurePage, uxFindings, parseVision, readVision, vision, SCREENS, SCREEN_HEADINGS, EXPECTED_SCREENS } from '../qa/layer4-ux-critic.mjs';
+import { scorecard, parseLayers, layerMinChecks } from '../qa/run-qa.mjs';
 import { ATS_FIXTURES, EXTENSION_FORM } from '../qa/fixtures/ats-fixtures.mjs';
 import { careerGaps } from '../plainhand/career-gaps.mjs';
 import { fixtureAgent } from '../plainhand/test-fixtures.mjs';
@@ -186,9 +186,14 @@ test('Layer 4: injected overflow, jargon, overlapping and unlabeled controls and
   } finally { await browser.close(); }
 });
 
-test('Layer 4: vision replies are parsed into P0/P1/P2 findings, and junk is ignored', () => {
-  const reply = JSON.stringify({ type: 'result', result: 'Here you go:\n{"findings":[{"severity":"P1","title":"Button cut off","detail":"Approve is clipped"},{"severity":"P9","title":"bogus"}]}' });
+test('Layer 4: vision replies are parsed into P0/P1/P2 findings, and junk or schema-invalid replies are unreadable', () => {
+  const reply = JSON.stringify({ type: 'result', result: 'Here you go:\n{"findings":[{"severity":"P1","title":"Button cut off","detail":"Approve is clipped"}]}' });
   assert.deepEqual(parseVision(reply), [{ severity: 'P1', title: 'Button cut off', detail: 'Approve is clipped' }]);
+  // One schema-invalid entry makes the whole review unreadable: it is never silently dropped.
+  const mixed = JSON.stringify({ type: 'result', result: '{"findings":[{"severity":"P1","title":"Button cut off"},{"severity":"P9","title":"bogus"}]}' });
+  assert.equal(parseVision(mixed), null);
+  assert.match(readVision(mixed).error, /severity "P9"/);
+  for (const bad of ['{"findings":{"severity":"P1"}}', '{"findings":[{"severity":"P1"}]}', '{"findings":[{"severity":"P1","title":42}]}', '{"findings":[{"severity":"P2","title":"x","detail":{"a":1}}]}', '{"findings":["P1 broken"]}', '{"findings":[null]}']) assert.equal(parseVision(bad), null, bad);
   assert.deepEqual(parseVision('{"findings":[]}'), [], 'an empty review is a clean pass');
   for (const junk of ['not json', '', 'Sure! The screen looks fine.', '{"verdict":"fine"}', JSON.stringify({ type: 'result', result: 'I could not open the file.' })]) assert.equal(parseVision(junk), null, `unreadable: ${junk}`);
 });
@@ -207,6 +212,96 @@ test('Layer 4: --vision output that is not findings JSON is a P1, never a silent
     await vision(clean, [{ where: 'home', file: path.join(dir, 'home.png') }], { cmd: `${process.execPath} -e process.stdout.write('{"findings":[]}')`, timeoutMs: 20000 });
     assert.equal(clean.result().passed, true, JSON.stringify(clean.findings));
   } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+test('Layer 4: explicit --vision fails the gate when the tool fails or returns schema-invalid findings', async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'plainhand-qa-vision-strict-'));
+  try {
+    const screen = [{ where: 'home', file: path.join(dir, 'home.png') }];
+    // The vision command exits non-zero: a failed gate, not a P2 "unavailable".
+    const crashed = createRecorder(4, 'x');
+    await vision(crashed, screen, { cmd: `${process.execPath} -e process.exit(3)`, timeoutMs: 20000 });
+    const unavailable = crashed.findings.find(f => f.id === '4.vision.home.unavailable');
+    assert.ok(unavailable, JSON.stringify(crashed.findings));
+    assert.equal(unavailable.severity, 'P1');
+    assert.equal(crashed.result().passed, false);
+    // The command is missing entirely.
+    const missing = createRecorder(4, 'x');
+    await vision(missing, screen, { cmd: 'plainhand-qa-no-such-vision-binary', timeoutMs: 20000 });
+    assert.equal(missing.findings.find(f => f.id === '4.vision.home.unavailable')?.severity, 'P1');
+    assert.equal(missing.result().passed, false);
+    // Well-formed JSON whose findings break the schema: P1, and the valid entry is not kept as a pass.
+    const malformed = createRecorder(4, 'x');
+    await vision(malformed, screen, { cmd: `${process.execPath} -e process.stdout.write('{"findings":[{"severity":"P2","title":"ok"},{"severity":"high","title":""}]}')`, timeoutMs: 20000 });
+    const invalid = malformed.findings.find(f => f.id === '4.vision.home.invalid-output');
+    assert.ok(invalid, JSON.stringify(malformed.findings));
+    assert.equal(invalid.severity, 'P1');
+    assert.match(invalid.detail, /schema-invalid/);
+    assert.equal(malformed.result().passed, false);
+    assert.ok(!malformed.checks.some(c => c.id === 'vision.home' && c.ok), 'a schema-invalid review is never recorded as a passing review');
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+test('the gate: a layer that executed 0 checks, or fewer than its floor, fails with a P1', () => {
+  const empty = createRecorder(7, 'empty layer');
+  const result = empty.result();
+  assert.equal(result.passed, false, 'a 0-check layer with no findings is not a pass');
+  assert.equal(result.findings.find(f => f.id === '7.min-checks')?.severity, 'P1');
+  assert.equal(scorecard([result]).json.passed, false);
+  // A hand-built 0-check result (no recorder) also fails the scorecard.
+  const bare = { layer: 8, name: 'bare', mode: 'x', passed: true, durationMs: 0, counts: { P0: 0, P1: 0, P2: 0 }, checks: [], findings: [] };
+  const card = scorecard([bare]);
+  assert.equal(card.json.passed, false);
+  assert.equal(card.json.counts.P1, 1);
+  assert.match(card.markdown, /Gate: FAIL/);
+  // Under a layer floor: fails; at the floor: passes; enforcing twice adds one finding only.
+  const few = createRecorder(4, 'few', 'deterministic', { minChecks: 3 });
+  few.check('a', true); few.check('b', true);
+  assert.equal(few.result().passed, false);
+  few.check('c', true);
+  assert.equal(few.result().passed, true);
+  const twice = enforceMinChecks(enforceMinChecks(bare, 5), 5);
+  assert.equal(twice.findings.filter(f => f.id === '8.min-checks').length, 1);
+  // Per-layer floors: every layer has one, and Layer 3 scales with the personas it ran.
+  for (const n of [1, 2, 3, 4]) assert.ok(LAYER_MIN_CHECKS[n] >= 1, `layer ${n} floor`);
+  assert.equal(layerMinChecks(3, { personas: '1,2,3' }), LAYER_MIN_CHECKS[3] * 3);
+  assert.equal(layerMinChecks(3, { personas: '2' }), LAYER_MIN_CHECKS[3]);
+  assert.equal(layerMinChecks(1), LAYER_MIN_CHECKS[1]);
+});
+
+test('Layer 2: a board that returned postings plus a posting finder that found none is a finding, P1 in strict mode', () => {
+  const board = { id: 'board.greenhouse', group: 'board', status: 'pass', extraction: 'pass', reachability: 'pass', count: 42, target: 'https://job-boards.greenhouse.io/gitlab', sample: { url: 'https://job-boards.greenhouse.io/gitlab/jobs/1' } };
+  const form = classifyFormRow({ portal: 'greenhouse', opened: false, error: 'No live posting found through the public API.' });
+  assert.equal(form.status, 'transient', 'on its own, no posting is network luck');
+  const loose = postingFinderFindings([board, form]);
+  assert.deepEqual(loose.map(f => [f.id, f.severity]), [['ats-form.greenhouse.posting-finder', 'P2']]);
+  const strict = postingFinderFindings([board, form], { strict: true });
+  assert.deepEqual(strict.map(f => f.severity), ['P1']);
+  const rec = createRecorder(2, 'x');
+  for (const f of strict) rec.check(f.id, false, f.detail, { severity: f.severity, title: f.title });
+  assert.equal(rec.result().passed, false, 'strict mode fails the gate');
+  // When the board itself read nothing, the finder is not to blame.
+  assert.deepEqual(postingFinderFindings([{ ...board, status: 'transient', extraction: 'not-run', count: null }, form], { strict: true }), []);
+  assert.deepEqual(postingFinderFindings([{ ...board, id: 'board.lever' }, form], { strict: true }), [], 'another provider\'s board is not evidence');
+  // Strict reachability: a configured board whose posting link was not verified is a P1; a probe is not.
+  const blocked = { ...board, status: 'blocked', reachability: 'blocked', challenge: 'bot-check' };
+  const probe = { id: 'board.lever-eu', group: 'board', status: 'probe', extraction: 'not-run', reachability: 'pass' };
+  assert.deepEqual(strictReachabilityFindings([board, blocked, probe]).map(f => [f.id, f.severity]), [['board.greenhouse.strict-reachability', 'P1']]);
+});
+
+test('Layer 3: the iframe isolation probe fails when the main form fill did not succeed', () => {
+  const expected = { name: 'Riley Example', email: 'riley@example.com' };
+  const failedIds = checks => checks.filter(c => !c.ok).map(c => c.id);
+  const good = iframeProbeChecks({ probe: { kind: 'ok', text: 'Filled 4 fields. Review them, then submit yourself.' }, probeSearch: '', main: { ...expected }, expected });
+  assert.deepEqual(failedIds(good), []);
+  // A broken fill that touched neither frame: the iframe is empty, but the probe still fails.
+  const broken = iframeProbeChecks({ probe: { kind: 'error', text: 'Could not fill this page.' }, probeSearch: '', main: { name: '', email: '' }, expected });
+  assert.deepEqual(failedIds(broken), ['main-fill-ok', 'main-form-filled']);
+  assert.ok(broken.every(c => c.ok || ['P0', 'P1'].includes(c.severity)));
+  // The fill said ok but the main form is empty.
+  assert.deepEqual(failedIds(iframeProbeChecks({ probe: { kind: 'ok', text: 'Filled 4 fields.' }, probeSearch: '', main: { name: '', email: '' }, expected })), ['main-form-filled']);
+  // An answer leaked into the frame.
+  assert.deepEqual(failedIds(iframeProbeChecks({ probe: { kind: 'ok', text: 'Filled 4 fields.' }, probeSearch: 'Riley Example', main: { ...expected }, expected })), ['iframe-input-untouched']);
 });
 
 test('Layer 4: every route has its own expected heading, and the screen count is pinned', () => {

@@ -20,7 +20,7 @@ import { spawn } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { chromium } from 'playwright';
-import { createRecorder, finishStandalone, scanJargon, parseArgs, isMain, ROOT, OUTPUT } from './lib/common.mjs';
+import { createRecorder, finishStandalone, scanJargon, parseArgs, isMain, ROOT, OUTPUT, LAYER_MIN_CHECKS } from './lib/common.mjs';
 
 export const VIEWPORTS = { desktop: { width: 1440, height: 900 }, mobile: { width: 390, height: 844 } };
 export const SCREENS = ['home', 'jobs', 'applications', 'profile', 'campaigns', 'insights', 'activity', 'usage', 'connections', 'workspace', 'help'];
@@ -118,20 +118,40 @@ async function audit(rec, page, where, shots, captured) {
 
 // A vision model's review of one screenshot, as { findings: [{ severity, title, detail }] }.
 // Returns null when the reply is not that shape: a review that cannot be read is not a pass.
-export function parseVision(text) {
+// Strict: a findings list with any entry that breaks the schema (an unknown severity, a
+// missing or non-string title, a non-string detail) is unreadable as a whole, never quietly
+// trimmed to the entries that happen to fit — a dropped entry could be the one real P0.
+export function visionSchemaErrors(findings) {
+  if (!Array.isArray(findings)) return ['"findings" is not an array'];
+  const errors = [];
+  findings.forEach((x, i) => {
+    if (!x || typeof x !== 'object' || Array.isArray(x)) { errors.push(`findings[${i}] is not an object`); return; }
+    if (!['P0', 'P1', 'P2'].includes(x.severity)) errors.push(`findings[${i}].severity ${JSON.stringify(x.severity)} is not P0, P1 or P2`);
+    if (typeof x.title !== 'string' || !x.title.trim()) errors.push(`findings[${i}].title is missing or not a string`);
+    if (x.detail !== undefined && typeof x.detail !== 'string') errors.push(`findings[${i}].detail is not a string`);
+  });
+  return errors;
+}
+export function readVision(text) {
   const match = String(text || '').match(/\{[\s\S]*\}/);
-  if (!match) return null;
+  if (!match) return { error: 'the reply holds no JSON object' };
   try {
     const data = JSON.parse(match[0]);
     let body = data;
-    if (typeof data.result === 'string') {
+    if (data && typeof data.result === 'string') {
       const inner = data.result.match(/\{[\s\S]*\}/)?.[0];
-      if (!inner) return null;
+      if (!inner) return { error: 'the model result holds no JSON object' };
       body = JSON.parse(inner);
     }
-    if (!body || !Array.isArray(body.findings)) return null;
-    return body.findings.filter(x => x && ['P0', 'P1', 'P2'].includes(x.severity) && x.title).slice(0, 8);
-  } catch { return null; }
+    if (!body || typeof body !== 'object' || !('findings' in body)) return { error: 'the JSON has no "findings" field' };
+    const errors = visionSchemaErrors(body.findings);
+    if (errors.length) return { error: `schema-invalid findings: ${errors.slice(0, 4).join('; ')}` };
+    return { findings: body.findings.map(x => ({ severity: x.severity, title: x.title, ...(x.detail !== undefined ? { detail: x.detail } : {}) })) };
+  } catch (error) { return { error: `the JSON does not parse: ${error.message}` }; }
+}
+export function parseVision(text) {
+  const read = readVision(text);
+  return read.error ? null : read.findings;
 }
 
 const VISION_PROMPT = file => `You are a strict UX reviewer for Plainhand, a job-application app for non-technical people. Read the screenshot at ${file} and list real problems a first-time, non-technical user would hit: unreadable or overlapping text, cut-off buttons, confusing or technical wording, missing next step, broken layout, poor contrast. Severity: P0 = blocks the task or leaks private data; P1 = clearly broken or confusing; P2 = polish. Do not report taste. Reply with JSON only: {"findings":[{"severity":"P1","title":"...","detail":"..."}]}. Reply {"findings":[]} if nothing is wrong.`;
@@ -147,9 +167,11 @@ export async function vision(rec, captured, { cmd = process.env.QA_VISION_CMD ||
       child.on('error', error => { clearTimeout(timer); resolve({ error }); });
       child.on('close', code => { clearTimeout(timer); resolve(code === 0 ? { text } : { error: new Error(`exit ${code}`) }); });
     });
-    if (output.error) { rec.finding('P2', `vision.${where}.unavailable`, `vision review unavailable for ${where}`, output.error.message); continue; }
-    const parsed = parseVision(output.text);
-    if (!parsed) { rec.check(`vision.${where}.invalid-output`, false, `the vision model did not return {"findings":[...]} JSON: ${String(output.text || '').replace(/\s+/g, ' ').slice(0, 200)}`, { severity: 'P1', title: `vision review for ${where} returned unreadable output` }); continue; }
+    // --vision was asked for explicitly: a review that did not run is a failed gate, not polish.
+    if (output.error) { rec.check(`vision.${where}.unavailable`, false, `the vision command failed: ${output.error.message}`, { severity: 'P1', title: `vision review for ${where} could not run` }); continue; }
+    const read = readVision(output.text);
+    if (read.error) { rec.check(`vision.${where}.invalid-output`, false, `the vision model did not return valid {"findings":[...]} JSON (${read.error}): ${String(output.text || '').replace(/\s+/g, ' ').slice(0, 200)}`, { severity: 'P1', title: `vision review for ${where} returned unreadable output` }); continue; }
+    const parsed = read.findings;
     rec.checks.push({ id: `vision.${where}`, ok: true, detail: `${parsed.length} findings` });
     for (const x of parsed) rec.finding(x.severity, `vision.${where}.${x.title.toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 40)}`, `${where} (vision): ${x.title}`, x.detail || '');
   }
@@ -173,7 +195,7 @@ async function popupScreen(rec, shots, captured) {
 }
 
 export async function run({ vision: withVision = false, 'vision-cmd': visionCmd, out = OUTPUT } = {}) {
-  const rec = createRecorder(4, 'Fresh-eyes UX & visual critic', withVision ? 'deterministic+vision' : 'deterministic');
+  const rec = createRecorder(4, 'Fresh-eyes UX & visual critic', withVision ? 'deterministic+vision' : 'deterministic', { minChecks: LAYER_MIN_CHECKS[4] });
   const shots = path.join(out, 'qa-screenshots');
   await rm(shots, { recursive: true, force: true });
   await mkdir(shots, { recursive: true });

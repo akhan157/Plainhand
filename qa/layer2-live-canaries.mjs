@@ -25,11 +25,14 @@
 //
 // Writes output/qa-layer2-canaries.{json,md}. Regressions are P1 findings; transient
 // failures are P2. With --strict (nightly CI) the exit code is 1 when there is any
-// regression, or when no board canary passed at all (nothing was verified).
+// regression, or when no board canary passed at all (nothing was verified); strict also
+// requires every configured board canary's posting link to be verified reachable (P1). A
+// board that returned postings while the form canary's posting finder said "No live posting
+// found" is a finder regression: P1 in strict mode, P2 otherwise.
 import { spawn } from 'node:child_process';
 import { readdir, readFile, stat } from 'node:fs/promises';
 import path from 'node:path';
-import { createRecorder, parseArgs, isMain, writeJsonAndMarkdown, layerMarkdown, printSummary, OUTPUT, ROOT, scanJargon } from './lib/common.mjs';
+import { createRecorder, parseArgs, isMain, writeJsonAndMarkdown, layerMarkdown, printSummary, OUTPUT, ROOT, scanJargon, LAYER_MIN_CHECKS } from './lib/common.mjs';
 
 const TRANSIENT = /fetch failed|ENOTFOUND|EAI_AGAIN|ETIMEDOUT|ECONNRESET|ECONNREFUSED|EHOSTUNREACH|socket hang up|other side closed|aborted|AbortError|timeout|timed out|\bHTTP (?:408|425|429|5\d\d)\b|\b(?:429|502|503|504)\b|busy right now|rate.?limit|network|certificate|TLS/i;
 export const classifyError = error => TRANSIENT.test(String(error?.message || error || '')) || error?.name === 'AbortError' || (error?.status >= 500) || error?.status === 429 ? 'transient' : 'regression';
@@ -214,8 +217,35 @@ async function formCanaries({ timeoutMs = 15 * 60 * 1000 } = {}) {
   return results.map(row => ({ ...classifyFormRow(row), evidence: `output/${newest.name}/results.json` }));
 }
 
+// The posting finder (benchmark-real-sites) said "No live posting found" for a portal whose
+// board canary just read live postings from that same provider. The board works, so the
+// finder extracting 0 usable posting URLs from it is a regression in the finder, never
+// network luck: P1 in strict mode, P2 otherwise (never a silent transient).
+export const NO_LIVE_POSTING = /No live posting found/i;
+export function postingFinderFindings(canaries, { strict = false } = {}) {
+  const boards = new Map(canaries.filter(c => c.group === 'board').map(c => [c.id.replace(/^board\./, ''), c]));
+  const out = [];
+  for (const form of canaries.filter(c => c.group === 'ats-form' && NO_LIVE_POSTING.test(String(c.detail || '')))) {
+    const portal = form.id.replace(/^ats-form\./, '');
+    const board = boards.get(portal);
+    if (!board || board.extraction !== 'pass' || !(Number(board.count) > 0)) continue;
+    out.push({ severity: strict ? 'P1' : 'P2', id: `${form.id}.posting-finder`, title: `${form.id}: the posting finder found no live posting, but the ${portal} board canary read ${board.count} postings`,
+      detail: `board ${board.target} returned ${board.count} postings (first: ${board.sample?.url || 'n/a'}), yet the finder extracted 0 usable posting URLs: ${String(form.detail || '').slice(0, 200)}` });
+  }
+  return out;
+}
+
+// --strict requires every configured board canary's posting link to be verified reachable.
+// A probe-only canary (Lever EU with no boards configured) has nothing configured to reach.
+export function strictReachabilityFindings(canaries) {
+  return canaries.filter(c => c.group === 'board' && !['pass', 'probe', 'expected-gate'].includes(c.status)).map(c => ({
+    severity: 'P1', id: `${c.id}.strict-reachability`, title: `${c.id}: posting reachability not verified (strict)`,
+    detail: `status ${c.status} · reachability ${c.reachability ?? 'n/a'} · challenge ${c.challenge ?? 'none'}: ${String(c.detail || '').slice(0, 240)}`,
+  }));
+}
+
 export async function run({ strict = false, skipForms = false } = {}) {
-  const rec = createRecorder(2, 'Live read-only board, careers & ATS canaries', strict ? 'live-strict' : 'live');
+  const rec = createRecorder(2, 'Live read-only board, careers & ATS canaries', strict ? 'live-strict' : 'live', { minChecks: LAYER_MIN_CHECKS[2] });
   const canaries = [];
   // Forms first: the Workday board canary's search would otherwise use up the public API's
   // rate limit right before the form canary needs it.
@@ -234,6 +264,8 @@ export async function run({ strict = false, skipForms = false } = {}) {
   }
   const boardsPassed = canaries.filter(c => c.group === 'board' && c.extraction === 'pass').length;
   if (strict && !boardsPassed) rec.check('board.any-verified', false, 'no board canary could be verified (network down?)', { severity: 'P1' });
+  for (const f of postingFinderFindings(canaries, { strict })) rec.check(f.id, false, f.detail, { severity: f.severity, title: f.title });
+  if (strict) for (const f of strictReachabilityFindings(canaries)) rec.check(f.id, false, f.detail, { severity: f.severity, title: f.title });
   const summary = summarize(canaries);
   return rec.result({ canaries, summary, readOnly: 'GET-only discovery and guarded inspection; zero typing, uploads, submissions or CAPTCHA interaction.', notes: [Object.entries(summary).map(([k, v]) => `${v} ${k}`).join(' · ')] });
 }

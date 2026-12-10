@@ -10,7 +10,7 @@
 //
 // Writes output/qa-report.{md,json}. Exit code 1 when any layer has a P0 or P1 finding.
 import path from 'node:path';
-import { parseArgs, layerMarkdown, writeJsonAndMarkdown, printSummary, countSeverities, isMain, OUTPUT } from './lib/common.mjs';
+import { parseArgs, layerMarkdown, writeJsonAndMarkdown, printSummary, countSeverities, isMain, OUTPUT, enforceMinChecks, LAYER_MIN_CHECKS } from './lib/common.mjs';
 
 const LAYERS = {
   1: () => import('./layer1-corpus.mjs'),
@@ -30,7 +30,18 @@ export function parseLayers(value, { live = false } = {}) {
   return [...new Set(tokens.map(Number))];
 }
 
+// The check floor for one executed layer: Layer 3 scales with the personas it ran.
+export function layerMinChecks(n, { personas = '1,2,3' } = {}) {
+  const base = LAYER_MIN_CHECKS[n] ?? 1;
+  if (n !== 3) return base;
+  const count = String(personas).split(',').map(token => token.trim()).filter(Boolean).length || 1;
+  return base * count;
+}
+
 export function scorecard(results, { options = {} } = {}) {
+  // Every executed layer must have run checks: a 0-check layer never counts as a pass,
+  // even when it filed no findings.
+  results = results.map(r => enforceMinChecks(r, r.minChecks ?? 1));
   const findings = results.flatMap(r => r.findings);
   const counts = countSeverities(findings);
   const passed = counts.P0 === 0 && counts.P1 === 0;
@@ -63,6 +74,7 @@ export async function runQa(args = {}) {
     try { result = await mod.run(options); } catch (error) {
       result = { layer: n, name: `Layer ${n}`, mode: 'crashed', passed: false, durationMs: Date.now() - started, counts: { P0: 1, P1: 0, P2: 0 }, checks: [{ id: 'run', ok: false, detail: error.message }], findings: [{ id: `${n}.crash`, layer: n, severity: 'P0', title: `Layer ${n} crashed`, detail: String(error.stack || error).slice(0, 1200) }] };
     }
+    result = enforceMinChecks(result, layerMinChecks(n, { personas: args.personas || '1,2,3' }));
     if (n === 2) { const { canaryMarkdown } = await import('./layer2-live-canaries.mjs'); await writeJsonAndMarkdown(path.join(out, 'qa-layer2-canaries'), result, canaryMarkdown(result)); }
     printSummary(result);
     results.push(result);
