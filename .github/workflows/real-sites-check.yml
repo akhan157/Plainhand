@@ -1,8 +1,11 @@
-# Strictly read-only real-site monitoring.
-# Inspects public employer postings over the network in the guarded browser to
-# catch live ATS markup or form-extraction drift early. Writes are blocked and
-# submit is never pressed: nothing is ever filled, uploaded, or submitted on
-# any employer site.
+# Strictly read-only real-site monitoring (QA Layer 2, nightly).
+# Checks every supported public board provider (Greenhouse, Lever US + EU, Ashby,
+# SmartRecruiters, Workable, Workday), live company careers pages, the refusal of job
+# boards and private/SSRF addresses, and live ATS forms in the guarded inspection
+# browser. Every request is a public GET (plus Workday's public job-search POST):
+# nothing is ever typed, uploaded or submitted on any employer site, and no CAPTCHA
+# is touched. Network trouble and rate limits are reported as transient; only real
+# parser or extraction regressions fail the run.
 name: Real-sites check
 
 on:
@@ -16,7 +19,7 @@ permissions:
 jobs:
   real-sites:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-node@v6
@@ -27,10 +30,15 @@ jobs:
       - run: npx playwright install --with-deps chromium
       - name: Run real-portal regression suite
         run: node --test tests/test-plainhand-real-portal-regressions.mjs
-      - name: Run read-only real-sites inspection
-        run: node benchmarks/benchmark-real-sites.mjs --strict
+      - name: QA Layer 2 — live read-only canaries (boards, careers pages, refusals, ATS forms)
+        run: node qa/layer2-live-canaries.mjs --strict
+      - name: Canary summary
+        if: ${{ !cancelled() }}
+        run: test -f output/qa-layer2-canaries.md && cat output/qa-layer2-canaries.md >> "$GITHUB_STEP_SUMMARY" || true
       - uses: actions/upload-artifact@v4
         if: ${{ !cancelled() }}
         with:
           name: real-sites-evidence
-          path: output/real-sites-*
+          path: |
+            output/qa-layer2-canaries.*
+            output/real-sites-*

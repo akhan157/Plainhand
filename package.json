@@ -107,7 +107,14 @@
     "smoke:cloud:render": "node scripts/cloud/render-smoke.mjs",
     "test:workspace-transfer-ui": "playwright test -c tests/playwright-workspace-transfer.config.mjs",
     "test:u08-sites": "node --test --test-concurrency=1 tests/test-u08-sites.mjs",
-    "test:hosted-journey": "node tests/hosted-novice-journey.mjs"
+    "test:hosted-journey": "node tests/hosted-novice-journey.mjs",
+    "qa:all": "node qa/run-qa.mjs --layers 1,3,4",
+    "qa:layer1": "node qa/layer1-corpus.mjs",
+    "qa:layer2": "node qa/layer2-live-canaries.mjs",
+    "qa:layer3": "node qa/layer3-e2e-personas.mjs",
+    "qa:layer4": "node qa/layer4-ux-critic.mjs",
+    "qa:live": "node qa/run-qa.mjs --live",
+    "test:qa-system": "node --test tests/test-qa-system.mjs"
   },
   "keywords": [
     "ai",

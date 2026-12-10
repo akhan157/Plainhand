@@ -1,0 +1,404 @@
+#!/usr/bin/env node
+// Layer 3 — Multi-persona A-to-Z end-to-end runner.
+//
+//   node qa/layer3-e2e-personas.mjs [--mode deterministic|live] [--provider claude|codex]
+//                                   [--personas 1,2,3] [--timeout 900] [--out output]
+//
+// Each persona gets a real local Plainhand server (ephemeral port, throwaway workspace),
+// a real Chromium driven through the UI the way a person clicks, and a local sandbox
+// employer form (the app's own ApplicationBrowser with an in-memory page; nothing is
+// ever submitted). Personas:
+//   1  Novice international graduate: .docx resume, +91 phone, Bengaluru → onboarding,
+//      profile, interview, master, job, evaluate, prepare, approve, fill, submit + undo.
+//   2  Career switcher: two-column PDF with a 14-month gap → gap question, Skip-guard on a
+//      low-fit role (needs a reason), tailored PDF, fill.
+//   3  Experienced engineer: board discovery → clear searched roles + undo → tailor → PDF
+//      check → fill → the Chrome extension (popup in Chromium, content script on the same
+//      form) → Get help problem report with zero personal details.
+//
+// --mode deterministic (default, CI): a scripted agent grounded in each persona's own
+// resume sentences. --mode live --provider claude|codex: real AI CLI calls on this
+// computer, generous timeouts, failures reported as findings rather than crashes. Job
+// discovery and posting checks stay local in both modes: no employer site is contacted.
+import { mkdtemp, readFile, rm, mkdir, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { chromium } from 'playwright';
+import { createRecorder, finishStandalone, scanJargon, parseArgs, isMain, ROOT, OUTPUT } from './lib/common.mjs';
+import * as R from './fixtures/resume-fixtures.mjs';
+
+const NAV = (page, name) => page.getByRole('navigation', { name: 'Main navigation' }).getByRole('link', { name });
+const CHASSIS = 'Designed and tested a lightweight chassis for a Formula SAE team';
+const DEGREE = 'B.S. Mechanical Engineering, Example University, 2027';
+
+export const PERSONAS = [
+  {
+    n: 1, id: 'novice-international-graduate', title: 'Novice international graduate (.docx, +91, Bengaluru)',
+    file: { name: 'Aanya Iyer CV.docx', mime: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', bytes: async () => R.graduateDocx() },
+    contact: { name: 'Aanya Iyer', email: 'aanya.iyer@example.com', phone: '+91 98450 12345' },
+    profile: { location: 'Bengaluru, Karnataka, India', timezone: 'Asia/Kolkata', roles: 'Graduate Mechanical Engineer', graduation: '2026', story: 'I like building and testing physical things.', voice: 'Plain and friendly.', constraints: 'Entry-level roles, open to relocating.' },
+    proof: 'Built and tested a 3D-printed battery bracket that cut assembly time by 20%', degree: 'B.Tech Mechanical Engineering, Example Institute of Technology, 2026', headline: 'Mechanical Engineering Graduate',
+    roles: [{ title: 'Graduate Mechanical Engineer', company: 'Test Company', location: 'Remote', url: 'https://jobs.lever.co/test/p1-graduate' }],
+    apply: 'Graduate Mechanical Engineer', story: 'I designed the bracket myself and ran every fit test on the assembly line.',
+  },
+  {
+    n: 2, id: 'career-switcher-gap', title: 'Career switcher with a 14-month gap and a two-column PDF',
+    file: { name: 'dana-okoye-resume.pdf', mime: 'application/pdf', html: R.SWITCHER_HTML },
+    contact: { name: 'Dana Okoye', email: 'dana.okoye@example.com', phone: '(312) 555-0188' },
+    profile: { location: 'Chicago, IL', timezone: 'America/Chicago', roles: 'UX Researcher', graduation: '2016', story: 'I moved from teaching into UX research.', voice: 'Warm and direct.', constraints: 'Hybrid in Chicago.' },
+    proof: 'Ran 22 moderated usability sessions for a city benefits portal', degree: 'B.S. Biology, Example College, 2016', headline: 'UX Researcher',
+    roles: [
+      { title: 'UX Researcher', company: 'Test Company', location: 'Chicago', url: 'https://jobs.lever.co/test/p2-ux-researcher' },
+      { title: 'Principal Quantitative Research Scientist', company: 'Test Company', location: 'Chicago', url: 'https://jobs.lever.co/test/p2-principal', lowFit: true },
+    ],
+    apply: 'UX Researcher', story: 'I ran the usability sessions myself and wrote up every finding.', gap: true,
+    // The narrow right column wraps the degree line in the extracted text; evidence must quote it as it reads.
+    quoteAs: { 'B.S. Biology, Example College, 2016.': 'B.S. Biology, Example College,\n2016.' },
+  },
+  {
+    n: 3, id: 'experienced-engineer-extension', title: 'Experienced engineer using boards and the extension',
+    file: { name: 'Lukas_Brandt_CV.pdf', mime: 'application/pdf', html: R.EU_CV_HTML },
+    contact: { name: 'Lukas Brandt', email: 'lukas.brandt@example.com', phone: '+49 30 1234 5678' },
+    profile: { location: 'Berlin, Germany', timezone: 'Europe/Berlin', roles: 'Senior Backend Engineer', graduation: '2017', story: 'I build reliable backend systems.', voice: 'Precise.', constraints: 'Remote in the EU.' },
+    proof: 'Reduced p95 latency of the booking API by 48%', degree: 'M.Sc. Informatik, Technische Universität Berlin, 2017', headline: 'Senior Backend Engineer',
+    roles: [
+      { title: 'Senior Backend Engineer', company: 'Test Company', location: 'Remote, EU', url: 'https://jobs.lever.co/test/p3-backend' },
+      { title: 'Platform Engineer', company: 'Test Company', location: 'Berlin', url: 'https://jobs.lever.co/test/p3-platform' },
+      { title: 'Site Reliability Engineer', company: 'Test Company', location: 'London', url: 'https://jobs.lever.co/test/p3-sre' },
+    ],
+    apply: 'Senior Backend Engineer', story: 'I led the latency work end to end and measured every release.', board: true, extension: true, help: true,
+  },
+];
+
+// The scripted agent: the repo's fixture agent with its sentences swapped for the
+// persona's own resume sentences, so every evidence quote really is in their resume.
+export function personaAgent(persona, { fixtureAgent }) {
+  const lower = s => s[0].toLowerCase() + s.slice(1);
+  const swap = value => {
+    if (typeof value === 'string') return value
+      .replaceAll(`Formula SAE: ${lower(CHASSIS.replace(' for a Formula SAE team', ''))}`, persona.proof)
+      .replaceAll(CHASSIS, persona.proof).replaceAll(lower(CHASSIS), lower(persona.proof))
+      .replaceAll('I designed and tested a lightweight chassis', `I ${lower(persona.proof)}`)
+      .replaceAll(DEGREE, persona.degree).replaceAll('Mechanical Engineering Graduate', persona.headline);
+    if (Array.isArray(value)) return value.map(swap);
+    if (value && typeof value === 'object') return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, swap(v)]));
+    return value;
+  };
+  return (provider, instruction, data, options) => {
+    options?.onUsage?.({ inputTokens: 100, outputTokens: 30, cacheReadTokens: 0, cacheWriteTokens: 0, reportedUsd: 0.001, models: ['qa-scripted-model'] });
+    if (instruction.includes('Evaluate this') && persona.roles.some(r => r.lowFit && JSON.stringify(data || {}).includes(r.title))) {
+      return { score: 2.9, recommendation: 'Skip', summary: 'This role asks for years of quantitative research you have not described.', matches: [{ text: 'Research sessions', evidence: [{ sourceId: 'cv', quote: persona.proof + '.' }] }], gaps: ['No quantitative research role documented.'], questions: [], legitimacyNotes: [] };
+    }
+    const fixQuotes = value => {
+      if (Array.isArray(value)) return value.map(fixQuotes);
+      if (value && typeof value === 'object') return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, k === 'quote' && persona.quoteAs?.[v] ? persona.quoteAs[v] : fixQuotes(v)]));
+      return value;
+    };
+    return fixQuotes(swap(fixtureAgent(provider, instruction, data)));
+  };
+}
+
+async function fileBytes(persona, browser) {
+  if (persona.file.bytes) return persona.file.bytes();
+  const page = await browser.newPage();
+  try { await page.setContent(persona.file.html); return await page.pdf({ format: 'Letter', printBackground: true, margin: { top: '0.6in', bottom: '0.6in', left: '0.7in', right: '0.7in' } }); } finally { await page.close(); }
+}
+
+async function runPersona(rec, persona, { mode, provider, timeoutMs, shots, browser }) {
+  const P = `p${persona.n}`;
+  const { createPlainhand } = await import('../plainhand-server.mjs');
+  const { fixtureAgent, fixtureProviders } = await import('../plainhand/test-fixtures.mjs');
+  const { fixtureApplicationBrowser } = await import('../plainhand/test-browser-fixture.mjs');
+  const { pdfjsText } = await import('../plainhand/pdf-text.mjs');
+  const root = await mkdtemp(path.join(tmpdir(), `plainhand-qa-${P}-`));
+  const ats = fixtureApplicationBrowser({ gated: true });
+  const live = mode === 'live';
+  const app = await createPlainhand({ root, ...(live ? {} : { providers: fixtureProviders }), startFeatures: false, browser: ats.application, workflowOptions: {
+    ...(live ? {} : { agent: personaAgent(persona, { fixtureAgent }) }),
+    // Discovery and posting checks stay local in both modes: no employer site is contacted.
+    verifier: async () => ({ state: 'active', legitimacy: 'official-ats-unconfirmed-employer', description: `${persona.roles[0].title}. We are hiring someone to ${persona.proof.toLowerCase()} and similar work. `.repeat(8), checkedAt: new Date().toISOString(), reason: 'QA sandbox posting.' }),
+    scanner: async () => persona.roles.map(({ title, company, location, url }) => ({ title, company, location, url })),
+  } });
+  if (live) await app.workspace.mutate(state => { state.provider = provider; });
+  await new Promise(resolve => app.server.listen(0, '127.0.0.1', resolve));
+  const base = `http://127.0.0.1:${app.server.address().port}`;
+  const context = await browser.newContext({ viewport: { width: 1440, height: 1000 }, acceptDownloads: true, serviceWorkers: 'block' });
+  await context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: base });
+  await context.addInitScript(() => { window.__qaRejections = []; addEventListener('unhandledrejection', e => window.__qaRejections.push(String(e.reason?.message || e.reason))); });
+  const page = await context.newPage();
+  const errors = [];
+  page.on('pageerror', e => errors.push(`pageerror: ${e.message}`));
+  page.on('console', m => { if (m.type() === 'error' && !/Failed to load resource: the server responded with a status of 4\d\d/.test(m.text())) errors.push(`console: ${m.text()}`); });
+  const T = { timeout: timeoutMs };
+  const status = text => page.getByRole('status').filter({ hasText: text }).first().waitFor(T);
+  const shot = async name => { await page.screenshot({ path: path.join(shots, `${P}-${name}.png`), fullPage: true }).catch(() => {}); };
+  const panel = page.locator('aside.context');
+  // Visible copy gate at each checkpoint.
+  const copyGate = async where => {
+    const text = await page.locator('body').innerText().catch(() => '');
+    for (const hit of scanJargon(text, { allow: ['loopback-url', 'null-literal'] })) rec.check(`${P}.copy.${where}.${hit.id}`, false, hit.sample, { severity: hit.severity, title: `${persona.title}: "${hit.id}" visible on ${where}` });
+  };
+  const step = (id, fn, severity = 'P1') => rec.step(`${P}.${id}`, async () => { await fn(); rec.check(`${P}.${id}`, true); }, { severity, title: `${persona.title}: ${id} failed` });
+  let resumeBytes = null;
+  let stop = false;
+  const guard = (id, fn, severity) => stop ? undefined : step(id, fn, severity).then(r => { if (rec.checks.find(c => c.id === `${P}.${id}` && !c.ok)) stop = true; return r; });
+  try {
+    await guard('landing', async () => { await page.goto(base); await page.getByRole('heading', { name: 'Your next chapter starts here.' }).waitFor(T); await shot('01-landing'); await copyGate('landing'); });
+    await guard('import-resume', async () => {
+      await NAV(page, /^Profile & brain/).click();
+      const basics = page.getByRole('button', { name: /Your basics and resume/ });
+      if (await basics.getAttribute('aria-expanded') !== 'true') await basics.click();
+      await page.locator('#resume-file').setInputFiles({ name: persona.file.name, mimeType: persona.file.mime, buffer: await fileBytes(persona, browser) });
+      await page.locator('.toast-region').filter({ hasText: 'Resume imported' }).first().waitFor(T);
+      const read = async label => page.getByLabel(label, { exact: true }).inputValue();
+      rec.check(`${P}.contact.name`, (await read('Full name')) === persona.contact.name, `name read as "${await read('Full name')}"`, { severity: 'P1' });
+      rec.check(`${P}.contact.email`, (await read('Email')) === persona.contact.email, `email read as "${await read('Email')}"`, { severity: 'P0', title: 'imported email differs from the resume' });
+      const phone = await read('Phone');
+      rec.check(`${P}.contact.phone`, phone.replace(/\D/g, '') === persona.contact.phone.replace(/\D/g, ''), `phone read as "${phone}"`, { severity: 'P0', title: 'imported phone differs from the resume' });
+      const resume = await page.getByLabel('Your resume', { exact: true }).inputValue();
+      rec.check(`${P}.resume.proof-kept`, resume.includes(persona.proof), 'the resume text lost the persona’s key sentence', { severity: 'P0' });
+      await shot('02-imported');
+    }, 'P0');
+    await guard('save-profile', async () => {
+      for (const [name, value] of Object.entries(persona.profile)) {
+        const field = page.locator(`#profile-form [name="${name}"]`);
+        if (await field.count()) await field.fill(value);
+      }
+      await page.getByRole('button', { name: 'Save my profile' }).click();
+      await status('Profile saved.');
+      await copyGate('profile');
+    });
+    await guard('connect-ai', async () => {
+      await NAV(page, 'Connections').click();
+      if (live) { await page.locator('.page-heading h1').waitFor(T); return; }
+      await page.getByRole('button', { name: 'Check and use' }).first().click();
+      await status('works. Plainhand will use it');
+    });
+    await guard('interview', async () => {
+      await NAV(page, /^Profile & brain/).click();
+      const storyStep = page.getByRole('button', { name: /^\d Tell your story/ });
+      if (await storyStep.getAttribute('aria-expanded') !== 'true') await storyStep.click();
+      await page.getByRole('textbox', { name: 'Your message' }).waitFor(T);
+      await page.getByRole('textbox', { name: 'Your message' }).fill(persona.story);
+      await page.getByRole('button', { name: 'Send', exact: true }).click();
+      await page.getByRole('button', { name: 'This reflects me' }).waitFor(T);
+      await page.getByRole('button', { name: 'This reflects me' }).click();
+      await status('Understanding reviewed.');
+      if (persona.gap) {
+        await page.getByText(/no job listed between/).first().waitFor(T).catch(() => {});
+        const text = await page.locator('main').innerText().catch(() => '');
+        const asked = /no job listed between January 2024 and February 2025/.test(text);
+        rec.check(`${P}.gap-question`, asked, 'Profile & brain never asks about the 14-month gap (Jan 2024 – Feb 2025)', { severity: 'P1' });
+      }
+      await shot('03-interview');
+    });
+    await guard('master-resume', async () => {
+      const masterStep = page.getByRole('button', { name: /Approve your master resume/ });
+      if (await masterStep.getAttribute('aria-expanded') !== 'true') await masterStep.click();
+      const write = page.getByRole('button', { name: 'Write my master resume' });
+      if (await write.count()) await write.click();
+      await page.getByRole('button', { name: 'Approve my master resume' }).waitFor(T);
+      await shot('04-master');
+      await copyGate('master');
+      await page.getByRole('button', { name: 'Approve my master resume' }).click();
+      await status('Master resume approved');
+    });
+    await guard('discover-roles', async () => {
+      await NAV(page, 'Jobs').click();
+      await page.getByRole('button', { name: 'Add a company board', exact: true }).click();
+      await page.getByRole('textbox', { name: 'Company name', exact: true }).fill('Test Company');
+      await page.getByRole('textbox', { name: 'Careers page or board URL' }).fill('jobs.lever.co/test');
+      await page.getByRole('button', { name: 'Add source', exact: true }).click();
+      await page.getByRole('button', { name: 'Check sources', exact: true }).click();
+      for (const role of persona.roles) await page.getByRole('button', { name: role.title, exact: true }).waitFor(T);
+      await shot('05-roles');
+    });
+    if (persona.board) await guard('clear-and-undo', async () => {
+      const roles = page.locator('section.card', { has: page.getByRole('heading', { name: 'Your roles' }) });
+      await roles.getByRole('button', { name: 'Clear searched roles' }).click();
+      const dialog = page.getByRole('dialog', { name: 'Clear searched roles?' });
+      await dialog.getByText(`${persona.roles.length} roles will be removed.`).waitFor(T);
+      await dialog.getByRole('button', { name: `Clear ${persona.roles.length} roles` }).click();
+      const undoBar = roles.getByRole('status').filter({ hasText: `Cleared ${persona.roles.length} roles.` });
+      await undoBar.waitFor(T);
+      rec.check(`${P}.cleared`, (await app.workspace.load()).jobs.filter(j => persona.roles.some(r => r.url === j.url)).length === 0, 'roles still in the workspace after clearing');
+      await undoBar.getByRole('button', { name: 'Undo' }).click();
+      for (const role of persona.roles) await page.getByRole('button', { name: role.title, exact: true }).waitFor(T);
+      rec.check(`${P}.undo-restored`, (await app.workspace.load()).jobs.filter(j => persona.roles.some(r => r.url === j.url)).length === persona.roles.length, 'Undo did not bring every role back', { severity: 'P0' });
+    });
+    const low = persona.roles.find(r => r.lowFit);
+    if (low) await guard('skip-guard', async () => {
+      await page.getByRole('button', { name: low.title, exact: true }).click();
+      await panel.getByRole('heading', { name: low.title, exact: true }).waitFor(T);
+      await page.getByRole('button', { name: 'Evaluate fit' }).click();
+      await page.getByRole('button', { name: 'Choose this role' }).waitFor(T);
+      await panel.getByText('Below 4/5').first().waitFor(T);
+      await page.getByRole('button', { name: 'Choose this role' }).click();
+      await page.locator('.toast-region').filter({ hasText: 'Why pursue this role despite the fit score?' }).first().waitFor(T);
+      const job = (await app.workspace.load()).jobs.find(j => j.title === low.title);
+      rec.check(`${P}.skip-guard.not-selected`, !job.selected, 'a low-fit role was selected without a reason', { severity: 'P0' });
+      await page.getByLabel('Why pursue this role despite the fit score?').fill('I want the quantitative research experience and the team builds civic tools I care about.');
+      await page.getByRole('button', { name: 'Save context' }).click();
+      await page.locator('.toast-region').filter({ hasText: /saved/i }).first().waitFor(T);
+      await page.getByRole('button', { name: 'Choose this role' }).click();
+      await page.getByRole('button', { name: 'Selected for application' }).waitFor(T);
+      await shot('06-skip-guard');
+      await copyGate('skip-guard');
+      await page.getByRole('button', { name: 'Close panel' }).click();
+    });
+    await guard('evaluate-prepare', async () => {
+      await page.getByRole('button', { name: persona.apply, exact: true }).click();
+      await panel.getByRole('heading', { name: persona.apply, exact: true }).waitFor(T);
+      await page.getByRole('button', { name: 'Evaluate fit' }).click();
+      await page.getByRole('button', { name: 'Choose this role' }).waitFor(T);
+      await page.getByRole('button', { name: 'Choose this role' }).click();
+      await page.getByRole('button', { name: 'Prepare application', exact: true }).click();
+      await page.getByRole('tab', { name: 'Packet', exact: true }).click();
+      await page.getByRole('heading', { name: 'Resume preview', exact: true }).waitFor(T);
+      await copyGate('packet');
+    });
+    await guard('pdf', async () => {
+      const downloaded = page.waitForEvent('download', T);
+      await page.getByRole('link', { name: 'Resume PDF', exact: true }).click();
+      const download = await downloaded;
+      resumeBytes = await readFile(await download.path());
+      rec.check(`${P}.pdf.header`, resumeBytes.subarray(0, 5).toString() === '%PDF-' && resumeBytes.length > 1500, `${resumeBytes.length} bytes, header ${JSON.stringify(resumeBytes.subarray(0, 5).toString())}`, { severity: 'P0', title: 'the tailored resume is not a valid PDF' });
+      const text = await pdfjsText(resumeBytes);
+      rec.check(`${P}.pdf.name`, text.includes(persona.contact.name), `the PDF does not carry the candidate's name: ${text.slice(0, 120)}`, { severity: 'P0' });
+      if (!live) rec.check(`${P}.pdf.proof`, text.replace(/\s+/g, ' ').includes(persona.proof.slice(0, 40)), 'the PDF lost the approved resume line');
+      rec.check(`${P}.pdf.no-invented-email`, !/@/.test(text) || text.includes(persona.contact.email), 'the PDF shows an email the candidate never gave', { severity: 'P0' });
+      await writeFile(path.join(shots, `${P}-resume.pdf`), resumeBytes);
+    }, 'P0');
+    await guard('approve', async () => {
+      await page.locator('#review-confirm').check();
+      await page.getByRole('button', { name: 'Approve this packet' }).click();
+      await page.getByText('You approved this exact packet.', { exact: true }).waitFor(T);
+      await shot('07-approved');
+    });
+    await guard('fill', async () => {
+      await page.getByRole('button', { name: 'Continue to the application form' }).click();
+      await page.getByRole('button', { name: 'Open & inspect application', exact: true }).click();
+      await page.getByRole('button', { name: 'Autofill to final review', exact: true }).click();
+      await page.getByText('1 form step processed in this run.', { exact: true }).waitFor(T);
+      await page.getByText('The answers you reviewed before filling', { exact: false }).click();
+      await page.getByRole('button', { name: 'Fill these reviewed answers', exact: true }).click();
+      await page.getByRole('heading', { name: 'Last browser checkpoint', exact: true }).waitFor(T);
+      await shot('08-filled');
+      await copyGate('checkpoint');
+      const form = ats.page;
+      rec.check(`${P}.fill.name`, (await form.locator('[name=name]').inputValue()) === persona.contact.name, `name field: ${await form.locator('[name=name]').inputValue()}`, { severity: 'P0' });
+      rec.check(`${P}.fill.email`, (await form.locator('[name=email]').inputValue()) === persona.contact.email, `email field: ${await form.locator('[name=email]').inputValue()}`, { severity: 'P0' });
+      const project = await form.locator('[name=project]').inputValue();
+      const approved = (await app.workspace.load()).jobs.find(j => j.title === persona.apply);
+      const approvedText = JSON.stringify(approved?.formAnswers || approved?.reviewedAnswers || approved?.packet || {});
+      rec.check(`${P}.fill.project-approved`, live ? project.trim().length > 0 && approvedText.includes(JSON.stringify(project.slice(0, 30)).slice(1, -1)) : project.toLowerCase().includes(persona.proof.slice(0, 30).toLowerCase()), `project answer "${project.slice(0, 120)}" is not the approved one`, { severity: 'P0' });
+      rec.check(`${P}.fill.sensitive-untouched`, (await form.locator('[name=sponsorship]').inputValue()) === '', 'the sponsorship question was answered automatically', { severity: 'P0' });
+      rec.check(`${P}.fill.attestation-untouched`, !(await form.locator('[name=attestation]').isChecked()), 'the attestation box was ticked for the candidate', { severity: 'P0' });
+      const uploaded = await form.locator('[name=resume]').evaluate(el => el.files[0]?.name || '');
+      rec.check(`${P}.fill.resume-attached`, /\.pdf$/.test(uploaded), `resume input holds "${uploaded}"`);
+      rec.check(`${P}.never-submitted`, (await form.evaluate(() => window.submissionCount)) === 0, 'the sandbox form was submitted', { severity: 'P0' });
+    }, 'P0');
+    if (persona.extension) await guard('extension', () => extensionFlow(rec, P, persona, { shots, ats, app, timeoutMs }));
+    await guard('post-submit-undo', async () => {
+      await page.getByRole('button', { name: 'Take over the browser', exact: true }).click();
+      await status('The browser is yours.');
+      // Checked before "I submitted": recording the submission closes the application browser.
+      rec.check(`${P}.still-never-submitted`, (await ats.page.evaluate(() => window.submissionCount)) === 0, 'the sandbox form was submitted', { severity: 'P0' });
+      await page.getByRole('button', { name: 'I submitted this application' }).click();
+      await page.getByRole('button', { name: 'Yes, I submitted it' }).click();
+      await status('Application recorded.');
+      await panel.getByRole('button', { name: 'I haven’t submitted yet. Undo', exact: true }).click();
+      await page.getByRole('button', { name: 'Yes, I haven’t submitted yet' }).click();
+      await status('Back to Apply.');
+      const job = (await app.workspace.load()).jobs.find(j => j.title === persona.apply);
+      rec.check(`${P}.undo.cleared`, job.submittedAt === undefined && job.status !== 'Applied', `after undo: status ${job.status}, submittedAt ${job.submittedAt}`, { severity: 'P0' });
+      await shot('09-after-undo');
+    });
+    if (persona.help) await guard('problem-report', async () => {
+      await page.goto(base + '#help');
+      await page.getByRole('heading', { name: 'Get help' }).first().waitFor(T);
+      await copyGate('help');
+      await page.getByRole('button', { name: 'Copy a problem report' }).click();
+      await page.locator('.toast-region').filter({ hasText: /Problem report copied|Could not copy/ }).first().waitFor(T);
+      const report = await page.evaluate(() => navigator.clipboard.readText()).catch(() => '') || (await (await fetch(`${base}/api/support/report`, { headers: { 'X-Plainhand-Token': app.token } })).json()).report;
+      const leaks = [persona.contact.name, persona.contact.email, persona.contact.phone, persona.contact.phone.replace(/\D/g, ''), persona.proof, 'Test Company', persona.apply, ...persona.roles.map(r => r.url), root].filter(value => value && report.includes(value));
+      rec.check(`${P}.report.no-pii`, report.length > 50 && !leaks.length, leaks.length ? `the problem report contains: ${leaks.join(', ')}` : `report ${report.length} chars`, { severity: 'P0', title: 'Get help problem report leaks personal details' });
+      await writeFile(path.join(shots, `${P}-problem-report.txt`), report);
+      await shot('10-help');
+    });
+    const rejections = await page.evaluate(() => window.__qaRejections || []).catch(() => []);
+    rec.check(`${P}.no-page-errors`, !errors.length, errors.slice(0, 5).join(' | '), { severity: 'P1', title: `${persona.title}: console or page errors` });
+    rec.check(`${P}.no-unhandled-rejections`, !rejections.length, rejections.slice(0, 5).join(' | '), { severity: 'P1' });
+  } finally {
+    if (stop) await shot('failure');
+    await context.close();
+    await app.close();
+    await rm(root, { recursive: true, force: true });
+  }
+}
+
+// The extension in Chromium. The local-app pairing is not part of v1.3.0, so the popup is
+// loaded from the real unpacked extension (it must render its signed-out view without an
+// error) and the real content script fills the same sandbox form from the approved answers
+// the server would send. When pairing lands, replace planFromServer with its plan API.
+async function extensionFlow(rec, P, persona, { shots, ats, app, timeoutMs }) {
+  const ext = path.join(ROOT, 'extension');
+  const profileDir = await mkdtemp(path.join(tmpdir(), 'plainhand-qa-ext-'));
+  const context = await chromium.launchPersistentContext(profileDir, { headless: true, channel: 'chromium', viewport: { width: 360, height: 520 }, args: [`--disable-extensions-except=${ext}`, `--load-extension=${ext}`] });
+  try {
+    let [worker] = context.serviceWorkers();
+    worker ||= await context.waitForEvent('serviceworker', { timeout: Math.min(timeoutMs, 30000) });
+    const id = new URL(worker.url()).host;
+    const popup = await context.newPage();
+    const errors = [];
+    popup.on('pageerror', e => errors.push(e.message));
+    await popup.goto(`chrome-extension://${id}/popup/popup.html`);
+    await popup.getByRole('button', { name: 'Connect to local Plainhand' }).waitFor({ timeout: 15000 });
+    await popup.screenshot({ path: path.join(shots, `${P}-extension-popup.png`) });
+    rec.check(`${P}.extension.popup-errors`, !errors.length, errors.join(' | '));
+    for (const hit of scanJargon(await popup.locator('body').innerText())) rec.check(`${P}.extension.popup-copy.${hit.id}`, false, hit.sample, { severity: hit.severity });
+    // The content script on the employer form, filling only what the candidate approved.
+    const page = await context.newPage();
+    const html = await ats.page.content();
+    await page.route('https://jobs.lever.co/**', route => route.fulfill({ contentType: 'text/html', body: html.replace(/<form hidden/, '<form') }));
+    await page.goto('https://jobs.lever.co/test/p3-backend-extension');
+    await page.evaluate(() => { document.querySelectorAll('input,textarea,select').forEach(el => { if (el.type === 'checkbox') el.checked = false; else if (el.type !== 'file') el.value = ''; }); window.submissionCount = 0; });
+    await page.addScriptTag({ content: await readFile(path.join(ext, 'vendor/plainhand-vendor.js'), 'utf8') });
+    await page.addScriptTag({ content: await readFile(path.join(ext, 'content/fill.js'), 'utf8') });
+    const read = await page.evaluate(() => globalThis.__plainhand.read());
+    const state = await app.workspace.load();
+    const job = state.jobs.find(j => j.title === persona.apply);
+    const answerFor = label => /full name/i.test(label) ? state.profile.name : /^email/i.test(label) ? state.profile.email : /project/i.test(label) ? (job.packet?.answers?.[0]?.answer || '') : /sponsor/i.test(label) ? 'No' : /attest/i.test(label) ? 'yes' : undefined;
+    const answers = Object.fromEntries(read.fields.map(f => [f.id, answerFor(f.label)]).filter(([, v]) => v !== undefined));
+    const result = await page.evaluate(request => globalThis.__plainhand.fill(request), { fields: read.fields, answers, identity: read.fields.filter(f => /full name/i.test(f.label)).map(f => f.id), files: {} });
+    rec.check(`${P}.extension.filled`, result.filled.length >= 3, `filled ${result.filled.map(f => f.label).join(', ')}`);
+    rec.check(`${P}.extension.sensitive-skipped`, result.skipped.some(s => /sponsor/i.test(s.label) && s.reason === 'sensitive') && (await page.locator('[name=sponsorship]').inputValue()) === '', JSON.stringify(result.skipped), { severity: 'P0' });
+    rec.check(`${P}.extension.never-submitted`, (await page.evaluate(() => window.submissionCount)) === 0, 'the content script submitted the form', { severity: 'P0' });
+    await page.screenshot({ path: path.join(shots, `${P}-extension-filled.png`), fullPage: true });
+  } finally { await context.close(); await rm(profileDir, { recursive: true, force: true }); }
+}
+
+export async function run({ mode = 'deterministic', provider = 'claude', personas = '1,2,3', timeout, out = OUTPUT } = {}) {
+  const live = mode === 'live';
+  const rec = createRecorder(3, 'Multi-persona A-to-Z E2E', live ? `live:${provider}` : 'deterministic');
+  const timeoutMs = Number(timeout || (live ? 900 : 30)) * 1000;
+  const shots = path.join(out, 'qa-layer3-evidence');
+  await mkdir(shots, { recursive: true });
+  const browser = await chromium.launch({ headless: true });
+  const chosen = String(personas).split(',').map(Number);
+  try {
+    for (const persona of PERSONAS.filter(p => chosen.includes(p.n))) {
+      const started = Date.now();
+      await rec.step(`p${persona.n}`, () => runPersona(rec, persona, { mode, provider, timeoutMs, shots, browser }), { severity: 'P0', title: `${persona.title}: the run crashed` });
+      console.log(`  persona ${persona.n} (${persona.id}): ${((Date.now() - started) / 1000).toFixed(1)}s, ${rec.findings.filter(f => f.id.startsWith(`3.p${persona.n}.`)).length} findings so far`);
+    }
+  } finally { await browser.close(); }
+  return rec.result({ evidence: path.relative(ROOT, shots), notes: [`Personas ${chosen.join(', ')} in ${live ? `live mode with ${provider}` : 'deterministic mode (scripted agent grounded in each resume)'}; screenshots and PDFs in ${path.relative(ROOT, shots)}.`] });
+}
+
+if (isMain(import.meta.url)) {
+  const args = parseArgs();
+  const result = await run({ ...args, out: args.out ? path.resolve(args.out) : OUTPUT });
+  await finishStandalone(result, args.out ? { out: path.resolve(args.out) } : {});
+  process.exit(process.exitCode || 0);
+}
