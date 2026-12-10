@@ -1,6 +1,9 @@
 // Plainhand extension popup. Three actions, plain words: Save this job,
-// Fill this page, I submitted this — plus sign-in and sign-out. Every action
-// just asks the background service worker; the filler never submits.
+// Fill this page, I submitted this — plus connecting to Plainhand on this computer (or a
+// self-hosted Plainhand website) and disconnecting. Every action just asks the
+// background service worker; the filler never submits.
+import { DEFAULT_LOCAL, NOT_RUNNING, localHealth, cancelLocalPairing, disconnectLocal } from '../background/local.js';
+
 const app = document.getElementById('app');
 const send = message => new Promise((resolve, reject) =>
   chrome.runtime.sendMessage(message, response => chrome.runtime.lastError ? reject(new Error(chrome.runtime.lastError.message)) : resolve(response)));
@@ -14,20 +17,66 @@ const show = markup => { app.classList.remove('busy'); app.innerHTML = markup; }
 const note = (kind, text) => { const box = document.createElement('div'); box.className = kind; box.setAttribute('role', kind === 'error' ? 'alert' : 'status'); box.textContent = text; app.appendChild(box); };
 const clearNotes = () => [...app.querySelectorAll('.error,.ok')].forEach(n => n.remove());
 
+// Signed out: Plainhand on this computer first (no hosting, one click to approve), a
+// self-hosted website second.
 async function renderSignedOut() {
-  const { site = '' } = await chrome.storage.local.get(['site']);
+  const { hostedSite = '', localSite = DEFAULT_LOCAL, pendingPair, pairError } = await chrome.storage.local.get(['hostedSite', 'localSite', 'pendingPair', 'pairError']);
+  if (pendingPair) return renderWaiting(pendingPair);
   show(`
     <h1>Plainhand</h1>
     <p class="muted">Save jobs, fill applications with your approved answers, and keep your tracker up to date. It never submits for you.</p>
-    <label for="site">Your Plainhand address</label>
-    <input id="site" type="url" inputmode="url" autocomplete="url" spellcheck="false" placeholder="https://your-plainhand.vercel.app" value="${escape(site)}">
-    <p class="muted">The web address of the Plainhand you host yourself. See "Deploy your own" in the Plainhand guide.</p>
-    <button class="primary" id="signin">Sign in to Plainhand</button>`);
+    <button class="primary" id="connect-local">Connect to local Plainhand</button>
+    <p class="muted" id="local-status" role="status">Checking for Plainhand on this computer…</p>
+    <details id="local-advanced">
+      <summary>Change local port</summary>
+      <label for="local">Local Plainhand address</label>
+      <input id="local" type="text" inputmode="url" spellcheck="false" placeholder="${escape(DEFAULT_LOCAL)}" value="${escape(localSite)}">
+      <p class="muted">Only needed if you started Plainhand on another port.</p>
+    </details>
+    <details id="hosted">
+      <summary>Or connect your self-hosted website</summary>
+      <label for="site">Your Plainhand website address</label>
+      <input id="site" type="url" inputmode="url" autocomplete="url" spellcheck="false" placeholder="https://your-plainhand.example.com" value="${escape(hostedSite)}">
+      <p class="muted">For people who host their own Plainhand website. See "Deploy your own" in the Plainhand guide.</p>
+      <button id="signin">Sign in to my website</button>
+    </details>`);
+  if (pairError) note('error', pairError);
+  const status = app.querySelector('#local-status');
+  const address = () => app.querySelector('#local').value || DEFAULT_LOCAL;
+  const check = async () => {
+    let health;
+    try { health = await localHealth(address()); } catch (error) { status.textContent = error.message; return; }
+    status.textContent = health.running ? 'Plainhand is running on this computer. Click Connect.' : NOT_RUNNING;
+  };
+  check();
+  app.querySelector('#local').onchange = check;
+  app.querySelector('#connect-local').onclick = async () => {
+    busy(true); clearNotes();
+    try {
+      const { ok, error } = await send({ type: 'connect-local', input: { address: address() } });
+      if (!ok) throw new Error(error);
+      await render();
+    } catch (error) { busy(false); note('error', error.message); }
+  };
   app.querySelector('#signin').onclick = async () => {
     busy(true); clearNotes();
     try { await import('../background/oauth.js').then(m => m.launchSignIn(app.querySelector('#site').value)); await render(); }
     catch (error) { busy(false); note('error', error.message); }
   };
+}
+
+// The approval page is open in a tab: the worker waits for the Connect click. Reopening
+// the popup picks the wait up again if the worker was stopped in between.
+function renderWaiting(pendingPair) {
+  show(`
+    <h1>Plainhand</h1>
+    <p>Almost done: click <strong>Connect</strong> on the Plainhand page that just opened.</p>
+    <p class="muted">Waiting for you to approve in Plainhand…</p>
+    <button class="primary" id="reopen">Open the approval page again</button>
+    <button id="cancel">Cancel</button>`);
+  app.querySelector('#reopen').onclick = () => chrome.tabs.create({ url: pendingPair.connectUrl });
+  app.querySelector('#cancel').onclick = async () => { await cancelLocalPairing(); await render(); };
+  send({ type: 'local-claim' }).catch(() => {});
 }
 
 let accountShown = false;
@@ -37,8 +86,9 @@ async function render() {
   // The options page opens popup.html#account: go straight to the account view.
   if (location.hash === '#account' && !accountShown) { accountShown = true; return renderAccount(); }
   const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+  const { connection } = await chrome.storage.local.get(['connection']);
   show(`
-    <header><h1>Plainhand</h1><button class="account" id="account">Account</button></header>
+    <header><h1>Plainhand</h1><button class="account" id="account">${connection === 'local' ? 'This computer' : 'Account'}</button></header>
     <p class="muted">${escape((tab?.url || '').slice(0, 60))}</p>
     <button class="primary" data-action="save-job">Save this job</button>
     <button data-action="fill-page">Fill this page</button>
@@ -97,20 +147,26 @@ function showResult(action, result) {
 }
 
 async function renderAccount() {
-  const { site = '' } = await chrome.storage.local.get(['site']);
+  const { site = '', connection } = await chrome.storage.local.get(['site', 'connection']);
+  const local = connection === 'local';
   show(`
     <h1>Plainhand account</h1>
-    <p class="muted">Signed in to ${escape(site || 'your Plainhand site')}</p>
+    <p class="muted">${local ? `Connected to Plainhand on this computer (${escape(site.replace('http://', ''))})` : `Signed in to your website ${escape(site || '')}`}</p>
     <button class="primary" id="open">Open Plainhand</button>
-    <button class="danger" id="signout">Sign out of the extension</button>
+    <button class="danger" id="signout">${local ? 'Disconnect' : 'Sign out of the extension'}</button>
     <button id="back">Back</button>`);
   app.querySelector('#open').onclick = () => { if (site) chrome.tabs.create({ url: site }); };
   app.querySelector('#back').onclick = render;
   app.querySelector('#signout').onclick = async () => {
     busy(true);
-    try { await import('../background/oauth.js').then(m => m.signOut()); } catch { /* token already gone */ }
+    try { await (local ? disconnectLocal() : import('../background/oauth.js').then(m => m.signOut())); } catch { /* token already gone */ }
     await render();
   };
 }
+
+// The worker finishes connecting after the approval page is clicked: show it at once.
+chrome.storage.onChanged?.addListener((changes, area) => {
+  if (area === 'local' && (changes.token || changes.pendingPair || changes.pairError)) render().catch(() => {});
+});
 
 render().catch(error => { show(`<h1>Plainhand</h1><div class="error" role="alert">${escape(error.message)}</div>`); });

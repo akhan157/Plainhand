@@ -1,10 +1,11 @@
 // Plainhand extension background (Manifest V3 service worker).
 //
-// Owns the Plainhand account session (an OAuth access token for the hosted
-// API), the script injection into the active tab, and the multi-frame fill
-// orchestration the popup starts. Nothing here ever fills or submits a form on
-// its own: every action starts from a popup click.
+// Owns the Plainhand connection (a pairing key for Plainhand on this computer, or an
+// OAuth access token for a self-hosted Plainhand website), the script injection into
+// the active tab, and the multi-frame fill orchestration the popup starts. Nothing here
+// ever fills or submits a form on its own: every action starts from a popup click.
 import { freshToken } from './oauth.js';
+import { NOT_RUNNING, startLocalPairing, waitForLocalApproval } from './local.js';
 
 const VENDOR = '/vendor/plainhand-vendor.js';
 const CONTENT = '/content/fill.js';
@@ -14,12 +15,18 @@ const get = async keys => (await chrome.storage.local.get(keys)) || {};
 const set = entries => chrome.storage.local.set(entries);
 
 async function api(path, options = {}) {
-  const { site } = await get(['site']);
-  if (!site) throw new Error('Connect Plainhand first: open the popup, enter your Plainhand address and sign in.');
+  const { site, connection } = await get(['site', 'connection']);
+  if (!site) throw new Error('Connect Plainhand first: open the popup and click Connect to local Plainhand.');
   const token = await freshToken();
-  if (!token) throw new Error('Connect Plainhand first: open the popup and sign in.');
-  const response = await fetch(site + path, { ...options, headers: { Authorization: `Bearer ${token}`, ...(options.body ? { 'Content-Type': 'application/json' } : {}), ...(options.headers || {}) } });
-  if (response.status === 401) { await set({ token: null, refreshToken: null }); throw new Error('Plainhand needs you to sign in again.'); }
+  if (!token) throw new Error('Connect Plainhand first: open the popup and click Connect to local Plainhand.');
+  const local = connection === 'local';
+  let response;
+  try { response = await fetch(site + path, { ...options, headers: { Authorization: `Bearer ${token}`, ...(options.body ? { 'Content-Type': 'application/json' } : {}), ...(options.headers || {}) } }); }
+  catch (error) { throw local ? new Error(NOT_RUNNING) : error; }
+  if (response.status === 401) {
+    await set({ token: null, refreshToken: null, ...(local ? { connection: null } : {}) });
+    throw new Error(local ? 'Plainhand on this computer no longer knows this browser. Click Connect to local Plainhand again.' : 'Plainhand needs you to sign in again.');
+  }
   if (!response.ok) {
     const detail = await response.json().catch(() => ({}));
     throw new Error(detail.error || `Plainhand said ${response.status}.`);
@@ -156,11 +163,24 @@ const actions = {
 // page's address) is never trusted to fill, save or record a submission.
 const fromPopup = sender => sender?.id === chrome.runtime.id && typeof sender.url === 'string' && sender.url.startsWith(chrome.runtime.getURL('/'));
 
+// Connecting needs no job page. The popup closes when the approval tab opens, so the
+// worker keeps waiting for the Connect click on its own.
+const accountActions = {
+  async 'connect-local'(input) {
+    await set({ pairError: null });
+    await startLocalPairing(input.address);
+    waitForLocalApproval();
+    return { waiting: true };
+  },
+  async 'local-claim'() { return { state: await waitForLocalApproval() }; },
+};
+
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (!fromPopup(sender)) { sendResponse({ ok: false, error: 'Open the Plainhand popup and click again.' }); return false; }
   const run = async () => {
+    if (Object.hasOwn(accountActions, message?.type)) return accountActions[message.type](message.input || {});
     const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-    const action = actions[message?.type];
+    const action = Object.hasOwn(actions, message?.type) ? actions[message.type] : null;
     if (!tab || !action) throw new Error('Open the job page you want to use, then click again.');
     return action(tab, message.input || {});
   };

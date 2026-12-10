@@ -160,11 +160,18 @@ approved resume and cover letter PDFs, and every prepared answer with a copy
 button. Press **Apply by hand instead** to see it any time. Apply on the site,
 then press **I submitted this application** so tracking and follow-ups carry
 on. The kit always works, including for LinkedIn and Indeed postings, which
-Plainhand's browser never opens or automates. For self-hosted websites, a
-Chrome/Edge extension that fills the open application page from the same
-approved answers is in developer preview: it isn't in the Chrome Web Store yet,
-so you load `extension/` from the repository as an unpacked extension and type
-your website's address in it. You still make the final submit click.
+Plainhand's browser never opens or automates.
+
+**The browser extension.** The Chrome/Edge extension fills the application page
+open in your own browser from the same approved answers. Until it is in the
+Chrome Web Store, load `extension/` as an unpacked extension
+(`chrome://extensions` → **Developer mode** → **Load unpacked**). With Plainhand
+running, click the extension, click **Connect to local Plainhand**, then click
+**Connect** on the page Plainhand opens. That's all. **Settings → Browser
+extension** shows connected browsers and disconnects them. If you started
+Plainhand on another port, open **Change local port** first. If you host your
+own website, use **Or connect your self-hosted website** instead. You still make
+the final submit click.
 
 ## 8. After applying
 

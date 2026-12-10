@@ -1,0 +1,238 @@
+// The browser extension's side of LOCAL Plainhand: the same /api/extension/* routes the
+// self-hosted website serves (plainhand/cloud/extension-api.mjs), plus a one-click pairing
+// flow, so the extension works with Plainhand on this computer and nobody has to host
+// anything.
+//
+//   GET  /api/extension/health        is Plainhand running here? (no secrets)
+//   POST /api/extension/pair/start    { challenge }            → { requestId, connectUrl }
+//   POST /api/extension/pair/claim    { requestId, verifier }  → 202 waiting | 200 { token }
+//   POST /api/extension/disconnect    (bearer)                 → forgets this browser
+//   ...  /api/extension/{match,plan,file,save-job,submitted}   (bearer) → extension-api.mjs
+//
+//   GET  /extension-connect?request=  the approval page the extension opens in a tab
+//   GET  /api/extension-pairing       connected browsers and one pending request  (UI session)
+//   POST /api/extension-pairing/{approve,deny,revoke}                                (UI session)
+//
+// Who can call what:
+// - /api/extension/* answers only a browser extension (Origin chrome-extension:// or
+//   moz-extension://) or a caller that is not a web page at all. A web page's request
+//   carries its own http(s) Origin, or Sec-Fetch-Site, and is refused before anything
+//   is read; CORS headers are only ever sent to extension origins, never `*`.
+// - Every route that touches the workspace needs a per-browser pairing token, sent as
+//   `Authorization: Bearer`. Only its SHA-256 is stored (data/plainhand/extension-pairing.json),
+//   bound to the extension origin it was issued to; Settings can revoke it.
+// - A token is issued only after the person clicks Connect on the approval page, which
+//   is served by Plainhand itself and needs the UI session token. The extension proves it
+//   is the one that started the request with a PKCE-style verifier, so a second
+//   extension that sees the request id cannot claim the token.
+//
+// Nothing here fills or submits a form: the extension fills, the candidate submits.
+import { randomBytes, createHash, timingSafeEqual } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
+import path from 'node:path';
+import { handleExtensionApi, extensionCors, EXTENSION_PREFIX } from './cloud/extension-api.mjs';
+
+export const PAIRING_FILE = 'data/plainhand/extension-pairing.json';
+export const CONNECT_PATH = '/extension-connect';
+const UI_PREFIX = '/api/extension-pairing';
+const EXTENSION_ORIGIN = /^(chrome-extension|moz-extension):\/\/([a-z0-9-]{1,64})$/i;
+const PENDING_MS = 10 * 60_000;
+const MAX_PENDING = 20;
+const MAX_CLIENTS = 20;
+const TOUCH_MS = 60 * 60_000;
+const SMALL = 4096;
+
+const sha = value => createHash('sha256').update(String(value)).digest('base64url');
+const sameSecret = (a, b) => {
+  const left = Buffer.from(String(a)), right = Buffer.from(String(b));
+  return left.length === right.length && timingSafeEqual(left, right);
+};
+const browserName = origin => origin.startsWith('moz-extension:') ? 'Firefox' : 'Chrome or Edge';
+
+function send(res, status, data) {
+  res.statusCode = status;
+  res.setHeader('Content-Type', 'application/json; charset=utf-8');
+  res.setHeader('Cache-Control', 'no-store');
+  res.end(JSON.stringify(data));
+}
+
+async function readJson(req, limit = SMALL) {
+  let text = '';
+  for await (const chunk of req) { text += chunk; if (text.length > limit) throw Object.assign(new Error('That request is too large.'), { status: 413 }); }
+  try {
+    const value = JSON.parse(text || '{}');
+    if (value && typeof value === 'object' && !Array.isArray(value)) return value;
+  } catch {}
+  throw Object.assign(new Error('The request was not valid JSON.'), { status: 400 });
+}
+
+// The caller of an /api/extension/ route: an extension origin, or nothing that looks like
+// a web page. Returns the extension origin (or null for a non-browser caller), or false.
+export function extensionCaller(headers = {}) {
+  const origin = headers.origin;
+  if (origin) return EXTENSION_ORIGIN.test(origin) ? origin.toLowerCase() : false;
+  // No Origin: a browser still says where a request came from. Any web page context
+  // (another site, or Plainhand's own pages) is refused; only 'none' (typed, extension,
+  // or a non-browser client) passes.
+  const site = headers['sec-fetch-site'];
+  if (site && site !== 'none') return false;
+  return null;
+}
+
+export function createLocalExtension({ workspace, registry, sessionToken, version = 'unknown', webRoot } = {}) {
+  const pending = new Map();
+  let lastTouch = 0;
+
+  async function loadClients() {
+    try {
+      const data = JSON.parse(await workspace.read(PAIRING_FILE) || '{}');
+      return Array.isArray(data.clients) ? data.clients.filter(c => c && typeof c.tokenHash === 'string') : [];
+    } catch { return []; }
+  }
+  const saveClients = clients => workspace.write(PAIRING_FILE, JSON.stringify({ version: 1, clients }, null, 2) + '\n');
+
+  // The paired browser this bearer token belongs to, or null. The token works only from
+  // the extension origin it was issued to (or from a caller with no Origin at all).
+  async function authorize(req, origin) {
+    const match = /^Bearer ([A-Za-z0-9_-]{20,200})$/.exec(req.headers?.authorization || '');
+    if (!match) return null;
+    const hash = sha(match[1]);
+    const clients = await loadClients();
+    const client = clients.find(c => sameSecret(c.tokenHash, hash));
+    if (!client || (origin && client.origin !== origin)) return null;
+    if (Date.now() - lastTouch > TOUCH_MS) {
+      lastTouch = Date.now();
+      client.lastUsedAt = new Date().toISOString();
+      await saveClients(clients).catch(() => {});
+    }
+    return client;
+  }
+
+  function prune() {
+    const now = Date.now();
+    for (const [id, request] of pending) if (request.expiresAt <= now) pending.delete(id);
+  }
+
+  async function extensionRoute(req, res, url) {
+    const origin = extensionCaller(req.headers);
+    if (origin === false) { send(res, 403, { error: 'Only the Plainhand browser extension can use this.' }); return true; }
+    if (origin) extensionCors(req, res);
+    if (req.method === 'OPTIONS') { res.statusCode = origin ? 204 : 403; res.end(); return true; }
+    const route = url.pathname.slice(EXTENSION_PREFIX.length);
+    try {
+      if (route === 'health' || route === 'ping') {
+        if (req.method !== 'GET') return send(res, 405, { error: 'Use GET.' }), true;
+        const client = await authorize(req, origin);
+        send(res, 200, { ok: true, app: 'plainhand', kind: 'local', version, connected: Boolean(client) });
+        return true;
+      }
+      if (route === 'pair/start') {
+        if (req.method !== 'POST') return send(res, 405, { error: 'Use POST.' }), true;
+        if (!origin) return send(res, 403, { error: 'Only the Plainhand browser extension can connect.' }), true;
+        const input = await readJson(req);
+        if (typeof input.challenge !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(input.challenge)) return send(res, 400, { error: 'The connection request was not readable. Update the extension and try again.' }), true;
+        prune();
+        if (pending.size >= MAX_PENDING) return send(res, 429, { error: 'Too many connection requests. Wait a few minutes and try again.' }), true;
+        const requestId = randomBytes(18).toString('base64url');
+        pending.set(requestId, { id: requestId, origin, challenge: input.challenge, status: 'pending', createdAt: Date.now(), expiresAt: Date.now() + PENDING_MS });
+        send(res, 201, { requestId, connectUrl: `${CONNECT_PATH}?request=${requestId}`, expiresIn: PENDING_MS / 1000 });
+        return true;
+      }
+      if (route === 'pair/claim') {
+        if (req.method !== 'POST') return send(res, 405, { error: 'Use POST.' }), true;
+        const input = await readJson(req);
+        prune();
+        const request = typeof input.requestId === 'string' ? pending.get(input.requestId) : null;
+        if (!request) return send(res, 410, { error: 'That connection request expired. Click Connect to local Plainhand again.' }), true;
+        if (request.origin !== origin || typeof input.verifier !== 'string' || !sameSecret(sha(input.verifier), request.challenge)) return send(res, 403, { error: 'This connection request belongs to another browser.' }), true;
+        if (request.status === 'denied') { pending.delete(request.id); return send(res, 403, { error: 'The connection was declined in Plainhand.' }), true; }
+        if (request.status !== 'approved') return send(res, 202, { status: 'waiting' }), true;
+        pending.delete(request.id);
+        const token = randomBytes(32).toString('base64url');
+        const clients = (await loadClients()).filter(c => c.origin !== request.origin).slice(-(MAX_CLIENTS - 1));
+        const at = new Date().toISOString();
+        clients.push({ id: randomBytes(8).toString('hex'), origin: request.origin, extensionId: EXTENSION_ORIGIN.exec(request.origin)[2], browser: browserName(request.origin), tokenHash: sha(token), createdAt: at, lastUsedAt: at });
+        await saveClients(clients);
+        send(res, 200, { status: 'connected', token, kind: 'local', version });
+        return true;
+      }
+      const client = await authorize(req, origin);
+      if (!client) return send(res, 401, { error: 'Plainhand on this computer does not know this browser yet. Click Connect to local Plainhand in the extension.' }), true;
+      if (route === 'disconnect') {
+        if (req.method !== 'POST') return send(res, 405, { error: 'Use POST.' }), true;
+        await saveClients((await loadClients()).filter(c => c.id !== client.id));
+        send(res, 200, { ok: true });
+        return true;
+      }
+      return handleExtensionApi(req, res, { userId: 'local', workspace, registry });
+    } catch (error) {
+      send(res, error.status || 400, { error: error.status ? error.message : 'Something went wrong in Plainhand. Try again.' });
+      return true;
+    }
+  }
+
+  // Requests from Plainhand's own pages: same origin and the UI session token, exactly
+  // as plainhand-server.mjs checks its other /api/ routes.
+  function sameOriginUi(req) {
+    const host = req.headers.host;
+    if (req.headers.origin && req.headers.origin !== `http://${host}`) return false;
+    if (['cross-site', 'same-site'].includes(req.headers['sec-fetch-site'])) return false;
+    return sameSecret(req.headers['x-plainhand-token'] || '', sessionToken);
+  }
+
+  const publicClient = ({ id, browser, extensionId, createdAt, lastUsedAt }) => ({ id, browser, extensionId, createdAt, lastUsedAt });
+  const publicRequest = request => request && { id: request.id, browser: browserName(request.origin), extensionId: EXTENSION_ORIGIN.exec(request.origin)[2], status: request.status, expiresAt: new Date(request.expiresAt).toISOString() };
+
+  async function uiRoute(req, res, url) {
+    if (!sameOriginUi(req)) { send(res, 403, { error: 'Your session expired. Reload Plainhand.' }); return true; }
+    const route = url.pathname.slice(UI_PREFIX.length);
+    try {
+      prune();
+      if (req.method === 'GET' && route === '') {
+        const request = pending.get(url.searchParams.get('request') || '') || null;
+        send(res, 200, { clients: (await loadClients()).map(publicClient), request: publicRequest(request) });
+        return true;
+      }
+      if (req.method !== 'POST' || !/^application\/json\b/.test(req.headers['content-type'] || '')) { send(res, 415, { error: 'Send application/json.' }); return true; }
+      const input = await readJson(req);
+      if (route === '/approve' || route === '/deny') {
+        const request = pending.get(input.requestId);
+        if (!request || request.status !== 'pending') { send(res, 410, { error: 'That connection request expired. Click Connect to local Plainhand in the extension again.' }); return true; }
+        request.status = route === '/approve' ? 'approved' : 'denied';
+        send(res, 200, { request: publicRequest(request) });
+        return true;
+      }
+      if (route === '/revoke') {
+        const clients = await loadClients();
+        const keep = input.all === true ? [] : clients.filter(c => c.id !== input.clientId);
+        if (keep.length === clients.length && input.all !== true) { send(res, 404, { error: 'That browser is not connected.' }); return true; }
+        await saveClients(keep);
+        send(res, 200, { clients: keep.map(publicClient), removed: clients.length - keep.length });
+        return true;
+      }
+      send(res, 404, { error: 'Not found.' });
+    } catch (error) { send(res, error.status || 400, { error: error.message }); }
+    return true;
+  }
+
+  async function connectPage(req, res) {
+    // A top-level page only: never fetched by script, never framed (X-Frame-Options DENY).
+    if (req.method !== 'GET' || (req.headers['sec-fetch-mode'] && req.headers['sec-fetch-mode'] !== 'navigate')) { send(res, 404, { error: 'Not found.' }); return true; }
+    const html = (await readFile(path.join(webRoot, 'extension-connect.html'), 'utf8')).replace('__SESSION_TOKEN__', sessionToken);
+    res.statusCode = 200;
+    res.setHeader('Content-Type', 'text/html; charset=utf-8');
+    res.end(html);
+    return true;
+  }
+
+  // Returns true when it served the request. Mount after the Host check and before the
+  // same-origin check: extension requests carry the extension's own Origin.
+  async function handle(req, res, url) {
+    if (url.pathname.startsWith(EXTENSION_PREFIX)) return extensionRoute(req, res, url);
+    if (url.pathname === UI_PREFIX || url.pathname.startsWith(UI_PREFIX + '/')) return uiRoute(req, res, url);
+    if (url.pathname === CONNECT_PATH) return connectPage(req, res);
+    return false;
+  }
+
+  return { handle, pending, loadClients };
+}

@@ -41,6 +41,7 @@ import { ApplicationBrowser, applicationTarget, isBoardUrl, jobUrl, populatedFie
 import { lookupPosting } from './plainhand/posting-lookup.mjs';
 import { versionedServiceWorker } from './plainhand/web-revision.mjs';
 import { buildProblemReport, serverLog, captureConsole } from './plainhand/support-report.mjs';
+import { createLocalExtension } from './plainhand/local-extension.mjs';
 import { remoteStatus, beginVercelLogin, cancelVercelLogin, publishDashboard, updateRemoteSettings, forgetRemote, rotateRemotePassword, startAutoPublish } from './plainhand/remote.mjs';
 import { createLocalUpdater } from './plainhand/local-update.mjs';
 
@@ -107,6 +108,8 @@ export async function createPlainhand({ root = APP_ROOT, workflowOptions = {}, b
   const agent = new AgentEngine({ workspace, workflow, registry, emit: broadcast });
   const stops = [];
   const appBrowserPlans = new Map();
+  // The browser extension's routes and its one-click pairing (plainhand/local-extension.mjs).
+  const localExtension = createLocalExtension({ workspace, registry, sessionToken: token, version: appVersion(), webRoot: WEB_ROOT });
   let providerCache = null;
   let server;
   async function updateBusyReason() {
@@ -209,6 +212,8 @@ export async function createPlainhand({ root = APP_ROOT, workflowOptions = {}, b
         return json(res, 403, { error: typed ? `Open Plainhand at http://127.0.0.1:${typed[1]} instead.` : 'Open Plainhand using its 127.0.0.1 address.' });
       }
       const url = new URL(req.url, `http://${host}`);
+      // Extension requests carry the extension's own Origin; the module enforces its own rules.
+      if (await localExtension.handle(req, res, url)) return;
       if (req.headers.origin && req.headers.origin !== `http://${host}`) return json(res, 403, { error: 'Cross-origin requests are not permitted.' });
       if (['cross-site', 'same-site'].includes(req.headers['sec-fetch-site'])) return json(res, 403, { error: 'Open Plainhand directly in your browser.' });
       const asset = req.method === 'GET' && !url.pathname.startsWith('/api/') ? assetFile(url.pathname) : null;
