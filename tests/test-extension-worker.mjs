@@ -23,7 +23,7 @@ const READ = {
 // check there, 'silent' when it answers nothing. fillResult: replaces what the content
 // script's fill() returns, or 'throws'. topUrls: the address the top frame's check
 // reports on each successive check (default: the address the top frame was read at).
-async function worker({ read = READ, reads = null, granted = true, interlock = 'ok', topChallenge = false, topCheck = 'ok', fillResult = null, topUrls = null } = {}) {
+async function worker({ read = READ, reads = null, granted = true, interlock = 'ok', topChallenge = false, topCheck = 'ok', fillResult = null, topUrls = null, fillDelay = 0 } = {}) {
   let checks = 0;
   const deps = await approvedWorkspace();
   const storage = { token: 'test-token', site: 'https://plainhand.test' };
@@ -43,6 +43,7 @@ async function worker({ read = READ, reads = null, granted = true, interlock = '
           if (func.name === 'installFillInterlock') {
             if (interlock === 'fails') throw new Error('Cannot access contents of the page.');
             if (interlock === 'top-fails' && target.frameIds?.[0] === 0) throw new Error('Cannot access contents of the page.');
+            if (interlock === 'busy') return [{ frameId: target.frameIds?.[0] ?? 0, result: { ok: false, reason: 'busy' } }];
             return [{ frameId: target.frameIds?.[0] ?? 0, result: true }];
           }
           return [{ frameId: target.frameIds?.[0] ?? 0, result: { blocked: interlock?.blocked || 0 } }];
@@ -64,6 +65,7 @@ async function worker({ read = READ, reads = null, granted = true, interlock = '
         // fill: (fields, answers, identity, files)
         const [fields, answers, , files, expected] = args;
         calls.push({ fill: fields.map(f => f.id), files, expected });
+        if (fillDelay) await new Promise(resolve => setTimeout(resolve, fillDelay));
         if (fillResult === 'throws') throw new Error('The frame was removed.');
         if (fillResult) return [{ frameId: 0, result: fillResult }];
         return [{ frameId: 0, result: { url: PAGE, filled: fields.filter(f => answers[f.id]).map(f => ({ id: f.id, label: f.label })), skipped: [], failed: [] } }];
@@ -248,7 +250,9 @@ test('an embedded form fills only when the page around it agrees or verifiably e
   const agreeing = await embeddedIn('https://careers.acme.example/openings?gh_jid=4012345');
   const ok = await agreeing.send('fill-page');
   assert.equal(ok.ok, true, ok.error);
-  assert.deepEqual(order(agreeing.calls), ['check', 'installFillInterlock', 'installFillInterlock', 'fill', 'check', 'releaseFillInterlock', 'releaseFillInterlock']);
+  // The page around it is checked before the holds, again once they are on (before any
+  // field is written), and once more after the fill.
+  assert.deepEqual(order(agreeing.calls), ['check', 'installFillInterlock', 'installFillInterlock', 'check', 'fill', 'check', 'releaseFillInterlock', 'releaseFillInterlock']);
   for (const [topUrl, why] of [
     ['https://job-boards.greenhouse.io/acme/jobs/4099999', /names a different posting/],
     ['https://careers.acme.example/openings?gh_jid=4099999', /could not confirm that this page embeds/],
@@ -362,9 +366,15 @@ test('the fill gets a deadline strictly before the submission hold expires', asy
   }
   assert.equal(fillDeadline(0, 300), 225);
   assert.equal(fillDeadline(0, 120000), 115000);
-  // The hold's own timer is installed with the same length the deadline was computed for.
+  // The hold's own timer is installed with the same length the deadline was computed for,
+  // and the hold is named for this fill; the release names the same hold.
   const installs = w.calls.filter(c => c?.main === 'installFillInterlock');
-  assert.deepEqual(installs.map(c => c.args), [[FILL_HOLD_MS]]);
+  assert.equal(installs.length, 1);
+  assert.equal(installs[0].args[0], FILL_HOLD_MS);
+  assert.equal(typeof installs[0].args[1], 'string');
+  assert.ok(installs[0].args[1].length >= 16, 'an unguessable hold id');
+  const releases = w.calls.filter(c => c?.main === 'releaseFillInterlock');
+  assert.deepEqual(releases.map(c => c.args), [[installs[0].args[1]]]);
 });
 
 test('a fill stopped because the hold was about to end, or the page moved, says how far it got', async () => {
@@ -399,13 +409,13 @@ test('an embedded fill passes the form\'s full address and stops when the page a
   const anchor = await embeddedIn('https://careers.acme.example/openings?gh_jid=4012345', { topUrls: ['https://careers.acme.example/openings?gh_jid=4012345#apply'] });
   assert.equal((await anchor.send('fill-page')).ok, true);
   // Moved during the fill: reported with how far it got, the hold still released.
-  const late = await embeddedIn(ROUTED, { topUrls: [ROUTED, 'https://careers.acme.example/openings?gh_jid=4012345#!/jobs/2'] });
+  const late = await embeddedIn(ROUTED, { topUrls: [ROUTED, ROUTED, 'https://careers.acme.example/openings?gh_jid=4012345#!/jobs/2'] });
   const moved = await late.send('fill-page');
   assert.equal(moved.ok, false);
   assert.match(moved.error, /^Entered \d+ fields?, then stopped: The page around this form moved to a different role/);
   assert.deepEqual(order(late.calls).slice(-2), ['releaseFillInterlock', 'releaseFillInterlock']);
   // A trailing slash or #! does not make another route.
-  const same = await embeddedIn(ROUTED, { topUrls: [ROUTED, 'https://careers.acme.example/openings?gh_jid=4012345#!/jobs/1/'] });
+  const same = await embeddedIn(ROUTED, { topUrls: [ROUTED, ROUTED, 'https://careers.acme.example/openings?gh_jid=4012345#!/jobs/1/'] });
   assert.equal((await same.send('fill-page')).ok, true);
 });
 
@@ -419,4 +429,57 @@ test('an embedded fill is refused when the top frame cannot be bound to its docu
   assert.match(response.error, /lost track of the page around this form, so nothing was entered/);
   assert.equal(fillCall(w.calls), undefined, 'nothing is filled');
   assert.equal(w.calls.some(c => c?.check || c?.main), false, 'nothing is sent to an unbound frame 0');
+});
+
+// ── Round 6 audit (Codex P1 #1): the page around an embedded form moves while the holds
+// go on. The form's own frame keeps its address, so only the parent's route shows it.
+test('an embedded fill is not sent when the page around the form routes away while the holds are installed', async () => {
+  const ROUTED = 'https://careers.acme.example/openings?gh_jid=4012345#/jobs/1';
+  const w = await embeddedIn(ROUTED, { topUrls: [ROUTED, 'https://careers.acme.example/openings?gh_jid=4012345#/jobs/2'] });
+  const response = await w.send('fill-page');
+  assert.equal(response.ok, false);
+  assert.match(response.error, /moved to a different role while Plainhand was getting ready, so nothing was entered/);
+  assert.doesNotMatch(response.error, /^Entered/);
+  assert.equal(fillCall(w.calls), undefined, 'the fill was never dispatched: 0 fields entered');
+  assert.deepEqual(order(w.calls), ['check', 'installFillInterlock', 'installFillInterlock', 'check', 'releaseFillInterlock', 'releaseFillInterlock']);
+  // Both holds are released, each by the id it was installed with.
+  const installs = w.calls.filter(c => c?.main === 'installFillInterlock');
+  const releases = w.calls.filter(c => c?.main === 'releaseFillInterlock');
+  const id = installs[0].args[1];
+  assert.ok(id && installs.every(c => c.args[1] === id));
+  assert.deepEqual(releases.map(c => [c.target.frameIds[0], c.args[0]]), [[4, id], [0, id]]);
+});
+
+// ── Round 6 audit (Codex P1 #2): two fills on one tab never overlap ─────────────
+test('a second Fill this page on the same tab is refused while the first runs, and the first keeps its hold', async () => {
+  const w = await worker({ fillDelay: 150 });
+  const first = w.send('fill-page');
+  const second = w.send('fill-page');
+  const refused = await second;
+  assert.equal(refused.ok, false);
+  assert.equal(refused.error, 'Plainhand is already filling this page. Wait a moment for it to finish.');
+  const done = await first;
+  assert.equal(done.ok, true, done.error);
+  assert.ok(done.result.filled.length > 0);
+  // Exactly one hold, one fill and one release, all for the first fill.
+  assert.deepEqual(order(w.calls), ['installFillInterlock', 'fill', 'releaseFillInterlock']);
+  const [install] = w.calls.filter(c => c?.main === 'installFillInterlock');
+  const [release] = w.calls.filter(c => c?.main === 'releaseFillInterlock');
+  assert.equal(release.args[0], install.args[1], 'released by the id it was installed with');
+  // Once the first is done, the tab is free again.
+  const again = await w.send('fill-page');
+  assert.equal(again.ok, true, again.error);
+  const ids = w.calls.filter(c => c?.main === 'installFillInterlock').map(c => c.args[1]);
+  assert.equal(new Set(ids).size, 2, 'each fill gets its own hold id');
+});
+
+test('a page that already carries another fill\'s hold is refused as busy and that hold is left alone', async () => {
+  const w = await worker({ interlock: 'busy' });
+  const response = await w.send('fill-page');
+  assert.equal(response.ok, false);
+  assert.equal(response.error, 'Plainhand is already filling this page. Wait a moment for it to finish.');
+  assert.equal(fillCall(w.calls), undefined, 'nothing is filled');
+  const [install] = w.calls.filter(c => c?.main === 'installFillInterlock');
+  const releases = w.calls.filter(c => c?.main === 'releaseFillInterlock');
+  assert.deepEqual(releases.map(c => c.args), [[install.args[1]]], 'only this fill\'s own id is ever released');
 });
