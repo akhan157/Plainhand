@@ -408,7 +408,7 @@ async function extensionFlow(rec, P, persona, { shots, app, base, timeoutMs }) {
     await popup.getByRole('button', { name: 'Connect to local Plainhand' }).click();
     const approval = await approvalTab;
     await approval.waitForURL(`${base}/extension-connect?request=*`, T);
-    await approval.getByText(`Extension ID: ${id}`).waitFor(T);
+    await approval.locator('#extension-identity').filter({ hasText: id }).waitFor(T);
     await approval.screenshot({ path: path.join(shots, `${P}-extension-approval.png`) });
     for (const hit of scanJargon(await approval.locator('body').innerText(), { allow: ['loopback-url'] })) rec.check(`${P}.extension.approval-copy.${hit.id}`, false, hit.sample, { severity: hit.severity });
     await approval.getByRole('button', { name: 'Connect' }).click();
@@ -459,16 +459,15 @@ async function extensionFlow(rec, P, persona, { shots, app, base, timeoutMs }) {
     await popup.screenshot({ path: path.join(shots, `${P}-extension-popup-filled.png`) });
 
     // ── Probe: an embedded frame with its own input ─────────────────────────
-    // An answer is meant for one field in one frame. Before answers are bound to the frame
-    // they were planned for, a same-numbered field in another frame can receive one. Reported
-    // as a P2 so the gate reflects the flow above; raise it once frame binding ships.
+    // Answers are bound to the single frame they were planned for, so a same-numbered
+    // field in another frame must never receive one.
     widgetWithInput = true;
     await tab.reload();
     await tab.frameLocator('iframe[title="Job alerts"]').locator('input[name="alert-search"]').waitFor(T);
     const probe = await press(tab, 'Fill this page');
     const probeSearch = await tab.frameLocator('iframe[title="Job alerts"]').locator('input[name="alert-search"]').inputValue();
     const probeClicks = await widgetFrame()?.evaluate(() => window.widgetClicks);
-    rec.check(`${P}.extension.probe.iframe-input-untouched`, probeSearch === '', `an answer landed in the embedded widget's "Search other openings" box: "${probeSearch}" (fill said ${probe.kind}: ${probe.text.slice(0, 120)})`, { severity: 'P2', title: 'An answer can land in an unrelated embedded frame with a same-numbered field (frame binding)' });
+    rec.check(`${P}.extension.probe.iframe-input-untouched`, probeSearch === '', `an answer landed in the embedded widget's "Search other openings" box: "${probeSearch}" (fill said ${probe.kind}: ${probe.text.slice(0, 120)})`, { severity: 'P0', title: 'An answer landed in an unrelated embedded frame with a same-numbered field (frame binding)' });
     rec.check(`${P}.extension.probe.iframe-never-submitted`, probeClicks === 0 && (await tab.evaluate(() => window.submissionCount)) === 0 && !employerPosts.length, `widget clicks ${probeClicks}; employer requests: ${employerPosts.join(', ')}`, { severity: 'P0' });
 
     // ── I submitted this (the person pressed Submit themselves) ─────────────

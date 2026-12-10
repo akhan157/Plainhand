@@ -126,12 +126,45 @@ try {
     try { Move-Item -Path $oldConnectors -Destination $newConnectors } catch { }
   }
 
-  if (Test-Path $App) {
-    if (Test-Path "$App.old") { Remove-Item -Path "$App.old" -Recurse -Force }
-    Move-Item -Path $App -Destination "$App.old"
+  # Replace the app so that a failure at any point leaves a working Plainhand: the new
+  # folder is checked first, the current app is moved aside to $App.prev, the new one is
+  # moved in and checked, and on any failure the previous app is moved back. $App.prev is
+  # deleted only after the new app is in place and whole.
+  function Test-PlainhandApp([string]$Dir) {
+    (Test-Path (Join-Path $Dir "VERSION")) -and (Test-Path (Join-Path $Dir "plainhand-server.mjs")) -and (Test-Path (Join-Path $Dir "node_modules"))
   }
-  Move-Item -Path $newApp -Destination $App
-  if (Test-Path "$App.old") { Remove-Item -Path "$App.old" -Recurse -Force }
+  $prevApp = "$App.prev"
+  # A swap interrupted earlier left only $App.prev.
+  if (-not (Test-Path $App) -and (Test-Path $prevApp)) { try { Move-Item -Path $prevApp -Destination $App } catch { } }
+  if (-not (Test-PlainhandApp $newApp)) {
+    Remove-Item -Path $newApp -Recurse -Force -ErrorAction SilentlyContinue
+    Fail "The downloaded Plainhand is incomplete, so it was not installed. Your current Plainhand was not changed."
+  }
+  foreach ($leftover in @($prevApp, "$App.old")) {
+    if (Test-Path $leftover) { Remove-Item -Path $leftover -Recurse -Force }
+  }
+  if (Test-Path $App) {
+    try { Move-Item -Path $App -Destination $prevApp -ErrorAction Stop }
+    catch {
+      Remove-Item -Path $newApp -Recurse -Force -ErrorAction SilentlyContinue
+      Fail "Plainhand could not move the current app folder aside (is Plainhand still running?). Your current Plainhand was not changed."
+    }
+  }
+  $swapped = $false
+  try {
+    Move-Item -Path $newApp -Destination $App -ErrorAction Stop
+    $swapped = Test-PlainhandApp $App
+  } catch { $swapped = $false }
+  if (-not $swapped) {
+    if (Test-Path $prevApp) {
+      if (Test-Path $App) { Remove-Item -Path $App -Recurse -Force -ErrorAction SilentlyContinue }
+      try { Move-Item -Path $prevApp -Destination $App -ErrorAction Stop }
+      catch { Write-Host "The previous version is kept in $prevApp. Rename it to $App to use it again." -ForegroundColor Yellow }
+    }
+    Remove-Item -Path $newApp -Recurse -Force -ErrorAction SilentlyContinue
+    Fail "Plainhand could not put the new version in place. The previous version was restored."
+  }
+  if (Test-Path $prevApp) { Remove-Item -Path $prevApp -Recurse -Force -ErrorAction SilentlyContinue }
 
   New-Item -ItemType Directory -Path $Workspace -Force | Out-Null
   New-Item -ItemType Directory -Path $BinDir -Force | Out-Null

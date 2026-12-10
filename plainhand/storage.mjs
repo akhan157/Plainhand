@@ -18,6 +18,20 @@ export function normalizePath(relative) {
   return parts.join('/');
 }
 
+const TRANSIENT_RENAME = new Set(['EPERM', 'EBUSY', 'EACCES']);
+async function renameWithRetry(from, to) {
+  for (let attempt = 0; attempt < 6; attempt++) {
+    try { await rename(from, to); return; }
+    catch (error) {
+      if (!TRANSIENT_RENAME.has(error?.code) || attempt === 5) {
+        await rm(from, { force: true }).catch(() => {});
+        throw error;
+      }
+      await new Promise(resolve => setTimeout(resolve, 15 * (attempt + 1)));
+    }
+  }
+}
+
 export class FileStorage {
   constructor(root) { this.root = path.resolve(root); this.local = true; }
   // Absolute path for local-only code (browser uploads, lib/ modules that take a root).
@@ -40,7 +54,7 @@ export class FileStorage {
     await mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
     const temp = file + '.' + randomUUID() + '.tmp';
     await writeFile(temp, data, { mode: 0o600 });
-    await rename(temp, file);
+    await renameWithRetry(temp, file);
   }
   // File names directly inside a directory; [] when it does not exist.
   async list(directory) {

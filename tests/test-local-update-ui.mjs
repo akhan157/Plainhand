@@ -113,6 +113,94 @@ try {
   await page.getByRole('heading', { name: 'Local app updates' }).waitFor();
   assert.match(await page.locator('.card', { hasText: 'Local app updates' }).innerText(), /Update did not finish/);
 
+  // 3b. Same-token recovery: a dropped status poll pushes a second tab into restart-waiting,
+  // but the server never restarts (the update fails). The tab must notice the same server
+  // answering and show the failure instead of waiting forever. Live events are blocked in
+  // this tab so only the restart probe can bring it back. Probes never overlap.
+  {
+    const glitch = await context.newPage();
+    glitch.on('pageerror', error => pageErrors.push(error.message));
+    await glitch.route(url => url.pathname === '/api/events', route => route.abort());
+    await glitch.goto(`${base}/#home`);
+    const glitchNotice = glitch.getByLabel('Local release update');
+    await glitchNotice.getByRole('button', { name: 'Try again' }).waitFor();
+    await glitchNotice.getByRole('button', { name: 'Try again' }).click();
+    await glitch.waitForFunction(() => document.querySelector('.update-banner')?.textContent?.includes('Downloading the new release'));
+
+    let inflight = 0;
+    let maxInflight = 0;
+    let probes = 0;
+    const isPage = url => url.pathname === '/';
+    const isStatus = url => url.pathname === '/api/update/status';
+    await glitch.route(isPage, async route => {
+      probes += 1;
+      inflight += 1;
+      maxInflight = Math.max(maxInflight, inflight);
+      try {
+        const response = await route.fetch();
+        await new Promise(resolve => setTimeout(resolve, 1200));
+        await route.fulfill({ response });
+      } catch { /* page closed */ } finally { inflight -= 1; }
+    });
+    await glitch.route(isStatus, route => route.abort());
+    await glitch.waitForFunction(() => document.querySelector('.update-banner')?.textContent?.includes('Restarting Plainhand'));
+    // Let a few slow probes run while the update is still going.
+    await glitch.waitForTimeout(3000);
+    failNextApply = true;
+    releaseApply();
+    await glitch.unroute(isStatus);
+    await glitch.waitForFunction(() => document.querySelector('.update-banner')?.textContent?.includes('could not reach the internet'), null, { timeout: 15000 })
+      .catch(async error => { throw new Error(`${error.message}\nbanner: ${await glitch.locator('.update-banner').allInnerTexts()} probes=${probes} max=${maxInflight}`); });
+    assert.ok(await glitchNotice.getByRole('button', { name: 'Try again' }).isVisible());
+    assert.ok(probes >= 2, `expected repeated restart probes, saw ${probes}`);
+    assert.equal(maxInflight, 1, 'restart probes never overlap');
+    await glitch.unroute(isPage);
+
+    // 3c. After a reload onto a server that is still on the old version, the toast says so
+    // instead of claiming the update worked.
+    await glitch.evaluate(() => sessionStorage.setItem('plainhand.updatedToRelease', JSON.stringify({ target: 'v1.3.1', previous: '1.3.0' })));
+    await glitch.reload();
+    await glitch.getByText('Plainhand restarted, but it is still running 1.3.0, not 1.3.1.').waitFor({ timeout: 10000 });
+    assert.equal(await glitch.getByText('Updated to Plainhand 1.3.1.').count(), 0);
+
+    // Pure helpers, loaded in the page as the app loads them.
+    const helpers = await glitch.evaluate(async () => {
+      const mod = await import('/ui/local-release.mjs');
+      const page = token => ({ ok: true, text: async () => `<meta name="plainhand-session" content="${token}">` });
+      let reloads = 0;
+      let recovers = 0;
+      const reload = () => { reloads += 1; };
+      return {
+        success: mod.completedUpdateMessage({ target: 'v1.3.1', previous: '1.3.0', actual: '1.3.1' }),
+        newer: mod.completedUpdateMessage({ target: 'v1.3.1', previous: '1.3.0', actual: '1.3.2' }),
+        stale: mod.completedUpdateMessage({ target: 'v1.3.1', previous: '1.3.0', actual: '1.3.0' }),
+        unknown: mod.completedUpdateMessage({ target: 'v1.3.1', previous: '1.3.0', actual: null }),
+        legacy: mod.parseUpdatedTo('v1.3.1'),
+        stored: mod.parseUpdatedTo(JSON.stringify({ target: 'v1.3.1', previous: '1.3.0' })),
+        fresh: await mod.probeRestart({ fetchImpl: async () => page('new'), currentToken: 'old', reload }),
+        same: await mod.probeRestart({ fetchImpl: async () => page('old'), currentToken: 'old', reload, recover: async () => { recovers += 1; return false; } }),
+        recovered: await mod.probeRestart({ fetchImpl: async () => page('old'), currentToken: 'old', reload, recover: async () => { recovers += 1; return true; } }),
+        down: await mod.probeRestart({ fetchImpl: async () => { throw new TypeError('Failed to fetch'); }, currentToken: 'old', reload }),
+        reloads,
+        recovers,
+      };
+    });
+    assert.deepEqual(helpers.success, { ok: true, text: 'Updated to Plainhand 1.3.1.' });
+    assert.deepEqual(helpers.newer, { ok: true, text: 'Updated to Plainhand 1.3.2.' });
+    assert.equal(helpers.stale.ok, false);
+    assert.match(helpers.stale.text, /still running 1\.3\.0, not 1\.3\.1/);
+    assert.deepEqual(helpers.unknown, { ok: true, text: 'Plainhand restarted.' });
+    assert.deepEqual(helpers.legacy, { target: 'v1.3.1', previous: null });
+    assert.deepEqual(helpers.stored, { target: 'v1.3.1', previous: '1.3.0' });
+    assert.equal(helpers.fresh, 'reloaded');
+    assert.equal(helpers.same, 'same');
+    assert.equal(helpers.recovered, 'recovered');
+    assert.equal(helpers.down, 'down');
+    assert.equal(helpers.reloads, 1);
+    assert.equal(helpers.recovers, 2);
+    await glitch.close();
+  }
+
   // 4. Retry succeeds: streams progress, shows calm Restarting banner (no offline-banner),
   // reloads automatically against the new server token, and shows confirmation toast.
   failNextApply = false;

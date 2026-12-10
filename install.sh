@@ -138,6 +138,45 @@ keep_connectors() {
   fi
 }
 
+# A whole Plainhand app folder: its version, its server and its installed components.
+app_ok() {
+  [ -f "$1/VERSION" ] && [ -f "$1/plainhand-server.mjs" ] && [ -d "$1/node_modules" ]
+}
+
+# Replace $APP with the staged $APP.new so that a failure at any point leaves a working
+# app: the current app is moved aside to $APP.prev, the new one is moved in and checked,
+# and on any failure the previous app is moved back. $APP.prev is deleted only after the
+# new app is in place and whole.
+swap_app() {
+  # A swap interrupted earlier (power loss, killed terminal) left only $APP.prev.
+  if [ ! -d "$APP" ] && [ -d "$APP.prev" ]; then mv "$APP.prev" "$APP" || true; fi
+  if ! app_ok "$APP.new"; then
+    echo "The downloaded Plainhand is incomplete, so it was not installed. Your current Plainhand was not changed." >&2
+    rm -rf "$APP.new"
+    return 1
+  fi
+  rm -rf "$APP.prev" "$APP.old"
+  if [ -d "$APP" ]; then
+    if ! mv "$APP" "$APP.prev"; then
+      echo "Plainhand could not move the current app folder aside. Your current Plainhand was not changed." >&2
+      rm -rf "$APP.new"
+      return 1
+    fi
+  fi
+  if mv "$APP.new" "$APP" && app_ok "$APP"; then
+    rm -rf "$APP.prev"
+    return 0
+  fi
+  echo "Plainhand could not put the new version in place. Restoring the previous version." >&2
+  if [ -d "$APP.prev" ]; then
+    if [ -e "$APP" ]; then rm -rf "$APP.failed"; mv "$APP" "$APP.failed" 2>/dev/null || rm -rf "$APP"; fi
+    mv "$APP.prev" "$APP" || echo "The previous version is kept in $APP.prev. Rename it to $APP to use it again." >&2
+    rm -rf "$APP.failed"
+  fi
+  rm -rf "$APP.new"
+  return 1
+}
+
 # Run one step quietly. Its output is kept in a log and shown only when the step fails.
 step() {
   label="$1"; shift
@@ -265,9 +304,7 @@ fi
 
 keep_connectors
 
-if [ -d "$APP" ]; then rm -rf "$APP.old"; mv "$APP" "$APP.old"; fi
-mv "$APP.new" "$APP"
-rm -rf "$APP.old"
+swap_app || exit 1
 mkdir -p "$WORKSPACE" "$BIN_DIR"
 
 cat > "$BIN_DIR/plainhand" <<LAUNCHER
