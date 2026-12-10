@@ -4,7 +4,8 @@
 //   popup "Connect to local Plainhand" → approval page in Plainhand → one click → paired
 //   "Save this job" on a posting           → the role is in the workspace
 //   "Fill this page" on the application    → approved answers in, approved resume PDF
-//                                            attached, sensitive fields left, Submit never pressed
+//                                            attached, sensitive fields left, Submit never pressed,
+//                                            and nothing at all in a second frame on the page
 //   "I submitted this"                     → the tracker says Applied
 //
 // Job pages are served by Playwright routing under their real https addresses (Plainhand
@@ -26,6 +27,15 @@ import { seedApprovedRoles, RESUME_BYTES, WHY_QUESTION, WHY_ANSWER } from './ext
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const ACME = 'https://job-boards.greenhouse.io/acme/jobs/4012345';
 const GAMMA = 'https://job-boards.greenhouse.io/gamma/jobs/5550001';
+// A second frame on the application page, on a site the extension can reach, that asks the
+// same questions. Approved answers and the resume belong to the matched form only.
+const WIDGET = 'https://job-boards.greenhouse.io/acme/feedback-widget';
+const WIDGET_PAGE = `<!doctype html><html><body><form>
+  <label for="w-first">First Name</label><input id="w-first">
+  <label for="w-email">Email</label><input id="w-email" type="email">
+  <label for="w-resume">Resume/CV</label><input id="w-resume" type="file">
+  <label for="w-why">${WHY_QUESTION}</label><textarea id="w-why"></textarea>
+</form></body></html>`;
 
 const GAMMA_PAGE = `<!doctype html><html><head><title>Design Engineer at Gamma Works</title>
 <script type="application/ld+json">${JSON.stringify({ '@context': 'https://schema.org', '@type': 'JobPosting', title: 'Design Engineer', hiringOrganization: { '@type': 'Organization', name: 'Gamma Works' }, description: 'Design and test pumps.' })}</script></head>
@@ -47,6 +57,7 @@ const ACME_PAGE = `<!doctype html><html><head><title>Mechanical Engineer at Acme
   <label><input type="checkbox" id="consent" name="consent" required> I agree to the privacy notice</label>
   <button type="submit" id="submit">Submit application</button>
 </form>
+<iframe id="widget" src="${WIDGET}" style="width:480px;height:360px"></iframe>
 <script>
   window.__submitted = false; window.__submitClicked = false;
   document.getElementById('application').addEventListener('submit', e => { window.__submitted = true; e.preventDefault(); });
@@ -86,6 +97,7 @@ test('the MV3 extension pairs with local Plainhand, saves, fills without submitt
     await context.route('https://job-boards.greenhouse.io/**', route => {
       const url = route.request().url();
       if (url.startsWith(GAMMA)) return route.fulfill({ contentType: 'text/html', body: GAMMA_PAGE });
+      if (url.startsWith(WIDGET)) return route.fulfill({ contentType: 'text/html', body: WIDGET_PAGE });
       if (url.startsWith(ACME)) return route.fulfill({ contentType: 'text/html', body: ACME_PAGE });
       return route.fulfill({ status: 404, body: '' });
     });
@@ -116,7 +128,8 @@ test('the MV3 extension pairs with local Plainhand, saves, fills without submitt
     await popup.getByRole('button', { name: 'Connect to local Plainhand' }).click();
     const approval = await approvalTab;
     await approval.waitForURL(`${base}/extension-connect?request=*`);
-    await approval.getByText(`Extension ID: ${id}`).waitFor();
+    // An unpacked copy is not a published build: the page says so and shows its ID.
+    assert.equal(await approval.locator('#extension-identity').innerText(), `Unverified / developer extension (ID ${id})`);
     assert.equal(await storage('token'), null, 'nothing is connected before the click');
     await approval.getByRole('button', { name: 'Connect' }).click();
     await approval.getByText(/^Connected\./).waitFor();
@@ -177,6 +190,13 @@ test('the MV3 extension pairs with local Plainhand, saves, fills without submitt
       return file ? { name: file.name, type: file.type, text: await file.text() } : null;
     });
     assert.deepEqual(resume, { name: 'resume.pdf', type: 'application/pdf', text: RESUME_BYTES.toString('utf8') });
+    // The second frame got nothing: no answers, no resume.
+    const widget = acme.frame({ url: WIDGET });
+    assert.ok(widget, 'the second frame loaded');
+    assert.deepEqual(await widget.evaluate(() => ({
+      first: document.getElementById('w-first').value, email: document.getElementById('w-email').value,
+      why: document.getElementById('w-why').value, files: document.getElementById('w-resume').files.length,
+    })), { first: '', email: '', why: '', files: 0 }, 'approved answers and files go only to the matched frame');
     assert.deepEqual(await acme.evaluate(() => ({ submitted: window.__submitted, clicked: window.__submitClicked, url: location.href })), { submitted: false, clicked: false, url: ACME });
     state = await app.workspace.load();
     assert.equal(state.jobs.find(j => j.id === approvedId).submittedAt, undefined, 'filling records nothing as submitted');

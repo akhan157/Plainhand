@@ -20,7 +20,14 @@
 //   is read; CORS headers are only ever sent to extension origins, never `*`.
 // - Every route that touches the workspace needs a per-browser pairing token, sent as
 //   `Authorization: Bearer`. Only its SHA-256 is stored (data/plainhand/extension-pairing.json),
-//   bound to the extension origin it was issued to; Settings can revoke it.
+//   bound to the extension origin it was issued to; Settings can revoke it. A token
+//   expires after TOKEN_DAYS, and the extension then asks the person to connect again.
+// - Every change to the pairing file (claim, revoke, disconnect, the lastUsedAt note)
+//   runs one at a time and re-reads the file first, so two browsers connecting at once
+//   both stay connected and a revoked browser can never be written back.
+// - The approval page shows the requesting extension's ID and says plainly when it is
+//   not a published Plainhand build (PLAINHAND_KNOWN_EXTENSION_IDS lists the published
+//   IDs, comma separated).
 // - A token is issued only after the person clicks Connect on the approval page, which
 //   is served by Plainhand itself and needs the UI session token. The extension proves it
 //   is the one that started the request with a PKCE-style verifier, so a second
@@ -40,7 +47,17 @@ const PENDING_MS = 10 * 60_000;
 const MAX_PENDING = 20;
 const MAX_CLIENTS = 20;
 const TOUCH_MS = 60 * 60_000;
+export const TOKEN_DAYS = 90;
+const TOKEN_MS = TOKEN_DAYS * 24 * 60 * 60_000;
 const SMALL = 4096;
+export const EXPIRED = `This browser's connection to Plainhand is more than ${TOKEN_DAYS} days old, so it stopped working to keep your workspace safe. Click Connect to local Plainhand in the extension to connect again.`;
+const UNKNOWN = 'Plainhand on this computer does not know this browser yet. Click Connect to local Plainhand in the extension.';
+
+// Published Plainhand extension IDs (Chrome Web Store, Firefox add-ons). Empty until
+// the store assigns one: every ID is then shown as unverified on the approval page.
+export function knownExtensionIds(value = process.env.PLAINHAND_KNOWN_EXTENSION_IDS) {
+  return new Set(String(value || '').split(/[\s,]+/).map(id => id.trim().toLowerCase()).filter(id => /^[a-z0-9-]{1,64}$/.test(id)));
+}
 
 const sha = value => createHash('sha256').update(String(value)).digest('base64url');
 const sameSecret = (a, b) => {
@@ -79,9 +96,20 @@ export function extensionCaller(headers = {}) {
   return null;
 }
 
-export function createLocalExtension({ workspace, registry, sessionToken, version = 'unknown', webRoot } = {}) {
+export function createLocalExtension({ workspace, registry, sessionToken, version = 'unknown', webRoot, knownIds = knownExtensionIds() } = {}) {
   const pending = new Map();
-  let lastTouch = 0;
+  const lastTouch = new Map();
+  const known = knownIds instanceof Set ? knownIds : knownExtensionIds(knownIds);
+  const verified = extensionId => known.has(String(extensionId).toLowerCase());
+
+  // One pairing-file change at a time, in arrival order. Each change re-reads the file
+  // inside the lock, so it always builds on the latest list.
+  let queue = Promise.resolve();
+  const exclusive = fn => {
+    const run = queue.then(fn);
+    queue = run.catch(() => {});
+    return run;
+  };
 
   async function loadClients() {
     try {
@@ -91,21 +119,40 @@ export function createLocalExtension({ workspace, registry, sessionToken, versio
   }
   const saveClients = clients => workspace.write(PAIRING_FILE, JSON.stringify({ version: 1, clients }, null, 2) + '\n');
 
-  // The paired browser this bearer token belongs to, or null. The token works only from
-  // the extension origin it was issued to (or from a caller with no Origin at all).
+  const expiresAt = client => {
+    const at = Date.parse(client.expiresAt || '') || (Date.parse(client.createdAt || '') + TOKEN_MS);
+    return Number.isFinite(at) ? at : 0;
+  };
+
+  // Notes when a browser was last used, at most hourly per browser. Inside the lock it
+  // re-reads the list and changes only that browser's lastUsedAt, and only if it is
+  // still connected: a revoke or disconnect that landed meanwhile always wins.
+  function touchLastUsed(clientId) {
+    const now = Date.now();
+    if (now - (lastTouch.get(clientId) || 0) < TOUCH_MS) return Promise.resolve(false);
+    lastTouch.set(clientId, now);
+    return exclusive(async () => {
+      const clients = await loadClients();
+      const client = clients.find(c => c.id === clientId);
+      if (!client) return false;
+      client.lastUsedAt = new Date(now).toISOString();
+      await saveClients(clients);
+      return true;
+    }).catch(() => false);
+  }
+
+  // The paired browser this bearer token belongs to: { client }, { expired: true }, or
+  // {} when the token is unknown. The token works only from the extension origin it was
+  // issued to (or from a caller with no Origin at all).
   async function authorize(req, origin) {
     const match = /^Bearer ([A-Za-z0-9_-]{20,200})$/.exec(req.headers?.authorization || '');
-    if (!match) return null;
+    if (!match) return {};
     const hash = sha(match[1]);
-    const clients = await loadClients();
-    const client = clients.find(c => sameSecret(c.tokenHash, hash));
-    if (!client || (origin && client.origin !== origin)) return null;
-    if (Date.now() - lastTouch > TOUCH_MS) {
-      lastTouch = Date.now();
-      client.lastUsedAt = new Date().toISOString();
-      await saveClients(clients).catch(() => {});
-    }
-    return client;
+    const client = (await loadClients()).find(c => sameSecret(c.tokenHash, hash));
+    if (!client || (origin && client.origin !== origin)) return {};
+    if (Date.now() >= expiresAt(client)) return { expired: true };
+    await touchLastUsed(client.id);
+    return { client };
   }
 
   function prune() {
@@ -122,8 +169,8 @@ export function createLocalExtension({ workspace, registry, sessionToken, versio
     try {
       if (route === 'health' || route === 'ping') {
         if (req.method !== 'GET') return send(res, 405, { error: 'Use GET.' }), true;
-        const client = await authorize(req, origin);
-        send(res, 200, { ok: true, app: 'plainhand', kind: 'local', version, connected: Boolean(client) });
+        const { client, expired } = await authorize(req, origin);
+        send(res, 200, { ok: true, app: 'plainhand', kind: 'local', version, connected: Boolean(client), ...(expired ? { expired: true, error: EXPIRED } : {}) });
         return true;
       }
       if (route === 'pair/start') {
@@ -149,18 +196,25 @@ export function createLocalExtension({ workspace, registry, sessionToken, versio
         if (request.status !== 'approved') return send(res, 202, { status: 'waiting' }), true;
         pending.delete(request.id);
         const token = randomBytes(32).toString('base64url');
-        const clients = (await loadClients()).filter(c => c.origin !== request.origin).slice(-(MAX_CLIENTS - 1));
-        const at = new Date().toISOString();
-        clients.push({ id: randomBytes(8).toString('hex'), origin: request.origin, extensionId: EXTENSION_ORIGIN.exec(request.origin)[2], browser: browserName(request.origin), tokenHash: sha(token), createdAt: at, lastUsedAt: at });
-        await saveClients(clients);
-        send(res, 200, { status: 'connected', token, kind: 'local', version });
+        const now = Date.now();
+        const extensionId = EXTENSION_ORIGIN.exec(request.origin)[2];
+        await exclusive(async () => {
+          const clients = (await loadClients()).filter(c => c.origin !== request.origin).slice(-(MAX_CLIENTS - 1));
+          clients.push({ id: randomBytes(8).toString('hex'), origin: request.origin, extensionId, browser: browserName(request.origin), verified: verified(extensionId), tokenHash: sha(token), createdAt: new Date(now).toISOString(), lastUsedAt: new Date(now).toISOString(), expiresAt: new Date(now + TOKEN_MS).toISOString() });
+          await saveClients(clients);
+        });
+        send(res, 200, { status: 'connected', token, kind: 'local', version, expiresAt: new Date(now + TOKEN_MS).toISOString() });
         return true;
       }
-      const client = await authorize(req, origin);
-      if (!client) return send(res, 401, { error: 'Plainhand on this computer does not know this browser yet. Click Connect to local Plainhand in the extension.' }), true;
+      const { client, expired } = await authorize(req, origin);
+      if (!client) return send(res, 401, { error: expired ? EXPIRED : UNKNOWN, ...(expired ? { expired: true } : {}) }), true;
       if (route === 'disconnect') {
         if (req.method !== 'POST') return send(res, 405, { error: 'Use POST.' }), true;
-        await saveClients((await loadClients()).filter(c => c.id !== client.id));
+        await exclusive(async () => {
+          const clients = await loadClients();
+          const keep = clients.filter(c => c.id !== client.id);
+          if (keep.length !== clients.length) await saveClients(keep);
+        });
         send(res, 200, { ok: true });
         return true;
       }
@@ -180,8 +234,15 @@ export function createLocalExtension({ workspace, registry, sessionToken, versio
     return sameSecret(req.headers['x-plainhand-token'] || '', sessionToken);
   }
 
-  const publicClient = ({ id, browser, extensionId, createdAt, lastUsedAt }) => ({ id, browser, extensionId, createdAt, lastUsedAt });
-  const publicRequest = request => request && { id: request.id, browser: browserName(request.origin), extensionId: EXTENSION_ORIGIN.exec(request.origin)[2], status: request.status, expiresAt: new Date(request.expiresAt).toISOString() };
+  const publicClient = client => ({
+    id: client.id, browser: client.browser, extensionId: client.extensionId, verified: verified(client.extensionId),
+    createdAt: client.createdAt, lastUsedAt: client.lastUsedAt, expiresAt: new Date(expiresAt(client)).toISOString(),
+  });
+  const publicRequest = request => {
+    if (!request) return request;
+    const extensionId = EXTENSION_ORIGIN.exec(request.origin)[2];
+    return { id: request.id, browser: browserName(request.origin), extensionId, verified: verified(extensionId), status: request.status, expiresAt: new Date(request.expiresAt).toISOString() };
+  };
 
   async function uiRoute(req, res, url) {
     if (!sameOriginUi(req)) { send(res, 403, { error: 'Your session expired. Reload Plainhand.' }); return true; }
@@ -203,11 +264,15 @@ export function createLocalExtension({ workspace, registry, sessionToken, versio
         return true;
       }
       if (route === '/revoke') {
-        const clients = await loadClients();
-        const keep = input.all === true ? [] : clients.filter(c => c.id !== input.clientId);
-        if (keep.length === clients.length && input.all !== true) { send(res, 404, { error: 'That browser is not connected.' }); return true; }
-        await saveClients(keep);
-        send(res, 200, { clients: keep.map(publicClient), removed: clients.length - keep.length });
+        const result = await exclusive(async () => {
+          const clients = await loadClients();
+          const keep = input.all === true ? [] : clients.filter(c => c.id !== input.clientId);
+          if (keep.length === clients.length && input.all !== true) return null;
+          await saveClients(keep);
+          return { keep, removed: clients.length - keep.length };
+        });
+        if (!result) { send(res, 404, { error: 'That browser is not connected.' }); return true; }
+        send(res, 200, { clients: result.keep.map(publicClient), removed: result.removed });
         return true;
       }
       send(res, 404, { error: 'Not found.' });
@@ -234,5 +299,5 @@ export function createLocalExtension({ workspace, registry, sessionToken, versio
     return false;
   }
 
-  return { handle, pending, loadClients };
+  return { handle, pending, loadClients, exclusive };
 }

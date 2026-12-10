@@ -52,7 +52,7 @@ and to Microsoft Edge Add-ons.
 > • You stay in charge: sensitive questions, such as work authorization, salary, demographics and legal consent, are left for you. Plainhand never presses Submit; you check the form and submit it yourself.
 > • I submitted this: after you apply, one click marks the application as Applied in your tracker.
 >
-> Your data stays on your computer, or on a Plainhand website you host yourself. No analytics and no tracking.
+> Saved jobs and your tracker stay on your computer, or on a Plainhand website you host yourself. Fill this page enters your approved answers and files into the employer's form in the tab you're on, only when you click it. No analytics and no tracking.
 >
 > Requires the free Plainhand app: https://github.com/akhan157/Plainhand
 
@@ -60,13 +60,13 @@ and to Microsoft Edge Add-ons.
 
 - **Single purpose:** Help the user apply for jobs with their own Plainhand: save job postings to it, fill application forms with answers the user approved in it, and record submitted applications.
 - **activeTab:** Reads the current tab only after the user clicks Save this job, Fill this page or I submitted this in the popup.
-- **scripting:** Injects the form-filling helper into the current tab (and an application form embedded in it) when the user clicks one of those buttons. Nothing runs on a page otherwise; there are no content scripts declared in the manifest.
+- **scripting:** Injects the form-filling helper into the current tab (and an application form embedded in it) when the user clicks one of those buttons. Approved answers and files are then sent only to the one frame and document whose form was matched to the saved job, never to every frame. Nothing runs on a page otherwise; there are no content scripts declared in the manifest.
 - **storage:** Keeps the address of the user's Plainhand and the key that connects to it (a local pairing key, or a sign-in token for their self-hosted website).
 - **identity:** Signs the user in to a Plainhand website they host themselves with OAuth (`chrome.identity.launchWebAuthFlow`). No Google account data is read.
-- **Host permissions (`http://127.0.0.1/*`, `http://localhost/*`):** Talks to the Plainhand app running on the user's own computer. No other site is a fixed host permission.
+- **Host permission (`http://127.0.0.1/*`):** Talks to the Plainhand app running on the user's own computer. A typed `localhost` address is rewritten to `127.0.0.1`, so no second host is needed. No other site is a fixed host permission.
 - **Optional host permissions (application sites):** Requested at the moment of use, after the user clicks Allow, only when the form is embedded from an application system's domain that activeTab can't reach.
 - **Remote code:** No. All code ships in the package; the content security policy is `script-src 'self'`.
-- **Data collected:** Website content (job posting text, form field labels and choices, page address) and authentication information (the connection key). Collected only when the user clicks a button, and sent only to the user's own Plainhand: on their computer, or their own self-hosted website.
+- **Data collected:** Website content (job posting text, form field labels and choices, page address) and authentication information (the connection key). Collected only when the user clicks a button, and sent only to the user's own Plainhand: on their computer, or their own self-hosted website. When the user clicks Fill this page, the extension also enters the user's own approved answers and resume/cover-letter files (personal information they wrote and approved) into the employer's application form in the active tab; the employer receives them only when the user presses the employer's Submit button.
 - **Certify:** not sold to third parties; not used or transferred for purposes unrelated to the single purpose; not used for creditworthiness or lending.
 - **Privacy policy URL:** https://github.com/akhan157/Plainhand/blob/main/PRIVACY.md
 
@@ -76,13 +76,61 @@ and to Microsoft Edge Add-ons.
 - **Regions:** All regions
 - **Pricing:** Free
 
+## Reviewer test (no AI account, no employer account)
+
+Plainhand ships a review demo: local Plainhand with a fictional candidate and one
+fictional role whose application is already approved, so nothing needs ChatGPT,
+Claude or any paid account. Its "application page" is httpbin.org's public test form,
+which belongs to no employer and only echoes what it receives.
+
+Steps (about five minutes, Node.js 20 or newer):
+
+1. ```bash
+   git clone https://github.com/akhan157/Plainhand.git && cd Plainhand
+   npm install
+   node scripts/extension-review-demo.mjs
+   ```
+   It prints `Plainhand review demo is running at http://127.0.0.1:3210`. (If port 3210
+   is busy, add `--port 3211` and type that address in the extension's
+   **Local address** box.) It uses a throwaway temp folder and deletes it on Ctrl+C.
+2. **Connect.** Click the Plainhand toolbar button → **Connect to local Plainhand**. A
+   Plainhand tab opens showing the extension's ID; until the store assigns the
+   published ID it reads "Unverified / developer extension". Click **Connect**.
+3. **Fill this page.** Open https://httpbin.org/forms/post, click the toolbar button →
+   **Fill this page**. Expected: "Customer name" says `Riley Example`, "E-mail address"
+   says `riley@example.invalid`, and "Delivery instructions" holds the sample answer.
+   The **Submit order** button is not pressed, and the popup says "Check every answer,
+   then press Submit yourself."
+4. **Sensitive-field skip.** On the same page, open DevTools → Console and paste:
+   ```js
+   document.querySelector('form').insertAdjacentHTML('afterbegin', '<p><label>Desired salary: <input name="salary"></label></p><p><label>Gender: <select name="gender"><option value="">Select…</option><option>Female</option><option>Male</option></select></label></p>')
+   ```
+   Don't reload. Click **Fill this page** again. Expected: "Desired salary" and
+   "Gender" stay empty: pay and demographics are always the candidate's to answer.
+5. **Save this job.** Open any public job posting (or https://example.com) and click
+   **Save this job**. Expected: "Saved: …". Open http://127.0.0.1:3210 to see it on the
+   Jobs page.
+6. **I submitted this.** Back on https://httpbin.org/forms/post, click **I submitted
+   this**. Expected: "Recorded as Applied". Plainhand never submitted the form; this
+   only updates the candidate's own tracker.
+7. **Disconnect.** Click **This computer** → **Disconnect**. Plainhand forgets the
+   browser on both sides.
+
+The extension never presses Submit and stops at CAPTCHAs ("This page has a security
+check. Complete it yourself, then click Fill this page again."). Every step above is
+also covered by automated tests in real Chromium (`npm run test:extension`).
+
 ## Reviewer notes (paste into "Notes for reviewer")
 
-> To test: install the free Plainhand app (https://github.com/akhan157/Plainhand#quick-start) and start it, open the extension and click "Connect to local Plainhand", then click Connect on the page that opens. Approve one application in Plainhand, open its application page, and click "Fill this page". The extension never submits a form. The permissions for 127.0.0.1/localhost are how it talks to the app on the user's own computer.
+> To test without any AI or employer account: clone https://github.com/akhan157/Plainhand, run `npm install`, then `node scripts/extension-review-demo.mjs` (starts Plainhand on 127.0.0.1:3210 with fictional sample data). In the extension click "Connect to local Plainhand", then Connect on the page that opens. Open https://httpbin.org/forms/post (a public test form) and click "Fill this page": the approved sample answers are entered and Submit is never pressed. Full steps, including sensitive-field skip, Save this job and I submitted this: https://github.com/akhan157/Plainhand/blob/main/docs/store/chrome-web-store.md#reviewer-test-no-ai-account-no-employer-account. The 127.0.0.1 host permission is how the extension talks to the Plainhand app on the user's own computer.
 
 ## After approval
 
-- **Local Plainhand** needs nothing: the published extension connects with one click.
+- **Local Plainhand** works with one click either way. To have Plainhand's approval
+  page label the published build as "Published Plainhand extension" instead of
+  "Unverified / developer extension", add its ID (and Edge's) to
+  `PLAINHAND_KNOWN_EXTENSION_IDS` (comma separated) in the environment Plainhand
+  starts with, and ship that default in the next release.
 - **Self-hosted websites:** add the published extension ID (and Edge's, which differs) to
   the Vercel environment variable `PLAINHAND_EXTENSION_IDS` (comma separated) and
   redeploy, so the published extension can sign in to that website.

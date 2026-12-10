@@ -3,7 +3,8 @@
 // Owns the Plainhand connection (a pairing key for Plainhand on this computer, or an
 // OAuth access token for a self-hosted Plainhand website), the script injection into
 // the active tab, and the multi-frame fill orchestration the popup starts. Nothing here
-// ever fills or submits a form on its own: every action starts from a popup click.
+// ever fills or submits a form on its own: every action starts from a popup click, and a
+// fill goes only to the one frame and document the matched form was read from.
 import { freshToken } from './oauth.js';
 import { NOT_RUNNING, startLocalPairing, waitForLocalApproval } from './local.js';
 
@@ -24,8 +25,10 @@ async function api(path, options = {}) {
   try { response = await fetch(site + path, { ...options, headers: { Authorization: `Bearer ${token}`, ...(options.body ? { 'Content-Type': 'application/json' } : {}), ...(options.headers || {}) } }); }
   catch (error) { throw local ? new Error(NOT_RUNNING) : error; }
   if (response.status === 401) {
+    // Local Plainhand says why (an expired connection reads differently from a revoked one).
+    const detail = local ? await response.json().catch(() => ({})) : {};
     await set({ token: null, refreshToken: null, ...(local ? { connection: null } : {}) });
-    throw new Error(local ? 'Plainhand on this computer no longer knows this browser. Click Connect to local Plainhand again.' : 'Plainhand needs you to sign in again.');
+    throw new Error(local ? (detail.expired && detail.error) || 'Plainhand on this computer no longer knows this browser. Click Connect to local Plainhand again.' : 'Plainhand needs you to sign in again.');
   }
   if (!response.ok) {
     const detail = await response.json().catch(() => ({}));
@@ -44,13 +47,27 @@ async function ensureInjected(tabId) {
 
 // One result per frame (allFrames), frames without the content script dropped. Callers
 // always get an array, so a single-frame page and a page with an embedded form read alike.
+// Each object result carries the frame and document it came from, so a later step can go
+// back to exactly that document and nowhere else.
 export async function callPlainhand(tabId, method, ...args) {
   const injections = await chrome.scripting.executeScript({
     target: { tabId, allFrames: true },
     func: (method, args) => globalThis.__plainhand ? globalThis.__plainhand[method](...args) : null,
     args: [method, args],
   });
-  return (injections || []).map(injection => injection?.result).filter(Boolean);
+  return (injections || []).filter(injection => injection?.result).map(injection => {
+    const { result, frameId, documentId } = injection;
+    return result && typeof result === 'object' && !Array.isArray(result) ? { ...result, frameId, documentId } : result;
+  });
+}
+
+// The one document the matched form was read from. Approved answers and the resume and
+// cover letter bytes go there only: never to every frame on the tab, where another
+// site's embedded frame could read them.
+export function fillTarget(tabId, frame) {
+  if (typeof frame?.documentId === 'string' && frame.documentId) return { tabId, documentIds: [frame.documentId] };
+  if (Number.isInteger(frame?.frameId) && frame.frameId >= 0) return { tabId, frameIds: [frame.frameId] };
+  throw new Error('Plainhand lost track of the application form. Reload the page and click Fill this page again.');
 }
 
 // The hosted plan API keys fields by `key` and accepts only these types; the content
@@ -95,8 +112,9 @@ const actions = {
   // "Save this job": the posting's company, title, link and description.
   async 'save-job'(tab) {
     await ensureInjected(tab.id);
-    const [posting] = await callPlainhand(tab.id, 'posting');
-    if (!posting || !posting.company || !posting.title) throw new Error('This page does not look like a job posting.');
+    const [found] = await callPlainhand(tab.id, 'posting');
+    if (!found || !found.company || !found.title) throw new Error('This page does not look like a job posting.');
+    const { frameId, documentId, ...posting } = found;
     const response = await api('/api/extension/save-job', { method: 'POST', body: JSON.stringify(posting) });
     const saved = await response.json();
     return saved;
@@ -126,17 +144,22 @@ const actions = {
       const cover = await (await api(`/api/extension/file?jobId=${encodeURIComponent(match.jobId)}&kind=cover`)).blob();
       files.cover = { name: 'cover-letter.pdf', base64: await blobToBase64(cover) };
     }
+    // Fill only the frame the plan was made for, and only if it is still the same page.
+    const target = fillTarget(tab.id, main);
+    let expectedOrigin = null;
+    try { expectedOrigin = new URL(main.url).origin; } catch { throw new Error('Plainhand lost track of the application form. Reload the page and click Fill this page again.'); }
+    const fields = main.fields.filter(f => plan.answers[f.id] !== undefined);
     const results = [];
-    for (const read of withFields) {
-      const fields = read.fields.filter(f => plan.answers[f.id] !== undefined);
-      if (!fields.length) continue;
+    if (fields.length) {
       const fill = await chrome.scripting.executeScript({
-        target: { tabId: tab.id, allFrames: true },
-        func: (fields, answers, identity, files) => globalThis.__plainhand ? globalThis.__plainhand.fill({ fields, answers, identity, files }) : null,
-        args: [fields, plan.answers, plan.identity, files],
+        target,
+        func: (fields, answers, identity, files, expected) => globalThis.__plainhand ? globalThis.__plainhand.fill({ fields, answers, identity, files, ...expected }) : null,
+        args: [fields, plan.answers, plan.identity, files, { expectedUrl: main.url, expectedOrigin }],
       });
-      for (const frame of fill) if (frame?.result) results.push(frame.result);
+      for (const frame of fill || []) if (frame?.result) results.push(frame.result);
     }
+    const stopped = results.find(r => r.error);
+    if (stopped) throw new Error(stopped.error);
     const filled = results.flatMap(r => r.filled), skipped = results.flatMap(r => r.skipped), failed = results.flatMap(r => r.failed);
     return { match, plan, filled, skipped, failed, left: plan.left || [] };
   },

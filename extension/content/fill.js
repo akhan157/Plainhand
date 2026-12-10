@@ -7,10 +7,17 @@
 //   __plainhand.posting()         company, title and description of a job posting
 //
 // It never submits. The only clicks it makes open a dropdown or choose one of its
-// options, and each target is refused unless the shared submit guard says it is not
-// a submit control. Radios and checkboxes are set directly (with a non-activating
-// event React listens for), and file inputs get the approved PDF through
+// options. Each target must be a recognised form control (a combobox, listbox, option,
+// radio or checkbox, or a known application-site select wrapper), never a link, a
+// button that could send the form, or anything else, and the shared submit guard must
+// agree it is not a submit control. Radios and checkboxes are set directly (with a
+// non-activating event React listens for), and file inputs get the approved PDF through
 // DataTransfer, so nothing else on the page is ever pressed.
+//
+// It never gets past a security check. If a visible CAPTCHA or "are you human" widget is
+// on the page, fill() stops before it types or clicks anything and asks the candidate to
+// complete it themselves. And fill() only works on the page the plan was made for: if
+// the frame navigated or is now another site, it enters nothing.
 (() => {
   'use strict';
   if (globalThis.__plainhand) return;
@@ -68,8 +75,25 @@
   // a submit control (by type, by HTML's default for a typeless button in a form,
   // or by its wording in any language the guard knows) is refused.
   const refusals = [];
+  // The only things fill() ever clicks. A react-select style wrapper is included
+  // because some application sites open their menus from it rather than the input.
+  const CLICKABLE = [
+    '[role="combobox"]', '[role="listbox"]', '[role="option"]', '[role="radio"]', '[role="checkbox"]',
+    'input[type="radio"]', 'input[type="checkbox"]', 'select',
+    '[class*="select__control"]', '[class*="select__option"]', '[class*="select__dropdown-indicator"]',
+  ].join(',');
+  const SENDS = 'button[type="submit"],input[type="submit"],input[type="image"],input[type="reset"],button[type="reset"]';
+  function recognizedControl(el) {
+    if (!el.matches(CLICKABLE)) return false;
+    // A click inside a link follows it; a submit, image or reset input acts on the form;
+    // a button with no type inside a form is a submit button by default.
+    if (el.closest('a[href],area[href]') || el.matches(SENDS)) return false;
+    if (el.tagName === 'BUTTON' && !el.hasAttribute('type') && el.form) return false;
+    return true;
+  }
   function safeToClick(el) {
     if (!el || !(el instanceof Element)) return false;
+    if (!recognizedControl(el)) { refusals.push(norm(el.getAttribute('aria-label') || el.textContent).slice(0, 80) || el.tagName.toLowerCase()); return false; }
     let facts;
     try { facts = V.factsOf(el, null); } catch { return false; }
     if (V.isSubmitControl(facts)) { refusals.push(norm(facts.aria || facts.text || facts.value).slice(0, 80) || facts.tag); return false; }
@@ -187,17 +211,79 @@
     return el.files?.[0]?.name === file.name;
   }
 
+  // ── security checks ─────────────────────────────────────────────────────────
+  // A CAPTCHA or "are you human" check the candidate can see. Plainhand never solves,
+  // clicks or works around one: it stops and the candidate completes it. Only a widget
+  // that is on screen counts: Lever, for one, preloads invisible hCaptcha frames (1x1
+  // or parked far off screen) on every form, and Greenhouse shows the invisible
+  // reCAPTCHA badge in a corner; neither asks the candidate for anything.
+  const CHALLENGE_HOST = /(^|\.)(hcaptcha\.com|challenges\.cloudflare\.com|arkoselabs\.com|funcaptcha\.com|captcha-delivery\.com|recaptcha\.net)$/i;
+  const CHALLENGE_WIDGET = '.g-recaptcha,.h-captcha,.cf-turnstile,#FunCaptcha,#arkose,[data-arkose],[data-plainhand-challenge]';
+  const RESPONSE = 'textarea[name="g-recaptcha-response"],textarea[name="h-captcha-response"],input[name="cf-turnstile-response"],input[name="fc-token"],input[name="verification-token"]';
+  const SECURITY_CHECK = 'This page has a security check. Complete it yourself, then click Fill this page again.';
+  function onScreen(el) {
+    if (!el.isConnected) return false;
+    for (let node = el; node && node.nodeType === 1; node = node.parentElement) {
+      const style = getComputedStyle(node);
+      if (style.display === 'none' || style.visibility === 'hidden' || Number(style.opacity) === 0) return false;
+    }
+    const box = el.getBoundingClientRect();
+    return box.width >= 20 && box.height >= 20 && box.bottom > 0 && box.right > 0
+      && box.top < Math.max(document.documentElement.scrollHeight, innerHeight) && box.left < Math.max(document.documentElement.scrollWidth, innerWidth);
+  }
+  function challengeFrame(frame) {
+    let url;
+    try { url = new URL(frame.src, location.href); } catch { return null; }
+    if (url.hostname === 'www.google.com' && url.pathname.startsWith('/recaptcha/')) return { kind: 'recaptcha', challenge: /\/bframe/.test(url.pathname), invisible: url.searchParams.get('size') === 'invisible' };
+    if (CHALLENGE_HOST.test(url.hostname)) return { kind: url.hostname, challenge: /\/bframe|challenge/i.test(url.pathname + url.hash) && !/checkbox/i.test(url.hash), invisible: url.searchParams.get('size') === 'invisible' };
+    return null;
+  }
+  // Completed already: the widget's own response field holds a token.
+  const solved = el => {
+    const scope = el.closest(CHALLENGE_WIDGET) || el.closest('form') || document;
+    return [...scope.querySelectorAll(RESPONSE)].some(input => norm(input.value));
+  };
+  function securityCheck() {
+    for (const frame of document.querySelectorAll('iframe')) {
+      const vendor = challengeFrame(frame);
+      if (!vendor || vendor.invisible || frame.closest('.grecaptcha-badge,[data-size="invisible"]')) continue;
+      if (!onScreen(frame)) continue;
+      // An open picture puzzle is never "done"; a checkbox widget is done once it holds a token.
+      if (vendor.challenge || !solved(frame)) return true;
+    }
+    for (const widget of document.querySelectorAll(CHALLENGE_WIDGET)) {
+      if (widget.matches('[data-size="invisible"]') || widget.closest('.grecaptcha-badge')) continue;
+      if (onScreen(widget) && !solved(widget)) return true;
+    }
+    return false;
+  }
+
+  // The page the plan was made for. Fragments do not change the document.
+  const pageOf = href => String(href || '').split('#')[0];
+  function samePage(expectedUrl, expectedOrigin) {
+    if (expectedOrigin && location.origin !== expectedOrigin) return false;
+    if (expectedUrl && pageOf(location.href) !== pageOf(expectedUrl)) return false;
+    return true;
+  }
+
   // request: { fields: [{ id, label, type }] as read, answers: { id: value },
   //            identity: [id] (name fields Plainhand may fill despite a sensitive word),
-  //            files: { resume?: { name, base64 }, cover?: { name, base64 } } }
+  //            files: { resume?: { name, base64 }, cover?: { name, base64 } },
+  //            expectedUrl?, expectedOrigin? (the page the plan was made for) }
   async function fill(request) {
     refusals.length = 0;
-    const { fields = [], answers = {}, identity = [], files = {} } = request || {};
+    const { fields = [], answers = {}, identity = [], files = {}, expectedUrl, expectedOrigin } = request || {};
     const filled = [], skipped = [], failed = [];
+    const stop = (error, reason) => ({ url: location.href, error, reason, filled, skipped, failed, refused: [] });
+    // Nothing is typed, clicked or attached on a page other than the one that was matched.
+    if (!samePage(expectedUrl, expectedOrigin)) return stop('This page changed since Plainhand read it, so nothing was entered. Click Fill this page again.', 'page-changed');
+    if (securityCheck()) return stop(SECURITY_CHECK, 'security-check');
     const skip = (field, reason) => skipped.push({ id: field.id, label: field.label, reason });
     // Read again: if the page changed since the plan, a stale answer must never land in a different question.
     const now = new Map((await read()).fields.map(field => [field.id, field]));
+    if (!samePage(expectedUrl, expectedOrigin)) return stop('This page changed since Plainhand read it, so nothing was entered. Click Fill this page again.', 'page-changed');
     for (const field of fields) {
+      if (!samePage(expectedUrl, expectedOrigin)) { failed.push({ id: field.id, label: field.label }); continue; }
       const value = answers[field.id];
       const current = now.get(field.id);
       if (!current || current.label !== field.label || current.type !== field.type) { if (value !== undefined) skip(field, 'changed'); continue; }
