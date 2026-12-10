@@ -1498,3 +1498,197 @@ test('a durable lock whose pid was reused gives the restart advice, not "another
     assert.throws(() => acquireUpdateLock(root, { attempts: 2 }), error => error.code === 'UPDATE_LOCKED' && /already running/.test(error.message));
   } finally { await rm(root, { recursive: true, force: true }); }
 });
+
+// ── Round 9 audit ──────────────────────────────────────────────
+import fs from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
+import { isProcessAlive, releaseLockFileDetailed, releaseUpdateLock, releaseUpdateLockIfUnprotected } from '../lib/update-lock.mjs';
+import { processGroupAlive, TASKKILL_TIMEOUT_MS } from '../lib/process-tree.mjs';
+import { APPLY_TIMEOUT_MS, childStopBudgets } from '../plainhand/local-update.mjs';
+
+// Makes the next `times` opens of `file` fail with EIO (a failing disk), as the lock code
+// sees them through its own named imports of node:fs.
+function failOpens(file, times = 1) {
+  const original = fs.openSync;
+  let left = times;
+  fs.openSync = (target, ...rest) => {
+    if (left > 0 && path.resolve(String(target)) === path.resolve(file)) {
+      left -= 1;
+      throw Object.assign(new Error(`EIO: i/o error, open '${target}'`), { code: 'EIO' });
+    }
+    return original(target, ...rest);
+  };
+  syncBuiltinESMExports();
+  return () => { fs.openSync = original; syncBuiltinESMExports(); };
+}
+
+// Codex P1-2: the release decides from one read, and never removes a stuck or durable lock.
+test('releasing a lock never removes one marked stuck or armed durable, unless allowProtected', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'plainhand-release-protected-'));
+  try {
+    const file = updateLockPath(root);
+    for (const protect of ['stuck', 'durable']) {
+      const held = acquireUpdateLock(root, { source: 'app' });
+      assert.equal(protect === 'stuck' ? markLockStuck(file, held.token) : armDurableLock(file, held.token), true);
+      assert.equal(releaseLockFile(file, held.token), false, `${protect}: releaseLockFile refuses`);
+      assert.equal(releaseUpdateLock(root, held.token), false, `${protect}: releaseUpdateLock refuses`);
+      assert.equal(readLockFile(file)?.token, held.token, `${protect}: the lock is still on disk`);
+      const detail = releaseUpdateLockIfUnprotected(root, held.token);
+      assert.equal(detail.released, false);
+      assert.equal(detail.kept, true);
+      assert.equal(detail.reason, protect);
+      assert.equal(detail.holder?.token, held.token);
+      // The CLI, once it has itself confirmed everything stopped, may release its own.
+      assert.equal(releaseUpdateLock(root, held.token, { allowProtected: true }), true, `${protect}: allowProtected releases`);
+      assert.equal(existsSync(file), false);
+    }
+    assert.deepEqual(releaseLockFileDetailed(file, 'any'), { released: false, kept: false, reason: 'missing' });
+    const other = acquireUpdateLock(root, { source: 'app' });
+    assert.deepEqual(releaseLockFileDetailed(file, 'not-the-token'), { released: false, kept: false, reason: 'not-owner' });
+    assert.deepEqual(releaseLockFileDetailed(file, other.token), { released: true, kept: false });
+    assert.equal(existsSync(file), false);
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+test('an EIO while reading the lock for a release fails closed: the lock stays and counts as kept', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'plainhand-release-eio-'));
+  try {
+    const file = updateLockPath(root);
+    const held = acquireUpdateLock(root, { source: 'app' });
+    const restore = failOpens(file);
+    let detail;
+    try { detail = releaseUpdateLockIfUnprotected(root, held.token); } finally { restore(); }
+    assert.deepEqual(detail, { released: false, kept: true, reason: 'unreadable' });
+    assert.equal(readLockFile(file)?.token, held.token, 'the lock was not removed');
+    const restoreAgain = failOpens(file);
+    try { assert.equal(releaseUpdateLock(root, held.token), false, 'releaseUpdateLock does not remove an unreadable lock'); } finally { restoreAgain(); }
+    assert.equal(readLockFile(file)?.token, held.token);
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+// The original failure: the updater's first read of its stuck/durable lock hit a one-time
+// EIO, so it called the lock unprotected and released it with a second read that worked.
+test('the in-app updater keeps a stuck or durable lock (and the freeze) when the release read hits a one-time EIO', async () => {
+  for (const [label, protect] of [['stuck', 'stuck'], ['durable', 'durable'], ['unprotected but unreadable', null]]) {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'plainhand-updater-eio-'));
+    const file = updateLockPath(root);
+    let restore = () => {};
+    try {
+      const updater = createLocalUpdater({
+        appRoot: root, dataRoot: root, getPort: () => 0, restartDelayMs: 0,
+        applyFn: async ({ lockToken }) => {
+          if (protect === 'stuck') assert.equal(markLockStuck(file, lockToken), true);
+          if (protect === 'durable') assert.equal(armDurableLock(file, lockToken), true);
+          restore = failOpens(file);
+          throw new Error('npm ci failed. The app was not switched; fix the install and run the update again.');
+        },
+      });
+      await updater.start();
+      await updater.whenIdle();
+      restore();
+      const status = updater.status();
+      assert.equal(status.state, 'failed', label);
+      assert.equal(status.stuck, true, `${label}: writes stay frozen`);
+      assert.equal(status.error, UPDATE_STUCK_REBOOT_MESSAGE, label);
+      assert.equal(updater.isUpdating(), true, `${label}: the workspace stays frozen`);
+      assert.ok(readLockFile(file)?.token, `${label}: the lock is still on disk`);
+      if (protect) assert.equal(readLockFile(file)[protect], true, `${label}: still marked ${protect}`);
+    } finally { restore(); await rm(root, { recursive: true, force: true }); }
+  }
+  // Without the EIO, an ordinary failure still releases an unprotected lock.
+  const root = await mkdtemp(path.join(os.tmpdir(), 'plainhand-updater-release-'));
+  try {
+    const updater = createLocalUpdater({ appRoot: root, dataRoot: root, getPort: () => 0, restartDelayMs: 0, applyFn: async () => { throw new Error('npm ci failed.'); } });
+    await updater.start();
+    await updater.whenIdle();
+    assert.equal(updater.status().state, 'failed');
+    assert.notEqual(updater.status().stuck, true);
+    assert.equal(existsSync(updateLockPath(root)), false, 'the lock was released');
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+// Codex P2: only ESRCH proves a process or group gone.
+test('only ESRCH counts as gone: an EIO from kill keeps a process or group alive and a stop unconfirmed', async () => {
+  const fail = code => () => { throw Object.assign(new Error(`kill ${code}`), { code }); };
+  assert.equal(processGroupAlive(4242, { kill: fail('EIO') }), true, 'EIO: the group counts as alive');
+  assert.equal(processGroupAlive(4242, { kill: fail('EPERM') }), true);
+  assert.equal(processGroupAlive(4242, { kill: fail('ESRCH') }), false);
+  // A child that has exited, whose group cannot be probed (EIO): never confirmed stopped.
+  const exited = { pid: 4242, exitCode: 0, signalCode: null };
+  assert.equal(await stopProcessTree(exited, { platform: 'linux', graceMs: 40, closeWaitMs: 60, pollMs: 10, kill: fail('EIO') }), false);
+  assert.equal(await stopProcessTree(exited, { platform: 'linux', graceMs: 40, closeWaitMs: 60, pollMs: 10, kill: fail('ESRCH') }), true);
+  const original = process.kill;
+  try {
+    process.kill = fail('EIO');
+    assert.equal(isProcessAlive(4242), true, 'EIO: the lock owner counts as alive');
+    process.kill = fail('ESRCH');
+    assert.equal(isProcessAlive(4242), false);
+  } finally { process.kill = original; }
+  const cli = await readFile(new URL('../lib/plainhand-update.mjs', import.meta.url), 'utf8');
+  assert.match(cli, /const groupAlive = pid => \{[\s\S]{0,300}?catch \(error\) \{ return error\?\.code !== 'ESRCH'; \}/, 'the CLI group probe treats only ESRCH as gone');
+});
+
+// Claude P2-2: every taskkill call is bounded; one that times out confirms nothing.
+test('Windows: taskkill gets a bounded timeout, and a hung taskkill leaves the stop unconfirmed', async () => {
+  const seen = [];
+  let exited = false;
+  const child = { pid: 5150, exitCode: null, signalCode: null, kill: () => {} };
+  const quiet = await stopProcessTree(child, {
+    platform: 'win32', graceMs: 20, closeWaitMs: 20, pollMs: 5,
+    childExited: () => exited,
+    taskkill: (args, options) => { seen.push(options); exited = true; return { status: 0 }; },
+    treeAlive: () => false,
+  });
+  assert.equal(quiet, true);
+  assert.equal(seen[0]?.timeout, TASKKILL_TIMEOUT_MS);
+  assert.equal(TASKKILL_TIMEOUT_MS, 10_000);
+  seen.length = 0;
+  const hung = { pid: 5151, exitCode: null, signalCode: null, kill: () => {} };
+  const unconfirmed = await stopProcessTree(hung, {
+    platform: 'win32', graceMs: 30, closeWaitMs: 30, pollMs: 5, taskkillTimeoutMs: 1234,
+    childExited: () => false,
+    taskkill: (args, options) => { seen.push(options); return { status: null, error: Object.assign(new Error('spawnSync taskkill ETIMEDOUT'), { code: 'ETIMEDOUT' }) }; },
+    treeAlive: () => false,
+  });
+  assert.equal(unconfirmed, false, 'a timed-out taskkill with the child still running is not a stop');
+  assert.equal(seen[0]?.timeout, 1234);
+  const tree = await readFile(new URL('../lib/process-tree.mjs', import.meta.url), 'utf8');
+  assert.match(tree, /spawnSync\('taskkill', args, \{[^}]*timeout \}\)/);
+  const cli = await readFile(new URL('../lib/plainhand-update.mjs', import.meta.url), 'utf8');
+  assert.match(cli, /spawnSync\('taskkill', \['\/PID', String\(pid\), '\/T', '\/F'\], \{[^}]*timeout: TASKKILL_TIMEOUT_MS \}\)/);
+});
+
+// Claude P2-1: the CLI's installer timeout fits inside the overall one, and its own stop
+// of npm ci or the installer fits inside the grace this run gives it before SIGKILL.
+test('runApplyProcess passes the CLI an installer timeout and stop budgets inside its own limits', async () => {
+  const defaults = childStopBudgets();
+  assert.ok(defaults.installer < APPLY_TIMEOUT_MS);
+  assert.equal(defaults.killGrace, 5_000);
+  assert.equal(defaults.closeWait, 15_000);
+  assert.ok(defaults.killGrace + defaults.closeWait < 25_000, 'the default outer grace outlasts the CLI stop');
+  for (const timeoutMs of [2, 100, 1000, 60_000, 60_001, 90_000, APPLY_TIMEOUT_MS]) {
+    assert.ok(childStopBudgets({ timeoutMs }).installer < timeoutMs, `installer budget under ${timeoutMs}`);
+  }
+  for (const killGraceMs of [3, 100, 400, 5_000, 25_000]) {
+    const { killGrace, closeWait } = childStopBudgets({ killGraceMs });
+    assert.ok(killGrace > 0 && closeWait > 0 && killGrace + closeWait < killGraceMs, `stop budget under ${killGraceMs}`);
+  }
+  const explicit = childStopBudgets({ env: { PLAINHAND_INSTALLER_TIMEOUT_MS: '500', PLAINHAND_NPM_KILL_GRACE_MS: '7', PLAINHAND_NPM_CLOSE_WAIT_MS: '9' } });
+  assert.deepEqual(explicit, { installer: 500, killGrace: 7, closeWait: 9 }, 'smaller explicit values are kept');
+
+  const work = await mkdtemp(path.join(os.tmpdir(), 'plainhand-apply-budgets-'));
+  try {
+    const script = path.join(work, 'dump-env.mjs');
+    const out = path.join(work, 'env.json');
+    await writeFile(script, "import { writeFileSync } from 'node:fs'; const pick = name => process.env[name]; writeFileSync(process.env.ENV_OUT, JSON.stringify({ installer: pick('PLAINHAND_INSTALLER_TIMEOUT_MS'), kill: pick('PLAINHAND_NPM_KILL_GRACE_MS'), close: pick('PLAINHAND_NPM_CLOSE_WAIT_MS') })); console.log(JSON.stringify({ status: 'current' }));\n");
+    const timeoutMs = 30_000;
+    const killGraceMs = 400;
+    const env = { ...process.env, ENV_OUT: out };
+    delete env.PLAINHAND_INSTALLER_TIMEOUT_MS; delete env.PLAINHAND_NPM_KILL_GRACE_MS; delete env.PLAINHAND_NPM_CLOSE_WAIT_MS;
+    const result = await runApplyProcess({ appRoot: work, dataRoot: work, script, args: [], timeoutMs, killGraceMs, closeWaitMs: 1000, env });
+    assert.equal(result.status, 'current');
+    const seen = JSON.parse(readFileSync(out, 'utf8'));
+    assert.ok(Number(seen.installer) > 0 && Number(seen.installer) < timeoutMs, `installer timeout ${seen.installer} < ${timeoutMs}`);
+    assert.ok(Number(seen.kill) > 0 && Number(seen.close) > 0 && Number(seen.kill) + Number(seen.close) < killGraceMs, `CLI stop ${seen.kill} + ${seen.close} < ${killGraceMs}`);
+  } finally { await rm(work, { recursive: true, force: true }); }
+});

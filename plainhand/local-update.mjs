@@ -9,7 +9,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { runProcess } from './agents.mjs';
 import { openPrivateLog } from '../lib/plainhand-restart.mjs';
-import { acquireUpdateLock, handoffUpdateLock, LOCK_TOKEN_ENV, readLockFile, releaseUpdateLock, updateLockPath } from '../lib/update-lock.mjs';
+import { acquireUpdateLock, handoffUpdateLock, LOCK_TOKEN_ENV, readLockFile, releaseUpdateLock, releaseUpdateLockIfUnprotected, updateLockPath } from '../lib/update-lock.mjs';
 import { processGroupAlive, stopProcessTree, windowsTreeAlive } from '../lib/process-tree.mjs';
 
 const DEFAULT_APP_ROOT = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
@@ -25,12 +25,21 @@ const CHECK_CACHE_MS = 60_000;
 // back, so the whole run gets room for two of them plus git and the migration: the
 // child's own, clearer timeout always fires first.
 export const NPM_CI_TIMEOUT_MS = 7 * 60_000;
+// The installer (installer installs) gets its own limit in the CLI too
+// (lib/plainhand-update.mjs); it is always passed strictly inside the overall one.
+export const INSTALLER_TIMEOUT_MS = 15 * 60_000;
 export const APPLY_TIMEOUT_MS = 18 * 60_000;
 // After a timeout: SIGTERM to the updater's whole process group, then SIGKILL after
 // KILL_GRACE_MS if anything in it is still alive, then up to CLOSE_WAIT_MS more for it to
 // go. If something still runs after that, the update is "stuck": the lock and the write
 // freeze stay on until Plainhand is restarted.
-const KILL_GRACE_MS = 5_000;
+// The grace is longer than the CLI's own stop of npm ci or the installer (its
+// PLAINHAND_NPM_KILL_GRACE_MS + PLAINHAND_NPM_CLOSE_WAIT_MS, 5 s + 15 s by default, which
+// runApplyProcess keeps strictly inside this grace): a SIGTERM lets the CLI finish
+// stopping its own detached group and record "stuck: UPDATE_STUCK" before any SIGKILL.
+const KILL_GRACE_MS = 25_000;
+const CLI_NPM_KILL_GRACE_MS = 5_000;
+const CLI_NPM_CLOSE_WAIT_MS = 15_000;
 const CLOSE_WAIT_MS = 15_000;
 // After the updater exits with 0, how long its output pipes get to close. Something it
 // started may still hold them open; the run then settles from what it already printed
@@ -134,17 +143,41 @@ export function killProcessTree(child, options = {}) {
   return () => {};
 }
 
+// The limits the CLI updater gets for the installer and for stopping npm ci or the
+// installer, fitted inside this run's own: the installer's timeout is strictly shorter
+// than the overall one (so the CLI's clearer timeout fires first), and the CLI's whole
+// stop (kill grace + close wait) is strictly shorter than the grace this run gives it
+// after its SIGTERM (so it records "stuck" before any SIGKILL). A smaller value already in
+// `env` is kept.
+const explicitMs = value => (Number(value) > 0 ? Number(value) : Infinity);
+export function childStopBudgets({ timeoutMs = APPLY_TIMEOUT_MS, installerTimeoutMs = INSTALLER_TIMEOUT_MS, killGraceMs = KILL_GRACE_MS, env = {} } = {}) {
+  const installerRoom = timeoutMs > 60_000 ? Math.max(1000, timeoutMs - 60_000) : Math.max(1, Math.floor(timeoutMs * 0.75));
+  const installer = Math.min(installerTimeoutMs, installerRoom, explicitMs(env.PLAINHAND_INSTALLER_TIMEOUT_MS));
+  const stopRoom = Math.max(2, Math.floor(killGraceMs * 0.8));
+  const killGrace = Math.min(CLI_NPM_KILL_GRACE_MS, Math.max(1, Math.floor(stopRoom / 4)), explicitMs(env.PLAINHAND_NPM_KILL_GRACE_MS));
+  const closeWait = Math.min(CLI_NPM_CLOSE_WAIT_MS, Math.max(1, stopRoom - killGrace), explicitMs(env.PLAINHAND_NPM_CLOSE_WAIT_MS));
+  return { installer, killGrace, closeWait };
+}
+
 // Runs the updater child. The promise settles only after the child and everything it
 // started (on a timeout, or anything left behind after a normal exit) has exited, so the
 // lock and the write freeze are never released while an updater process is still
 // changing files. If something cannot be stopped, it rejects with code UPDATE_STUCK.
-export function runApplyProcess({ appRoot, dataRoot, onStep, timeoutMs = APPLY_TIMEOUT_MS, npmTimeoutMs = NPM_CI_TIMEOUT_MS, killGraceMs = KILL_GRACE_MS, closeWaitMs = CLOSE_WAIT_MS, exitStdioWaitMs = EXIT_STDIO_WAIT_MS, signal = null, env = process.env, lockToken = null, script: scriptOverride = null, args: argsOverride = null, log = null, platform = process.platform, treeAlive = windowsTreeAlive, taskkill = null }) {
+export function runApplyProcess({ appRoot, dataRoot, onStep, timeoutMs = APPLY_TIMEOUT_MS, npmTimeoutMs = NPM_CI_TIMEOUT_MS, installerTimeoutMs = INSTALLER_TIMEOUT_MS, killGraceMs = KILL_GRACE_MS, closeWaitMs = CLOSE_WAIT_MS, exitStdioWaitMs = EXIT_STDIO_WAIT_MS, signal = null, env = process.env, lockToken = null, script: scriptOverride = null, args: argsOverride = null, log = null, platform = process.platform, treeAlive = windowsTreeAlive, taskkill = null }) {
   return new Promise((resolve, reject) => {
     const script = scriptOverride || path.join(appRoot, 'lib', 'plainhand-update.mjs');
     const cwd = isCheckoutRoot(appRoot) ? appRoot : os.tmpdir();
     // Room for a failed npm ci plus the npm ci that puts the previous version back.
     const npmBudget = Math.min(npmTimeoutMs, Math.max(1000, Math.floor((timeoutMs - 60_000) / 2)));
-    const childEnv = { ...env, PLAINHAND_APP_ROOT: appRoot, PLAINHAND_NPM_CI_TIMEOUT_MS: String(npmBudget) };
+    const budgets = childStopBudgets({ timeoutMs, installerTimeoutMs, killGraceMs, env });
+    const childEnv = {
+      ...env,
+      PLAINHAND_APP_ROOT: appRoot,
+      PLAINHAND_NPM_CI_TIMEOUT_MS: String(npmBudget),
+      PLAINHAND_INSTALLER_TIMEOUT_MS: String(budgets.installer),
+      PLAINHAND_NPM_KILL_GRACE_MS: String(budgets.killGrace),
+      PLAINHAND_NPM_CLOSE_WAIT_MS: String(budgets.closeWait),
+    };
     if (lockToken) childEnv[LOCK_TOKEN_ENV] = lockToken;
     if (!childEnv.PLAINHAND_HOME && !isCheckoutRoot(appRoot) && path.basename(appRoot) === 'app') {
       childEnv.PLAINHAND_HOME = path.dirname(appRoot);
@@ -356,6 +389,7 @@ export function createLocalUpdater({
   lock = {
     acquire: () => acquireUpdateLock(dataRoot, { source: 'app' }),
     release: token => releaseUpdateLock(dataRoot, token),
+    releaseIfUnprotected: token => releaseUpdateLockIfUnprotected(dataRoot, token),
   },
 } = {}) {
   let reserving = false;
@@ -422,6 +456,7 @@ export function createLocalUpdater({
       throw error;
     }
     // Our own workspace lock, read from disk: is it marked stuck or armed durable?
+    // (Only for a lock object without releaseIfUnprotected, such as a test's.)
     const lockKeptOnDisk = token => {
       let holder = null;
       try { holder = readLockFile(updateLockPath(dataRoot)); } catch { holder = null; }
@@ -430,6 +465,24 @@ export function createLocalUpdater({
     const releaseLock = () => {
       if (lockToken && lock) { try { lock.release(lockToken); } catch { /* ignore */ } }
       lockToken = null;
+    };
+    // After a failed run: release the lock unless what is on disk says an update may still
+    // be running. One read decides (releaseUpdateLockIfUnprotected): a lock marked stuck or
+    // armed durable, or one that cannot be read (an EIO), is kept. Returns the reason it
+    // was kept, or null once released (or not ours).
+    const releaseUnlessKept = () => {
+      const token = lockToken;
+      lockToken = null;
+      if (!token || !lock) return null;
+      if (typeof lock.releaseIfUnprotected === 'function') {
+        let result;
+        try { result = lock.releaseIfUnprotected(token); } catch { result = { kept: true, reason: 'unreadable' }; }
+        return result?.kept ? result : null;
+      }
+      const onDisk = lockKeptOnDisk(token);
+      if (onDisk) return { kept: true, reason: onDisk.stuck === true ? 'stuck' : 'durable', holder: onDisk };
+      try { lock.release(token); } catch { /* ignore */ }
+      return null;
     };
     const kind = lastRelease?.kind || (isCheckoutRoot(appRoot) ? 'checkout' : 'installer');
     const startedAt = now();
@@ -500,11 +553,12 @@ export function createLocalUpdater({
         if (onRestart) await onRestart(result);
       } catch (error) {
         clearCheckCache();
-        // The workspace lock on disk says an update may still be running (marked stuck, or
-        // armed durable before an npm ci or installer run that was never confirmed
-        // stopped): whatever the error says, it is not released and writes stay paused
-        // until the computer restarts.
-        const onDisk = lockToken ? lockKeptOnDisk(lockToken) : null;
+        // A stuck run keeps the lock as it is. Otherwise the lock is released unless the
+        // copy on disk says an update may still be running (marked stuck, or armed durable
+        // before an npm ci or installer run that was never confirmed stopped) or cannot be
+        // read: then, whatever the error says, writes stay paused until the computer
+        // restarts.
+        const onDisk = error?.code === 'UPDATE_STUCK' ? null : releaseUnlessKept();
         if (error?.code === 'UPDATE_STUCK' || onDisk) {
           if (error?.code !== 'UPDATE_STUCK' || !error.bootScoped) error = Object.assign(error instanceof Error ? error : new Error(String(error)), { code: 'UPDATE_STUCK', bootScoped: Boolean(onDisk) || Boolean(error?.bootScoped) });
           // The lock stays held (by this process) and writes stay frozen: the state is
@@ -514,7 +568,6 @@ export function createLocalUpdater({
           setJob({ state: 'failed', stuck: true, kind, error: error.bootScoped ? UPDATE_STUCK_REBOOT_MESSAGE : UPDATE_STUCK_MESSAGE, fallbackCommand: fallbackCommandForKind(kind), finishedAt: now() });
           return;
         }
-        releaseLock();
         const alreadyInstalled = job.state === 'restarting';
         const message = alreadyInstalled
           ? 'The update was installed, but Plainhand could not restart automatically. Stop Plainhand and open it again to finish.'

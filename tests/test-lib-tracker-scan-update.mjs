@@ -1670,6 +1670,69 @@ function windowsStuckSetup(label) {
   const locks = () => ({ workspace: path.join(ws, 'data/plainhand/update.lock'), install: path.join(app, '.git', 'plainhand-install.lock') });
   return { app, ws, env, npmCount, locks, taskkillLog };
 }
+// Round 9 audit (Codex P1-1, Codex P2): a timed-out npm ci whose stop cannot be confirmed
+// (every SIGTERM/SIGKILL fails, so npm never exits and never closes) used to leave the CLI
+// waiting for npm's close forever: no stuck journal, no stuck locks, no marker. And an
+// unexpected error from kill(-pgid, 0) (EIO) used to count as "group gone". A preload
+// makes every signal to npm fail (EPERM) and every group probe fail with EIO: the CLI must
+// treat the group as alive, settle stuck promptly, and exit.
+const FAILING_KILL_PRELOAD = `const real = process.kill.bind(process);
+process.kill = (pid, signal) => {
+  if (pid < 0) throw Object.assign(new Error('kill EIO'), { code: 'EIO', syscall: 'kill' });
+  if (pid !== process.pid && signal !== 0) throw Object.assign(new Error('kill EPERM'), { code: 'EPERM', syscall: 'kill' });
+  return real(pid, signal);
+};
+`;
+// A fake npm that lets go of the CLI's output, records its pid (its own process group's
+// id) and never finishes.
+const UNKILLABLE_NPM = '#!/bin/sh\nexec >/dev/null 2>&1\necho $$ >> "$NPM_PIDS"\ntrap \'\' TERM\nwhile :; do sleep 1; done\n';
+if (process.platform !== 'win32') {
+  test('a timed-out npm ci that cannot be signalled ends the CLI stuck at once, never hanging', { timeout: 120000 }, async () => {
+    const bin = path.join(TMP, 'unkillable-npm-bin');
+    mkdirSync(bin, { recursive: true });
+    const preload = path.join(bin, 'failing-kill.mjs');
+    writeFileSync(preload, FAILING_KILL_PRELOAD);
+    writeFileSync(path.join(bin, 'npm'), UNKILLABLE_NPM);
+    chmodSync(path.join(bin, 'npm'), 0o755);
+    const npmPids = path.join(bin, 'npm-pids');
+    writeFileSync(npmPids, '');
+    const app = plainhandCheckout();
+    const ws = workspace('ph-unkillable-npm');
+    try {
+      const started = Date.now();
+      const result = await runAsync('plainhand-update.mjs', ['apply', '--version', 'v1.1.0', '--no-migrate', '--data-root', ws], {
+        timeout: 60000,
+        env: {
+          PLAINHAND_APP_ROOT: app,
+          PATH: `${bin}${path.delimiter}${FAKEBIN}${path.delimiter}${process.env.PATH}`,
+          NODE_OPTIONS: `--import=${pathToFileURL(preload).href}`,
+          PLAINHAND_NPM_CI_TIMEOUT_MS: '700', PLAINHAND_NPM_KILL_GRACE_MS: '200', PLAINHAND_NPM_CLOSE_WAIT_MS: '500', NPM_PIDS: npmPids,
+        },
+      });
+      const took = Date.now() - started;
+      assert.equal(result.status, 1, `the CLI exited nonzero on its own (it did not hang): ${result.out}`);
+      assert.ok(took < 30_000, `the CLI settled promptly (${took} ms)`);
+      assert.match(result.stderr, /npm ci could not be confirmed stopped/, result.out);
+      assert.match(result.stderr, /^stuck: UPDATE_STUCK$/m, result.out);
+      assert.equal(read(npmPids).split('\n').filter(Boolean).length, 1, 'npm ci ran once; no second npm ci was started');
+      assert.equal(git(app, 'rev-parse', 'HEAD'), git(app, 'rev-parse', 'v1.1.0'), 'the checkout was not switched back under a running npm');
+      const journals = readdirSync(path.join(ws, 'data/plainhand/backups')).filter(name => name.startsWith('update-'));
+      assert.equal(journals.length, 1, 'the update journal is still on disk');
+      const journal = JSON.parse(read(path.join(ws, 'data/plainhand/backups', journals[0], 'UPDATE.json')));
+      assert.equal(journal.stuck, true, 'the journal says stuck');
+      for (const file of [path.join(ws, 'data/plainhand/update.lock'), installLockPath(app)]) {
+        const holder = JSON.parse(read(file));
+        assert.equal(holder.stuck, true, `${file} is kept, marked stuck`);
+        assert.equal(holder.durable, true, `${file} is still armed durable`);
+      }
+    } finally {
+      for (const pid of read(npmPids).split('\n').filter(Boolean).map(Number)) {
+        try { process.kill(-pid, 'SIGKILL'); } catch { /* already gone */ }
+      }
+    }
+  });
+}
+
 // The fake PowerShell reports this boot for the locks' boot id.
 const FAKE_BOOT = 'boottime-2026-12-10T08:00:00.0000000Z';
 function assertLocksHeldAfterExit(locks, what) {
