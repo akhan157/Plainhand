@@ -83,7 +83,7 @@ const FAILED = new Set(['failed', 'interrupted', 'canceled']);
 
 // The report as plain text. Inputs are plain values so a test can build one from a
 // fictional workspace without a running server.
-export function buildProblemReport({ state = {}, version = 'unknown', ai = null, aiVersion = null, platform = process.platform, osRelease = os.release(), nodeVersion = process.versions.node, log = serverLog.recent(40), generatedAt = new Date().toISOString(), home = os.homedir() } = {}) {
+export function buildProblemReport({ state = {}, version = 'unknown', ai = null, aiVersion = null, platform = process.platform, osRelease = os.release(), nodeVersion = process.versions.node, log = serverLog.recent(40), generatedAt = new Date().toISOString(), home = os.homedir(), restartError = null, update = null } = {}) {
   const clean = value => redact(value, state, { home });
   const tasks = (state.tasks || []).slice(0, 20);
   const out = [];
@@ -95,6 +95,14 @@ export function buildProblemReport({ state = {}, version = 'unknown', ai = null,
   out.push(`Computer: ${platform} ${osRelease}`);
   out.push(`Node.js: ${nodeVersion}`);
   out.push(`Connected AI: ${ai ? `${ai}${aiVersion ? ` (version ${clean(aiVersion)})` : ''}` : 'none connected'}`);
+  // The in-app update, and what the last restart reported (restart-error.json).
+  if (update?.state && update.state !== 'idle') {
+    out.push(`Last update: ${String(update.state).replace(/[^\w-]/g, '')}${update.error ? ` - ${clean(update.error)}` : ''}`);
+  }
+  if (restartError?.error) {
+    const when = String(restartError.at || '').slice(0, 19).replace('T', ' ');
+    out.push(`Last restart ${restartError.kind === 'warning' ? 'warning' : 'error'}${when ? ` (${when})` : ''}: ${clean(restartError.error)}`);
+  }
   out.push('');
   out.push(`Last ${tasks.length} AI tasks (newest first):`);
   if (!tasks.length) out.push('  none yet');

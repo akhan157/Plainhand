@@ -143,37 +143,124 @@ app_ok() {
   [ -f "$1/VERSION" ] && [ -f "$1/plainhand-server.mjs" ] && [ -d "$1/node_modules" ]
 }
 
-# Replace $APP with the staged $APP.new so that a failure at any point leaves a working
-# app: the current app is moved aside to $APP.prev, the new one is moved in and checked,
-# and on any failure the previous app is moved back. $APP.prev is deleted only after the
-# new app is in place and whole.
-swap_app() {
-  # A swap interrupted earlier (power loss, killed terminal) left only $APP.prev.
-  if [ ! -d "$APP" ] && [ -d "$APP.prev" ]; then mv "$APP.prev" "$APP" || true; fi
-  if ! app_ok "$APP.new"; then
-    echo "The downloaded Plainhand is incomplete, so it was not installed. Your current Plainhand was not changed." >&2
-    rm -rf "$APP.new"
-    return 1
+# The app in $1 actually starts: its VERSION has a version in it and Node can parse its
+# server entry. Skipped (but app_ok still required) when node is not on the PATH.
+app_starts() {
+  app_ok "$1" || return 1
+  [ -n "$(head -n 1 "$1/VERSION" 2>/dev/null | tr -d '[:space:]')" ] || return 1
+  command -v node >/dev/null 2>&1 || return 0
+  node --check "$1/plainhand-server.mjs" >/dev/null 2>&1 || return 1
+  if [ -f "$1/bin/plainhand.mjs" ]; then node --check "$1/bin/plainhand.mjs" >/dev/null 2>&1 || return 1; fi
+  return 0
+}
+
+# One install or update at a time per Plainhand home. mkdir is atomic; the folder holds
+# the owner's pid so a lock left by a killed installer is noticed and cleared.
+INSTALL_LOCK=""
+acquire_install_lock() {
+  lock="$HOME_DIR/.install.lock"
+  mkdir -p "$HOME_DIR"
+  tries=0
+  while ! mkdir "$lock" 2>/dev/null; do
+    owner=$(cat "$lock/pid" 2>/dev/null || echo "")
+    if [ -n "$owner" ] && kill -0 "$owner" 2>/dev/null; then
+      echo "Another Plainhand install or update is already running (process $owner). Wait for it to finish, then try again." >&2
+      return 1
+    fi
+    tries=$((tries + 1))
+    if [ "$tries" -gt 3 ]; then
+      echo "Plainhand could not take the install lock ($lock). If no other install is running, delete that folder and try again." >&2
+      return 1
+    fi
+    # No owner yet may mean it is being created right now: wait before calling it abandoned.
+    if [ -z "$owner" ]; then sleep 1; owner=$(cat "$lock/pid" 2>/dev/null || echo ""); fi
+    if [ -z "$owner" ] || ! kill -0 "$owner" 2>/dev/null; then rm -rf "$lock"; fi
+  done
+  echo "$$" > "$lock/pid"
+  INSTALL_LOCK="$lock"
+  return 0
+}
+release_install_lock() {
+  if [ -n "$INSTALL_LOCK" ] && [ "$(cat "$INSTALL_LOCK/pid" 2>/dev/null)" = "$$" ]; then rm -rf "$INSTALL_LOCK"; fi
+  INSTALL_LOCK=""
+}
+
+# A swap interrupted earlier (power loss, killed terminal) can leave the previous app in
+# $APP.prev. Put it back before anything else. If it cannot be moved back, stop: $APP.prev
+# may be the only working copy, so it is never deleted here.
+recover_prev() {
+  [ -d "$APP.prev" ] || return 0
+  if [ -d "$APP" ] && app_ok "$APP"; then
+    # The swap finished; only its cleanup was cut off.
+    rm -rf "$APP.prev"
+    return 0
   fi
-  rm -rf "$APP.prev" "$APP.old"
-  if [ -d "$APP" ]; then
-    if ! mv "$APP" "$APP.prev"; then
-      echo "Plainhand could not move the current app folder aside. Your current Plainhand was not changed." >&2
-      rm -rf "$APP.new"
+  if ! app_ok "$APP.prev"; then
+    # Not a working app either way; move it out of the swap's path (never into it).
+    rm -rf "$APP.old"
+    if ! mv "$APP.prev" "$APP.old"; then
+      echo "Plainhand could not move the incomplete earlier copy $APP.prev out of the way. Nothing was changed." >&2
+      return 1
+    fi
+    return 0
+  fi
+  if [ -e "$APP" ]; then
+    rm -rf "$APP.failed"
+    if ! mv "$APP" "$APP.failed"; then
+      echo "Plainhand could not move the broken app folder $APP aside to restore $APP.prev. Nothing else was changed. Close Plainhand and try again." >&2
       return 1
     fi
   fi
-  if mv "$APP.new" "$APP" && app_ok "$APP"; then
+  if ! mv "$APP.prev" "$APP"; then
+    echo "Plainhand could not restore the previous app from $APP.prev. It was kept there: rename it to $APP to use it again, then run the installer again." >&2
+    return 1
+  fi
+  rm -rf "$APP.failed"
+  return 0
+}
+
+# Replace $APP with the staged folder ($1, default $APP.new) so that a failure at any
+# point leaves a working app: the current app is moved aside to $APP.prev, the new one is
+# moved in and checked to start, and on any failure the previous app is moved back.
+# $APP.prev is deleted only after the new app is in place and passes its checks.
+swap_app() {
+  NEW="${1:-$APP.new}"
+  recover_prev || { rm -rf "$NEW"; return 1; }
+  if ! app_starts "$NEW"; then
+    echo "The downloaded Plainhand is incomplete, so it was not installed. Your current Plainhand was not changed." >&2
+    rm -rf "$NEW"
+    return 1
+  fi
+  rm -rf "$APP.old"
+  if [ -d "$APP" ]; then
+    if ! mv "$APP" "$APP.prev"; then
+      echo "Plainhand could not move the current app folder aside (is Plainhand still running?). Your current Plainhand was not changed." >&2
+      rm -rf "$NEW"
+      return 1
+    fi
+  fi
+  if mv "$NEW" "$APP" && app_starts "$APP"; then
     rm -rf "$APP.prev"
     return 0
   fi
   echo "Plainhand could not put the new version in place. Restoring the previous version." >&2
   if [ -d "$APP.prev" ]; then
-    if [ -e "$APP" ]; then rm -rf "$APP.failed"; mv "$APP" "$APP.failed" 2>/dev/null || rm -rf "$APP"; fi
-    mv "$APP.prev" "$APP" || echo "The previous version is kept in $APP.prev. Rename it to $APP to use it again." >&2
+    if [ -e "$APP" ]; then
+      rm -rf "$APP.failed"
+      if ! mv "$APP" "$APP.failed" 2>/dev/null && ! rm -rf "$APP"; then
+        echo "The previous version is kept in $APP.prev. Remove $APP, then rename $APP.prev to $APP to use it again." >&2
+        rm -rf "$NEW"
+        return 1
+      fi
+    fi
+    if ! mv "$APP.prev" "$APP"; then
+      echo "The previous version is kept in $APP.prev. Rename it to $APP to use it again." >&2
+      rm -rf "$NEW"
+      return 1
+    fi
     rm -rf "$APP.failed"
   fi
-  rm -rf "$APP.new"
+  rm -rf "$NEW"
   return 1
 }
 
@@ -220,8 +307,16 @@ done
 
 TMP=$(mktemp -d)
 LOG="$TMP/install.log"
-cleanup() { rm -rf "$TMP"; }
-trap cleanup EXIT INT TERM
+STAGE=""
+cleanup() {
+  rm -rf "$TMP"
+  if [ -n "$STAGE" ]; then rm -rf "$STAGE"; fi
+  release_install_lock
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+acquire_install_lock || exit 1
 
 need() { command -v "$1" >/dev/null 2>&1 || { echo "Plainhand needs $1. Install it and run this again." >&2; exit 1; }; }
 need curl
@@ -291,20 +386,24 @@ done
 if [ -z "$SRC" ]; then echo "The download did not contain Plainhand." >&2; exit 1; fi
 
 mkdir -p "$HOME_DIR"
+# A private staging folder for this run, beside the app (same disk, so the final move is
+# a rename). A leftover from an older installer is removed under the lock.
 rm -rf "$APP.new"
-cp -R "$SRC" "$APP.new"
+STAGE=$(mktemp -d "$HOME_DIR/.app-stage.XXXXXX")
+NEW_APP="$STAGE/app"
+cp -R "$SRC" "$NEW_APP"
 
 echo "Setting Plainhand up. This takes a minute or two…"
-step "Setting Plainhand up" sh -c 'cd "$1" && npm ci --no-audit --no-fund --omit=dev --no-update-notifier --loglevel=error --no-progress' sh "$APP.new"
+step "Setting Plainhand up" sh -c 'cd "$1" && npm ci --no-audit --no-fund --omit=dev --no-update-notifier --loglevel=error --no-progress' sh "$NEW_APP"
 
 echo "Getting the browser Plainhand uses for PDFs (one time)…"
-if ! step "Getting the browser" sh -c 'cd "$1" && node node_modules/playwright/cli.js install chromium' sh "$APP.new"; then
+if ! step "Getting the browser" sh -c 'cd "$1" && node node_modules/playwright/cli.js install chromium' sh "$NEW_APP"; then
   echo "That did not finish. Plainhand still works; PDFs and form filling need it. You can try again later." >&2
 fi
 
 keep_connectors
 
-swap_app || exit 1
+swap_app "$NEW_APP" || exit 1
 mkdir -p "$WORKSPACE" "$BIN_DIR"
 
 cat > "$BIN_DIR/plainhand" <<LAUNCHER
@@ -341,4 +440,7 @@ if [ "$START" -eq 0 ]; then
   exit 0
 fi
 echo
+# exec skips the EXIT trap: release the install lock and staging first.
+cleanup
+trap - EXIT
 exec "$BIN_DIR/plainhand"

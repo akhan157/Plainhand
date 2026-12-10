@@ -68,6 +68,16 @@ export function initialState() {
   return { version: STATE_VERSION, revision: 0, profile: emptyProfile(), provider: null, jobs: [], sources: [], tasks: [], conversation: [], understanding: null, events: [], ...v2StateDefaults() };
 }
 
+// Thrown by a write while the workspace is frozen (an update is installing or restarting).
+export class WorkspaceFrozenError extends Error {
+  constructor(message = 'Plainhand is updating right now. Wait a moment for it to finish and restart.') {
+    super(message);
+    this.code = 'UPDATE_IN_PROGRESS';
+    this.status = 409;
+    this.statusCode = 409;
+  }
+}
+
 export class Workspace {
   // new Workspace(root) is the local app (a folder). Hosted Plainhand passes its own
   // { storage } (one Postgres-backed store per user); root is then only a label.
@@ -75,6 +85,28 @@ export class Workspace {
     this.storage = storage || new FileStorage(root);
     this.root = this.storage.root || String(root || '');
     this.file = 'data/plainhand/workspace.json'; this.chain = Promise.resolve(); this.lock = new AsyncLocalStorage(); this.listeners = new Set();
+    // Optional freeze check. Returns a reason (string or true) while writes must stop; then
+    // every new mutate/exclusive/write/remove throws WorkspaceFrozenError. An operation
+    // already inside exclusive() when the freeze starts is allowed to finish, and drain()
+    // waits for it, so an update never backs up a half-written workspace.
+    this.writeGuard = null;
+    this.inflight = new Set();
+  }
+  assertWritable() {
+    if (this.lock.getStore()?.active) return; // admitted before the freeze; let it finish
+    const reason = this.writeGuard?.();
+    if (reason) throw new WorkspaceFrozenError(typeof reason === 'string' ? reason : undefined);
+  }
+  track(promise) {
+    this.inflight.add(promise);
+    const done = () => this.inflight.delete(promise);
+    promise.then(done, done);
+    return promise;
+  }
+  // Resolves once every write that was already running has finished.
+  async drain() {
+    while (this.inflight.size) await Promise.allSettled([...this.inflight]);
+    await this.chain;
   }
   // True when the workspace is a folder on this computer (browser form filling, lib/ tools).
   get local() { return this.storage.local === true; }
@@ -87,9 +119,15 @@ export class Workspace {
     return data === null ? fallback : data.toString('utf8');
   }
   async readBinary(relative) { return this.storage.read(relative); }
-  async write(relative, content) { await this.storage.write(relative, typeof content === 'string' ? Buffer.from(content, 'utf8') : content); }
+  async write(relative, content) {
+    this.assertWritable();
+    await this.track(this.storage.write(relative, typeof content === 'string' ? Buffer.from(content, 'utf8') : content));
+  }
   async list(directory) { return this.storage.list(directory); }
-  async remove(relative) { return this.storage.remove(relative); }
+  async remove(relative) {
+    this.assertWritable();
+    return this.track(this.storage.remove(relative));
+  }
   browserCheckpointFile(id) {
     return `data/plainhand/checkpoints/${digest(String(id))}.json`;
   }
@@ -138,6 +176,7 @@ export class Workspace {
   // Serialize compound writes, including mutations of files outside workspace.json.
   exclusive(fn) {
     if (this.lock.getStore()?.active) return fn();
+    try { this.assertWritable(); } catch (error) { return Promise.reject(error); }
     const operation = this.chain.then(async () => {
       const lock = { active: true };
       const run = async () => {
@@ -147,7 +186,7 @@ export class Workspace {
       return this.storage.exclusive ? this.storage.exclusive(run) : run();
     });
     this.chain = operation.catch(() => {});
-    return operation;
+    return this.track(operation);
   }
   async mutate(fn) {
     const { result, revision } = await this.exclusive(async () => {

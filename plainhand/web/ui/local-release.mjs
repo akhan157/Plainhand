@@ -69,6 +69,8 @@ const localState = {
   job: { state: 'idle' },
   reconnecting: false,
   restartTimedOut: false,
+  // What the last restart reported (restart-error.json via /api/update/status).
+  restartError: null,
 };
 
 let statusPollTimer = null;
@@ -108,6 +110,7 @@ function stopReconnectWatch() {
 async function recoverFromSameServer() {
   let status = null;
   try { status = await api('update/status'); } catch { return false; }
+  noteRestartError(status);
   if (!status?.state || status.state === 'restarting') return false;
   stopReconnectWatch();
   writeSession(UPDATED_TO_RELEASE, null);
@@ -128,11 +131,15 @@ async function recoverFromSameServer() {
 // so a slow server never piles up overlapping requests.
 export async function probeRestart({ fetchImpl = typeof fetch === 'undefined' ? null : fetch, currentToken = token, reload = () => location.reload(), recover = recoverFromSameServer } = {}) {
   if (!fetchImpl) return 'unavailable';
-  let response;
-  try { response = await fetchImpl('/', { cache: 'no-store' }); }
-  catch { return 'down'; }
-  if (!response.ok) return 'down';
-  const nextToken = extractSessionToken(await response.text());
+  // The whole exchange, body included, is inside the try: a server going down mid-answer
+  // (its body cut off while it restarts) is "down" for this probe, never an error that
+  // ends the retry loop.
+  let nextToken;
+  try {
+    const response = await fetchImpl('/', { cache: 'no-store' });
+    if (!response?.ok) return 'down';
+    nextToken = extractSessionToken(await response.text());
+  } catch { return 'down'; }
   if (!nextToken) return 'down';
   if (currentToken && nextToken === currentToken) {
     return (await recover()) ? 'recovered' : 'same';
@@ -146,7 +153,8 @@ function scheduleProbe() {
   reconnectTimer = setTimeout(async () => {
     reconnectTimer = null;
     if (!reconnectActive) return;
-    const outcome = await probeRestart();
+    let outcome = 'down';
+    try { outcome = await probeRestart(); } catch { /* keep trying */ }
     if (outcome === 'reloaded' || outcome === 'recovered') { stopReconnectWatch(); return; }
     scheduleProbe();
   }, reconnectDelay);
@@ -248,12 +256,28 @@ async function announceCompletedUpdate() {
   toast(message.text, !message.ok);
 }
 
+function noteRestartError(status) {
+  if (!status || typeof status !== 'object' || !('restartError' in status)) return;
+  const next = status.restartError && typeof status.restartError.error === 'string' ? status.restartError : null;
+  if (JSON.stringify(next) === JSON.stringify(localState.restartError)) return;
+  localState.restartError = next;
+  notify();
+}
+
 export async function syncLocalUpdateStatus() {
   ensureEvents();
   try {
     const status = await api('update/status');
+    noteRestartError(status);
     if (status && status.state && status.state !== 'idle') applyJobState(status);
   } catch { /* quiet if unsupported or offline */ }
+}
+
+// Clears the stored restart error or warning once the person has read it.
+export async function dismissRestartError() {
+  localState.restartError = null;
+  notify();
+  try { await api('update/restart-error/dismiss', {}); } catch { /* shown again next time */ }
 }
 
 export async function checkLocalRelease({ force = false, silent = false } = {}) {
@@ -326,7 +350,7 @@ export function LocalReleaseNotice({ checkOnMount = true } = {}) {
     if (checkOnMount) checkLocalRelease({ silent: true });
   }, [checkOnMount]);
 
-  const { release, job, starting, dismissed, busyError, reconnecting, restartTimedOut } = state;
+  const { release, job, starting, dismissed, busyError, reconnecting, restartTimedOut, restartError } = state;
   const targetLabel = (job.version || job.targetVersion || release?.latest || '').replace(/^v/, '');
 
   if (reconnecting || job.state === 'restarting') {
@@ -356,6 +380,21 @@ export function LocalReleaseNotice({ checkOnMount = true } = {}) {
       <div class="update-actions">
         <button type="button" class="button small primary" disabled=${starting} onClick=${startLocalUpdate}>Try again</button>
         <button type="button" class="button small" onClick=${() => { clearLocalUpdateError(); document.getElementById('main')?.focus({ preventScroll: true }); }}>Dismiss</button>
+      </div>
+    </section>`;
+  }
+
+  // The last restart did not go as planned. An error means Plainhand did not come back
+  // by itself (this page is open, so it was started again since); a warning means it came
+  // back on another version than the update installed.
+  if (restartError) {
+    const warning = restartError.kind === 'warning';
+    return html`<section class="update-banner tone-warn" aria-label="Last restart">
+      <${Icon} name="alert" />
+      <span role="alert"><strong>${warning ? 'Plainhand restarted, but not on the expected version.' : 'The last update could not restart Plainhand by itself.'}</strong> ${restartError.error} Your saved work is safe.${restartError.log ? ` Details are in ${restartError.log}.` : ''}</span>
+      <div class="update-actions">
+        ${warning || release?.updateAvailable ? html`<button type="button" class="button small primary" disabled=${starting} onClick=${async () => { await dismissRestartError(); startLocalUpdate(); }}>Try the update again</button>` : null}
+        <button type="button" class="button small" onClick=${() => { dismissRestartError(); document.getElementById('main')?.focus({ preventScroll: true }); }}>Dismiss</button>
       </div>
     </section>`;
   }

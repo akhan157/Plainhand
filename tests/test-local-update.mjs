@@ -5,7 +5,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { existsSync, readdirSync, statSync } from 'node:fs';
-import { cp, mkdtemp, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { cp, mkdtemp, mkdir, readFile, rm, symlink, utimes, writeFile } from 'node:fs/promises';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
@@ -587,9 +587,11 @@ test('the install-level update lock is exclusive, recovers stale locks, and only
     assert.throws(() => acquireUpdateLock(root, { source: 'cli' }), error => error.code === 'UPDATE_LOCKED' && error.statusCode === 409);
     assert.equal(releaseUpdateLock(root, 'not-the-token'), false);
     assert.equal(holdsUpdateLock(root, first.token), true);
-    assert.equal(handoffUpdateLock(root, first.token, 4242), true);
+    assert.equal(handoffUpdateLock(updateLockPath(root), { token: 'not-the-token', pid: 4242 }), false);
+    assert.equal(handoffUpdateLock(updateLockPath(root), { token: first.token, pid: 4242 }), true);
     assert.equal(readUpdateLock(root).pid, 4242);
     assert.equal(readUpdateLock(root).token, first.token);
+    assert.equal(readUpdateLock(root).phase, 'restart');
     assert.equal(releaseUpdateLock(root, first.token), true);
     assert.equal(existsSync(updateLockPath(root)), false);
 
@@ -606,8 +608,12 @@ test('the install-level update lock is exclusive, recovers stale locks, and only
     assert.equal(readUpdateLock(root).token, afterOld.token);
     afterOld.release();
 
-    // An unreadable lock is stale; a fresh live one is not.
+    // An unreadable lock is stale only once it has sat unreadable past the grace period
+    // (it may be mid-write); a fresh live one is not.
     await writeFile(updateLockPath(root), 'not json');
+    assert.throws(() => acquireUpdateLock(root, { attempts: 2 }), /already running/);
+    const old = new Date(Date.now() - 60_000);
+    await utimes(updateLockPath(root), old, old);
     acquireUpdateLock(root).release();
     await writeFile(updateLockPath(root), JSON.stringify({ pid: process.pid, startedAt: new Date().toISOString(), source: 'cli', token: 'live' }));
     assert.throws(() => acquireUpdateLock(root), /already running/);
@@ -764,14 +770,25 @@ test('the restart helper reports success only once the replacement server answer
         res.end(JSON.stringify({ ok: true, version: process.env.FAKE_VERSION }));
       }).listen(port, '127.0.0.1'), 300);
     `);
-    const okPid = await restartServer({ pid: 0, port: await freePort(), appRoot: root, dataRoot: root, serverEntry: good, expectedVersion: 'v1.4.1', env: { ...process.env, FAKE_VERSION: '1.4.1' } });
-    started.push(okPid);
-    assert.ok(Number.isInteger(okPid));
+    const ok = await restartServer({ pid: 0, port: await freePort(), appRoot: root, dataRoot: root, serverEntry: good, expectedVersion: 'v1.4.1', env: { ...process.env, FAKE_VERSION: '1.4.1' } });
+    started.push(ok.pid);
+    assert.ok(Number.isInteger(ok.pid));
+    assert.equal(ok.version, '1.4.1');
+    assert.equal(ok.warning, null);
 
-    await assert.rejects(
-      restartServer({ pid: 0, port: await freePort(), appRoot: root, dataRoot: root, serverEntry: good, expectedVersion: '1.4.1', env: { ...process.env, FAKE_VERSION: '1.4.0' } }),
-      /running 1\.4\.0, not 1\.4\.1/,
-    );
+    // A healthy server on another version is kept running (never killed, leaving nothing
+    // running) and reported as a warning.
+    const mismatchPort = await freePort();
+    const mismatch = await restartServer({ pid: 0, port: mismatchPort, appRoot: root, dataRoot: root, serverEntry: good, expectedVersion: '1.4.1', env: { ...process.env, FAKE_VERSION: '1.4.0' } });
+    started.push(mismatch.pid);
+    assert.match(mismatch.warning, /running 1\.4\.0, not 1\.4\.1/);
+    const alive = pid => { try { process.kill(pid, 0); return true; } catch { return false; } };
+    assert.equal(alive(mismatch.pid), true, 'the working server on the wrong version is left running');
+    assert.equal((await fetch(`http://127.0.0.1:${mismatchPort}/`)).ok, true);
+
+    // A server that answers but never says which version it is: kept, with a warning.
+    const unversioned = await waitForReady({ port: 1, expectedVersion: '1.4.1', timeoutMs: 300, pollMs: 20, probe: async () => ({ ok: true, version: null }) });
+    assert.match(unversioned.warning, /did not say which version/);
 
     // A server that never answers times out instead of being reported as restarted.
     await assert.rejects(waitForReady({ port: 1, timeoutMs: 300, pollMs: 50, probe: async () => ({ ok: false }) }), /did not answer/);
@@ -850,6 +867,9 @@ test('the restart helper is staged in a private 0700 folder and refuses symlinke
   });
 });
 
+// Literal scripts (paths come from the environment), loaded with PLAINHAND_INSTALL_LIB=1.
+const LOCK_SCRIPT = 'PLAINHAND_INSTALL_LIB=1 . ./install.sh; HOME_DIR="$PLAINHAND_HOME"; acquire_install_lock || exit 1; echo locked; release_install_lock';
+
 // install.sh replaces the app folder through swap_app (loaded with PLAINHAND_INSTALL_LIB=1).
 test('install.sh swaps the app folder atomically and restores the previous app on failure', { skip: process.platform === 'win32' }, async () => {
   const home = await mkdtemp(path.join(os.tmpdir(), 'plainhand-swap-'));
@@ -862,6 +882,8 @@ test('install.sh swaps the app folder atomically and restores the previous app o
   };
   const SWAP_SCRIPT = 'PLAINHAND_INSTALL_LIB=1 . ./install.sh; swap_app';
   const SWAP_FAIL_MV_SCRIPT = 'PLAINHAND_INSTALL_LIB=1 . ./install.sh; mv() { case "$1" in *app.new) return 1 ;; esac; command mv "$@"; }; swap_app';
+  const SWAP_FAIL_PREV_SCRIPT = 'PLAINHAND_INSTALL_LIB=1 . ./install.sh; mv() { case "$1" in *app.prev) return 1 ;; esac; command mv "$@"; }; swap_app';
+  const SWAP_STAGE_SCRIPT = 'PLAINHAND_INSTALL_LIB=1 . ./install.sh; swap_app "$STAGED_APP"';
   const swap = ({ failMove = false } = {}) => spawnSync('sh', ['-c', failMove ? SWAP_FAIL_MV_SCRIPT : SWAP_SCRIPT], {
     cwd: ROOT,
     encoding: 'utf8', env: { ...process.env, PLAINHAND_HOME: home, HOME: home },
@@ -899,5 +921,61 @@ test('install.sh swaps the app folder atomically and restores the previous app o
     result = swap();
     assert.equal(result.status, 1);
     assert.equal(await version(app), '1.4.1', 'the interrupted swap was undone');
+
+    // A stranded $APP.prev that cannot be moved back stops the install at once, and is
+    // never deleted: it may be the only working copy.
+    await rm(app, { recursive: true, force: true });
+    await makeApp(`${app}.prev`, '1.4.1');
+    await makeApp(`${app}.new`, '1.4.2');
+    result = spawnSync('sh', ['-c', SWAP_FAIL_PREV_SCRIPT], { cwd: ROOT, encoding: 'utf8', env: { ...process.env, PLAINHAND_HOME: home, HOME: home } });
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /could not restore the previous app/);
+    assert.equal(await version(`${app}.prev`), '1.4.1', 'the only good copy is kept');
+    assert.equal(existsSync(app), false, 'the new version was not installed over a failed recovery');
+    await rm(`${app}.new`, { recursive: true, force: true });
+    result = swap();
+    assert.equal(result.status, 1, 'nothing staged to install');
+    assert.equal(await version(app), '1.4.1', 'the next run recovers it');
+
+    // A new app that does not start (its server does not parse) is rolled back, and
+    // $APP.prev is only removed once a new app passes its checks.
+    await makeApp(`${app}.new`, '1.4.2');
+    await writeFile(path.join(`${app}.new`, 'plainhand-server.mjs'), 'this is not javascript (\n');
+    result = swap();
+    assert.equal(result.status, 1);
+    assert.equal(await version(app), '1.4.1');
+    assert.equal(existsSync(`${app}.prev`), false);
+
+    // A staged folder elsewhere (the installer's private per-run folder) is swapped in too.
+    const stage = path.join(home, '.app-stage.test', 'app');
+    await makeApp(stage, '1.4.3');
+    result = spawnSync('sh', ['-c', SWAP_STAGE_SCRIPT], { cwd: ROOT, encoding: 'utf8', env: { ...process.env, PLAINHAND_HOME: home, HOME: home, STAGED_APP: stage } });
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(await version(app), '1.4.3');
+    assert.equal(existsSync(stage), false);
+  } finally { await rm(home, { recursive: true, force: true }); }
+});
+
+test('install.sh takes an install lock: a second install fails cleanly while one is running', { skip: process.platform === 'win32' }, async () => {
+  const home = await mkdtemp(path.join(os.tmpdir(), 'plainhand-install-lock-'));
+  const env = { ...process.env, PLAINHAND_HOME: home, HOME: home };
+  try {
+    // Held by a live process: refused.
+    const holder = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
+    try {
+      await new Promise(resolve => holder.once('spawn', resolve));
+      await mkdir(path.join(home, '.install.lock'), { recursive: true });
+      await writeFile(path.join(home, '.install.lock', 'pid'), `${holder.pid}\n`);
+      const refused = spawnSync('sh', ['-c', LOCK_SCRIPT], { cwd: ROOT, encoding: 'utf8', env });
+      assert.equal(refused.status, 1);
+      assert.match(refused.stderr, /Another Plainhand install or update is already running/);
+      assert.equal(await readFile(path.join(home, '.install.lock', 'pid'), 'utf8'), `${holder.pid}\n`, 'the live owner keeps its lock');
+    } finally { holder.kill('SIGKILL'); }
+    await waitFor('holder exit', async () => { try { process.kill(holder.pid, 0); return false; } catch { return true; } });
+    // Left by a process that is gone: taken over, and released again.
+    const taken = spawnSync('sh', ['-c', LOCK_SCRIPT], { cwd: ROOT, encoding: 'utf8', env });
+    assert.equal(taken.status, 0, taken.stderr);
+    assert.match(taken.stdout, /locked/);
+    assert.equal(existsSync(path.join(home, '.install.lock')), false);
   } finally { await rm(home, { recursive: true, force: true }); }
 });

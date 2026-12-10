@@ -44,6 +44,8 @@ import { buildProblemReport, serverLog, captureConsole } from './plainhand/suppo
 import { createLocalExtension } from './plainhand/local-extension.mjs';
 import { remoteStatus, beginVercelLogin, cancelVercelLogin, publishDashboard, updateRemoteSettings, forgetRemote, rotateRemotePassword, startAutoPublish } from './plainhand/remote.mjs';
 import { createLocalUpdater } from './plainhand/local-update.mjs';
+import { isUpdateLockActive, updateLockPath } from './lib/update-lock.mjs';
+import { restartErrorPath } from './lib/plainhand-restart.mjs';
 
 const APP_ROOT = path.dirname(fileURLToPath(import.meta.url));
 const WEB_ROOT = path.join(APP_ROOT, 'plainhand/web');
@@ -79,6 +81,26 @@ const FORMAT_SAMPLE = {
 
 export const UPDATE_IN_PROGRESS_MESSAGE = 'Plainhand is updating right now. Wait a moment for it to finish and restart.';
 const READ_ONLY_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
+const EXTENSION_ORIGIN = /^(chrome-extension|moz-extension):\/\/[a-z0-9-]{1,64}$/i;
+// The 409 "updating" answer to the browser extension carries CORS headers, so the
+// extension can read it and say "Plainhand is updating" instead of "not running".
+function extensionUpdateCors(req, res) {
+  const origin = req.headers.origin;
+  if (!origin || !EXTENSION_ORIGIN.test(origin)) return;
+  res.setHeader('Access-Control-Allow-Origin', origin);
+  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+  res.setHeader('Access-Control-Allow-Headers', 'Authorization, Content-Type');
+  res.setHeader('Vary', 'Origin');
+}
+// What the last restart left behind (lib/plainhand-restart.mjs): an error when Plainhand
+// could not restart, a warning when it restarted on another version than expected.
+export function readRestartError(dataRoot) {
+  try {
+    const record = JSON.parse(readFileSync(restartErrorPath(dataRoot), 'utf8'));
+    if (!record || typeof record !== 'object' || typeof record.error !== 'string') return null;
+    return { at: typeof record.at === 'string' ? record.at : null, kind: record.kind === 'warning' ? 'warning' : 'error', error: record.error.slice(0, 600), log: typeof record.log === 'string' ? record.log : null, ...(record.version ? { version: String(record.version) } : {}), ...(record.expectedVersion ? { expectedVersion: String(record.expectedVersion) } : {}) };
+  } catch { return null; }
+}
 const autofillBudgetMs = () => Number(process.env.PLAINHAND_AUTOFILL_BUDGET_MS) || 150_000;
 export async function createPlainhand({ root = APP_ROOT, workflowOptions = {}, browser, providers = inspectProviders, features = FEATURES, startFeatures = true, chatgptOptions = {}, releaseNotices = false, resumeScanner = readScanWithClaude, localUpdateOptions = {} } = {}) {
   const workspace = new Workspace(root);
@@ -111,7 +133,8 @@ export async function createPlainhand({ root = APP_ROOT, workflowOptions = {}, b
   const stops = [];
   const appBrowserPlans = new Map();
   // The browser extension's routes and its one-click pairing (plainhand/local-extension.mjs).
-  const localExtension = createLocalExtension({ workspace, registry, sessionToken: token, version: appVersion(), webRoot: WEB_ROOT });
+  // isUpdateFrozen lets the extension routes refuse writes during an update.
+  const localExtension = createLocalExtension({ workspace, registry, sessionToken: token, version: appVersion(), webRoot: WEB_ROOT, isUpdateFrozen: () => updateFrozen() });
   let providerCache = null;
   let server;
   async function updateBusyReason() {
@@ -137,11 +160,24 @@ export async function createPlainhand({ root = APP_ROOT, workflowOptions = {}, b
     isBusy: updateBusyReason,
     emit: broadcast,
     log: message => serverLog.add(message),
+    // Writes admitted before the freeze finish before the updater starts.
+    drain: () => workspace.drain(),
     ...localUpdateOptions,
   });
   // While an update installs or restarts, nothing may change the workspace: the updater is
-  // migrating it, and work started now would be cut off by the restart.
-  const updateFrozen = () => Boolean(localUpdater.isUpdating?.());
+  // migrating it, and work started now would be cut off by the restart. That covers this
+  // server's own Update & Restart and a CLI `plainhand update` / `rollback` holding the
+  // install lock on disk. A lock handed to the restart helper is ignored: the server it
+  // starts is the update's result. The disk check is cached briefly (it is per request).
+  const lockFile = updateLockPath(workspace.root);
+  let diskLock = { at: 0, active: false };
+  const diskLockActive = () => {
+    const at = Date.now();
+    if (at - diskLock.at > 250) diskLock = { at, active: isUpdateLockActive(lockFile, { ignoreRestart: true }) };
+    return diskLock.active;
+  };
+  const updateFrozen = () => Boolean(localUpdater.isUpdating?.()) || diskLockActive();
+  workspace.writeGuard = () => (updateFrozen() ? UPDATE_IN_PROGRESS_MESSAGE : null);
   const updateInProgressError = () => Object.assign(new Error(UPDATE_IN_PROGRESS_MESSAGE), { statusCode: 409, code: 'UPDATE_IN_PROGRESS' });
   const enqueueTask = workflow.enqueue.bind(workflow);
   workflow.enqueue = async (...args) => {
@@ -224,6 +260,7 @@ export async function createPlainhand({ root = APP_ROOT, workflowOptions = {}, b
       }
       const url = new URL(req.url, `http://${host}`);
       if (!READ_ONLY_METHODS.has(req.method) && url.pathname.startsWith('/api/') && url.pathname !== '/api/update/apply' && updateFrozen()) {
+        if (url.pathname.startsWith('/api/extension/')) extensionUpdateCors(req, res);
         return json(res, 409, { error: UPDATE_IN_PROGRESS_MESSAGE, code: 'UPDATE_IN_PROGRESS' });
       }
       // Extension requests carry the extension's own Origin; the module enforces its own rules.
@@ -255,10 +292,6 @@ export async function createPlainhand({ root = APP_ROOT, workflowOptions = {}, b
         if (req.method === 'GET' && url.pathname === '/api/mcp/actions') return json(res, 200, { actions: registry.list({ tiers: ['read', 'write', 'candidate'] }) });
         if (req.method !== 'POST' || !/^application\/json\b/.test(req.headers['content-type'] || '')) return json(res, 415, { error: 'Send application/json.' });
         const input = await body(req);
-      if (url.pathname === '/api/update/apply' && !process.env.PLAINHAND_RUNTIME) {
-        const { status } = await localUpdater.start();
-        return json(res, 202, status);
-      }
         if (url.pathname === '/api/mcp/action') {
           const { result, undoToken, taintSources } = await registry.run(cleanText(input.name, 100), input.input ?? {}, { actor: 'mcp', reason: cleanText(input.reason, 200) || null });
           return json(res, 200, { ok: true, result, undoToken, taintSources });
@@ -278,7 +311,7 @@ export async function createPlainhand({ root = APP_ROOT, workflowOptions = {}, b
         return json(res, 200, await localUpdater.check({ force }));
       }
       if (req.method === 'GET' && url.pathname === '/api/update/status' && !process.env.PLAINHAND_RUNTIME) {
-        return json(res, 200, localUpdater.status());
+        return json(res, 200, { ...localUpdater.status(), restartError: readRestartError(workspace.root), lockedByOtherUpdate: !localUpdater.isUpdating?.() && diskLockActive() });
       }
       if (req.method === 'GET' && url.pathname === '/api/state') {
         const state = await workspace.load();
@@ -331,7 +364,7 @@ export async function createPlainhand({ root = APP_ROOT, workflowOptions = {}, b
         if (ai && !ai.builtIn) {
           try { const cmd = providerCommand(ai); aiVersion = (await runProcess(cmd.command, [...cmd.prefix, '--version'], { timeout: 6000, shell: cmd.shell, label: ai.name })).stdout.trim().split('\n')[0].slice(0, 60); } catch { aiVersion = 'could not be read'; }
         }
-        return json(res, 200, { report: buildProblemReport({ state, version: appVersion(), ai: ai ? ai.name : null, aiVersion, platform: process.platform, osRelease: os.release() }) });
+        return json(res, 200, { report: buildProblemReport({ state, version: appVersion(), ai: ai ? ai.name : null, aiVersion, platform: process.platform, osRelease: os.release(), restartError: readRestartError(workspace.root), update: localUpdater.status() }) });
       }
       if (req.method === 'GET' && url.pathname === '/api/agent/history') return json(res, 200, await agent.history({ limit: Number(url.searchParams.get('limit')) || 50 }));
       if (req.method === 'GET' && url.pathname === '/api/remote/status') return json(res, 200, await remoteStatus(workspace, { refresh: true }));
@@ -373,6 +406,10 @@ export async function createPlainhand({ root = APP_ROOT, workflowOptions = {}, b
       if (url.pathname === '/api/update/apply' && !process.env.PLAINHAND_RUNTIME) {
         const { status } = await localUpdater.start();
         return json(res, 202, status);
+      }
+      if (url.pathname === '/api/update/restart-error/dismiss' && !process.env.PLAINHAND_RUNTIME) {
+        await rm(restartErrorPath(workspace.root), { force: true });
+        return json(res, 200, { ok: true });
       }
       if (url.pathname === '/api/profile') {
         await workspace.saveProfile(input.profile, input.revision);
@@ -787,11 +824,13 @@ export async function createPlainhand({ root = APP_ROOT, workflowOptions = {}, b
         return json(res, 200, result);
       }
       return json(res, 404, { error: 'Not found.' });
-    } catch (error) { serverLog.add(`${req.method} ${String(req.url).split('?')[0]} failed: ${error.message}`); const status = Number.isInteger(error.statusCode) ? error.statusCode : 400; return json(res, status, { error: error.message, ...(error.code ? { code: error.code } : {}), ...(error.panel ? { panel: error.panel } : {}), ...(error.undoConsumed ? { undoConsumed: true } : {}) }); }
+    } catch (error) { serverLog.add(`${req.method} ${String(req.url).split('?')[0]} failed: ${error.message}`); const status = error?.code === 'UPDATE_IN_PROGRESS' ? 409 : Number.isInteger(error.statusCode) ? error.statusCode : 400; if (status === 409 && error?.code === 'UPDATE_IN_PROGRESS' && String(req.url).startsWith('/api/extension/') && !res.headersSent) extensionUpdateCors(req, res); return json(res, status, { error: error.message, ...(error.code ? { code: error.code } : {}), ...(error.panel ? { panel: error.panel } : {}), ...(error.undoConsumed ? { undoConsumed: true } : {}) }); }
   });
   server.requestTimeout = 240000;
   // Tell a local MCP bridge where this server is. Owner-only, removed on shutdown.
-  server.on('listening', () => { workspace.write(LOCAL_API_FILE, JSON.stringify({ port: server.address().port, mcpToken, pid: process.pid, startedAt: now() }) + '\n').catch(() => {}); });
+  // Written straight to storage: it describes this process, not the person's work, so it is
+  // written even while a CLI update holds the install lock.
+  server.on('listening', () => { Promise.resolve().then(() => workspace.storage.write(LOCAL_API_FILE, Buffer.from(JSON.stringify({ port: server.address().port, mcpToken, pid: process.pid, startedAt: now() }) + '\n', 'utf8'))).catch(() => {}); });
   server.headersTimeout = 15000;
   let closing = null;
   const close = () => (closing ||= (async () => {
@@ -814,7 +853,7 @@ export async function createPlainhand({ root = APP_ROOT, workflowOptions = {}, b
   // Background feature work (e.g. scheduled scans) starts once the app is assembled.
   if (startFeatures) {
     for (const feature of features) { const stop = await feature.start?.({ workspace, workflow, registry, emit: broadcast }); if (stop) stops.push(stop); }
-    const stopRemote = await startAutoPublish({ workspace, emit: broadcast });
+    const stopRemote = await startAutoPublish({ workspace, emit: broadcast, isUpdateFrozen: updateFrozen });
     if (stopRemote) stops.push(stopRemote);
   }
   return { server, workspace, workflow, registry, agent, token, close, chatgpt, localUpdater };

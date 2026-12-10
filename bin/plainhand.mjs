@@ -4,7 +4,7 @@
 // a git checkout), installs Chromium once when needed, starts the local server
 // and opens the browser. No clone, no npm setup, no terminal beyond this.
 import { spawn, spawnSync } from 'node:child_process';
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { closeSync, existsSync, readFileSync } from 'node:fs';
 import { mkdir } from 'node:fs/promises';
 import net from 'node:net';
 import os from 'node:os';
@@ -226,9 +226,12 @@ const serverCwd = checkout ? APP_ROOT : dataRoot;
 if ((flags.has('--background') || process.env.PLAINHAND_DEFAULT_BACKGROUND === '1') && !flags.has('--foreground')) {
   // Detached from this window: closing the Terminal does not stop Plainhand. Its output
   // goes to a log file; the address is opened once the server answers.
-  mkdirSync(path.dirname(LOG_FILE), { recursive: true });
-  try { if (statSync(LOG_FILE).size > 1_000_000) writeFileSync(LOG_FILE, ''); } catch { /* no log yet */ }
-  const log = openSync(LOG_FILE, 'a');
+  // The same hardened opener the restart helper uses: never through a symlink (on the
+  // log or any folder under the workspace), owner-only, trimmed past 1 MB.
+  const { openPrivateLog } = await import(pathToFileURL(path.join(APP_ROOT, 'lib', 'plainhand-restart.mjs')).href);
+  let log;
+  try { log = openPrivateLog(LOG_FILE, { root: dataRoot }); }
+  catch (error) { console.error(`Plainhand could not open its log: ${error.message}`); process.exit(1); }
   const background = spawn(process.execPath, serverArgs, { cwd: serverCwd, stdio: ['ignore', log, log], detached: true, windowsHide: true, env: childEnv });
   closeSync(log);
   let exited = null;
