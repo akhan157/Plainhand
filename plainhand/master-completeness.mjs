@@ -135,7 +135,31 @@ const END_RE = `(?:${POINT_RE}|present|current|now|ongoing|today)`;
 const JOIN_RE = '(?:\\s*[-–—]\\s*|\\s+(?:to|until|through|thru)\\s+)';
 const DATES_RE = new RegExp(`(?<![\\w/])(?:${MONTH_RE}\\s*[-–—]\\s*${MONTH_RE}\\s+${YEAR_RE}|${POINT_RE}(?:${JOIN_RE}${END_RE})?)(?![\\w/])`, 'gi');
 const STRONG_SEPARATOR = /\s*\|\s*|\s+[—–-]\s+|\s*—\s*|\s+[·•]\s+/;
-const EDGE_JUNK = /^[\s()[\]|,;·•—–-]+|[\s()[\]|,;·•—–-]+$/g;
+const EDGE_PUNCT = /^[\s|,;·•—–-]+|[\s|,;·•—–-]+$/g;
+// Trim separator punctuation and unmatched delimiters left when dates sit in "(...)" or
+// "[...]", while preserving balanced parenthesized qualifiers such as "Example Motors (Pune)".
+function stripEdgeJunk(part) {
+  let s = String(part || '').replace(EDGE_PUNCT, '');
+  let prev;
+  do {
+    prev = s;
+    s = s.replace(EDGE_PUNCT, '');
+    if (s.startsWith(')') || s.startsWith(']')) s = s.slice(1);
+    if (s.endsWith('(') || s.endsWith('[')) s = s.slice(0, -1);
+    if ((s.startsWith('(') && s.endsWith(')')) || (s.startsWith('[') && s.endsWith(']'))) {
+      const open = s[0], close = s[s.length - 1];
+      let depth = 0, wrapsAll = true;
+      for (let i = 0; i < s.length - 1; i++) {
+        if (s[i] === open) depth++;
+        else if (s[i] === close) depth--;
+        if (depth === 0) { wrapsAll = false; break; }
+      }
+      if (wrapsAll) s = s.slice(1, -1);
+    }
+    s = s.replace(EDGE_PUNCT, '');
+  } while (s !== prev);
+  return s;
+}
 const TITLE_WORD = /\b(?:manager|director|specialist|consultant|representative|rep|engineer|analyst|associate|coordinator|assistant|officer|developer|designer|intern|scientist|architect|administrator|executive|president|vp|ceo|cto|cfo|coo|founder|co-founder|teacher|instructor|professor|nurse|technician|supervisor|clerk|advisor|adviser|agent|accountant|attorney|lawyer|paralegal|editor|writer|researcher|strategist|recruiter|trainer|auditor|controller|apprentice|volunteer|freelancer|contractor|lead|head|csm|sdr|bdr|tutor|planner|buyer|operator|driver|mechanic|cashier|barista|fellow|postdoctoral|postdoc|lecturer|resident|chair|dean|provost|partner|owner)\b/i;
 const bulletLine = raw => /^\s*(?:[•·▪◦‣●■○*]|[-–—]\s)\s*\S/.test(raw);
 const titleish = text => TITLE_WORD.test(String(text || ''));
@@ -157,7 +181,7 @@ function splitDates(line) {
     const atEnd = !after.replace(/[\s).,;\]]+/g, ''), atStart = !before.replace(/[\s([]+/g, '');
     const marked = SEPARATOR_BEFORE.test(before) || SEPARATOR_AFTER.test(after);
     if (ranged ? !(atEnd || atStart || marked) : !marked) continue;
-    const rest = [before, after].map(part => part.replace(EDGE_JUNK, '')).filter(Boolean).join(' | ');
+    const rest = [before, after].map(stripEdgeJunk).filter(Boolean).join(' | ');
     return { dates: dateField(match[0].trim()), ranged, rest };
   }
   return null;
@@ -173,11 +197,16 @@ function looksLikeHeadingText(text) {
   return letters.length > 0 && letters.filter(word => /^[^a-z]*[A-Z0-9]/.test(word)).length / letters.length >= 0.6;
 }
 
-// "Brightline Payroll, Chicago, IL" is an employer and its location.
+// "Brightline Payroll, Chicago, IL" or "Example Motors (Pune)" is an employer and its location.
+const PAREN_LOCATION = /^(.+?)\s*\(([A-Z][A-Za-z.'’-]+(?:\s+[A-Za-z.'’-]+){0,3}(?:,\s*[A-Za-z.'’-]+(?:\s+[A-Za-z.'’-]+){0,2})?)\)$/;
 function orgAndLocation(text) {
   const value = clean(text).replace(/^[\s|,;-]+|[\s|,;-]+$/g, '');
   const match = value.match(/^(.+?),\s*((?:[A-Z][\w.'’-]*\s+)*[A-Z][\w.'’-]*,\s*[A-Z]{2}(?:\s+\d{5}(?:-\d{4})?)?)$/);
   if (match && /[A-Za-z]{3}/.test(match[1])) return { org: match[1].trim(), location: match[2].trim() };
+  const paren = value.match(PAREN_LOCATION);
+  if (paren && /[A-Za-z]{3}/.test(paren[1]) && !/^[A-Z0-9&./-]{2,6}$/.test(paren[2].trim())) {
+    return { org: paren[1].trim(), location: paren[2].trim() };
+  }
   return { org: value, location: '' };
 }
 
@@ -223,18 +252,26 @@ function readHeading(found, above, context) {
       return result(place.org, text, place.location, [near]);
     }
     if (context.org) return result(context.org, text, context.location);
-    // "Org, Title, dates", "Title, Org, dates" or "Org, City, ST, dates" with nothing above it.
+    // "Org, Title, dates", "Title, Org, dates", "Title, Org (City), dates" or "Org, City, ST, dates".
     const place = orgAndLocation(text);
-    if (place.location) return result(place.org, '', place.location);
-    const commas = text.split(/,\s*/).map(part => part.trim()).filter(Boolean);
+    const baseText = place.location ? place.org : text;
+    const baseLoc = place.location || '';
+    const commas = baseText.split(/,\s*/).map(part => part.trim()).filter(Boolean);
     if (commas.length >= 2) {
       const [first, ...rest] = commas;
       // "Principal Engineer, Aerospace Structures, Northwind Aerospace": a title with its
       // team, then the employer last.
-      if (titleish(first) && rest.length >= 2 && !titleish(rest.at(-1)) && !orgAndLocation(rest.at(-1)).location) return result(rest.at(-1), [first, ...rest.slice(0, -1)].join(', '), '');
-      if (titleish(first) && !titleish(rest[0])) return result(rest[0], first, '');
-      return result(first, rest.join(', '));
+      if (titleish(first) && rest.length >= 2 && !titleish(rest.at(-1)) && !orgAndLocation(rest.at(-1)).location) {
+        const last = orgAndLocation(rest.at(-1));
+        return result(last.org, [first, ...rest.slice(0, -1)].join(', '), baseLoc || last.location);
+      }
+      if (titleish(first) && !titleish(rest[0])) {
+        const tail = orgAndLocation(rest.join(', '));
+        return result(tail.org, first, baseLoc || tail.location);
+      }
+      return result(first, rest.join(', '), baseLoc);
     }
+    if (place.location) return result(place.org, '', place.location);
     // A single field is an employer only when a dash set it apart ("Org — 2012 to 2015");
     // a bare title with no employer is not a heading.
     return titleish(text) ? null : result(text, '');

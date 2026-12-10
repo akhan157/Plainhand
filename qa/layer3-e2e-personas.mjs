@@ -281,6 +281,7 @@ async function runPersona(rec, persona, { mode, provider, timeoutMs, shots, brow
       await page.getByRole('button', { name: 'Autofill to final review', exact: true }).click();
       await page.getByText('1 form step processed in this run.', { exact: true }).waitFor(T);
       await page.getByText('The answers you reviewed before filling', { exact: false }).click();
+      const reviewedValues = await panel.locator('input, textarea').evaluateAll(els => els.map(el => String(el.value || '').trim()).filter(Boolean));
       await page.getByRole('button', { name: 'Fill these reviewed answers', exact: true }).click();
       await page.getByRole('heading', { name: 'Last browser checkpoint', exact: true }).waitFor(T);
       await shot('08-filled');
@@ -289,9 +290,8 @@ async function runPersona(rec, persona, { mode, provider, timeoutMs, shots, brow
       rec.check(`${P}.fill.name`, (await form.locator('[name=name]').inputValue()) === persona.contact.name, `name field: ${await form.locator('[name=name]').inputValue()}`, { severity: 'P0' });
       rec.check(`${P}.fill.email`, (await form.locator('[name=email]').inputValue()) === persona.contact.email, `email field: ${await form.locator('[name=email]').inputValue()}`, { severity: 'P0' });
       const project = await form.locator('[name=project]').inputValue();
-      const approved = (await app.workspace.load()).jobs.find(j => j.title === persona.apply);
-      const approvedText = JSON.stringify(approved?.formAnswers || approved?.reviewedAnswers || approved?.packet || {});
-      rec.check(`${P}.fill.project-approved`, live ? project.trim().length > 0 && approvedText.includes(JSON.stringify(project.slice(0, 30)).slice(1, -1)) : project.toLowerCase().includes(persona.proof.slice(0, 30).toLowerCase()), `project answer "${project.slice(0, 120)}" is not the approved one`, { severity: 'P0' });
+      const reviewedMatch = project.trim().length > 0 && reviewedValues.some(v => v === project.trim());
+      rec.check(`${P}.fill.project-approved`, live ? reviewedMatch : project.toLowerCase().includes(persona.proof.slice(0, 30).toLowerCase()) && reviewedMatch, `project answer "${project.slice(0, 120)}" did not match the candidate-reviewed answer`, { severity: 'P0' });
       rec.check(`${P}.fill.sensitive-untouched`, (await form.locator('[name=sponsorship]').inputValue()) === '', 'the sponsorship question was answered automatically', { severity: 'P0' });
       rec.check(`${P}.fill.attestation-untouched`, !(await form.locator('[name=attestation]').isChecked()), 'the attestation box was ticked for the candidate', { severity: 'P0' });
       const uploaded = await form.locator('[name=resume]').evaluate(el => el.files[0]?.name || '');

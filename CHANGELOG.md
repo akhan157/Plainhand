@@ -1,6 +1,20 @@
 # Changelog
 
-## Unreleased
+## 1.4.0 (2026-12-09)
+
+Release notes: [docs/releases/v1.4.0.md](docs/releases/v1.4.0.md).
+
+### One-click in-app Update & Restart
+
+- **Update inside Plainhand.** The top release notice and **Settings → Local app updates**
+  now offer **Update & restart**, streaming live progress steps while Plainhand backs up
+  your workspace, installs the new release, restarts on the same port and reloads your
+  browser tab automatically. No terminal command needed from 1.4.0 onward.
+- **Safe handoff and guards.** Refuses to update while an AI task, assistant turn, AI
+  sign-in or application browser window is active; keeps the current server running on
+  any error; runs installer scripts from a temporary copy outside `APP_ROOT` to avoid
+  Windows file locks; tested end-to-end with a real child-process restart (`tests/test-local-update.mjs`
+  and `tests/test-local-update-ui.mjs`).
 
 ### The extension works with Plainhand on your computer
 
@@ -20,6 +34,21 @@
   extension, pairs it with a live local Plainhand, and checks Save this job, Fill this page
   (approved answers and resume in, sensitive fields left, Submit never pressed) and
   I submitted this.
+
+### 4-layer autonomous QA, live canaries and bug fixes
+
+- **4-layer QA harness (`qa/`, [docs/QA-SYSTEM.md](docs/QA-SYSTEM.md)).** Messy-input
+  corpus and extension security invariants (Layer 1), nightly read-only live board/careers/ATS
+  canaries (Layer 2), three multi-persona A-to-Z E2E journeys in deterministic and live-AI
+  modes (Layer 3), and a 51-screen desktop/mobile/popup UX & visual critic gating P0/P1
+  findings (Layer 4). Wired into CI (`qa-gates` in `test.yml` and nightly `real-sites-check.yml`).
+- **Role-line parsing fixes caught by the QA harness.** Fixed `plainhand/master-completeness.mjs`
+  for `"Title, Org"` headings with dates on the next line (restoring employment-gap detection)
+  and for parenthesized locations on role lines such as `Design Intern, Example Motors (Pune)`
+  (preventing unclosed-parenthesis duplicate entries that triggered false fact-check rejections).
+- **Settings and `.docx` copy polish.** Removed stale "hosted Plainhand" references from
+  **Settings → Use on your phone** and clarified the fallback message when the Word reader
+  module is unavailable.
 
 ## 1.3.0 (2026-12-09)
 

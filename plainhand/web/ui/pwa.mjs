@@ -226,7 +226,7 @@ export function MobileAppCard({ cloud = false } = {}) {
     <div class="mobile-platforms">
       <div class="mobile-platform">
         <h3>iPhone & iPad (Safari PWA)</h3>
-        <p class="muted-text">Open ${cloud ? 'this website' : 'your hosted Plainhand workspace or Vercel remote dashboard'} in Safari, tap <strong>Share</strong>, then choose <strong>Add to Home Screen</strong>. Plainhand opens full-screen with safe-area layout and quick bottom tabs.</p>
+        <p class="muted-text">Open ${cloud ? 'this website' : 'your self-hosted Plainhand website or Vercel remote dashboard'} in Safari, tap <strong>Share</strong>, then choose <strong>Add to Home Screen</strong>. Plainhand opens full-screen with safe-area layout and quick bottom tabs.</p>
       </div>
       <div class="mobile-platform">
         <h3>Android (Chrome & Edge PWA)</h3>
@@ -238,6 +238,6 @@ export function MobileAppCard({ cloud = false } = {}) {
       <li><${Icon} name="info" />Needs a computer: initial AI connector setup and browser form autofill.</li>
       <li><${Icon} name="shield" />Privacy: offline shell caching stores only public interface files, never your resume, workspace data or session tokens.</li>
     </ul>
-    ${!cloud ? html`<p class="muted-text">Running locally on <code>127.0.0.1</code>? Use <strong>Open from anywhere</strong> below for a read-only mobile dashboard PWA, or sign in to hosted Plainhand for full mobile review and tracking.</p>` : null}
+    ${!cloud ? html`<p class="muted-text">Running locally on <code>127.0.0.1</code>? Use <strong>Open from anywhere</strong> below for a read-only mobile dashboard PWA, or deploy your own website (see <code>docs/SELF-HOSTING.md</code>) for full mobile review and tracking.</p>` : null}
   </${Card}>`;
 }
