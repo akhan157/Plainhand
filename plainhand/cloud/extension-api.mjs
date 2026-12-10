@@ -118,10 +118,12 @@ const boardId = url => {
 // is often a shared listing (/openings, /careers, /jobdetail.ftl) that every role on
 // the site lives under.
 const QUERY_POSTING_ID = /^(?:gh_jid|job_?id|jid|posting_?id|req_?id|requisition_?id|job|id|opportunity_?id|career_job_req_id|job_?req_?id|pid)$/i;
-// Query parameters that say how someone arrived or which language they read in, never
-// which posting it is. Every other parameter is part of the page's identity: two
-// addresses on one path that disagree about any of them are not one posting.
-const TRACKING_PARAM = /^(?:utm_.*|source|src|ref|referrer|gh_src|lever-source|lever-origin|fbclid|gclid|mc_cid|mc_eid|lang|locale|hl)$/i;
+// Query parameters that say how someone arrived, which language they read in, or how an
+// application site is being shown (Lever's ?lever-via=, LinkedIn's ?trk=, Workday's
+// ?from=, Ashby's ?embed=, iCIMS' ?in_iframe= and ?mode=, ?iis=), never which posting it
+// is. Every other parameter is part of the page's identity: two addresses on one path
+// that disagree about any of them are not one posting.
+const TRACKING_PARAM = /^(?:utm_.*|source|src|ref|referrer|gh_src|lever-source|lever-origin|lever-via|trk|fbclid|gclid|mc_cid|mc_eid|lang|locale|hl|in_iframe|embed|from|mode|iis)$/i;
 const GREENHOUSE_HOST = /(^|\.)greenhouse\.io$/i;
 const GREENHOUSE_ID = /^\d{4,20}$/;
 const EMPTY = Object.freeze({ keys: [], ghId: null, ghSlug: null, postingId: null, base: null, params: null, host: null, route: null });

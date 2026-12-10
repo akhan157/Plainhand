@@ -25,7 +25,12 @@
 // on the page, fill() stops before it types or clicks anything and asks the candidate to
 // complete it themselves; it looks again before every field and after every wait, so a
 // check that appears mid-fill stops it there. And fill() only works on the page the plan
-// was made for: if the frame navigated or is now another site, it enters nothing.
+// was made for: if the frame navigated, moved to another fragment route (#/jobs/2 after
+// the plan was made at #/jobs/1), or is now another site, it enters nothing more.
+//
+// It also stops before the service worker's hold on native submission runs out. The
+// worker passes interlockDeadline (epoch ms), a moment safely before the hold's own
+// expiry; from then on fill() writes nothing and says how far it got.
 (() => {
   'use strict';
   if (globalThis.__plainhand) return;
@@ -173,6 +178,7 @@
   const fire = (el, ...types) => { for (const type of types) el.dispatchEvent(new Event(type, { bubbles: true })); };
 
   function setText(el, value) {
+    guard();
     el.focus?.();
     if (el.isContentEditable) {
       el.textContent = value;
@@ -191,6 +197,7 @@
   // which is what React's onChange for these inputs listens for, plus input/change.
   function setChecked(el, checked) {
     submitGuard();
+    guard();
     if (!safeToClick(el)) return false;
     guard();
     nativeSet(el, 'checked', checked);
@@ -205,6 +212,7 @@
     let index = V.pickComboboxOption(options.map(o => o.textContent), value);
     if (index < 0) index = options.findIndex(o => norm(o.value).toLowerCase() === norm(value).toLowerCase());
     if (index < 0) return 'no-match';
+    guard();
     nativeSet(el, 'value', options[index].value);
     fire(el, 'input', 'change');
     return el.value === options[index].value ? 'filled' : 'failed';
@@ -242,13 +250,15 @@
     return V.pickComboboxOption(seen, value) >= 0;
   }
   async function setCombobox(el, value) {
+    guard();
     el.focus?.();
     if (!press(el)) return 'refused';
+    guard();
     if (el.tagName === 'INPUT') { nativeSet(el, 'value', value.slice(0, 200)); el.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: value })); }
     let options = [];
     for (let i = 0; i < 20 && !options.length; i++) { await sleep(75); guard(); options = optionsFor(el); }
     const index = V.pickComboboxOption(options.map(o => o.textContent), value);
-    const close = () => { if (el.tagName === 'INPUT' && el.value) { nativeSet(el, 'value', ''); fire(el, 'input'); } key(el, 'Escape'); };
+    const close = () => { guard(); if (el.tagName === 'INPUT' && el.value) { nativeSet(el, 'value', ''); fire(el, 'input'); } key(el, 'Escape'); };
     if (index < 0) { close(); return 'no-match'; }
     guard();
     if (!press(options[index])) { close(); return 'refused'; }
@@ -258,6 +268,7 @@
   }
 
   function attach(el, file) {
+    guard();
     const bytes = Uint8Array.from(atob(file.base64), c => c.charCodeAt(0));
     const transfer = new DataTransfer();
     transfer.items.add(new File([bytes], file.name, { type: 'application/pdf' }));
@@ -327,27 +338,58 @@
     return false;
   }
 
-  // Checked again before every field and after every wait: a check can appear at any
-  // moment (a widget that pops a puzzle once the form is touched), and the fill stops
-  // there, leaving the rest for the candidate.
-  class SecurityStop extends Error {}
-  function guard() { if (securityCheck()) throw new SecurityStop(SECURITY_CHECK); }
-
-  // The page the plan was made for. Fragments do not change the document.
-  const pageOf = href => String(href || '').split('#')[0];
+  // The page the plan was made for. A plain fragment (#apply, #section-2) is a place on
+  // the page and is ignored. A routed fragment (#/jobs/1, #!/jobs/1) is how a single-page
+  // careers site names its posting, so it is part of the page: /careers#/jobs/1 is not
+  // /careers#/jobs/2. Same rule as hashRoute in plainhand/cloud/extension-api.mjs.
+  function hashRoute(href) {
+    let hash;
+    try { hash = new URL(href).hash; } catch { return null; }
+    const route = hash.match(/^#!?(\/.*)$/)?.[1];
+    if (!route) return null;
+    return route.replace(/\/+$/, '') || '/';
+  }
+  const pageOf = href => {
+    const base = String(href || '').split('#')[0];
+    const route = hashRoute(href);
+    return route ? `${base}#route=${route}` : base;
+  };
   function samePage(expectedUrl, expectedOrigin) {
     if (expectedOrigin && location.origin !== expectedOrigin) return false;
     if (expectedUrl && pageOf(location.href) !== pageOf(expectedUrl)) return false;
     return true;
   }
 
+  // What the running fill must stay within: the page it was planned for and the moment
+  // the submission hold stops being safe to rely on. Set by fill() for its duration.
+  let bounds = null;
+  const PAGE_CHANGED = 'This page changed since Plainhand read it, so nothing was entered. Click Fill this page again.';
+  const PAGE_MOVED = 'This page moved to a different role while Plainhand was filling it, so Plainhand stopped. Check the form, then click Fill this page again.';
+  const HOLD_ENDING = 'Plainhand stopped filling before its hold on this page\'s Submit button ran out, so nothing more was entered. Check the form, then click Fill this page again or finish it yourself.';
+  class SecurityStop extends Error {}
+  class PageStop extends Error {}
+  class DeadlineStop extends Error {}
+  const pastDeadline = () => Boolean(bounds?.deadline) && Date.now() >= bounds.deadline;
+  // Checked before every field write and click, and after every wait: the hold can be
+  // about to run out, the page can route to another role, and a security check can
+  // appear at any moment (a widget that pops a puzzle once the form is touched). Each
+  // stops the fill there, leaving the rest for the candidate.
+  function guard() {
+    if (pastDeadline()) throw new DeadlineStop(HOLD_ENDING);
+    if (bounds && !samePage(bounds.expectedUrl, bounds.expectedOrigin)) throw new PageStop(PAGE_MOVED);
+    if (securityCheck()) throw new SecurityStop(SECURITY_CHECK);
+  }
+
   // request: { fields: [{ id, label, type }] as read, answers: { id: value },
   //            identity: [id] (name fields Plainhand may fill despite a sensitive word),
   //            files: { resume?: { name, base64 }, cover?: { name, base64 } },
-  //            expectedUrl?, expectedOrigin? (the page the plan was made for) }
+  //            expectedUrl?, expectedOrigin? (the page the plan was made for),
+  //            interlockDeadline? (epoch ms: nothing is written from then on) }
   async function fill(request) {
     blockedSubmits = 0;
     filling = true;
+    const deadline = Number(request?.interlockDeadline);
+    bounds = { expectedUrl: request?.expectedUrl, expectedOrigin: request?.expectedOrigin, deadline: Number.isFinite(deadline) && deadline > 0 ? deadline : null };
     document.addEventListener('submit', holdSubmit, true);
     document.addEventListener(BLOCKED_EVENT, noteBlocked, true);
     try {
@@ -357,6 +399,7 @@
       return blockedSubmits > 0 ? { ...result, blocked: blockedSubmits } : result;
     } finally {
       filling = false;
+      bounds = null;
       document.removeEventListener('submit', holdSubmit, true);
       document.removeEventListener(BLOCKED_EVENT, noteBlocked, true);
     }
@@ -367,17 +410,21 @@
     const { fields = [], answers = {}, identity = [], files = {}, expectedUrl, expectedOrigin } = request || {};
     const filled = [], skipped = [], failed = [];
     const stop = (error, reason) => ({ url: location.href, error, reason, filled, skipped, failed, refused: [] });
-    // Nothing is typed, clicked or attached on a page other than the one that was matched.
-    if (!samePage(expectedUrl, expectedOrigin)) return stop('This page changed since Plainhand read it, so nothing was entered. Click Fill this page again.', 'page-changed');
+    // Nothing is typed, clicked or attached on a page other than the one that was matched,
+    // or once the submission hold is about to run out.
+    if (pastDeadline()) return stop(HOLD_ENDING, 'hold-expiring');
+    if (!samePage(expectedUrl, expectedOrigin)) return stop(PAGE_CHANGED, 'page-changed');
     if (securityCheck()) return stop(SECURITY_CHECK, 'security-check');
     const skip = (field, reason) => skipped.push({ id: field.id, label: field.label, reason });
     // Read again: if the page changed since the plan, a stale answer must never land in a different question.
     const now = new Map((await read()).fields.map(field => [field.id, field]));
-    if (!samePage(expectedUrl, expectedOrigin)) return stop('This page changed since Plainhand read it, so nothing was entered. Click Fill this page again.', 'page-changed');
+    if (pastDeadline()) return stop(HOLD_ENDING, 'hold-expiring');
+    if (!samePage(expectedUrl, expectedOrigin)) return stop(filled.length ? PAGE_MOVED : PAGE_CHANGED, 'page-changed');
     if (securityCheck()) return stop(SECURITY_CHECK, 'security-check');
     for (const field of fields) {
       if (blockedSubmits > 0) return stop(BLOCKED_SUBMIT, 'submit-blocked');
-      if (!samePage(expectedUrl, expectedOrigin)) { failed.push({ id: field.id, label: field.label }); continue; }
+      if (pastDeadline()) return stop(HOLD_ENDING, 'hold-expiring');
+      if (!samePage(expectedUrl, expectedOrigin)) return stop(filled.length ? PAGE_MOVED : PAGE_CHANGED, 'page-changed');
       if (securityCheck()) return stop(SECURITY_CHECK, 'security-check');
       const value = answers[field.id];
       const current = now.get(field.id);
@@ -431,6 +478,8 @@
       } catch (error) {
         if (error instanceof SubmitStop) return stop(BLOCKED_SUBMIT, 'submit-blocked');
         if (error instanceof SecurityStop) return stop(SECURITY_CHECK, 'security-check');
+        if (error instanceof DeadlineStop) return stop(HOLD_ENDING, 'hold-expiring');
+        if (error instanceof PageStop) return stop(filled.length ? PAGE_MOVED : PAGE_CHANGED, 'page-changed');
         failed.push({ id: field.id, label: field.label });
       }
       // Typing or choosing set off the page's own submit (a change handler): stop here.

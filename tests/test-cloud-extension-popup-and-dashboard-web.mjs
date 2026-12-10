@@ -1568,8 +1568,8 @@ async function workerInterlock() {
     storage: { local: { get: async () => ({}), set: async () => {} } },
   };
   try {
-    const { installFillInterlock, releaseFillInterlock } = await import(`${pathToFileURL(path.join(EXTENSION, 'background/service-worker.js')).href}?interlock=${Date.now()}`);
-    return { installFillInterlock, releaseFillInterlock };
+    const { installFillInterlock, releaseFillInterlock, fillDeadline } = await import(`${pathToFileURL(path.join(EXTENSION, 'background/service-worker.js')).href}?interlock=${Date.now()}`);
+    return { installFillInterlock, releaseFillInterlock, fillDeadline };
   } finally { globalThis.chrome = saved; }
 }
 
@@ -1700,6 +1700,132 @@ test('content script finds a visible CAPTCHA inside open shadow roots, however d
       const after = await dom();
       assert.deepEqual([after.first, after.why, after.submitted, after.clicks], ['', '', 0, 0], name);
       assert.equal(await page.evaluate(() => globalThis.__plainhand.check().challenge), true, `${name}: check() sees it too`);
+      await page.close();
+    }
+  } finally { await browser.close(); }
+});
+
+// ── Round 5 audit (Codex P1 #2): a routed fragment is part of the page ─────────────
+// Reproduced in Chromium: a form read at #/jobs/1 that the page routes in-document to
+// #/jobs/2 (same field labels) must not receive role 1's answers. A plain anchor
+// (#apply) is still the same page.
+test('content script refuses a plan made at #/jobs/1 once the page routes to #/jobs/2, and still fills past a plain anchor', { timeout: 60000 }, async () => {
+  const browser = attachBrowserCoverage(await chromium.launch({ headless: true }), 'cloud-extension-fill-route');
+  const ORIGIN = 'https://employer.example';
+  try {
+    // (a) Routed away before the fill: nothing is written.
+    for (const move of ['location.hash = "#/jobs/2"', 'history.replaceState(null, "", "#!/jobs/2")', 'history.pushState(null, "", "#/jobs/2/")']) {
+      const { page, run, dom } = await guardPage(browser, '');
+      await page.evaluate(() => history.replaceState(null, '', '#/jobs/1'));
+      await page.evaluate(move);
+      await page.evaluate(() => { window.__events.length = 0; });
+      const result = await run({ expectedUrl: `${ORIGIN}/apply#/jobs/1`, expectedOrigin: ORIGIN });
+      assert.equal(result.reason, 'page-changed', `${move}: ${JSON.stringify(result)}`);
+      assert.deepEqual(result.filled, [], move);
+      const after = await dom();
+      assert.deepEqual([after.first, after.why, after.events], ['', '', []], `${move}: 0 fields written`);
+      await page.close();
+    }
+    // (b) Routed away midway (the page's own handler on the first field): the next field
+    // is never written, and the result says how far it got.
+    {
+      const { page, run, dom } = await guardPage(browser, `<script>
+        document.addEventListener('DOMContentLoaded', () => document.getElementById('first').addEventListener('input', () => history.replaceState(null, '', '#/jobs/2'), { once: true }));
+      </script>`);
+      await page.evaluate(() => history.replaceState(null, '', '#/jobs/1'));
+      const result = await run({ expectedUrl: `${ORIGIN}/apply#/jobs/1`, expectedOrigin: ORIGIN });
+      assert.equal(result.reason, 'page-changed', JSON.stringify(result));
+      assert.match(result.error, /moved to a different role while Plainhand was filling it/);
+      assert.deepEqual(result.filled.map(item => item.label), ['First Name']);
+      const after = await dom();
+      assert.equal(after.why, '', 'role 1\'s answer never reached role 2');
+      assert.equal(after.events.some(event => event.endsWith(':why')), false, after.events.join(' '));
+      await page.close();
+    }
+    // (c) A plain anchor, and the same route written with #! or a trailing slash, fill cleanly.
+    for (const [live, expected] of [['#apply', `${ORIGIN}/apply`], ['#section-2', `${ORIGIN}/apply#apply`], ['#!/jobs/1/', `${ORIGIN}/apply#/jobs/1`]]) {
+      const { page, run, dom } = await guardPage(browser, '');
+      await page.evaluate(hash => { location.hash = hash; }, live);
+      const result = await run({ expectedUrl: expected, expectedOrigin: ORIGIN });
+      assert.equal(result.error, undefined, `${live}: ${JSON.stringify(result)}`);
+      assert.deepEqual(await dom().then(d => [d.first, d.why]), ['Riley', 'I build tested hardware.'], live);
+      await page.close();
+    }
+  } finally { await browser.close(); }
+});
+
+// ── Round 5 audit (Codex P1 #3): no field is written after the hold could expire ────
+// Reproduced in Chromium: a 300 ms hold, a combobox whose options take longer than that
+// to open, then a text field. The fill must stop before the hold ends, and the text
+// field must never be written, not even once native submit is back.
+const SLOW_COMBO = `
+  <label for="team">Preferred team</label>
+  <div class="form-group"><input id="team" role="combobox" aria-expanded="false" aria-controls="teams">
+    <div id="teams" role="listbox" hidden><div role="option" id="opt">Controls</div></div></div>
+  <script>
+    window.__optClicks = 0;
+    document.addEventListener('DOMContentLoaded', () => {
+      document.getElementById('opt').addEventListener('click', () => { window.__optClicks++; });
+      document.getElementById('team').addEventListener('click', () => { setTimeout(() => { document.getElementById('teams').hidden = false; }, 600); });
+    });
+  </script>`;
+
+test('content script stops filling before a short submission hold expires, and never writes a field after it', { timeout: 60000 }, async () => {
+  const browser = attachBrowserCoverage(await chromium.launch({ headless: true }), 'cloud-extension-fill-deadline');
+  const { installFillInterlock, releaseFillInterlock, fillDeadline } = await workerInterlock();
+  try {
+    {
+      const { page, read, dom } = await guardPage(browser, SLOW_COMBO);
+      const team = read.fields.find(item => item.label === 'Preferred team');
+      const first = read.fields.find(item => item.label === 'First Name');
+      await page.evaluate(() => { window.__events.length = 0; });
+      // As the service worker does it: the time before the install, a 300 ms hold, and a
+      // deadline strictly before that hold can expire.
+      const installedAt = Date.now();
+      assert.equal(await page.evaluate(installFillInterlock, 300), true);
+      const interlockDeadline = fillDeadline(installedAt, 300);
+      assert.ok(interlockDeadline < installedAt + 300);
+      const { result, heldAtReturn } = await page.evaluate(async request => {
+        const result = await globalThis.__plainhand.fill(request);
+        return { result, heldAtReturn: window.__plainhandFillInterlock?.active === true };
+      }, { fields: [team, first], answers: { [team.id]: 'Controls', [first.id]: 'Riley' }, interlockDeadline });
+      assert.equal(result.reason, 'hold-expiring', JSON.stringify(result));
+      assert.match(result.error, /stopped filling before its hold on this page's Submit button ran out/);
+      assert.deepEqual(result.filled, []);
+      assert.equal(heldAtReturn, true, 'the fill stopped while the hold was still on');
+      // Let the hold expire on its own, and longer than the combobox takes to open.
+      await page.waitForFunction(() => window.__plainhandFillInterlock === undefined, null, { timeout: 5000 });
+      await new Promise(resolve => setTimeout(resolve, 900));
+      const after = await dom();
+      assert.equal(after.first, '', 'the later text field was never written');
+      assert.equal(after.events.some(event => event.endsWith(':first')), false, after.events.join(' '));
+      assert.equal(await page.evaluate(() => window.__optClicks), 0, 'no option was picked after the deadline');
+      assert.deepEqual(await page.evaluate(releaseFillInterlock), { blocked: 0 });
+      await page.close();
+    }
+    // Control: the same form with a normal hold fills both fields.
+    {
+      const { page, read, dom } = await guardPage(browser, SLOW_COMBO);
+      const team = read.fields.find(item => item.label === 'Preferred team');
+      const first = read.fields.find(item => item.label === 'First Name');
+      const installedAt = Date.now();
+      assert.equal(await page.evaluate(installFillInterlock, 120000), true);
+      let result;
+      try {
+        result = await page.evaluate(request => globalThis.__plainhand.fill(request), { fields: [team, first], answers: { [team.id]: 'Controls', [first.id]: 'Riley' }, interlockDeadline: fillDeadline(installedAt, 120000) });
+      } finally { await page.evaluate(releaseFillInterlock); }
+      assert.equal(result.error, undefined, JSON.stringify(result));
+      assert.deepEqual(result.filled.map(item => item.label).sort(), ['First Name', 'Preferred team']);
+      assert.equal((await dom()).first, 'Riley');
+      await page.close();
+    }
+    // A deadline already past enters nothing at all.
+    {
+      const { page, run, dom } = await guardPage(browser, '');
+      await page.evaluate(() => { window.__events.length = 0; });
+      const result = await run({ interlockDeadline: Date.now() - 1 });
+      assert.equal(result.reason, 'hold-expiring');
+      assert.deepEqual(await dom().then(d => [d.first, d.why, d.events]), ['', '', []]);
       await page.close();
     }
   } finally { await browser.close(); }

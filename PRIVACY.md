@@ -70,14 +70,18 @@ these buttons.
   its hiring system, such as Greenhouse or Lever), so whatever is in it is handled
   under their privacy policy, exactly as if you had typed it. The extension does this
   only when you click **Fill this page**, and it never submits the application. While
-  it fills, it holds the form's own ways of sending (the page's `submit()` and
-  `requestSubmit()` calls and its submit event): if the page tries to send the form
-  that way, the extension blocks it and stops. The hold ends when filling ends, or
-  after two minutes at most, and then only **you** send the application, with the
-  employer's Submit button. One limit: a page can also send data with its own
-  background scripts (for example `fetch` or `XMLHttpRequest`) without going through
-  the form. The extension can't see or stop that without much broader access to your
-  browser's network traffic, which it doesn't ask for.
+  it fills, it holds the browser's built-in ways of sending a form: the shared
+  `HTMLFormElement.prototype.submit` and `requestSubmit` methods, plus a listener on
+  the page's `window` that catches every submit event first (in the capture phase). If
+  the page tries to send the form that way, the extension blocks it and stops. The hold
+  ends when filling ends, or after two minutes at most. The extension stops filling a
+  few seconds before that time limit, so it never enters anything once the hold is off.
+  Then only **you** send the application, with the employer's Submit button. Two limits:
+  a page script that saved its own copy of the built-in `submit()` before the fill
+  started can still call that copy, and a page can send data with its own background
+  requests (for example `fetch` or `XMLHttpRequest`) without going through the form.
+  A content script can't intercept either of those without much broader access to your
+  browser's network traffic, which the extension doesn't ask for.
 
 The extension doesn't read your browsing history or watch the pages you visit, and it
 doesn't run on any page until you click a button. It doesn't send data to us, and it
