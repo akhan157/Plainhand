@@ -90,7 +90,8 @@ export function jobUrl(value) {
   try { url = new URL(value); } catch { throw new Error('Enter a complete HTTPS job URL.'); }
   if (url.protocol !== 'https:' || url.username || url.password || url.port) throw new Error('Use an HTTPS job URL without credentials or custom ports.');
   if (PRIVATE_HOST.test(url.hostname)) throw new Error('Use a public job URL; local and private addresses are not supported.');
-  url.hash = '';
+  // Keep SPA hash routes (#/jobs/1, #!/jobs/1); drop plain page anchors (#apply).
+  if (!/^#!?\/./.test(url.hash)) url.hash = '';
   for (const key of [...url.searchParams.keys()]) if (/^utm_|^ref$|^source$/i.test(key)) url.searchParams.delete(key);
   return url.href;
 }

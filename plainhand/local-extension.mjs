@@ -32,7 +32,9 @@
 // - While Plainhand updates itself (isUpdateFrozen), authenticated reads still work but
 //   write nothing, and every other extension request gets 409 UPDATE_IN_PROGRESS. That is
 //   checked again after the body arrives and inside the pairing lock, so an update that
-//   starts mid-request still writes nothing (pairing approve/decline/revoke included).
+//   starts mid-request still writes nothing (pairing approve/decline and claim included).
+//   Revoke and disconnect are the exception: they only take access away, so they work
+//   during an update too, one at a time in the same lock.
 // - The approval page shows the requesting extension's ID and says plainly when it is
 //   not a published Plainhand build (PLAINHAND_KNOWN_EXTENSION_IDS lists the published
 //   IDs, comma separated).
@@ -125,7 +127,16 @@ export function createLocalExtension({ workspace, registry, sessionToken, versio
       return Array.isArray(data.clients) ? data.clients.filter(c => c && typeof c.tokenHash === 'string') : [];
     } catch { return []; }
   }
-  const saveClients = clients => workspace.write(PAIRING_FILE, JSON.stringify({ version: 1, clients }, null, 2) + '\n');
+  const pairingJson = clients => JSON.stringify({ version: 1, clients }, null, 2) + '\n';
+  const saveClients = clients => workspace.write(PAIRING_FILE, pairingJson(clients));
+  // Revoking and disconnecting only take access away, so they go through even while
+  // Plainhand updates itself: a browser the person wants gone must never stay connected
+  // because an update is stuck. They write the pairing file straight to storage, past the
+  // workspace's update freeze (as the server's local-api.json note does), and still one
+  // change at a time inside exclusive.
+  const dropClients = clients => workspace.storage?.write
+    ? workspace.storage.write(PAIRING_FILE, Buffer.from(pairingJson(clients), 'utf8'))
+    : workspace.write(PAIRING_FILE, pairingJson(clients));
 
   const expiresAt = client => {
     const at = Date.parse(client.expiresAt || '') || (Date.parse(client.createdAt || '') + TOKEN_MS);
@@ -189,13 +200,14 @@ export function createLocalExtension({ workspace, registry, sessionToken, versio
     if (origin === false) { send(res, 403, { error: 'Only the Plainhand browser extension can use this.' }); return true; }
     if (origin) extensionCors(req, res);
     if (req.method === 'OPTIONS') { res.statusCode = origin ? 204 : 403; res.end(); return true; }
+    const route = url.pathname.slice(EXTENSION_PREFIX.length);
     // While Plainhand updates itself nothing may be written. Answered here, with the
     // extension's CORS headers already set, so the extension can read why and say so.
-    if (!['GET', 'HEAD'].includes(req.method) && isUpdateFrozen()) {
+    // Disconnecting only removes this browser's access, so it is never held back.
+    if (!['GET', 'HEAD'].includes(req.method) && route !== 'disconnect' && isUpdateFrozen()) {
       send(res, 409, UPDATING);
       return true;
     }
-    const route = url.pathname.slice(EXTENSION_PREFIX.length);
     try {
       if (route === 'health' || route === 'ping') {
         if (req.method !== 'GET') return send(res, 405, { error: 'Use GET.' }), true;
@@ -245,14 +257,11 @@ export function createLocalExtension({ workspace, registry, sessionToken, versio
       if (!client) return send(res, 401, { error: expired ? EXPIRED : UNKNOWN, ...(expired ? { expired: true } : {}) }), true;
       if (route === 'disconnect') {
         if (req.method !== 'POST') return send(res, 405, { error: 'Use POST.' }), true;
-        const done = await exclusive(async () => {
-          if (isUpdateFrozen()) return false;
+        await exclusive(async () => {
           const clients = await loadClients();
           const keep = clients.filter(c => c.id !== client.id);
-          if (keep.length !== clients.length) await saveClients(keep);
-          return true;
+          if (keep.length !== clients.length) await dropClients(keep);
         });
-        if (!done) return send(res, 409, UPDATING), true;
         send(res, 200, { ok: true });
         return true;
       }
@@ -302,10 +311,11 @@ export function createLocalExtension({ workspace, registry, sessionToken, versio
       }
       if (req.method !== 'POST' || !/^application\/json\b/.test(req.headers['content-type'] || '')) { send(res, 415, { error: 'Send application/json.' }); return true; }
       const input = await readJson(req);
-      // Approve, decline and revoke change who can reach the workspace: never while
-      // Plainhand updates, including an update that started while the body arrived.
-      if (isUpdateFrozen()) { send(res, 409, UPDATING); return true; }
+      // Approve and decline decide who may reach the workspace: never while Plainhand
+      // updates, including an update that started while the body arrived. Revoke only
+      // takes access away, so it always goes through.
       if (route === '/approve' || route === '/deny') {
+        if (isUpdateFrozen()) { send(res, 409, UPDATING); return true; }
         const request = pending.get(input.requestId);
         if (!request || request.status !== 'pending') { send(res, 410, { error: 'That connection request expired. Click Connect to local Plainhand in the extension again.' }); return true; }
         request.status = route === '/approve' ? 'approved' : 'denied';
@@ -314,14 +324,12 @@ export function createLocalExtension({ workspace, registry, sessionToken, versio
       }
       if (route === '/revoke') {
         const result = await exclusive(async () => {
-          if (isUpdateFrozen()) return 'frozen';
           const clients = await loadClients();
           const keep = input.all === true ? [] : clients.filter(c => c.id !== input.clientId);
           if (keep.length === clients.length && input.all !== true) return null;
-          await saveClients(keep);
+          await dropClients(keep);
           return { keep, removed: clients.length - keep.length };
         });
-        if (result === 'frozen') { send(res, 409, UPDATING); return true; }
         if (!result) { send(res, 404, { error: 'That browser is not connected.' }); return true; }
         send(res, 200, { clients: result.keep.map(publicClient), removed: result.removed });
         return true;

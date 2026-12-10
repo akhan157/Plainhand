@@ -249,6 +249,8 @@ async function standalone({ knownIds = '', isUpdateFrozen } = {}) {
     write: (...args) => { writes.push(args[0]); return inner.write(...args); },
     load: (...args) => { loads.push('load'); return inner.load(...args); },
     readBinary: (...args) => { loads.push(`file:${args[0]}`); return inner.readBinary(...args); },
+    // Straight to storage, past the update freeze: only revoke and disconnect use it.
+    storage: { write: (...args) => { writes.push(`storage:${args[0]}`); return inner.storage.write(...args); } },
   };
   const ext = createLocalExtension({ workspace, sessionToken: session, version: '9.9.9', knownIds, ...(isUpdateFrozen ? { isUpdateFrozen } : {}) });
   const server = http.createServer(async (req, res) => { if (!await ext.handle(req, res, new URL(req.url, 'http://127.0.0.1'))) { res.statusCode = 404; res.end(); } });
@@ -417,7 +419,7 @@ test('while Plainhand updates, authenticated reads write nothing and extension w
     assert.notEqual(file.status, 409, 'reads are not blocked');
     assert.equal(s.writes.length, writesBefore, 'no lastUsedAt write during the update');
     assert.deepEqual(await s.stored(), [before]);
-    for (const [route, body] of [['/api/extension/save-job', { company: 'Acme', title: 'Engineer', url: 'https://example.com/jobs/1' }], ['/api/extension/match', { url: 'https://example.com/jobs/1' }], ['/api/extension/disconnect', {}], ['/api/extension/pair/claim', { requestId: 'x', verifier: 'y' }]]) {
+    for (const [route, body] of [['/api/extension/save-job', { company: 'Acme', title: 'Engineer', url: 'https://example.com/jobs/1' }], ['/api/extension/match', { url: 'https://example.com/jobs/1' }], ['/api/extension/submitted', { jobId: 'job-acme' }], ['/api/extension/pair/claim', { requestId: 'x', verifier: 'y' }]]) {
       const blocked = await s.call('POST', route, { token, body });
       assert.equal(blocked.status, 409, route);
       assert.deepEqual(blocked.json, { error: 'Plainhand is updating right now. Wait a moment and try again.', code: 'UPDATE_IN_PROGRESS' }, route);
@@ -431,11 +433,14 @@ test('while Plainhand updates, authenticated reads write nothing and extension w
     assert.equal(page.status, 403);
     assert.equal(page.headers.get('access-control-allow-origin'), null);
     assert.equal(s.writes.length, writesBefore, 'nothing at all was written while frozen');
-    assert.equal((await s.stored()).length, 1, 'disconnect did not run');
-    // After the update the note is written again.
-    frozen = false;
-    assert.equal((await s.call('POST', '/api/extension/disconnect', { token })).status, 200);
+    assert.equal((await s.stored()).length, 1, 'still connected');
+    // Disconnecting only takes access away: it works during the update, with CORS.
+    const gone = await s.call('POST', '/api/extension/disconnect', { token });
+    assert.equal(gone.status, 200, JSON.stringify(gone.json));
+    assert.equal(gone.headers.get('access-control-allow-origin'), EXT);
     assert.deepEqual(await s.stored(), []);
+    assert.deepEqual(s.writes.slice(writesBefore), [`storage:${PAIRING_FILE}`], 'straight to storage, nothing else');
+    assert.equal((await s.call('GET', '/api/extension/health', { token })).json.connected, false);
   } finally { await s.close(); }
 });
 
@@ -609,10 +614,44 @@ test('an update that starts while a request body is still arriving gets 409 UPDA
     const requestId = await s.start(OTHER_EXT, verifier);
     frozen = true;
     assert.equal((await s.approve(requestId)).status, 409, 'approve while updating');
-    const [client] = await s.stored();
+    assert.equal((await s.stored()).length, 1, 'no second browser was connected');
+  } finally { await s.close(); }
+});
+
+// Round 4 audit (Claude P2-4): a browser the person wants gone is removed even while an
+// update is stuck, and loses access at once.
+test('revoking a paired browser while Plainhand updates goes through and ends its access at once', async () => {
+  let frozen = false;
+  const s = await standalone({ isUpdateFrozen: () => frozen });
+  try {
+    const token = await s.pair(EXT);
+    const other = await s.pair(OTHER_EXT);
+    const clients = await s.stored();
+    const client = clients.find(c => c.origin === EXT);
+    frozen = true;
+    assert.notEqual((await s.call('GET', '/api/extension/file?jobId=missing&kind=resume', { token })).status, 401, 'connected before the revoke');
     const revoke = await s.call('POST', '/api/extension-pairing/revoke', { body: { clientId: client.id }, origin: null, ui: true });
-    assert.equal(revoke.status, 409);
-    assert.equal(revoke.json.code, 'UPDATE_IN_PROGRESS');
-    assert.equal((await s.stored()).length, 1, 'still connected');
+    assert.equal(revoke.status, 200, JSON.stringify(revoke.json));
+    assert.equal(revoke.json.removed, 1);
+    assert.deepEqual((await s.stored()).map(c => c.origin), [OTHER_EXT], 'only that browser is gone');
+    const file = await s.call('GET', '/api/extension/file?jobId=missing&kind=resume', { token });
+    assert.equal(file.status, 401, 'the revoked browser is refused at once');
+    assert.notEqual((await s.call('GET', '/api/extension/file?jobId=missing&kind=resume', { token: other, origin: OTHER_EXT })).status, 401, 'the other browser keeps working');
+    // Writes that add access or change the workspace stay frozen, with CORS.
+    for (const [route, body] of [['/api/extension/save-job', { company: 'Acme', title: 'Engineer', url: 'https://example.com/jobs/1' }], ['/api/extension/submitted', { jobId: 'job-acme' }], ['/api/extension/pair/claim', { requestId: 'x', verifier: 'y' }]]) {
+      const blocked = await s.call('POST', route, { token: other, origin: OTHER_EXT, body });
+      assert.equal(blocked.status, 409, route);
+      assert.equal(blocked.json.code, 'UPDATE_IN_PROGRESS', route);
+      assert.equal(blocked.headers.get('access-control-allow-origin'), OTHER_EXT, route);
+    }
+    const verifier = 'g'.repeat(43);
+    frozen = false;
+    const requestId = await s.start(EXT, verifier);
+    frozen = true;
+    assert.equal((await s.approve(requestId)).status, 409, 'approve stays frozen');
+    // Revoke everything still works too.
+    const all = await s.call('POST', '/api/extension-pairing/revoke', { body: { all: true }, origin: null, ui: true });
+    assert.equal(all.status, 200);
+    assert.deepEqual(await s.stored(), []);
   } finally { await s.close(); }
 });

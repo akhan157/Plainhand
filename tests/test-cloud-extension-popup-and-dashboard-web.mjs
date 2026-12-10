@@ -1633,6 +1633,48 @@ test('a page handler that sends the form when an option is picked is blocked dur
   } finally { await browser.close(); }
 });
 
+// Round 4 audit (Codex P0): the page-world hold is all or nothing, and ends by itself.
+test('a hold that cannot cover requestSubmit puts submit back exactly, and an unreleased hold expires', { timeout: 60000 }, async () => {
+  const browser = attachBrowserCoverage(await chromium.launch({ headless: true }), 'cloud-extension-fill-interlock-atomic');
+  const { installFillInterlock, releaseFillInterlock } = await workerInterlock();
+  try {
+    const page = await browser.newPage();
+    await page.setContent('<form id="app" action="about:blank"><input name="x"><button id="send">Send</button></form><script>window.__sent = 0; document.getElementById("app").addEventListener("submit", e => { e.preventDefault(); window.__sent++; });</script>');
+    // A page that made requestSubmit read-only: the hold refuses, and leaves nothing behind.
+    await page.evaluate(() => {
+      window.__nativeSubmit = HTMLFormElement.prototype.submit;
+      Object.defineProperty(HTMLFormElement.prototype, 'requestSubmit', { value: HTMLFormElement.prototype.requestSubmit, writable: false, configurable: false });
+    });
+    const refused = await page.evaluate(installFillInterlock).then(() => 'installed', error => `threw: ${error.message}`);
+    assert.match(String(refused), /threw: .*requestSubmit/, String(refused));
+    assert.deepEqual(await page.evaluate(() => [HTMLFormElement.prototype.submit === window.__nativeSubmit, typeof window.__plainhandFillInterlock]), [true, 'undefined'], 'submit is the exact original and no hold is left');
+    await page.click('#send');
+    assert.equal(await page.evaluate(() => window.__sent), 1, 'no submit listener is left behind');
+    await page.close();
+
+    // A worker that never comes back to release the hold: it ends by itself.
+    const second = await browser.newPage();
+    await second.setContent('<form id="app" action="about:blank"><button id="send">Send</button></form><script>window.__sent = 0; document.getElementById("app").addEventListener("submit", e => { e.preventDefault(); window.__sent++; });</script>');
+    assert.equal(await second.evaluate(installFillInterlock, 300), true);
+    await second.click('#send');
+    assert.equal(await second.evaluate(() => window.__sent), 0, 'held while the fill runs');
+    assert.equal(await second.evaluate(() => /\[native code\]/.test(HTMLFormElement.prototype.submit)), false);
+    await second.waitForFunction(() => window.__plainhandFillInterlock === undefined, null, { timeout: 5000 });
+    assert.deepEqual(await second.evaluate(() => [/\[native code\]/.test(HTMLFormElement.prototype.submit), /\[native code\]/.test(HTMLFormElement.prototype.requestSubmit)]), [true, true], 'the page\'s own methods are back');
+    await second.click('#send');
+    assert.equal(await second.evaluate(() => window.__sent), 1, 'the candidate\'s own Submit works without a release call');
+    assert.deepEqual(await second.evaluate(releaseFillInterlock), { blocked: 0 }, 'a late release finds nothing to do');
+    // A normal release cancels the timer.
+    assert.equal(await second.evaluate(installFillInterlock, 200), true);
+    assert.deepEqual(await second.evaluate(releaseFillInterlock), { blocked: 0 });
+    assert.equal(await second.evaluate(installFillInterlock, 60000), true);
+    await new Promise(resolve => setTimeout(resolve, 400));
+    assert.equal(await second.evaluate(() => window.__plainhandFillInterlock?.active), true, 'the earlier timer did not end the newer hold');
+    await second.evaluate(releaseFillInterlock);
+    await second.close();
+  } finally { await browser.close(); }
+});
+
 // Round 3 audit (Codex P1): a challenge inside an open shadow root is still a challenge.
 test('content script finds a visible CAPTCHA inside open shadow roots, however deep', { timeout: 60000 }, async () => {
   const browser = attachBrowserCoverage(await chromium.launch({ headless: true }), 'cloud-extension-fill-challenge');

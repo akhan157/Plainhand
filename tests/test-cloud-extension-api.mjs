@@ -318,7 +318,8 @@ test('an explicit posting id in the query decides the posting before any shared 
   // Other query ids behave the same way, and two different ids in one address match nothing.
   const generic = [{ id: 'g', url: 'https://jobs.acme.example/apply?job_id=A-17' }];
   assert.equal(matchJob(generic, 'https://jobs.acme.example/apply?job_id=A-18'), null);
-  assert.equal(matchJob(generic, 'https://jobs.acme.example/apply?job_id=a-17&utm_campaign=x')?.id, 'g');
+  assert.equal(matchJob(generic, 'https://jobs.acme.example/apply?job_id=A-17&utm_campaign=x')?.id, 'g');
+  assert.equal(matchJob(generic, 'https://jobs.acme.example/apply?job_id=a-17'), null, 'an opaque id is case-sensitive');
   assert.equal(matchJob(generic, 'https://jobs.acme.example/apply?job_id=A-17&postingId=B-2'), null);
   assert.equal(matchJob(saved, 'https://acme.example/openings?gh_jid=10001&job_id=999'), null);
   // A Greenhouse-saved role and its embedded form.
@@ -366,7 +367,8 @@ test('Taleo, SuccessFactors, UltiPro, generic ?id= and ?token= pages with anothe
   }
   // The same posting still matches with tracking or locale parameters added.
   assert.equal(matchJob([{ id: 't', url: cases[0][0] }], `${cases[0][0]}&lang=en&utm_source=x&gclid=abc`)?.id, 't');
-  assert.equal(matchJob([{ id: 'u', url: cases[2][0] }], cases[2][0].replace('aaa-111', 'AAA-111'))?.id, 'u', 'ids compare case-insensitively');
+  assert.equal(matchJob([{ id: 'u', url: cases[2][0] }], cases[2][0].replace('aaa-111', 'AAA-111')), null, 'opaque ids compare exactly, case included');
+  assert.equal(matchJob([{ id: 'u', url: cases[2][0] }], cases[2][0].replace('OpportunityDetail', 'OpportunityDetail/'))?.id, 'u');
 });
 
 test('any non-tracking parameter that differs on the same path, or a posting id on one side only, is not the same posting', () => {
@@ -433,4 +435,70 @@ test('a write refused because Plainhand is updating keeps 409 UPDATE_IN_PROGRESS
     assert.equal(done.json.code, 'UPDATE_IN_PROGRESS');
     await assert.rejects(deps.registry.run('jobs.confirmSubmitted', { jobId: deps.approvedId }, { actor: 'ui' }), error => error.code === 'UPDATE_IN_PROGRESS' && error.statusCode === 409);
   } finally { deps.workspace.writeGuard = null; }
+});
+
+// Round 4 audit (Codex P1, Claude P2-2 and nits): opaque ids keep their case, a
+// parameter on one side only or named twice is no match, a routed fragment is part of
+// the posting, and a Greenhouse slug must be a whole name in the employer's host.
+test('opaque posting ids and parameter values keep their case, and must be present on both sides', () => {
+  const token = [{ id: 't', url: 'https://acme.example/careers/apply?token=ABC12' }];
+  assert.equal(matchJob(token, 'https://acme.example/careers/apply?token=ABC12')?.id, 't');
+  assert.equal(matchJobResult(token, 'https://acme.example/careers/apply?token=abc12').reason, 'conflict', '?token=ABC12 is not ?token=abc12');
+  assert.equal(matchJobResult(token, 'https://acme.example/careers/apply').reason, 'conflict', 'the bare path is not ?token=ABC12');
+  const bare = [{ id: 'bare', url: 'https://acme.example/careers/apply' }];
+  assert.equal(matchJobResult(bare, 'https://acme.example/careers/apply?token=ABC12').reason, 'conflict', '?token=ABC12 is not the bare path');
+  assert.equal(matchJobResult(bare, 'https://acme.example/careers/apply?posting=aa').reason, 'conflict', '?posting=aa is not bare /apply');
+  assert.equal(matchJob(bare, 'https://acme.example/careers/apply?utm_source=x&lang=en')?.id, 'bare', 'tracking parameters still never matter');
+});
+
+test('an identity parameter repeated with different values names no single posting', () => {
+  const jobs = [
+    { id: 'gh', url: 'https://boards.greenhouse.io/embed/job_app?for=acme&token=4012345' },
+    { id: 'tok', url: 'https://acme.example/careers?token=1' },
+    { id: 'job', url: 'https://acme.taleo.net/careersection/ex/jobdetail.ftl?job=1' },
+    { id: 'ghj', url: 'https://acme.example/openings?gh_jid=10001' },
+    { id: 'sf', url: 'https://jobs.acme.example/career?company=acme&career_job_req_id=1' },
+  ];
+  for (const url of [
+    'https://boards.greenhouse.io/embed/job_app?for=acme&for=beta&token=4012345',
+    'https://acme.example/careers?token=1&token=2',
+    'https://acme.taleo.net/careersection/ex/jobdetail.ftl?job=1&job=2',
+    'https://acme.example/openings?gh_jid=10001&gh_jid=10002',
+    'https://jobs.acme.example/career?company=acme&career_job_req_id=1&career_job_req_id=2',
+  ]) {
+    assert.equal(postingKeys(url).keys.length, 0, url);
+    assert.deepEqual(matchJobResult(jobs, url), { job: null, reason: 'conflict' }, url);
+  }
+  // The same value twice is still one posting.
+  assert.equal(matchJob(jobs, 'https://acme.example/careers?token=1&token=1')?.id, 'tok');
+});
+
+test('a hash-routed careers page names its posting in the route', () => {
+  assert.notDeepEqual(postingKeys('https://acme.example/careers#/jobs/1').keys, postingKeys('https://acme.example/careers#/jobs/2').keys);
+  assert.equal(postingKeys('https://acme.example/careers#!/jobs/1/').route, '/jobs/1');
+  assert.equal(postingKeys('https://acme.example/careers#section-2').route, null, 'a plain anchor is not a route');
+  const jobs = [{ id: 'one', url: 'https://acme.example/careers' }];
+  // A saved role keeps no fragment, so it cannot say which routed posting it was.
+  assert.equal(matchJobResult(jobs, 'https://acme.example/careers#/jobs/2').reason, 'conflict');
+  assert.equal(matchJob(jobs, 'https://acme.example/careers#apply')?.id, 'one');
+  // Two routed addresses compare by route, and jobUrl keeps SPA hash routes when saving.
+  const routed = postingKeys('https://acme.example/careers#/jobs/1');
+  assert.equal(routed.keys.some(key => postingKeys('https://acme.example/careers#!/jobs/1').keys.includes(key)), true);
+  assert.equal(routed.keys.some(key => postingKeys('https://acme.example/careers#/jobs/2').keys.includes(key)), false);
+  const savedRouted = [{ id: 'r1', url: 'https://acme.example/careers#/jobs/1' }];
+  assert.equal(matchJob(savedRouted, 'https://acme.example/careers#/jobs/1')?.id, 'r1');
+  assert.equal(matchJobResult(savedRouted, 'https://acme.example/careers#/jobs/2').reason, 'conflict');
+});
+
+test('a Greenhouse company slug fits an employer host only as a whole name', () => {
+  const employer = slug => matchJob([{ id: 'emp', url: 'https://careers.acme.example/openings?gh_jid=10001' }], `https://boards.greenhouse.io/embed/job_app?for=${slug}&token=10001`)?.id ?? null;
+  assert.equal(employer('acme'), 'emp');
+  assert.equal(employer('ac'), null, '"ac" is only part of careers.acme.example');
+  assert.equal(employer('acm'), null);
+  assert.equal(employer('careers'), null, 'a generic label is not a company');
+  const hyphen = slug => matchJob([{ id: 'emp', url: 'https://acme-inc.example/jobs?gh_jid=10001' }], `https://boards.greenhouse.io/embed/job_app?for=${slug}&token=10001`)?.id ?? null;
+  assert.equal(hyphen('acme'), 'emp', 'a whole hyphen-separated part');
+  assert.equal(hyphen('acme-inc'), 'emp');
+  assert.equal(hyphen('acmeinc'), 'emp');
+  assert.equal(hyphen('me'), null);
 });
