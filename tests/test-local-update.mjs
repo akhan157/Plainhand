@@ -1249,9 +1249,9 @@ test('install.sh app_starts kills a server import stuck in a synchronous loop', 
 // install.ps1 under PowerShell 7 (pwsh), when this computer has it. Its lock section and
 // its app check are cut from the real script by their markers and run on their own.
 const PWSH = (() => {
-  if (process.platform === 'win32') return 'pwsh';
+  const names = process.platform === 'win32' ? ['pwsh.exe', 'powershell.exe'] : ['pwsh'];
   for (const dir of String(process.env.PATH || '').split(path.delimiter)) {
-    if (dir && existsSync(path.join(dir, 'pwsh'))) return path.join(dir, 'pwsh');
+    for (const name of names) if (dir && existsSync(path.join(dir, name))) return path.join(dir, name);
   }
   return null;
 })();
@@ -1262,7 +1262,8 @@ async function ps1Section(from, to) {
   assert.ok(start >= 0 && end > start, `install.ps1 still has ${from}`);
   return text.slice(start, end);
 }
-test('install.ps1 (pwsh): two installers never hold the lock together; a spinning import is ended', { skip: !PWSH && 'pwsh is not installed', timeout: 120000 }, async () => {
+if (PWSH) {
+  test('install.ps1 (pwsh): two installers never hold the lock together; a spinning import is ended', { timeout: 120000 }, async () => {
   const home = await mkdtemp(path.join(os.tmpdir(), 'plainhand-ps1-'));
   try {
     const lockPart = await ps1Section('$installLock = Join-Path $HomeDir ".install.lock"', '$temp = Join-Path');
@@ -1305,4 +1306,5 @@ test('install.ps1 (pwsh): two installers never hold the lock together; a spinnin
       if (expected === 1) assert.ok(Date.now() - started < 20000, 'the spinning import was ended by the installer');
     }
   } finally { await rm(home, { recursive: true, force: true }); }
-});
+  });
+}
