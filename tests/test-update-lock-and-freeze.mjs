@@ -1400,3 +1400,101 @@ test('plainhand stop leaves a local-api.json that was replaced while it checked 
     await rm(root, { recursive: true, force: true });
   }
 });
+
+// Round 8 audit (Codex P1 #2): the CLI marks the workspace lock stuck, prints its
+// "stuck: UPDATE_STUCK" marker and exits nonzero, while something it started (detached,
+// in another process group) keeps its stderr open. The in-app updater's own timeout then
+// fires before 'close'. The marker is latched as it arrives, so the run still ends stuck
+// with the restart-your-computer advice, and the workspace lock is never released. A lock
+// the CLI left armed durable (no marker at all) is kept the same way.
+const STUCK_CLI_WITH_HOLDER = `
+import { spawn } from 'node:child_process';
+import { readFileSync, writeFileSync } from 'node:fs';
+const file = process.env.LOCK_FILE;
+const holder = JSON.parse(readFileSync(file, 'utf8'));
+writeFileSync(file, JSON.stringify({ ...holder, [process.env.LOCK_MARK]: true, stuckAt: new Date().toISOString(), durableAt: new Date().toISOString() }) + '\\n');
+const keeper = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 6000)'], { detached: true, stdio: ['ignore', 'ignore', 'inherit'] });
+writeFileSync(process.env.HOLDER_PID, String(keeper.pid));
+keeper.unref();
+process.stderr.write('npm ci could not be confirmed stopped\\n' + (process.env.LOCK_MARK === 'stuck' ? 'stuck: UPDATE_STUCK\\n' : ''));
+process.exit(1);
+`;
+test('the in-app updater keeps the workspace lock once the CLI reported stuck, even when its own timeout fires first', { skip: process.platform === 'win32', timeout: 40000 }, async () => {
+  for (const mark of ['stuck', 'durable']) {
+    const work = await mkdtemp(path.join(os.tmpdir(), `plainhand-stuck-latch-${mark}-`));
+    const holderPid = path.join(work, 'holder.pid');
+    try {
+      const script = path.join(work, 'stuck-cli.mjs');
+      await writeFile(script, STUCK_CLI_WITH_HOLDER);
+      const file = updateLockPath(work);
+      const runner = options => runApplyProcess({ ...options, script, args: [], timeoutMs: 1500, killGraceMs: 100, closeWaitMs: 300, env: { ...process.env, LOCK_FILE: file, LOCK_MARK: mark, HOLDER_PID: holderPid } });
+      const updater = createLocalUpdater({ appRoot: work, dataRoot: work, applyFn: runner, restartFn: async () => {}, restartDelayMs: 0 });
+      await updater.start();
+      await updater.whenIdle();
+      const status = updater.status();
+      assert.equal(status.state, 'failed', `${mark}: ${JSON.stringify(status)}`);
+      assert.equal(status.stuck, true, `${mark}: the run is stuck, not an ordinary timeout`);
+      assert.equal(status.error, UPDATE_STUCK_REBOOT_MESSAGE, `${mark}: boot-scoped advice`);
+      assert.doesNotMatch(status.error, /Quit Plainhand/);
+      assert.equal(updater.isUpdating(), true, `${mark}: writes stay frozen`);
+      const holder = readLockFile(file);
+      assert.ok(holder, `${mark}: the workspace lock is still on disk`);
+      assert.equal(holder[mark], true, `${mark}: still marked`);
+      assert.equal(isUpdateLockActive(file), true, `${mark}: and still active`);
+      await assert.rejects(updater.start(), error => error.code === 'UPDATE_STUCK');
+    } finally {
+      try { process.kill(Number(readFileSync(holderPid, 'utf8')), 'SIGKILL'); } catch { /* gone */ }
+      await rm(work, { recursive: true, force: true });
+    }
+  }
+});
+
+// Round 8 audit (Codex P1 #2, Windows variant): the CLI reported stuck and a process it
+// started survives the tree check. The run stays boot-scoped: the advice is to restart the
+// computer, never "Quit Plainhand", which would not lift the CLI's locks.
+test('Windows: a CLI that reported stuck stays boot-scoped when a survivor keeps the tree check from passing', { skip: process.platform === 'win32', timeout: 30000 }, async () => {
+  const work = await mkdtemp(path.join(os.tmpdir(), 'plainhand-win-stuck-boot-'));
+  try {
+    const script = path.join(work, 'stuck.mjs');
+    await writeFile(script, "process.stderr.write('npm ci could not be confirmed stopped\\nstuck: UPDATE_STUCK\\n'); process.exit(1);\n");
+    const survivor = () => { const found = [999990]; Object.defineProperty(found, 'unowned', { value: [999990] }); return found; };
+    let caught = null;
+    await runApplyProcess({ appRoot: work, dataRoot: work, script, args: [], platform: 'win32', killGraceMs: 100, closeWaitMs: 300, treeAlive: survivor, taskkill: () => ({ status: 0 }) }).catch(error => { caught = error; });
+    assert.equal(caught?.code, 'UPDATE_STUCK');
+    assert.equal(caught?.bootScoped, true, 'the CLI\'s stuck report is kept through the tree check');
+    const released = [];
+    const updater = createLocalUpdater({
+      appRoot: work, dataRoot: work, restartFn: async () => {}, restartDelayMs: 0,
+      applyFn: options => runApplyProcess({ ...options, script, args: [], platform: 'win32', killGraceMs: 100, closeWaitMs: 300, treeAlive: survivor, taskkill: () => ({ status: 0 }) }),
+      lock: { acquire: () => ({ token: 'tok' }), release: token => released.push(token) },
+    });
+    await updater.start();
+    await updater.whenIdle();
+    const status = updater.status();
+    assert.equal(status.stuck, true);
+    assert.equal(status.error, UPDATE_STUCK_REBOOT_MESSAGE);
+    assert.doesNotMatch(status.error, /Quit Plainhand/);
+    assert.deepEqual(released, [], 'the lock is kept');
+  } finally { await rm(work, { recursive: true, force: true }); }
+});
+
+// Round 8 audit (Claude nit): a durable lock whose pid now belongs to another program (same
+// pid, another start time) is a dead owner's lock: the refusal says to restart the
+// computer, not that another update is running.
+test('a durable lock whose pid was reused gives the restart advice, not "another update is running"', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'plainhand-durable-reused-'));
+  try {
+    const held = acquireUpdateLock(root, { source: 'cli:apply' });
+    const file = updateLockPath(root);
+    assert.equal(armDurableLock(file, held.token), true);
+    const record = readLockFile(file);
+    // This (live) process's pid, with a start time that is not its own.
+    writeFileSync(file, JSON.stringify({ ...record, pid: process.pid, pidStart: 'not-its-start' }) + '\n');
+    if (processStartTime(process.pid)) {
+      assert.throws(() => acquireUpdateLock(root, { attempts: 2 }), error => error.code === 'UPDATE_LOCKED' && /Restart your computer/.test(error.message) && !/already running/.test(error.message));
+    }
+    // The real owner, still running: another update is running.
+    writeFileSync(file, JSON.stringify({ ...record, pid: process.pid, pidStart: processStartTime(process.pid) || undefined }) + '\n');
+    assert.throws(() => acquireUpdateLock(root, { attempts: 2 }), error => error.code === 'UPDATE_LOCKED' && /already running/.test(error.message));
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
