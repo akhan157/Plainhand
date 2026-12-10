@@ -13,14 +13,15 @@
 //   2  Career switcher: two-column PDF with a 14-month gap → gap question, Skip-guard on a
 //      low-fit role (needs a reason), tailored PDF, fill.
 //   3  Experienced engineer: board discovery → clear searched roles + undo → tailor → PDF
-//      check → fill → the Chrome extension (popup in Chromium, content script on the same
-//      form) → Get help problem report with zero personal details.
+//      check → fill → the real Chrome extension paired with this local Plainhand (approval
+//      page, save a job, fill the approved form with the approved resume, an embedded
+//      iframe and a navigation, I submitted this) → Get help report with zero personal details.
 //
 // --mode deterministic (default, CI): a scripted agent grounded in each persona's own
 // resume sentences. --mode live --provider claude|codex: real AI CLI calls on this
 // computer, generous timeouts, failures reported as findings rather than crashes. Job
 // discovery and posting checks stay local in both modes: no employer site is contacted.
-import { mkdtemp, readFile, rm, mkdir, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, mkdir, writeFile, cp } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { chromium } from 'playwright';
@@ -298,7 +299,6 @@ async function runPersona(rec, persona, { mode, provider, timeoutMs, shots, brow
       rec.check(`${P}.fill.resume-attached`, /\.pdf$/.test(uploaded), `resume input holds "${uploaded}"`);
       rec.check(`${P}.never-submitted`, (await form.evaluate(() => window.submissionCount)) === 0, 'the sandbox form was submitted', { severity: 'P0' });
     }, 'P0');
-    if (persona.extension) await guard('extension', () => extensionFlow(rec, P, persona, { shots, ats, app, timeoutMs }));
     await guard('post-submit-undo', async () => {
       await page.getByRole('button', { name: 'Take over the browser', exact: true }).click();
       await status('The browser is yours.');
@@ -314,6 +314,9 @@ async function runPersona(rec, persona, { mode, provider, timeoutMs, shots, brow
       rec.check(`${P}.undo.cleared`, job.submittedAt === undefined && job.status !== 'Applied', `after undo: status ${job.status}, submittedAt ${job.submittedAt}`, { severity: 'P0' });
       await shot('09-after-undo');
     });
+    // After the undo the role is approved and unsubmitted again: the extension pairs with this
+    // same local Plainhand, fills the same form, and records the submission the person makes.
+    if (persona.extension) await guard('extension', () => extensionFlow(rec, P, persona, { shots, app, base, timeoutMs }));
     if (persona.help) await guard('problem-report', async () => {
       await page.goto(base + '#help');
       await page.getByRole('heading', { name: 'Get help' }).first().waitFor(T);
@@ -337,45 +340,146 @@ async function runPersona(rec, persona, { mode, provider, timeoutMs, shots, brow
   }
 }
 
-// The extension in Chromium. The local-app pairing is not part of v1.3.0, so the popup is
-// loaded from the real unpacked extension (it must render its signed-out view without an
-// error) and the real content script fills the same sandbox form from the approved answers
-// the server would send. When pairing lands, replace planFromServer with its plan API.
-async function extensionFlow(rec, P, persona, { shots, ats, app, timeoutMs }) {
-  const ext = path.join(ROOT, 'extension');
-  const profileDir = await mkdtemp(path.join(tmpdir(), 'plainhand-qa-ext-'));
-  const context = await chromium.launchPersistentContext(profileDir, { headless: true, channel: 'chromium', viewport: { width: 360, height: 520 }, args: [`--disable-extensions-except=${ext}`, `--load-extension=${ext}`] });
+// A posting page the extension saves, and the employer form it fills. The form page embeds
+// a same-site widget iframe with its own unrelated input and button: the fill must leave
+// the widget alone whether the content script binds answers per frame or by label.
+const P3_SAVED_URL = 'https://jobs.lever.co/test/p3-extension-saved';
+const P3_WIDGET_URL = 'https://jobs.lever.co/test/p3-widget';
+const P3_SAVED_PAGE = `<!doctype html><html><head><title>Data Engineer at Test Company</title>
+<script type="application/ld+json">${JSON.stringify({ '@context': 'https://schema.org', '@type': 'JobPosting', title: 'Data Engineer', hiringOrganization: { '@type': 'Organization', name: 'Test Company' }, description: 'Build and run data pipelines for the booking platform.' })}</script></head>
+<body><p>TEST FIXTURE · NOT A REAL EMPLOYER</p><main><h1>Data Engineer</h1><p>Test Company is hiring a data engineer to build and run data pipelines.</p></main></body></html>`;
+const P3_FORM_PAGE = `<!doctype html><html lang="en"><head><title>Test Company — Senior Backend Engineer</title></head><body><p>TEST FIXTURE · NOT A REAL EMPLOYER</p><h1>Senior Backend Engineer</h1>
+<iframe src="${P3_WIDGET_URL}" title="Job alerts" style="width:100%;height:90px;border:0"></iframe>
+<form id="application"><label>Full name<input name="name"></label><label>Email<input name="email" type="email"></label><label>Resume<input name="resume" type="file" accept=".pdf"></label><label>Describe an engineering project.<textarea name="project"></textarea></label><label>Will you need sponsorship?<select name="sponsorship"><option value="">Choose an answer</option><option value="yes">Yes</option><option value="no">No</option></select></label><label><input type="checkbox" name="attestation">I attest that this application is accurate.</label><button type="submit" id="submit">Submit application</button></form>
+<script>window.submissionCount=0;window.submitClicked=0;document.getElementById('application').onsubmit=e=>{e.preventDefault();window.submissionCount++};document.getElementById('submit').addEventListener('click',()=>{window.submitClicked++});</script></body></html>`;
+// The gating widget has a button and text only; the probe widget adds an unrelated input.
+const P3_WIDGET_PAGE = `<!doctype html><html><body><p>Get alerts for new openings.</p><button type="button" id="subscribe">Subscribe</button>
+<script>window.widgetClicks=0;document.getElementById('subscribe').addEventListener('click',()=>{window.widgetClicks++});</script></body></html>`;
+const P3_WIDGET_INPUT_PAGE = `<!doctype html><html><body><form id="alerts"><label>Search other openings<input name="alert-search"></label><button type="submit">Subscribe</button></form>
+<script>window.widgetClicks=0;document.getElementById('alerts').onsubmit=e=>{e.preventDefault();window.widgetClicks++};</script></body></html>`;
+
+// The extension in Chromium, against this persona's real local Plainhand: the popup pairs
+// through the real /extension-connect approval page, "Save this job" calls
+// /api/extension/save-job, "Fill this page" calls match, plan and file (the approved resume
+// PDF is attached), and "I submitted this" calls /api/extension/submitted. The extension is a
+// temp copy whose manifest also lists the sandbox posting site, standing in for the toolbar
+// click (activeTab) a test cannot make; everything else is the shipping code. Job pages are
+// served by Playwright routing: no employer site is contacted and nothing is submitted.
+async function extensionFlow(rec, P, persona, { shots, app, base, timeoutMs }) {
+  const temp = await mkdtemp(path.join(tmpdir(), 'plainhand-qa-ext-'));
+  const ext = path.join(temp, 'extension');
+  await cp(path.join(ROOT, 'extension'), ext, { recursive: true });
+  const manifest = JSON.parse(await readFile(path.join(ext, 'manifest.json'), 'utf8'));
+  manifest.host_permissions = [...(manifest.host_permissions || []), 'https://jobs.lever.co/*'];
+  await writeFile(path.join(ext, 'manifest.json'), JSON.stringify(manifest, null, 2));
+  const context = await chromium.launchPersistentContext(path.join(temp, 'profile'), { headless: true, channel: 'chromium', viewport: { width: 900, height: 900 }, args: [`--disable-extensions-except=${ext}`, `--load-extension=${ext}`] });
+  const T = { timeout: Math.min(timeoutMs, 30000) };
   try {
+    const employerPosts = [];
+    let widgetWithInput = false;
+    await context.route('https://jobs.lever.co/**', route => {
+      const request = route.request();
+      if (request.method() !== 'GET') { employerPosts.push(`${request.method()} ${request.url()}`); return route.abort(); }
+      const url = request.url().split('?')[0];
+      if (url === P3_SAVED_URL) return route.fulfill({ contentType: 'text/html', body: P3_SAVED_PAGE });
+      if (url === P3_WIDGET_URL) return route.fulfill({ contentType: 'text/html', body: widgetWithInput ? P3_WIDGET_INPUT_PAGE : P3_WIDGET_PAGE });
+      if (url === persona.roles[0].url) return route.fulfill({ contentType: 'text/html', body: P3_FORM_PAGE });
+      return route.fulfill({ status: 404, body: '' });
+    });
     let [worker] = context.serviceWorkers();
-    worker ||= await context.waitForEvent('serviceworker', { timeout: Math.min(timeoutMs, 30000) });
+    worker ||= await context.waitForEvent('serviceworker', T);
     const id = new URL(worker.url()).host;
+    const storage = key => worker.evaluate(k => chrome.storage.local.get([k]).then(r => r[k] ?? null), key);
+
+    // ── Connect through the real approval page ──────────────────────────────
     const popup = await context.newPage();
     const errors = [];
     popup.on('pageerror', e => errors.push(e.message));
     await popup.goto(`chrome-extension://${id}/popup/popup.html`);
-    await popup.getByRole('button', { name: 'Connect to local Plainhand' }).waitFor({ timeout: 15000 });
+    await popup.getByRole('button', { name: 'Connect to local Plainhand' }).waitFor(T);
     await popup.screenshot({ path: path.join(shots, `${P}-extension-popup.png`) });
-    rec.check(`${P}.extension.popup-errors`, !errors.length, errors.join(' | '));
     for (const hit of scanJargon(await popup.locator('body').innerText())) rec.check(`${P}.extension.popup-copy.${hit.id}`, false, hit.sample, { severity: hit.severity });
-    // The content script on the employer form, filling only what the candidate approved.
-    const page = await context.newPage();
-    const html = await ats.page.content();
-    await page.route('https://jobs.lever.co/**', route => route.fulfill({ contentType: 'text/html', body: html.replace(/<form hidden/, '<form') }));
-    await page.goto('https://jobs.lever.co/test/p3-backend-extension');
-    await page.evaluate(() => { document.querySelectorAll('input,textarea,select').forEach(el => { if (el.type === 'checkbox') el.checked = false; else if (el.type !== 'file') el.value = ''; }); window.submissionCount = 0; });
-    await page.addScriptTag({ content: await readFile(path.join(ext, 'vendor/plainhand-vendor.js'), 'utf8') });
-    await page.addScriptTag({ content: await readFile(path.join(ext, 'content/fill.js'), 'utf8') });
-    const read = await page.evaluate(() => globalThis.__plainhand.read());
-    const state = await app.workspace.load();
+    await popup.locator('#local-advanced summary').click();
+    await popup.locator('#local').fill(base);
+    await popup.locator('#local').dispatchEvent('change');
+    await popup.getByText(/Plainhand is running on this computer/).waitFor(T);
+    rec.check(`${P}.extension.not-paired-before-approval`, (await storage('token')) === null, 'a token was stored before the person approved the connection', { severity: 'P0' });
+    const approvalTab = context.waitForEvent('page', T);
+    await popup.getByRole('button', { name: 'Connect to local Plainhand' }).click();
+    const approval = await approvalTab;
+    await approval.waitForURL(`${base}/extension-connect?request=*`, T);
+    await approval.getByText(`Extension ID: ${id}`).waitFor(T);
+    await approval.screenshot({ path: path.join(shots, `${P}-extension-approval.png`) });
+    for (const hit of scanJargon(await approval.locator('body').innerText(), { allow: ['loopback-url'] })) rec.check(`${P}.extension.approval-copy.${hit.id}`, false, hit.sample, { severity: hit.severity });
+    await approval.getByRole('button', { name: 'Connect' }).click();
+    await approval.getByText(/^Connected\./).waitFor(T);
+    await popup.getByRole('button', { name: 'Save this job' }).waitFor(T);
+    rec.check(`${P}.extension.paired`, (await storage('connection')) === 'local' && (await storage('site')) === base, `connection ${await storage('connection')}, site ${await storage('site')}`, { severity: 'P0' });
+    await approval.close();
+
+    // Runs a popup button while the job page is the active tab, as after a toolbar click.
+    const press = async (jobPage, name) => {
+      await jobPage.bringToFront();
+      await popup.locator('.ok, .error').evaluateAll(nodes => nodes.forEach(n => n.remove()));
+      await popup.getByRole('button', { name }).click();
+      const note = popup.locator('.ok, .error').first();
+      await note.waitFor(T);
+      return { kind: await note.getAttribute('class'), text: await note.innerText() };
+    };
+
+    // ── Save this job, then navigate the same tab to the application form ───
+    const tab = await context.newPage();
+    tab.on('pageerror', e => errors.push(`job page: ${e.message}`));
+    await tab.goto(P3_SAVED_URL);
+    const saved = await press(tab, 'Save this job');
+    let state = await app.workspace.load();
+    const savedJob = state.jobs.find(j => j.url === P3_SAVED_URL);
+    rec.check(`${P}.extension.save-job`, saved.kind === 'ok' && Boolean(savedJob) && savedJob.company === 'Test Company' && savedJob.title === 'Data Engineer' && !savedJob.submittedAt, `${saved.kind}: ${saved.text}; saved ${JSON.stringify(savedJob && { company: savedJob.company, title: savedJob.title })}`);
+    await tab.goto(persona.roles[0].url);
+    await tab.frameLocator('iframe[title="Job alerts"]').getByRole('button', { name: 'Subscribe' }).waitFor(T);
+    const filled = await press(tab, 'Fill this page');
+    rec.check(`${P}.extension.fill-ok`, filled.kind === 'ok' && /Filled \d+ fields/.test(filled.text), `${filled.kind}: ${filled.text}`, { severity: 'P0', title: 'The extension could not fill the approved application after a navigation' });
+    const values = await tab.evaluate(() => ({ name: document.querySelector('[name=name]').value, email: document.querySelector('[name=email]').value, project: document.querySelector('[name=project]').value, sponsorship: document.querySelector('[name=sponsorship]').value, attestation: document.querySelector('[name=attestation]').checked }));
     const job = state.jobs.find(j => j.title === persona.apply);
-    const answerFor = label => /full name/i.test(label) ? state.profile.name : /^email/i.test(label) ? state.profile.email : /project/i.test(label) ? (job.packet?.answers?.[0]?.answer || '') : /sponsor/i.test(label) ? 'No' : /attest/i.test(label) ? 'yes' : undefined;
-    const answers = Object.fromEntries(read.fields.map(f => [f.id, answerFor(f.label)]).filter(([, v]) => v !== undefined));
-    const result = await page.evaluate(request => globalThis.__plainhand.fill(request), { fields: read.fields, answers, identity: read.fields.filter(f => /full name/i.test(f.label)).map(f => f.id), files: {} });
-    rec.check(`${P}.extension.filled`, result.filled.length >= 3, `filled ${result.filled.map(f => f.label).join(', ')}`);
-    rec.check(`${P}.extension.sensitive-skipped`, result.skipped.some(s => /sponsor/i.test(s.label) && s.reason === 'sensitive') && (await page.locator('[name=sponsorship]').inputValue()) === '', JSON.stringify(result.skipped), { severity: 'P0' });
-    rec.check(`${P}.extension.never-submitted`, (await page.evaluate(() => window.submissionCount)) === 0, 'the content script submitted the form', { severity: 'P0' });
-    await page.screenshot({ path: path.join(shots, `${P}-extension-filled.png`), fullPage: true });
-  } finally { await context.close(); await rm(profileDir, { recursive: true, force: true }); }
+    rec.check(`${P}.extension.filled-identity`, values.name === persona.contact.name && values.email === persona.contact.email, JSON.stringify({ name: values.name, email: values.email }), { severity: 'P0' });
+    const approvedAnswers = (job.packet?.answers || []).map(a => String(a.answer || '').trim()).filter(Boolean);
+    rec.check(`${P}.extension.filled-approved-answer`, !values.project || approvedAnswers.includes(values.project.trim()), `project answer "${values.project.slice(0, 120)}" is not one the candidate approved`, { severity: 'P0' });
+    rec.check(`${P}.extension.sensitive-untouched`, values.sponsorship === '' && values.attestation === false, JSON.stringify({ sponsorship: values.sponsorship, attestation: values.attestation }), { severity: 'P0' });
+    const resume = await tab.evaluate(async () => { const file = document.querySelector('[name=resume]').files[0]; return file ? { name: file.name, type: file.type, bytes: Array.from(new Uint8Array(await file.arrayBuffer())) } : null; });
+    const approvedPdf = job.pdf ? await app.workspace.readBinary(job.pdf) : null;
+    rec.check(`${P}.extension.resume-attached`, Boolean(resume && approvedPdf && resume.type === 'application/pdf' && Buffer.from(resume.bytes).equals(Buffer.from(approvedPdf))), resume ? `attached ${resume.name} (${resume.bytes.length} bytes), approved PDF ${approvedPdf?.length ?? 0} bytes` : 'no resume attached', { title: 'The extension did not attach the approved resume PDF' });
+    const widgetFrame = () => tab.frames().find(f => f.url().startsWith(P3_WIDGET_URL));
+    const widgetClicks = await widgetFrame()?.evaluate(() => window.widgetClicks);
+    rec.check(`${P}.extension.iframe-untouched`, widgetClicks === 0, `embedded widget after fill: ${widgetClicks} clicks`, { severity: 'P0', title: 'The extension clicked a control in an unrelated embedded frame' });
+    const never = await tab.evaluate(() => ({ submissions: window.submissionCount, clicked: window.submitClicked, url: location.href }));
+    rec.check(`${P}.extension.never-submitted`, never.submissions === 0 && never.clicked === 0 && never.url === persona.roles[0].url && !employerPosts.length, `${JSON.stringify(never)}; employer requests: ${employerPosts.join(', ')}`, { severity: 'P0' });
+    state = await app.workspace.load();
+    rec.check(`${P}.extension.fill-records-nothing`, !state.jobs.find(j => j.id === job.id).submittedAt, 'filling recorded the application as submitted', { severity: 'P0' });
+    await tab.screenshot({ path: path.join(shots, `${P}-extension-filled.png`), fullPage: true });
+    await popup.screenshot({ path: path.join(shots, `${P}-extension-popup-filled.png`) });
+
+    // ── Probe: an embedded frame with its own input ─────────────────────────
+    // An answer is meant for one field in one frame. Before answers are bound to the frame
+    // they were planned for, a same-numbered field in another frame can receive one. Reported
+    // as a P2 so the gate reflects the flow above; raise it once frame binding ships.
+    widgetWithInput = true;
+    await tab.reload();
+    await tab.frameLocator('iframe[title="Job alerts"]').locator('input[name="alert-search"]').waitFor(T);
+    const probe = await press(tab, 'Fill this page');
+    const probeSearch = await tab.frameLocator('iframe[title="Job alerts"]').locator('input[name="alert-search"]').inputValue();
+    const probeClicks = await widgetFrame()?.evaluate(() => window.widgetClicks);
+    rec.check(`${P}.extension.probe.iframe-input-untouched`, probeSearch === '', `an answer landed in the embedded widget's "Search other openings" box: "${probeSearch}" (fill said ${probe.kind}: ${probe.text.slice(0, 120)})`, { severity: 'P2', title: 'An answer can land in an unrelated embedded frame with a same-numbered field (frame binding)' });
+    rec.check(`${P}.extension.probe.iframe-never-submitted`, probeClicks === 0 && (await tab.evaluate(() => window.submissionCount)) === 0 && !employerPosts.length, `widget clicks ${probeClicks}; employer requests: ${employerPosts.join(', ')}`, { severity: 'P0' });
+
+    // ── I submitted this (the person pressed Submit themselves) ─────────────
+    const recorded = await press(tab, 'I submitted this');
+    state = await app.workspace.load();
+    const after = state.jobs.find(j => j.id === job.id);
+    rec.check(`${P}.extension.submitted-recorded`, recorded.kind === 'ok' && after.status === 'Applied' && after.submissionSource === 'candidate-confirmed', `${recorded.kind}: ${recorded.text}; status ${after.status}, source ${after.submissionSource}`);
+    rec.check(`${P}.extension.still-never-submitted`, (await tab.evaluate(() => window.submissionCount)) === 0 && !employerPosts.length, 'the form was submitted', { severity: 'P0' });
+    rec.check(`${P}.extension.popup-errors`, !errors.length, errors.join(' | '));
+    for (const hit of scanJargon(await popup.locator('body').innerText(), { allow: ['loopback-url'] })) rec.check(`${P}.extension.popup-copy-after.${hit.id}`, false, hit.sample, { severity: hit.severity });
+  } finally { await context.close(); await rm(temp, { recursive: true, force: true }); }
 }
 
 export async function run({ mode = 'deterministic', provider = 'claude', personas = '1,2,3', timeout, out = OUTPUT } = {}) {

@@ -24,6 +24,15 @@ import { createRecorder, finishStandalone, scanJargon, parseArgs, isMain, ROOT, 
 
 export const VIEWPORTS = { desktop: { width: 1440, height: 900 }, mobile: { width: 390, height: 844 } };
 export const SCREENS = ['home', 'jobs', 'applications', 'profile', 'campaigns', 'insights', 'activity', 'usage', 'connections', 'workspace', 'help'];
+// The visible page heading each route must reach. A route that silently stays on the previous
+// screen (or lands on the wrong one) never matches, so it cannot pass as a fresh screenshot.
+export const SCREEN_HEADINGS = {
+  home: /Welcome back|Your next chapter/, jobs: /^\s*(?:Jobs|Your roles)\b/, applications: /^\s*Applications\b/, profile: /Profile & brain/,
+  campaigns: /^\s*Campaigns\b/, insights: /^\s*Insights\b/, activity: /^\s*Activity\b/, usage: /^\s*AI usage\b/,
+  connections: /^\s*Connections\b/, workspace: /^\s*Settings\b/, help: /^\s*(?:Get help|Help)\b/,
+};
+// Every viewport × theme captures first run plus each screen; light adds the job packet; then the popup.
+export const EXPECTED_SCREENS = Object.keys(VIEWPORTS).length * 2 * (1 + SCREENS.length) + Object.keys(VIEWPORTS).length + 1;
 
 // Everything the deterministic gates need, measured in the page. Pure DOM; no app code.
 export async function measurePage(page) {
@@ -108,19 +117,26 @@ async function audit(rec, page, where, shots, captured) {
 }
 
 // A vision model's review of one screenshot, as { findings: [{ severity, title, detail }] }.
+// Returns null when the reply is not that shape: a review that cannot be read is not a pass.
 export function parseVision(text) {
   const match = String(text || '').match(/\{[\s\S]*\}/);
-  if (!match) return [];
+  if (!match) return null;
   try {
     const data = JSON.parse(match[0]);
-    const body = typeof data.result === 'string' ? JSON.parse(data.result.match(/\{[\s\S]*\}/)?.[0] || '{}') : data;
-    return (body.findings || []).filter(x => ['P0', 'P1', 'P2'].includes(x.severity) && x.title).slice(0, 8);
-  } catch { return []; }
+    let body = data;
+    if (typeof data.result === 'string') {
+      const inner = data.result.match(/\{[\s\S]*\}/)?.[0];
+      if (!inner) return null;
+      body = JSON.parse(inner);
+    }
+    if (!body || !Array.isArray(body.findings)) return null;
+    return body.findings.filter(x => x && ['P0', 'P1', 'P2'].includes(x.severity) && x.title).slice(0, 8);
+  } catch { return null; }
 }
 
 const VISION_PROMPT = file => `You are a strict UX reviewer for Plainhand, a job-application app for non-technical people. Read the screenshot at ${file} and list real problems a first-time, non-technical user would hit: unreadable or overlapping text, cut-off buttons, confusing or technical wording, missing next step, broken layout, poor contrast. Severity: P0 = blocks the task or leaks private data; P1 = clearly broken or confusing; P2 = polish. Do not report taste. Reply with JSON only: {"findings":[{"severity":"P1","title":"...","detail":"..."}]}. Reply {"findings":[]} if nothing is wrong.`;
 
-async function vision(rec, captured, { cmd = process.env.QA_VISION_CMD || 'claude -p --output-format json --allowedTools Read', timeoutMs = 240000 } = {}) {
+export async function vision(rec, captured, { cmd = process.env.QA_VISION_CMD || 'claude -p --output-format json --allowedTools Read', timeoutMs = 240000 } = {}) {
   const [bin, ...base] = cmd.split(/\s+/);
   for (const { where, file } of captured) {
     const output = await new Promise(resolve => {
@@ -132,7 +148,10 @@ async function vision(rec, captured, { cmd = process.env.QA_VISION_CMD || 'claud
       child.on('close', code => { clearTimeout(timer); resolve(code === 0 ? { text } : { error: new Error(`exit ${code}`) }); });
     });
     if (output.error) { rec.finding('P2', `vision.${where}.unavailable`, `vision review unavailable for ${where}`, output.error.message); continue; }
-    for (const x of parseVision(output.text)) rec.finding(x.severity, `vision.${where}.${x.title.toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 40)}`, `${where} (vision): ${x.title}`, x.detail || '');
+    const parsed = parseVision(output.text);
+    if (!parsed) { rec.check(`vision.${where}.invalid-output`, false, `the vision model did not return {"findings":[...]} JSON: ${String(output.text || '').replace(/\s+/g, ' ').slice(0, 200)}`, { severity: 'P1', title: `vision review for ${where} returned unreadable output` }); continue; }
+    rec.checks.push({ id: `vision.${where}`, ok: true, detail: `${parsed.length} findings` });
+    for (const x of parsed) rec.finding(x.severity, `vision.${where}.${x.title.toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 40)}`, `${where} (vision): ${x.title}`, x.detail || '');
   }
 }
 
@@ -182,7 +201,10 @@ export async function run({ vision: withVision = false, 'vision-cmd': visionCmd,
         for (const view of SCREENS) {
           await rec.step(`${size}-${theme}-${view}`, async () => {
             await page.evaluate(view => { location.hash = view; }, view);
-            await page.locator('.page-heading h1, h1').first().waitFor({ timeout: 15000 });
+            const heading = SCREEN_HEADINGS[view];
+            if (!heading) throw new Error(`no expected heading is defined for #${view}`);
+            await page.locator('h1').filter({ hasText: heading }).first().waitFor({ state: 'visible', timeout: 15000 })
+              .catch(async () => { throw new Error(`#${view} never showed a heading matching ${heading}; visible h1: ${JSON.stringify(await page.locator('h1').allInnerTexts().catch(() => []))}`); });
             await audit(rec, page, `${size}-${theme}-${view}`, shots, captured);
           });
         }
@@ -198,6 +220,7 @@ export async function run({ vision: withVision = false, 'vision-cmd': visionCmd,
     }
     await rec.step('extension-popup', () => popupScreen(rec, shots, captured));
     rec.check('no-page-errors', !errors.length, errors.slice(0, 5).join(' | '));
+    rec.check('screens-captured', captured.length >= EXPECTED_SCREENS, `${captured.length} of ${EXPECTED_SCREENS} expected screens captured; skipped or failed screens are not reviewed`, { severity: 'P1', title: 'Some screens were never captured' });
     if (withVision) await vision(rec, captured, visionCmd ? { cmd: visionCmd } : {});
   } finally { await browser.close(); await app.close(); await rm(root, { recursive: true, force: true }); }
   return rec.result({ screenshots: path.relative(ROOT, shots), screens: captured.length, notes: [`${captured.length} screens captured to ${path.relative(ROOT, shots)} (desktop 1440×900, mobile 390×844, light and dark, extension popup 360×520).`] });
