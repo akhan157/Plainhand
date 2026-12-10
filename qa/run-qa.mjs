@@ -6,6 +6,7 @@
 //   node qa/run-qa.mjs --live [--provider claude|codex]
 //                                              Layers 1–4: live read-only canaries and real AI personas
 //   node qa/run-qa.mjs --vision                adds the LLM visual review to Layer 4
+//                                              (rejected when --layers leaves out Layer 4)
 //   options: --strict (Layer 2 strict), --personas 1,2,3, --timeout <s>, --out <dir>
 //
 // Writes output/qa-report.{md,json}. Exit code 1 when any layer has a P0 or P1 finding.
@@ -28,6 +29,19 @@ export function parseLayers(value, { live = false } = {}) {
   const bad = tokens.filter(token => !/^\d+$/.test(token) || !LAYERS[Number(token)]);
   if (bad.length) throw new Error(`Unknown layer${bad.length > 1 ? 's' : ''} ${bad.map(t => JSON.stringify(t)).join(', ')} in --layers. Choose from ${Object.keys(LAYERS).join(', ')}.`);
   return [...new Set(tokens.map(Number))];
+}
+
+// --vision (or --vision-cmd) is a Layer 4 option. Asked for without Layer 4, the visual review
+// would never run, yet the report would say "vision: true" and the gate could pass: reject it.
+export function wantsVision(args = {}) {
+  return Boolean(args.vision || args['vision-cmd']);
+}
+export function validateRunArgs(args = {}) {
+  const layers = parseLayers(args.layers, { live: Boolean(args.live) });
+  if (wantsVision(args) && !layers.includes(4)) {
+    throw new Error(`--vision${args['vision-cmd'] && !args.vision ? '-cmd' : ''} reviews Layer 4 screenshots, but --layers ${layers.join(',')} does not run Layer 4. Add 4 to --layers or drop --vision.`);
+  }
+  return layers;
 }
 
 // The check floor for one executed layer: Layer 3 scales with the personas it ran.
@@ -59,7 +73,8 @@ export function scorecard(results, { options = {} } = {}) {
 
 export async function runQa(args = {}) {
   const live = Boolean(args.live);
-  const layers = parseLayers(args.layers, { live });
+  const layers = validateRunArgs(args);
+  const vision = wantsVision(args);
   const out = args.out ? path.resolve(args.out) : OUTPUT;
   const results = [];
   for (const n of layers) {
@@ -68,7 +83,7 @@ export async function runQa(args = {}) {
     const mod = await LAYERS[n]();
     const options = n === 2 ? { strict: Boolean(args.strict) }
       : n === 3 ? { mode: live ? 'live' : 'deterministic', provider: args.provider || 'claude', personas: args.personas || '1,2,3', timeout: args.timeout, out }
-      : n === 4 ? { vision: Boolean(args.vision), 'vision-cmd': args['vision-cmd'], out }
+      : n === 4 ? { vision, 'vision-cmd': args['vision-cmd'], out }
       : { out };
     let result;
     try { result = await mod.run(options); } catch (error) {
@@ -79,7 +94,7 @@ export async function runQa(args = {}) {
     printSummary(result);
     results.push(result);
   }
-  const { json, markdown } = scorecard(results, { options: { layers, live, vision: Boolean(args.vision), provider: live ? args.provider || 'claude' : null } });
+  const { json, markdown } = scorecard(results, { options: { layers, live, vision, provider: live ? args.provider || 'claude' : null } });
   await writeJsonAndMarkdown(path.join(out, 'qa-report'), json, markdown);
   console.log(`\nQA gate: ${json.passed ? 'PASS' : 'FAIL'} — P0 ${json.counts.P0} · P1 ${json.counts.P1} · P2 ${json.counts.P2}. Report: ${path.join(out, 'qa-report.md')}`);
   return json;
@@ -87,7 +102,7 @@ export async function runQa(args = {}) {
 
 if (isMain(import.meta.url)) {
   const args = parseArgs();
-  try { parseLayers(args.layers, { live: Boolean(args.live) }); } catch (error) { console.error(`qa: ${error.message}`); process.exit(1); }
+  try { validateRunArgs(args); } catch (error) { console.error(`qa: ${error.message}`); process.exit(1); }
   const report = await runQa(args);
   process.exit(report.passed ? 0 : 1);
 }

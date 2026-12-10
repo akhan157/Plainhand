@@ -58,6 +58,8 @@ export function boardStatus({ extraction, reachability }) {
 // resume at least): fewer means the read was truncated, not that the form is small.
 export const MIN_FORM_FIELDS = 3;
 
+export const CHALLENGE_OBSERVATIONS = ['challenge', 'captcha', 'blocked', 'bot-check'];
+
 // One row of benchmark-real-sites results → a canary with separate reachability,
 // challenge and extraction statuses.
 export function classifyFormRow(row) {
@@ -70,7 +72,10 @@ export function classifyFormRow(row) {
   const observation = String(row.observation || '');
   const fields = Number(row.fields || 0);
   if (observation === 'login') return { ...base, status: 'expected-gate', reachability: 'pass', challenge: 'login', extraction: 'not-applicable', detail: `sign-in wall detected; nothing typed (${fields} fields)` };
-  if (['challenge', 'captcha', 'navigating'].includes(observation) && !fields) return { ...base, status: 'blocked', reachability: 'pass', challenge: observation === 'navigating' ? 'never-settled' : 'bot-check', extraction: 'not-verified', detail: `${observation}: the form was not reached, so extraction is not verified` };
+  // A challenge, CAPTCHA or block is checked before the field count: a form seen behind a bot
+  // check was not verified, however many fields its page happened to show.
+  if (CHALLENGE_OBSERVATIONS.includes(observation)) return { ...base, status: 'blocked', reachability: 'pass', challenge: observation === 'captcha' ? 'captcha' : 'bot-check', extraction: 'not-verified', detail: `${observation}: a bot check stood in front of the form (${fields} fields seen), so extraction is not verified` };
+  if (observation === 'navigating' && !fields) return { ...base, status: 'blocked', reachability: 'pass', challenge: 'never-settled', extraction: 'not-verified', detail: `${observation}: the form was not reached, so extraction is not verified` };
   const extraction = fields >= MIN_FORM_FIELDS ? 'pass' : 'regression';
   return { ...base, status: extraction, reachability: 'pass', challenge: 'none', extraction, detail: `${observation}: ${fields} fields (${row.required} required), ${row.planned} proposed, ${row.flagged} flagged${extraction === 'pass' ? '' : ` — fewer than the ${MIN_FORM_FIELDS} a real form has`}` };
 }
@@ -235,6 +240,15 @@ export function postingFinderFindings(canaries, { strict = false } = {}) {
   return out;
 }
 
+// A form canary that met a challenge, CAPTCHA or block: recordCanary files it as P2 (blocked);
+// --strict requires the form to be verified, so it is also a P1 there.
+export function strictFormChallengeFindings(canaries) {
+  return canaries.filter(c => c.group === 'ats-form' && c.status === 'blocked' && ['bot-check', 'captcha'].includes(c.challenge)).map(c => ({
+    severity: 'P1', id: `${c.id}.strict-challenge`, title: `${c.id}: a bot check blocked the form, so extraction is not verified (strict)`,
+    detail: `challenge ${c.challenge} · extraction ${c.extraction}: ${String(c.detail || '').slice(0, 240)}`,
+  }));
+}
+
 // --strict requires every configured board canary's posting link to be verified reachable.
 // A probe-only canary (Lever EU with no boards configured) has nothing configured to reach.
 export function strictReachabilityFindings(canaries) {
@@ -265,7 +279,7 @@ export async function run({ strict = false, skipForms = false } = {}) {
   const boardsPassed = canaries.filter(c => c.group === 'board' && c.extraction === 'pass').length;
   if (strict && !boardsPassed) rec.check('board.any-verified', false, 'no board canary could be verified (network down?)', { severity: 'P1' });
   for (const f of postingFinderFindings(canaries, { strict })) rec.check(f.id, false, f.detail, { severity: f.severity, title: f.title });
-  if (strict) for (const f of strictReachabilityFindings(canaries)) rec.check(f.id, false, f.detail, { severity: f.severity, title: f.title });
+  if (strict) for (const f of [...strictReachabilityFindings(canaries), ...strictFormChallengeFindings(canaries)]) rec.check(f.id, false, f.detail, { severity: f.severity, title: f.title });
   const summary = summarize(canaries);
   return rec.result({ canaries, summary, readOnly: 'GET-only discovery and guarded inspection; zero typing, uploads, submissions or CAPTCHA interaction.', notes: [Object.entries(summary).map(([k, v]) => `${v} ${k}`).join(' · ')] });
 }
