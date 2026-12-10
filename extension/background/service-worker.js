@@ -7,6 +7,8 @@
 // fill goes only to the one frame and document the matched form was read from. While a
 // fill runs, that document's form.submit() and form.requestSubmit() are held in the
 // page's own world (installFillInterlock), and released the moment the fill settles.
+// The fill itself stops at a deadline set safely before that hold could expire, so no
+// field is ever written once native submission is back in the page's hands.
 import { freshToken } from './oauth.js';
 import { NOT_RUNNING, startLocalPairing, waitForLocalApproval } from './local.js';
 
@@ -200,28 +202,58 @@ async function mainWorld(target, func, args = []) {
 async function inMainWorld(target, func, args = []) {
   try { return await mainWorld(target, func, args); } catch { return null; }
 }
-// Holds submit in every target or in none: true only when each install confirmed.
-async function holdSubmit(targets) {
+// How long the page-world hold lasts if the worker never comes back to release it.
+export const FILL_HOLD_MS = 120000;
+// The moment a fill must stop writing, for a hold whose expiry timer started no earlier
+// than installedAt and runs holdMs: a quarter of the hold (at most five seconds) before
+// that expiry, and always strictly before it, so even a very short hold leaves margin.
+export function fillDeadline(installedAt, holdMs = FILL_HOLD_MS) {
+  const hold = Number(holdMs) > 0 ? Math.floor(Number(holdMs)) : FILL_HOLD_MS;
+  return installedAt + Math.max(1, hold - Math.min(5000, Math.max(1, Math.floor(hold / 4))));
+}
+// Holds submit in every target or in none. Returns the time just before the first
+// install started (so every hold's expiry is no earlier than that time plus holdMs), or
+// null when any install could not be confirmed.
+async function holdSubmit(targets, holdMs = FILL_HOLD_MS) {
   const done = [];
+  let installedAt = null;
   try {
     for (const target of targets) {
       done.push(target);
-      const results = await mainWorld(target, installFillInterlock);
+      const at = Date.now();
+      if (installedAt === null || at < installedAt) installedAt = at;
+      const results = await mainWorld(target, installFillInterlock, [holdMs]);
       if (!results.length || !results.every(result => result === true)) throw new Error('not held');
     }
-    return true;
+    return installedAt;
   } catch {
     for (const target of done) await inMainWorld(target, releaseFillInterlock);
-    return false;
+    return null;
   }
 }
 
 export const SUBMIT_BLOCKED = 'Something on this page tried to send the application while Plainhand was filling it. Plainhand blocked it and stopped, so nothing was sent. Check the form, finish it yourself, and submit it yourself when you are ready.';
 const SECURITY_CHECK = 'This page has a security check. Complete it yourself, then click Fill this page again.';
 const AROUND_UNCHECKED = 'Plainhand could not check the page around this form for a security check, so nothing was entered. Reload the page and click Fill this page again.';
+const AROUND_UNBOUND = 'Plainhand lost track of the page around this form, so nothing was entered. Reload the page and click Fill this page again.';
+const AROUND_MOVED = 'The page around this form moved to a different role, so Plainhand stopped. Check the form, then click Fill this page again.';
+const AROUND_LOST = 'Plainhand could not confirm the page around this form stayed on the same role, so it stopped. Check the form, then click Fill this page again.';
+const STOPS_MIDWAY = new Set(['hold-expiring', 'page-changed', 'around-changed']);
 const fieldCount = count => `${count} ${count === 1 ? 'field' : 'fields'}`;
 
 // ── an embedded form and the page around it ─────────────────────────────────
+// The page an address names, for telling whether a page moved: its address without a
+// plain fragment (#apply), but with a routed one (#/jobs/1, #!/jobs/1/), which a
+// single-page careers site uses to name its posting. Same rule as hashRoute in
+// plainhand/cloud/extension-api.mjs and pageOf in content/fill.js.
+export function pageKey(href) {
+  let url;
+  try { url = new URL(href); } catch { return null; }
+  const route = url.hash.match(/^#!?(\/.*)$/)?.[1];
+  url.hash = '';
+  if (!route) return url.href;
+  return `${url.href}#route=${route.replace(/\/+$/, '') || '/'}`;
+}
 // Application sites that employers embed in their own careers pages.
 const ATS_EMBED_HOST = /(^|\.)(greenhouse\.io|ashbyhq\.com|lever\.co|workable\.com|smartrecruiters\.com|jobvite\.com|icims\.com|myworkdayjobs\.com|bamboohr\.com|recruitee\.com|teamtailor\.com|breezy\.hr)$/i;
 // Query parameters through which a page names the posting it is or embeds: the same
@@ -336,35 +368,63 @@ const actions = {
     let blocked = 0;
     if (fields.length) {
       // The page around an embedded form, bound to the document it was read from (so a
-      // navigation in between reaches nothing rather than another page).
-      const around = embedded ? (top ? fillTarget(tab.id, top) : { tabId: tab.id, frameIds: [0] }) : null;
+      // navigation in between reaches nothing rather than another page). Where Chrome
+      // names documents (the form's read carries a documentId), a top frame without one
+      // cannot be bound, and the fill is refused rather than sent to whatever is there.
+      let around = null;
+      if (embedded) {
+        if (main.documentId && !(typeof top?.documentId === 'string' && top.documentId)) throw new Error(AROUND_UNBOUND);
+        around = top ? fillTarget(tab.id, top) : { tabId: tab.id, frameIds: [0] };
+      }
+      const aroundKey = embedded ? pageKey(top?.url || tab.url) : null;
+      // Asks the page around the form whether a security check shows, and where it is.
+      const lookAround = async () => {
+        const [outer] = await chrome.scripting.executeScript({
+          target: around,
+          func: () => globalThis.__plainhand && globalThis.__plainhand.check ? globalThis.__plainhand.check() : null,
+        }) || [];
+        const seen = outer?.result;
+        return seen && typeof seen === 'object' && typeof seen.challenge === 'boolean' ? seen : null;
+      };
       // A security check on the page around an embedded form stops it before anything
       // is entered, like one inside the form. A check that could not run, or did not
       // answer, stops it too: nothing is entered on a page Plainhand could not look at.
+      // The page around the form must also still be on the route it was read at.
       if (embedded) {
-        let outer;
-        try {
-          [outer] = await chrome.scripting.executeScript({
-            target: around,
-            func: () => globalThis.__plainhand && globalThis.__plainhand.check ? globalThis.__plainhand.check() : null,
-          }) || [];
-        } catch { throw new Error(AROUND_UNCHECKED); }
-        const seen = outer?.result;
-        if (!seen || typeof seen !== 'object' || typeof seen.challenge !== 'boolean') throw new Error(AROUND_UNCHECKED);
+        let seen;
+        try { seen = await lookAround(); } catch { throw new Error(AROUND_UNCHECKED); }
+        if (!seen) throw new Error(AROUND_UNCHECKED);
         if (seen.challenge) throw new Error(SECURITY_CHECK);
+        if (!aroundKey || pageKey(seen.url) !== aroundKey) throw new Error('The page around this form changed since Plainhand read it, so nothing was entered. Click Fill this page again.');
       }
       // Hold form.submit()/requestSubmit() in the form's document (and the top page, when
       // the form is embedded) for exactly as long as the fill runs. Both or neither: if
       // either hold cannot be set, the other is released and nothing is entered.
       const held = embedded ? [target, around] : [target];
-      if (!(await holdSubmit(held))) throw new Error('Plainhand could not hold this page\'s Submit button while filling, so nothing was entered. Reload the page and click Fill this page again.');
+      const installedAt = await holdSubmit(held, FILL_HOLD_MS);
+      if (installedAt === null) throw new Error('Plainhand could not hold this page\'s Submit button while filling, so nothing was entered. Reload the page and click Fill this page again.');
+      // The fill stops writing before the earliest hold could expire.
+      const interlockDeadline = fillDeadline(installedAt, FILL_HOLD_MS);
       try {
         const fill = await chrome.scripting.executeScript({
           target,
           func: (fields, answers, identity, files, expected) => globalThis.__plainhand ? globalThis.__plainhand.fill({ fields, answers, identity, files, ...expected }) : null,
-          args: [fields, plan.answers, plan.identity, files, { expectedUrl: main.url, expectedOrigin }],
+          // The full address, routed fragment (#/jobs/1) included: the content script
+          // refuses to write once the frame routes to another role.
+          args: [fields, plan.answers, plan.identity, files, { expectedUrl: main.url, expectedOrigin, interlockDeadline }],
         });
         for (const frame of fill || []) if (frame?.result) results.push(frame.result);
+        // The page around an embedded form, looked at again while the hold is still on:
+        // if it routed to another role during the fill, say so rather than report success.
+        if (embedded) {
+          let seen = null;
+          try { seen = await lookAround(); } catch {}
+          if (!results.some(r => r.error)) {
+            if (!seen) results.push({ error: AROUND_LOST, reason: 'around-changed' });
+            else if (pageKey(seen.url) !== aroundKey) results.push({ error: AROUND_MOVED, reason: 'around-changed' });
+            else if (seen.challenge) results.push({ error: SECURITY_CHECK, reason: 'security-check' });
+          }
+        }
       } finally {
         for (const where of held) {
           const released = await inMainWorld(where, releaseFillInterlock);
@@ -377,6 +437,9 @@ const actions = {
     const stopped = results.find(r => r.error);
     if (blocked > 0 || stopped?.reason === 'submit-blocked') throw new Error(filled.length ? `Entered ${fieldCount(filled.length)}, then stopped: ${SUBMIT_BLOCKED}` : SUBMIT_BLOCKED);
     if (stopped?.reason === 'security-check' && filled.length) throw new Error(`${entered}stopped at a security check. Complete it and finish the rest yourself.`);
+    // A fill that stopped because the hold was about to end or the page moved says how
+    // far it got, like a security check midway.
+    if (stopped && filled.length && STOPS_MIDWAY.has(stopped.reason)) throw new Error(`Entered ${fieldCount(filled.length)}, then stopped: ${stopped.error}`);
     if (stopped) throw new Error(stopped.error);
     return { match, plan, filled, skipped, failed, left: plan.left || [] };
   },

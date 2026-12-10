@@ -502,3 +502,30 @@ test('a Greenhouse company slug fits an employer host only as a whole name', () 
   assert.equal(hyphen('acmeinc'), 'emp');
   assert.equal(hyphen('me'), null);
 });
+
+// Round 5 audit (Claude P2-1): parameters an application site adds to say how it is
+// being shown (embedded, in an iframe, through which link) are not the posting's
+// identity, so a role saved at the bare path still matches. Identity parameters still
+// conflict.
+test('benign ATS and embed parameters match the bare saved role; identity parameters still conflict', () => {
+  const lever = [{ id: 'lever', url: 'https://jobs.lever.co/acme/3f2a1b4c-0000-4000-8000-000000000001/apply' }];
+  assert.equal(matchJob(lever, 'https://jobs.lever.co/acme/3f2a1b4c-0000-4000-8000-000000000001/apply?lever-via=xyz')?.id, 'lever');
+  const workday = [{ id: 'wd', url: 'https://acme.wd5.myworkdayjobs.com/en-US/careers/job/Boston/Engineer_R123/apply' }];
+  assert.equal(matchJob(workday, 'https://acme.wd5.myworkdayjobs.com/en-US/careers/job/Boston/Engineer_R123/apply?from=y')?.id, 'wd');
+  const ashby = [{ id: 'ashby', url: 'https://jobs.ashbyhq.com/acme/1b2c3d4e/application' }];
+  assert.equal(matchJob(ashby, 'https://jobs.ashbyhq.com/acme/1b2c3d4e/application?embed=js')?.id, 'ashby');
+  const icims = [{ id: 'icims', url: 'https://careers-acme.icims.com/jobs/1234/engineer/job' }];
+  assert.equal(matchJob(icims, 'https://careers-acme.icims.com/jobs/1234/engineer/job?in_iframe=1')?.id, 'icims');
+  assert.equal(matchJob(icims, 'https://careers-acme.icims.com/jobs/1234/engineer/job?mode=job&iis=Job+Board&in_iframe=1')?.id, 'icims');
+  const bare = [{ id: 'bare', url: 'https://acme.example/careers/apply' }];
+  assert.equal(matchJob(bare, 'https://acme.example/careers/apply?trk=abc')?.id, 'bare');
+  for (const url of [
+    'https://acme.example/careers/apply?token=ABC12',
+    'https://acme.example/careers/apply?posting=aa',
+    'https://acme.example/careers/apply?trk=abc&posting=aa',
+    'https://acme.example/careers/apply?job=7',
+    'https://acme.example/careers/apply?id=7',
+    'https://acme.example/careers/apply?career_job_req_id=7',
+    'https://acme.example/careers/apply?opportunityId=7',
+  ]) assert.equal(matchJobResult(bare, url).reason, 'conflict', url);
+});

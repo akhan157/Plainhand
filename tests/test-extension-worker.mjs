@@ -21,8 +21,10 @@ const READ = {
 // reported on release; 'top-fails': only the hold on the top page fails). topChallenge:
 // the top frame shows a security check. topCheck: 'throws' when Chrome cannot run the
 // check there, 'silent' when it answers nothing. fillResult: replaces what the content
-// script's fill() returns, or 'throws'.
-async function worker({ read = READ, reads = null, granted = true, interlock = 'ok', topChallenge = false, topCheck = 'ok', fillResult = null } = {}) {
+// script's fill() returns, or 'throws'. topUrls: the address the top frame's check
+// reports on each successive check (default: the address the top frame was read at).
+async function worker({ read = READ, reads = null, granted = true, interlock = 'ok', topChallenge = false, topCheck = 'ok', fillResult = null, topUrls = null } = {}) {
+  let checks = 0;
   const deps = await approvedWorkspace();
   const storage = { token: 'test-token', site: 'https://plainhand.test' };
   let listener = null;
@@ -37,7 +39,7 @@ async function worker({ read = READ, reads = null, granted = true, interlock = '
       async executeScript({ target, files: injected, func, args, world }) {
         if (injected) return [{ result: undefined }, { result: undefined }];
         if (world === 'MAIN') {
-          calls.push({ main: func.name, target });
+          calls.push({ main: func.name, target, args });
           if (func.name === 'installFillInterlock') {
             if (interlock === 'fails') throw new Error('Cannot access contents of the page.');
             if (interlock === 'top-fails' && target.frameIds?.[0] === 0) throw new Error('Cannot access contents of the page.');
@@ -49,7 +51,10 @@ async function worker({ read = READ, reads = null, granted = true, interlock = '
           calls.push({ check: target });
           if (topCheck === 'throws') throw new Error('Cannot access contents of the page.');
           if (topCheck === 'silent') return [{ frameId: 0, result: null }];
-          return [{ frameId: 0, result: { url: PAGE, top: true, challenge: topChallenge } }];
+          const readTop = (reads || []).find(r => r.frameId === 0)?.result?.url || PAGE;
+          const url = topUrls ? topUrls[Math.min(checks, topUrls.length - 1)] : readTop;
+          checks++;
+          return [{ frameId: 0, result: { url, top: true, challenge: topChallenge } }];
         }
         const [method, rest] = args;
         calls.push(method);
@@ -57,8 +62,8 @@ async function worker({ read = READ, reads = null, granted = true, interlock = '
         if (method === 'posting') return [{ frameId: 0, result: { company: 'Acme Robotics', title: 'Mechanical Engineer', url: PAGE, description: 'Build robots.' } }, { frameId: 3, result: null }];
         if (method === 'read') return reads || [{ frameId: 0, result: read }, { frameId: 3, result: null }];
         // fill: (fields, answers, identity, files)
-        const [fields, answers, , files] = args;
-        calls.push({ fill: fields.map(f => f.id), files });
+        const [fields, answers, , files, expected] = args;
+        calls.push({ fill: fields.map(f => f.id), files, expected });
         if (fillResult === 'throws') throw new Error('The frame was removed.');
         if (fillResult) return [{ frameId: 0, result: fillResult }];
         return [{ frameId: 0, result: { url: PAGE, filled: fields.filter(f => answers[f.id]).map(f => ({ id: f.id, label: f.label })), skipped: [], failed: [] } }];
@@ -182,6 +187,7 @@ test('a form in an iframe is matched by its own address, and a page naming anoth
 // Round 3 audit (Codex P0): a page handler that sends the form when Plainhand picks a
 // choice. The page-world hold on submit()/requestSubmit() is on for exactly the fill.
 const order = calls => calls.map(c => c?.main || (Array.isArray(c?.fill) ? 'fill' : c?.check ? 'check' : null)).filter(Boolean);
+const fillCall = calls => calls.find(c => Array.isArray(c?.fill));
 
 test('the page-world submission interlock is installed before the fill and always released after it', async () => {
   const ok = await worker();
@@ -242,7 +248,7 @@ test('an embedded form fills only when the page around it agrees or verifiably e
   const agreeing = await embeddedIn('https://careers.acme.example/openings?gh_jid=4012345');
   const ok = await agreeing.send('fill-page');
   assert.equal(ok.ok, true, ok.error);
-  assert.deepEqual(order(agreeing.calls), ['check', 'installFillInterlock', 'installFillInterlock', 'fill', 'releaseFillInterlock', 'releaseFillInterlock']);
+  assert.deepEqual(order(agreeing.calls), ['check', 'installFillInterlock', 'installFillInterlock', 'fill', 'check', 'releaseFillInterlock', 'releaseFillInterlock']);
   for (const [topUrl, why] of [
     ['https://job-boards.greenhouse.io/acme/jobs/4099999', /names a different posting/],
     ['https://careers.acme.example/openings?gh_jid=4099999', /could not confirm that this page embeds/],
@@ -330,4 +336,87 @@ test('an unmatched page naming another posting by any ATS parameter never wraps 
   assert.equal(response.ok, false);
   assert.match(response.error, /could not confirm that this page embeds/);
   assert.equal(w.calls.some(c => Array.isArray(c?.fill)), false, 'nothing is filled');
+});
+
+// Round 5 audit (Codex P1 #3): the fill stops writing before the page-world hold could
+// expire. The worker hands the content script a deadline strictly before the earliest
+// hold's expiry.
+test('the fill gets a deadline strictly before the submission hold expires', async () => {
+  const before = Date.now();
+  const w = await worker();
+  const response = await w.send('fill-page');
+  const after = Date.now();
+  assert.equal(response.ok, true, response.error);
+  const { expected } = fillCall(w.calls);
+  const { FILL_HOLD_MS, fillDeadline } = await import(`../extension/background/service-worker.js?deadline=${Math.random()}`);
+  assert.equal(typeof expected.interlockDeadline, 'number');
+  assert.ok(expected.interlockDeadline > before, 'in the future');
+  assert.ok(expected.interlockDeadline < before + FILL_HOLD_MS, 'before the earliest possible expiry');
+  assert.ok(expected.interlockDeadline <= after + FILL_HOLD_MS - 5000, 'with margin');
+  assert.equal(expected.expectedUrl, PAGE);
+  // Short holds keep a margin too, and the deadline is never at or after expiry.
+  for (const hold of [2, 10, 300, 4000, 20000, 120000]) {
+    const at = 1_000_000;
+    const deadline = fillDeadline(at, hold);
+    assert.ok(deadline > at && deadline < at + hold, `${hold}: ${deadline - at}`);
+  }
+  assert.equal(fillDeadline(0, 300), 225);
+  assert.equal(fillDeadline(0, 120000), 115000);
+  // The hold's own timer is installed with the same length the deadline was computed for.
+  const installs = w.calls.filter(c => c?.main === 'installFillInterlock');
+  assert.deepEqual(installs.map(c => c.args), [[FILL_HOLD_MS]]);
+});
+
+test('a fill stopped because the hold was about to end, or the page moved, says how far it got', async () => {
+  for (const [reason, error] of [
+    ['hold-expiring', "Plainhand stopped filling before its hold on this page's Submit button ran out, so nothing more was entered. Check the form, then click Fill this page again or finish it yourself."],
+    ['page-changed', 'This page moved to a different role while Plainhand was filling it, so Plainhand stopped. Check the form, then click Fill this page again.'],
+  ]) {
+    const w = await worker({ fillResult: { url: PAGE, error, reason, filled: [{ id: 'co0', label: 'First Name' }], skipped: [], failed: [] } });
+    const response = await w.send('fill-page');
+    assert.equal(response.ok, false, reason);
+    assert.equal(response.error, `Entered 1 field, then stopped: ${error}`, reason);
+    assert.deepEqual(order(w.calls), ['installFillInterlock', 'fill', 'releaseFillInterlock'], `${reason}: the hold is still released`);
+  }
+});
+
+// Round 5 audit (Codex P1 #2): the routed fragment of the page around an embedded form
+// is part of which role it shows.
+test('an embedded fill passes the form\'s full address and stops when the page around it routes to another role', async () => {
+  const ROUTED = 'https://careers.acme.example/openings?gh_jid=4012345#/jobs/1';
+  const ok = await embeddedIn(ROUTED);
+  const fine = await ok.send('fill-page');
+  assert.equal(fine.ok, true, fine.error);
+  assert.equal(fillCall(ok.calls).expected.expectedUrl, EMBED);
+  // Moved before the fill: nothing is entered, no hold is set.
+  const early = await embeddedIn(ROUTED, { topUrls: ['https://careers.acme.example/openings?gh_jid=4012345#/jobs/2'] });
+  const refused = await early.send('fill-page');
+  assert.equal(refused.ok, false);
+  assert.match(refused.error, /page around this form changed since Plainhand read it, so nothing was entered/);
+  assert.equal(fillCall(early.calls), undefined);
+  assert.equal(early.calls.some(c => c?.main === 'installFillInterlock'), false);
+  // A plain anchor (#apply) is the same page.
+  const anchor = await embeddedIn('https://careers.acme.example/openings?gh_jid=4012345', { topUrls: ['https://careers.acme.example/openings?gh_jid=4012345#apply'] });
+  assert.equal((await anchor.send('fill-page')).ok, true);
+  // Moved during the fill: reported with how far it got, the hold still released.
+  const late = await embeddedIn(ROUTED, { topUrls: [ROUTED, 'https://careers.acme.example/openings?gh_jid=4012345#!/jobs/2'] });
+  const moved = await late.send('fill-page');
+  assert.equal(moved.ok, false);
+  assert.match(moved.error, /^Entered \d+ fields?, then stopped: The page around this form moved to a different role/);
+  assert.deepEqual(order(late.calls).slice(-2), ['releaseFillInterlock', 'releaseFillInterlock']);
+  // A trailing slash or #! does not make another route.
+  const same = await embeddedIn(ROUTED, { topUrls: [ROUTED, 'https://careers.acme.example/openings?gh_jid=4012345#!/jobs/1/'] });
+  assert.equal((await same.send('fill-page')).ok, true);
+});
+
+test('an embedded fill is refused when the top frame cannot be bound to its document', async () => {
+  const w = await worker({ reads: [
+    { frameId: 0, result: { url: 'https://careers.acme.example/openings?gh_jid=4012345', title: 'Acme', top: true, frames: [EMBED], fields: [] } },
+    { frameId: 4, documentId: 'doc-form', result: { ...READ, url: EMBED, top: false } },
+  ] });
+  const response = await w.send('fill-page');
+  assert.equal(response.ok, false);
+  assert.match(response.error, /lost track of the page around this form, so nothing was entered/);
+  assert.equal(fillCall(w.calls), undefined, 'nothing is filled');
+  assert.equal(w.calls.some(c => c?.check || c?.main), false, 'nothing is sent to an unbound frame 0');
 });
