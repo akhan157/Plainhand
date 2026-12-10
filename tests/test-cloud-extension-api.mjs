@@ -314,7 +314,7 @@ test('an explicit posting id in the query decides the posting before any shared 
   const listing = [{ id: 'list', url: 'https://acme.example/openings' }];
   assert.equal(matchJob(listing, 'https://acme.example/openings?gh_jid=10001'), null);
   // The queryless path is never a key once the query names a posting.
-  assert.equal(postingKeys('https://acme.example/openings?gh_jid=10001').keys.includes('https://acme.example/openings'), false);
+  assert.equal(new Set(postingKeys('https://acme.example/openings?gh_jid=10001').keys).has('https://acme.example/openings'), false);
   // Other query ids behave the same way, and two different ids in one address match nothing.
   const generic = [{ id: 'g', url: 'https://jobs.acme.example/apply?job_id=A-17' }];
   assert.equal(matchJob(generic, 'https://jobs.acme.example/apply?job_id=A-18'), null);
