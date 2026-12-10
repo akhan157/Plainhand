@@ -165,7 +165,7 @@ test('signed-out landing page renders cleanly without errors and passes axe', as
   const response = await page.goto(app.base + '/');
   expect(response.status()).toBe(200);
   await expect(page.getByRole('heading', { level: 1, name: /Your job applications/ })).toBeVisible();
-  await expect(page.getByRole('link', { name: 'Get started' }).first()).toHaveAttribute('href', '/signin');
+  await expect(page.getByRole('link', { name: 'Install on your computer' }).first()).toHaveAttribute('href', '#install');
   await page.getByRole('tab', { name: 'Cover letter', exact: true }).click();
   await expect(page.getByText('Dear Northstar Robotics hiring team,')).toBeVisible();
   await cleanAxe(page);
