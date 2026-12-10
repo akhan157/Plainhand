@@ -454,6 +454,9 @@ async function fillPage(tab) {
     if (!holding) throw new Error('Plainhand could not hold this page\'s Submit button while filling, so nothing was entered. Reload the page and click Fill this page again.');
     // The fill stops writing before the earliest hold could expire.
     const interlockDeadline = fillDeadline(holding.installedAt, FILL_HOLD_MS);
+    // No hold can expire earlier than this; the content script's own submit listener lets
+    // submits through from then on, with the page-world hold, even on a busy page.
+    const holdExpiresAt = holding.installedAt + FILL_HOLD_MS;
     try {
       // The page around an embedded form can route to another role while the holds go
       // on (the form's own frame keeps its address). Looked at again now, with every
@@ -470,7 +473,7 @@ async function fillPage(tab) {
         func: (fields, answers, identity, files, expected) => globalThis.__plainhand ? globalThis.__plainhand.fill({ fields, answers, identity, files, ...expected }) : null,
         // The full address, routed fragment (#/jobs/1) included: the content script
         // refuses to write once the frame routes to another role.
-        args: [fields, plan.answers, plan.identity, files, { expectedUrl: main.url, expectedOrigin, interlockDeadline }],
+        args: [fields, plan.answers, plan.identity, files, { expectedUrl: main.url, expectedOrigin, interlockDeadline, holdExpiresAt }],
       });
       for (const frame of fill || []) if (frame?.result) results.push(frame.result);
       // The page around an embedded form, looked at again while the hold is still on:

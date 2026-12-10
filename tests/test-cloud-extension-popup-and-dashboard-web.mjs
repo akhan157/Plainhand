@@ -2006,3 +2006,43 @@ test('an overlapping fill is refused, and only the fill that set the hold can en
     await shim.close();
   } finally { await browser.close(); }
 });
+
+// Round 8 audit (Codex P2): the page-world hold lets a submit through once its time is up,
+// even on a page that keeps its thread busy past it, but the content script's own
+// document listener still cancelled that submit until the fill finished. The worker now
+// passes the hold's expiry (holdExpiresAt) and that listener checks the clock too, so both
+// release together. Here an input handler keeps the thread busy for 150 ms past a 100 ms
+// hold, then dispatches a submit before yielding to the event loop.
+test('an expired hold lets a submit through both the page-world and the content-script listener on a busy page', { timeout: 60000 }, async () => {
+  const browser = attachBrowserCoverage(await chromium.launch({ headless: true }), 'cloud-extension-fill-hold-expiry');
+  const { hold, unhold } = await workerInterlock();
+  const BUSY_SUBMIT = `<script>
+    document.addEventListener('DOMContentLoaded', () => document.getElementById('first').addEventListener('input', () => {
+      const start = performance.now();
+      while (performance.now() - start < 150) { /* the page keeps the thread busy */ }
+      window.__submitEvent = document.getElementById('app').dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    }));
+  </script>`;
+  try {
+    // Expired: the submit reaches the form, cancelled by neither listener.
+    const expired = await guardPage(browser, BUSY_SUBMIT);
+    const installedAt = Date.now();
+    assert.equal(await hold(expired.page, 100, 'fill-expiry'), true);
+    const result = await expired.run({ holdExpiresAt: installedAt + 100 });
+    const dom = await expired.dom();
+    assert.equal(dom.submitted, 1, `the submit reached the form: ${JSON.stringify(result)}`);
+    assert.equal(await expired.page.evaluate(() => window.__submitEvent), false, 'only the form\'s own handler cancelled it (preventDefault in onsubmit)');
+    assert.notEqual(result.reason, 'submit-blocked', JSON.stringify(result));
+    assert.equal(await expired.page.evaluate(() => typeof window.__plainhandFillInterlock), 'undefined', 'the page-world hold ended');
+    await expired.page.close();
+
+    // Within the hold's time, the same submit is still blocked by both, and the fill stops.
+    const live = await guardPage(browser, BUSY_SUBMIT);
+    assert.equal(await hold(live.page, 60000, 'fill-live-expiry'), true);
+    const blocked = await live.run({ holdExpiresAt: Date.now() + 60000 });
+    assert.equal((await live.dom()).submitted, 0, 'nothing was sent');
+    assert.equal(blocked.reason, 'submit-blocked', JSON.stringify(blocked));
+    await unhold(live.page, 'fill-live-expiry');
+    await live.page.close();
+  } finally { await browser.close(); }
+});

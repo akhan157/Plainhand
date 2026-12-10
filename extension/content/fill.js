@@ -139,8 +139,13 @@
   let filling = false;
   const BLOCKED_EVENT = 'plainhand:blocked-submit';
   const BLOCKED_SUBMIT = 'Something on this page tried to send the application while Plainhand was filling it. Plainhand blocked it and stopped, so nothing was sent. Check the form, finish it yourself, and submit it yourself when you are ready.';
+  // holdExpiresAt (epoch ms) is when the service worker's page-world hold ends. Checked
+  // here synchronously, against the clock: on a page that keeps its thread busy past that
+  // moment, this listener lets the submit through at the same instant the page-world one
+  // does, instead of still cancelling it until its own timers run.
+  let holdExpiresAt = null;
   function holdSubmit(event) {
-    if (!filling) return;
+    if (!filling || (holdExpiresAt && Date.now() >= holdExpiresAt)) return;
     event.preventDefault();
     event.stopImmediatePropagation();
     blockedSubmits++;
@@ -229,7 +234,13 @@
     submitGuard();
     guard();
     nativeSet(el, 'value', options[index].value);
-    fire(el, 'input', 'change');
+    wroteText = true;
+    fire(el, 'input');
+    // Like setText: an input handler may route the page, show a security check or try to
+    // send the form. Look again before firing change on what may now be a stale field.
+    submitGuard();
+    guard();
+    fire(el, 'change');
     return el.value === options[index].value ? 'filled' : 'failed';
   }
 
@@ -416,7 +427,9 @@
   //            identity: [id] (name fields Plainhand may fill despite a sensitive word),
   //            files: { resume?: { name, base64 }, cover?: { name, base64 } },
   //            expectedUrl?, expectedOrigin? (the page the plan was made for),
-  //            interlockDeadline? (epoch ms: nothing is written from then on) }
+  //            interlockDeadline? (epoch ms: nothing is written from then on),
+  //            holdExpiresAt? (epoch ms: the page-world hold's own expiry; this frame's
+  //            submit listener stops cancelling submits then too) }
   // One fill at a time in this document. A second fill() while one runs returns at once,
   // touching no field and leaving the running fill's submit listener and counters alone.
   let fillInFlight = false;
@@ -431,6 +444,8 @@
     filling = true;
     const deadline = Number(request?.interlockDeadline);
     bounds = { expectedUrl: request?.expectedUrl, expectedOrigin: request?.expectedOrigin, deadline: Number.isFinite(deadline) && deadline > 0 ? deadline : null };
+    const expires = Number(request?.holdExpiresAt);
+    holdExpiresAt = Number.isFinite(expires) && expires > 0 ? expires : null;
     document.addEventListener('submit', holdSubmit, true);
     document.addEventListener(BLOCKED_EVENT, noteBlocked, true);
     try {
@@ -441,6 +456,7 @@
     } finally {
       filling = false;
       bounds = null;
+      holdExpiresAt = null;
       document.removeEventListener('submit', holdSubmit, true);
       document.removeEventListener(BLOCKED_EVENT, noteBlocked, true);
     }

@@ -13,7 +13,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import http from 'node:http';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { isLockStale, isUpdateLockActive } from '../lib/update-lock.mjs';
+import { installLockPath, isLockStale, isUpdateLockActive } from '../lib/update-lock.mjs';
 
 import { normalizeReportLink } from '../lib/tracker-links.mjs';
 import { classifyLiveness, stripHtmlToText } from '../lib/liveness-core.mjs';
@@ -1212,7 +1212,7 @@ test('plainhand-update status, migrate and rollback guards work on a synthetic w
 // checkout's code, so PLAINHAND_APP_ROOT can point the real updater at it.
 function linkCode(dir) {
   mkdirSync(path.join(dir, 'lib'), { recursive: true });
-  for (const file of ['plainhand-update.mjs', 'update-lock.mjs', 'npm-command.mjs']) {
+  for (const file of ['plainhand-update.mjs', 'update-lock.mjs', 'npm-command.mjs', 'process-tree.mjs']) {
     symlinkSync(path.join(ROOT, 'lib', file), path.join(dir, 'lib', file));
   }
   symlinkSync(path.join(ROOT, 'plainhand'), path.join(dir, 'plainhand'));
@@ -1463,10 +1463,11 @@ test('score-calibration writes a calibration report for a workspace', () => {
 
 // ── round 4 audit: the CLI updater and a running server ──────────────────────
 
-// Like run(), but asynchronous, so a loopback server in this process can answer it.
+// Like run(), but asynchronous, so a loopback server in this process can answer it. An
+// absolute `script` runs that file instead of this checkout's lib/ copy.
 function runAsync(script, args = [], { env = {}, cwd = TMP, timeout = 120000 } = {}) {
   return new Promise(resolve => {
-    const child = spawn(process.execPath, [path.join(LIB, script), ...args], {
+    const child = spawn(process.execPath, [path.isAbsolute(script) ? script : path.join(LIB, script), ...args], {
       cwd,
       env: { ...process.env, PATH: `${FAKEBIN}${path.delimiter}${process.env.PATH}`, CAREER_OPS_TRACKER: '', CAREER_OPS_ADDITIONS: '', CAREER_OPS_ROOT: '', ...env },
       stdio: ['ignore', 'pipe', 'pipe'],
@@ -1828,5 +1829,219 @@ test('plainhand-update treats a local-api.json with a reused pid as stale, not a
     assert.doesNotMatch(result.out, /Plainhand is running/, `${label}: ${result.out}`);
     assert.equal(result.status, 0, `${label}: ${result.out}`);
     assert.equal(git(app, 'rev-parse', 'HEAD'), git(app, 'rev-parse', 'v1.1.0'), `${label}: the update went ahead`);
+  }
+});
+
+// ── round 8 audit ────────────────────────────────────────────────────────────
+
+// Codex P1 #1: a rollback to v1.4.0, whose plainhand/local-update.mjs has no
+// stopProcessTree, used to import the stop helper from the checked-out (older) tree once
+// npm ci had to be stopped, and crashed with "stopProcessTree is not a function" before
+// recording anything. The updater here is a real copy inside the checkout (not a link to
+// this repository's code), so it resolves its helpers from the checkout's own files.
+const OLD_LOCAL_UPDATE = '// Plainhand 1.4.0: this release has no stopProcessTree.\nexport const NPM_CI_TIMEOUT_MS = 420000;\n';
+function copyUpdater(app, files) {
+  mkdirSync(path.join(app, 'lib'), { recursive: true });
+  for (const file of files) writeFileSync(path.join(app, 'lib', file), readFileSync(path.join(ROOT, 'lib', file)));
+}
+test('Windows: a rollback to v1.4.0 stops npm ci with the running release\'s code and ends stuck, keeping both locks', { skip: process.platform === 'win32', timeout: 180000 }, async () => {
+  const { env, taskkillLog, npmCount } = windowsStuckSetup('v140-rollback');
+  const app = gitRepo('ph-v140', { VERSION: '1.4.0\n', 'package-lock.json': '{"v":140}\n', 'plainhand/local-update.mjs': OLD_LOCAL_UPDATE });
+  copyUpdater(app, ['plainhand-update.mjs', 'update-lock.mjs', 'npm-command.mjs']);
+  git(app, 'add', '-A');
+  git(app, 'commit', '-q', '-m', '1.4.0');
+  git(app, 'tag', 'v1.4.0');
+  // The current release: its own updater and helpers, and the real plainhand/ code, each
+  // entry linked on its own. (A link for the whole folder would let Node's cached
+  // resolution of it reach this repository's plainhand/ even after the checkout swaps it.)
+  rmSync(path.join(app, 'plainhand'), { recursive: true, force: true });
+  mkdirSync(path.join(app, 'plainhand'));
+  for (const entry of readdirSync(path.join(ROOT, 'plainhand'))) symlinkSync(path.join(ROOT, 'plainhand', entry), path.join(app, 'plainhand', entry));
+  copyUpdater(app, ['plainhand-update.mjs', 'update-lock.mjs', 'npm-command.mjs', 'process-tree.mjs']);
+  write(path.join(app, 'VERSION'), '1.5.0\n');
+  write(path.join(app, 'package-lock.json'), '{"v":150}\n');
+  git(app, 'add', '-A');
+  git(app, 'commit', '-q', '-m', '1.5.0');
+  git(app, 'tag', 'v1.5.0');
+  const ws = workspace('ph-v140-data');
+  const result = await runAsync(path.join(app, 'lib', 'plainhand-update.mjs'), ['rollback', '--version', 'v1.4.0', '--data-root', ws], { timeout: 170000, env: { ...env, PLAINHAND_APP_ROOT: app } });
+  assert.equal(result.status, 1, result.out);
+  assert.doesNotMatch(result.out, /TypeError|is not a function/, 'the stop helper was not loaded from the older checkout');
+  assert.match(result.stderr, /npm ci could not be confirmed stopped/, result.out);
+  assert.match(result.stderr, /^stuck: UPDATE_STUCK$/m, result.out);
+  assert.equal(git(app, 'rev-parse', 'HEAD'), git(app, 'rev-parse', 'v1.4.0'), 'the code was left where the rollback stopped');
+  assert.equal(read(path.join(app, 'plainhand', 'local-update.mjs')), OLD_LOCAL_UPDATE, 'the checkout really is the older release now');
+  assert.equal(npmCount(), 1, 'no second npm ci ran');
+  const calls = read(taskkillLog).split('\n').filter(Boolean);
+  assert.ok(calls.includes('snapshot'), 'the running release\'s stopProcessTree took the process snapshot');
+  const journal = readdirSync(path.join(ws, 'data/plainhand/backups')).filter(name => name.startsWith('update-'))
+    .map(name => JSON.parse(read(path.join(ws, 'data/plainhand/backups', name, 'UPDATE.json')))).find(entry => entry.kind === 'rollback');
+  assert.equal(journal.status, 'rolling-back');
+  assert.equal(journal.stuck, true);
+  const locks = { workspace: path.join(ws, 'data/plainhand/update.lock'), install: path.join(app, '.git', 'plainhand-install.lock') };
+  for (const file of Object.values(locks)) assert.equal(JSON.parse(read(file)).stuck, true, 'marked stuck');
+  assertLocksHeldAfterExit(locks, 'rollback to v1.4.0');
+});
+
+// Codex P1 #4, Claude P2: the launch time is taken before spawn(), not after it returns.
+// spawn() is slowed down here (a preload wraps it), and the process snapshot lists an
+// orphan born after spawn() started but before it returned. Taken after spawn(), the
+// launch time made that orphan look older than the launch, so it was ignored and the
+// update carried on; now it keeps the run stuck.
+const SPAWN_DELAY_PRELOAD = `Object.defineProperty(process, 'platform', { value: 'win32' });
+import cp from 'node:child_process';
+import { syncBuiltinESMExports } from 'node:module';
+import { writeFileSync } from 'node:fs';
+const original = cp.spawn;
+cp.spawn = function (...args) {
+  const at = Date.now();
+  const child = original.apply(this, args);
+  if (process.env.SPAWN_AT_FILE) writeFileSync(process.env.SPAWN_AT_FILE, String(at));
+  const until = Date.now() + 400;
+  while (Date.now() < until) { /* spawn() returns late */ }
+  return child;
+};
+syncBuiltinESMExports();
+`;
+const QUICK_NPM_CLI = "require('node:fs').appendFileSync(process.env.NPM_RUNS, process.argv.slice(2).join(' ') + '\\n');\n";
+const SPAWN_GAP_SNAPSHOT = "const fs = require('node:fs'); const rows = [{ ProcessId: 4, ParentProcessId: 0, Created: 1 }]; try { const at = Number(fs.readFileSync(process.env.SPAWN_AT_FILE, 'utf8')); if (at > 0) rows.push({ ProcessId: 999990, ParentProcessId: 999989, Created: (at + 200 + 11644473600000) * 10000 }); } catch {} process.stdout.write(JSON.stringify(rows));";
+test('Windows: a descendant born while spawn() was still returning is not excluded by the launch cutoff', { skip: process.platform === 'win32', timeout: 180000 }, async () => {
+  const { app, ws, env, npmCount, locks, taskkillLog } = windowsStuckSetup('spawn-gap');
+  const bin = path.dirname(taskkillLog);
+  const preload = path.join(bin, 'preload-spawn-delay.mjs');
+  // npm_execpath must name an npm-cli.js.
+  mkdirSync(path.join(bin, 'quick'), { recursive: true });
+  const npmCli = path.join(bin, 'quick', 'npm-cli.js');
+  writeFileSync(preload, SPAWN_DELAY_PRELOAD);
+  writeFileSync(npmCli, QUICK_NPM_CLI);
+  const spawnAt = path.join(bin, 'spawn-at');
+  const result = await runAsync('plainhand-update.mjs', ['apply', '--version', 'v1.1.0', '--no-migrate', '--data-root', ws], {
+    timeout: 170000,
+    env: { ...env, NODE_OPTIONS: `--import=${pathToFileURL(preload).href}`, npm_execpath: npmCli, SNAPSHOT_SCRIPT: SPAWN_GAP_SNAPSHOT, SPAWN_AT_FILE: spawnAt, PLAINHAND_NPM_CI_TIMEOUT_MS: '60000' },
+  });
+  assert.ok(Number(read(spawnAt)) > 0, 'the slowed spawn() ran');
+  assert.equal(npmCount(), 1, `npm ci ran and finished: ${result.out}`);
+  assert.equal(result.status, 1, result.out);
+  assert.match(result.stderr, /npm ci could not be confirmed stopped/, result.out);
+  assert.match(result.stderr, /^stuck: UPDATE_STUCK$/m, result.out);
+  assert.doesNotMatch(result.out, /"status":"updated"|Plainhand 1\.1\.0 installed/, 'the update did not carry on');
+  assert.equal(git(app, 'rev-parse', 'HEAD'), git(app, 'rev-parse', 'v1.1.0'), 'the checkout was not switched back under a possible orphan');
+  assertLocksHeldAfterExit(locks(), 'spawn gap');
+});
+
+// Codex P1 #3: an installed copy's update and rollback run install.sh / install.ps1, which
+// runs its own npm ci. Both locks are armed before the installer starts, it runs in its
+// own process group, and SIGTERM (the in-app updater's stop) or Ctrl+C stops it the same
+// way as npm ci before the CLI exits.
+function installerApp(label, script) {
+  const app = path.join(workspace(label), 'app');
+  mkdirSync(app, { recursive: true });
+  linkCode(app);
+  write(path.join(app, 'VERSION'), '1.0.0\n');
+  write(path.join(app, 'plainhand-server.mjs'), 'export function createPlainhand() {}\n');
+  write(path.join(app, 'bin', 'plainhand.mjs'), '');
+  write(path.join(app, 'install.sh'), script);
+  write(path.join(app, 'install.ps1'), script);
+  return app;
+}
+// The installer records both locks as it finds them, then runs until it is stopped.
+const HANGING_INSTALLER = 'cat "$WS_LOCK" "$INSTALL_LOCK" >> "$ARM_LOG"\necho started >> "$INSTALLER_RUNS"\nexec sleep 600\n';
+// The same, with a SIGTERM-ignoring helper in its group and SIGTERM ignored itself.
+const STUBBORN_INSTALLER = 'cat "$WS_LOCK" "$INSTALL_LOCK" >> "$ARM_LOG"\nnode -e "$STUBBORN_NPM_SCRIPT" &\ntrap \'\' TERM\necho started >> "$INSTALLER_RUNS"\nwhile :; do sleep 1; done\n';
+// A fake PowerShell that also runs `-File <script>` (the installer) with sh.
+const FAKE_POWERSHELL_WITH_FILE = "#!/bin/sh\ncase \"$4\" in -File) exec sh \"$5\";; *Win32_OperatingSystem*) echo 2026-12-10T08:00:00.0000000Z; exit 0;; *ProcessId=*) exit 0;; esac\necho snapshot >> \"$TASKKILL_LOG\"\nexec node -e \"$SNAPSHOT_SCRIPT\"\n";
+function startInstallerRun(app, ws, extraEnv, command = ['apply', '--version', 'v1.5.0']) {
+  const logs = path.join(path.dirname(app), 'logs');
+  mkdirSync(path.join(logs, 'tmp'), { recursive: true });
+  const armLog = path.join(logs, 'arm.log');
+  const runs = path.join(logs, 'runs.log');
+  writeFileSync(armLog, '');
+  writeFileSync(runs, '');
+  const lockFiles = { workspace: path.join(ws, 'data/plainhand/update.lock'), install: installLockPath(app) };
+  const child = spawn(process.execPath, [path.join(LIB, 'plainhand-update.mjs'), ...command, '--data-root', ws], {
+    cwd: TMP, stdio: ['ignore', 'pipe', 'pipe'],
+    env: {
+      ...process.env, CAREER_OPS_TRACKER: '', CAREER_OPS_ADDITIONS: '', CAREER_OPS_ROOT: '',
+      PATH: `${FAKEBIN}${path.delimiter}${process.env.PATH}`,
+      PLAINHAND_APP_ROOT: app, TMPDIR: path.join(logs, 'tmp'), TEMP: path.join(logs, 'tmp'), TMP: path.join(logs, 'tmp'),
+      WS_LOCK: lockFiles.workspace, INSTALL_LOCK: lockFiles.install, ARM_LOG: armLog, INSTALLER_RUNS: runs,
+      ...extraEnv,
+    },
+  });
+  let stdout = '', stderr = '';
+  child.stdout.on('data', chunk => { stdout += chunk; });
+  child.stderr.on('data', chunk => { stderr += chunk; });
+  const closed = new Promise(resolve => child.once('close', code => resolve({ code, stdout, stderr, out: stdout + stderr })));
+  const started = async () => {
+    const deadline = Date.now() + 60_000;
+    while (!read(runs).trim() && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 50));
+    assert.ok(read(runs).trim(), `the installer started: ${stdout}${stderr}`);
+  };
+  // Both locks as the installer found them when it started.
+  const armedAtStart = () => read(armLog).trim().split('\n').filter(Boolean).map(line => JSON.parse(line));
+  return { child, closed, started, armedAtStart, lockFiles, runs };
+}
+
+test('an installed copy\'s update arms both locks before the installer and stops its whole group on SIGTERM before exiting', { skip: process.platform === 'win32', timeout: 120000 }, async () => {
+  const app = installerApp('ph-installer-sigterm', STUBBORN_INSTALLER);
+  const ws = workspace('ph-installer-sigterm-data');
+  const children = path.join(path.dirname(app), 'grandchildren');
+  const markers = path.join(path.dirname(app), 'markers');
+  writeFileSync(children, '');
+  writeFileSync(markers, '');
+  const run = startInstallerRun(app, ws, { PLAINHAND_NPM_KILL_GRACE_MS: '300', STUBBORN_NPM_SCRIPT: STUBBORN_NPM_GRANDCHILD, NPM_GRANDCHILDREN: children, NPM_MARKERS: markers });
+  await run.started();
+  const armed = run.armedAtStart();
+  assert.equal(armed.length, 2, 'both locks were there when the installer started');
+  for (const holder of armed) assert.equal(holder.durable, true, `armed before the installer started: ${JSON.stringify(holder)}`);
+  const deadline = Date.now() + 30_000;
+  while (!read(children).trim() && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 50));
+  run.child.kill('SIGTERM');
+  const { code, out } = await run.closed;
+  assert.equal(code, 143, out);
+  assert.match(out, /Stopping the installer before exiting \(SIGTERM\)/);
+  assert.match(out, /The update was stopped \(SIGTERM\) while the installer ran; the installer was stopped/);
+  assert.doesNotMatch(out, /stuck: UPDATE_STUCK/);
+  const pids = read(children).split('\n').filter(Boolean).map(Number);
+  assert.ok(pids.length >= 1, 'the installer\'s helper did start');
+  for (const pid of pids) assert.throws(() => process.kill(pid, 0), error => error.code === 'ESRCH', `the installer's helper ${pid} was stopped before the CLI exited`);
+  const size = readFileSync(markers).length;
+  await new Promise(resolve => setTimeout(resolve, 200));
+  assert.equal(readFileSync(markers).length, size, 'nothing the installer started wrote after the CLI exited');
+  // Confirmed stopped: the locks are released and the journal is left for the next run.
+  assert.equal(existsSync(run.lockFiles.workspace), false, 'the workspace lock was released');
+  assert.equal(existsSync(run.lockFiles.install), false, 'the install lock was released');
+  const journals = readdirSync(path.join(ws, 'data/plainhand/backups')).filter(name => name.startsWith('update-'));
+  assert.equal(JSON.parse(read(path.join(ws, 'data/plainhand/backups', journals[0], 'UPDATE.json'))).status, 'installing', 'left for the next run to settle');
+});
+
+test('Windows: an installer that cannot be confirmed stopped after SIGTERM keeps both locks stuck, in update and in rollback', { skip: process.platform === 'win32', timeout: 240000 }, async () => {
+  for (const command of [['apply', '--version', 'v1.5.0'], ['rollback', '--version', 'v0.9.0']]) {
+    const label = command[0];
+    const { env, taskkillLog } = windowsStuckSetup(`installer-${label}`);
+    writeFileSync(path.join(path.dirname(taskkillLog), 'powershell.exe'), FAKE_POWERSHELL_WITH_FILE);
+    const app = installerApp(`ph-installer-win-${label}`, HANGING_INSTALLER);
+    const ws = workspace(`ph-installer-win-${label}-data`);
+    const run = startInstallerRun(app, ws, { ...env, PLAINHAND_APP_ROOT: app, PATH: `${env.PATH}` }, command);
+    await run.started();
+    for (const holder of run.armedAtStart()) assert.equal(holder.durable, true, `${label}: armed before the installer started`);
+    assert.equal(run.armedAtStart().length, 2);
+    run.child.kill('SIGTERM');
+    const { code, out, stderr } = await run.closed;
+    assert.equal(code, 143, `${label}: ${out}`);
+    assert.match(stderr, /Stopping the installer before exiting \(SIGTERM\)/, out);
+    assert.match(stderr, /the installer could not be confirmed stopped/, out);
+    assert.match(stderr, /^stuck: UPDATE_STUCK$/m, out);
+    const calls = read(taskkillLog).split('\n').filter(Boolean);
+    assert.ok(calls.includes('snapshot'), `${label}: the installer's process tree was checked`);
+    assert.ok(calls.some(line => /^\/PID \d+ \/T \/F$/.test(line)), `${label}: taskkill was asked to end the installer's tree`);
+    assert.ok(!calls.some(line => line.includes('999990')), `${label}: the possible orphan was never killed blindly`);
+    for (const file of Object.values(run.lockFiles)) assert.equal(JSON.parse(read(file)).stuck, true, `${label}: marked stuck`);
+    assertLocksHeldAfterExit(run.lockFiles, `installer ${label}`);
+    const journal = readdirSync(path.join(ws, 'data/plainhand/backups')).filter(name => name.startsWith('update-'))
+      .map(name => JSON.parse(read(path.join(ws, 'data/plainhand/backups', name, 'UPDATE.json'))))[0];
+    assert.equal(journal.status, label === 'apply' ? 'installing' : 'rolling-back', `${label}: the journal stays unfinished`);
+    assert.equal(journal.stuck, true);
+    assert.equal(read(run.runs).trim().split('\n').length, 1, `${label}: the installer ran once`);
   }
 });

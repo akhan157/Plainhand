@@ -342,7 +342,7 @@ test('update never downgrades a newer checkout or switches to a release without 
     await mkdir(path.join(root, 'lib'), { recursive: true });
     await writeFile(path.join(root, 'lib', 'plainhand-update.mjs'), updater);
     // The updater's own helpers ship beside it.
-    for (const helper of ['npm-command.mjs', 'update-lock.mjs']) {
+    for (const helper of ['npm-command.mjs', 'update-lock.mjs', 'process-tree.mjs']) {
       await writeFile(path.join(root, 'lib', helper), await readFile(path.join(ROOT, 'lib', helper), 'utf8'));
     }
     await writeFile(path.join(root, 'VERSION'), '1.0.0\n');
