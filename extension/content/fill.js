@@ -9,7 +9,7 @@
 //
 // It never submits. While fill() runs it holds a submission interlock: a capture-phase
 // submit listener that cancels any submit event, and (installed by the service worker
-// in the page's own world) a hold on form.submit() and form.requestSubmit(). A page
+// in the page's own world) a hold on native form-submission methods. A page
 // whose own handler tries to send the form when Plainhand picks an option or types a
 // value is stopped there, and fill() stops too and says so. The interlock is removed
 // when fill() ends, so the candidate's own Submit click works normally afterward.
@@ -126,7 +126,7 @@
   }
   // ── submission interlock ────────────────────────────────────────────────────
   // Counts every submit the page tried while fill() was running. The service worker's
-  // page-world hold on form.submit()/requestSubmit() reports through the same counter
+  // page-world hold on native form-submission methods reports through the same counter
   // with a 'plainhand:blocked-submit' event on the document.
   let blockedSubmits = 0;
   let filling = false;
@@ -143,8 +143,8 @@
   function submitGuard() { if (blockedSubmits > 0) throw new SubmitStop(BLOCKED_SUBMIT); }
 
   function press(el) {
-    submitGuard();
     if (!safeToClick(el)) return false;
+    submitGuard();
     // A security check that appeared since the last look stops the click.
     guard();
     const opts = { bubbles: true, cancelable: true, composed: true, view: window, button: 0 };
