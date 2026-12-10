@@ -12,7 +12,7 @@ import { fixtureProviders } from '../plainhand/test-fixtures.mjs';
 import http from 'node:http';
 import { Workspace } from '../plainhand/store.mjs';
 import { MemoryStorage } from '../plainhand/storage.mjs';
-import { PAIRING_FILE, extensionCaller, createLocalExtension } from '../plainhand/local-extension.mjs';
+import { PAIRING_FILE, extensionCaller, createLocalExtension, knownExtensionIds } from '../plainhand/local-extension.mjs';
 import { seedApprovedRoles, RESUME_BYTES, WHY_QUESTION, WHY_ANSWER } from './extension-fixture.mjs';
 
 const EXT = 'chrome-extension://abcdefghijklmnopabcdefghijklmnop';
@@ -233,4 +233,232 @@ test('an unanswered connection request expires', async () => {
     assert.match((await claim.json()).error, /expired/);
     assert.equal((await post('/api/extension/pair/start', { challenge: 'short' })).status, 400);
   } finally { await new Promise(resolve => server.close(resolve)); }
+});
+
+// ── Pairing-file changes run one at a time ──────────────────────────────────
+// A standalone local extension whose workspace reads can be watched and whose lock can
+// be held, so the interleavings that used to lose or restore a browser are forced.
+async function standalone({ knownIds = '' } = {}) {
+  const inner = new Workspace('memory', { storage: new MemoryStorage() });
+  const reads = [];
+  const workspace = { read: async (...args) => { reads.push(args[0]); return inner.read(...args); }, write: (...args) => inner.write(...args) };
+  const session = 's'.repeat(64);
+  const ext = createLocalExtension({ workspace, sessionToken: session, version: '9.9.9', knownIds });
+  const server = http.createServer(async (req, res) => { if (!await ext.handle(req, res, new URL(req.url, 'http://127.0.0.1'))) { res.statusCode = 404; res.end(); } });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const call = async (method, route, { body, origin = EXT, token, ui = false } = {}) => {
+    const response = await fetch(base + route, {
+      method,
+      headers: { ...(origin ? { Origin: origin } : {}), ...(token ? { Authorization: `Bearer ${token}` } : {}), ...(ui ? { 'X-Plainhand-Token': session } : {}), ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}) },
+      ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+    });
+    return { status: response.status, json: await response.json().catch(() => null) };
+  };
+  const start = async (origin, verifier) => (await call('POST', '/api/extension/pair/start', { body: { challenge: challengeOf(verifier) }, origin })).json.requestId;
+  const approve = requestId => call('POST', '/api/extension-pairing/approve', { body: { requestId }, origin: null, ui: true });
+  const claim = (origin, requestId, verifier) => call('POST', '/api/extension/pair/claim', { body: { requestId, verifier }, origin });
+  const pair = async (origin = EXT) => {
+    const verifier = `${origin.slice(-8)}`.padEnd(43, 'q');
+    const requestId = await start(origin, verifier);
+    await approve(requestId);
+    return (await claim(origin, requestId, verifier)).json.token;
+  };
+  // Holds the pairing-file lock until release() is called.
+  const hold = () => { let release; const gate = new Promise(resolve => { release = resolve; }); ext.exclusive(() => gate); return release; };
+  const stored = async () => JSON.parse(await inner.read(PAIRING_FILE) || '{"clients":[]}').clients;
+  const close = () => new Promise(resolve => server.close(resolve));
+  return { ext, inner, reads, call, start, approve, claim, pair, hold, stored, close };
+}
+const until = async (check, what) => {
+  for (let i = 0; i < 200; i++) { if (await check()) return; await new Promise(resolve => setTimeout(resolve, 10)); }
+  assert.fail(`timed out waiting for ${what}`);
+};
+
+test('two extensions that claim at the same moment both stay connected', async () => {
+  const s = await standalone();
+  try {
+    const [a, b] = [EXT, OTHER_EXT].map(origin => ({ origin, verifier: origin.slice(-8).padEnd(43, 'c') }));
+    for (const item of [a, b]) { item.requestId = await s.start(item.origin, item.verifier); assert.equal((await s.approve(item.requestId)).status, 200); }
+    // Both claims read the (empty) file before either writes: hold the lock until both are queued.
+    const release = s.hold();
+    const claims = [a, b].map(item => s.claim(item.origin, item.requestId, item.verifier));
+    await new Promise(resolve => setTimeout(resolve, 50));
+    release();
+    const [first, second] = await Promise.all(claims);
+    assert.equal(first.status, 200);
+    assert.equal(second.status, 200);
+    assert.deepEqual((await s.stored()).map(c => c.origin).sort(), [EXT, OTHER_EXT].sort());
+    for (const [item, result] of [[a, first], [b, second]]) assert.equal((await s.call('GET', '/api/extension/health', { origin: item.origin, token: result.json.token })).json.connected, true);
+  } finally { await s.close(); }
+});
+
+test('a request already in flight when a browser is revoked or disconnected never brings it back', async () => {
+  const s = await standalone();
+  try {
+    const token = await s.pair(EXT);
+    const other = await s.pair(OTHER_EXT);
+    const [revokedClient] = (await s.stored()).filter(c => c.origin === EXT);
+    // 1. Revoke is queued first, then an authorized request reads the list (the browser is
+    //    still there) and queues its lastUsedAt note behind the revoke.
+    let release = s.hold();
+    const revoke = s.call('POST', '/api/extension-pairing/revoke', { body: { clientId: revokedClient.id }, origin: null, ui: true });
+    await new Promise(resolve => setTimeout(resolve, 30));
+    const before = s.reads.length;
+    const inFlight = s.call('GET', '/api/extension/health', { token });
+    await until(() => s.reads.length > before, 'the in-flight request to read the list');
+    release();
+    assert.equal((await revoke).json.removed, 1);
+    await inFlight;
+    await until(async () => !(await s.stored()).some(c => c.origin === EXT), 'the revoke');
+    await new Promise(resolve => setTimeout(resolve, 50));
+    assert.deepEqual((await s.stored()).map(c => c.origin), [OTHER_EXT], 'the revoked browser stays revoked');
+    assert.equal((await s.call('GET', '/api/extension/health', { token })).json.connected, false);
+    assert.equal((await s.call('POST', '/api/extension/disconnect', { token })).status, 401);
+
+    // 2. Disconnect from the other browser while its own request is in flight.
+    release = s.hold();
+    const disconnect = s.call('POST', '/api/extension/disconnect', { origin: OTHER_EXT, token: other });
+    const racing = s.call('GET', '/api/extension/health', { origin: OTHER_EXT, token: other });
+    await new Promise(resolve => setTimeout(resolve, 50));
+    release();
+    assert.equal((await disconnect).status, 200);
+    await racing;
+    await new Promise(resolve => setTimeout(resolve, 50));
+    assert.deepEqual(await s.stored(), [], 'nothing writes a disconnected browser back');
+    assert.equal((await s.call('GET', '/api/extension/health', { origin: OTHER_EXT, token: other })).json.connected, false);
+  } finally { await s.close(); }
+});
+
+test('the lastUsedAt note changes only that browser and keeps one connected meanwhile', async () => {
+  const s = await standalone();
+  try {
+    const token = await s.pair(EXT);
+    const release = s.hold();
+    const inFlight = s.call('GET', '/api/extension/health', { token });
+    // A second browser connects while the note is waiting for the lock.
+    const verifier = 'n'.repeat(43);
+    const requestId = await s.start(OTHER_EXT, verifier);
+    await s.approve(requestId);
+    const claim = s.claim(OTHER_EXT, requestId, verifier);
+    await new Promise(resolve => setTimeout(resolve, 50));
+    release();
+    await inFlight;
+    assert.equal((await claim).status, 200);
+    assert.deepEqual((await s.stored()).map(c => c.origin).sort(), [EXT, OTHER_EXT].sort(), 'the note never drops a browser that connected meanwhile');
+  } finally { await s.close(); }
+});
+
+test('a pairing key expires after 90 days with a plain-English reconnect message', async () => {
+  const s = await standalone();
+  try {
+    const token = await s.pair();
+    const [client] = await s.stored();
+    const days = (Date.parse(client.expiresAt) - Date.parse(client.createdAt)) / 86_400_000;
+    assert.equal(days, 90);
+    assert.equal((await s.call('GET', '/api/extension/health', { token })).json.connected, true);
+    await s.inner.write(PAIRING_FILE, JSON.stringify({ version: 1, clients: [{ ...client, expiresAt: new Date(Date.now() - 1000).toISOString() }] }));
+    const health = (await s.call('GET', '/api/extension/health', { token })).json;
+    assert.equal(health.connected, false);
+    assert.equal(health.expired, true);
+    const refused = await s.call('POST', '/api/extension/match', { token, body: { url: 'https://job-boards.greenhouse.io/acme/jobs/4012345' } });
+    assert.equal(refused.status, 401);
+    assert.equal(refused.json.expired, true);
+    assert.match(refused.json.error, /more than 90 days old[\s\S]*Click Connect to local Plainhand/);
+    // A key saved by an older Plainhand (no expiresAt) runs out 90 days after it was made.
+    const { expiresAt, ...legacy } = client;
+    await s.inner.write(PAIRING_FILE, JSON.stringify({ version: 1, clients: [{ ...legacy, createdAt: new Date(Date.now() - 91 * 86_400_000).toISOString() }] }));
+    assert.equal((await s.call('GET', '/api/extension/health', { token })).json.expired, true);
+    await s.inner.write(PAIRING_FILE, JSON.stringify({ version: 1, clients: [{ ...legacy, createdAt: new Date(Date.now() - 10 * 86_400_000).toISOString() }] }));
+    assert.equal((await s.call('GET', '/api/extension/health', { token })).json.connected, true);
+  } finally { await s.close(); }
+});
+
+test('the approval request names the extension ID and says whether it is a published Plainhand build', async () => {
+  assert.deepEqual([...knownExtensionIds(' AbCdefghijklmnopabcdefghijklmnop, bad_id!, ponmlkjihgfedcbaponmlkjihgfedcba ')], ['abcdefghijklmnopabcdefghijklmnop', 'ponmlkjihgfedcbaponmlkjihgfedcba']);
+  assert.equal(knownExtensionIds('').size, 0, 'nothing is trusted until the store assigns an ID');
+  const s = await standalone({ knownIds: 'abcdefghijklmnopabcdefghijklmnop' });
+  try {
+    const known = await s.start(EXT, 'k'.repeat(43));
+    const unknown = await s.start(OTHER_EXT, 'u'.repeat(43));
+    const view = async requestId => (await s.call('GET', `/api/extension-pairing?request=${requestId}`, { origin: null, ui: true })).json.request;
+    assert.deepEqual(await view(known).then(r => [r.extensionId, r.verified]), ['abcdefghijklmnopabcdefghijklmnop', true]);
+    assert.deepEqual(await view(unknown).then(r => [r.extensionId, r.verified]), ['ponmlkjihgfedcbaponmlkjihgfedcba', false]);
+  } finally { await s.close(); }
+  // The connect page shows it in words.
+  const page = await readFile(new URL('../plainhand/web/extension-connect.js', import.meta.url), 'utf8');
+  assert.match(page, /Unverified \/ developer extension \(ID /);
+  assert.match(page, /Published Plainhand extension \(ID /);
+});
+
+// ── The store reviewer's zero-AI demo ───────────────────────────────────────
+// scripts/extension-review-demo.mjs seeds one approved fictional role whose application
+// page is httpbin.org's public test form. A copy of that form is served here (no network)
+// and the real content script fills it with the plan local Plainhand returns.
+const HTTPBIN_FORM = `<!DOCTYPE html><html><head></head><body>
+  <form method="post" action="/post">
+   <p><label>Customer name: <input name="custname"></label></p>
+   <p><label>Telephone: <input type=tel name="custtel"></label></p>
+   <p><label>E-mail address: <input type=email name="custemail"></label></p>
+   <fieldset><legend> Pizza Size </legend>
+    <p><label> <input type=radio name=size value="small"> Small </label></p>
+    <p><label> <input type=radio name=size value="medium"> Medium </label></p>
+   </fieldset>
+   <p><label>Preferred delivery time: <input type=time min="11:00" max="21:00" step="900" name="delivery"></label></p>
+   <p><label>Delivery instructions: <textarea name="comments"></textarea></label></p>
+   <p><button>Submit order</button></p>
+  </form>
+  <script>window.__submitted = 0; document.querySelector('form').addEventListener('submit', e => { e.preventDefault(); window.__submitted++; });</script>
+</body></html>`;
+
+test('the reviewer demo needs no AI: its sample role matches the public test form and fills without submitting', { timeout: 120000 }, async () => {
+  const { seedReviewDemo, REVIEW_FORM, REVIEW_ANSWERS } = await import('../scripts/extension-review-demo.mjs');
+  const { chromium } = await import('playwright');
+  const root = await mkdtemp(path.join(tmpdir(), 'plainhand-review-demo-test-'));
+  const app = await createPlainhand({ root, providers: fixtureProviders, startFeatures: false });
+  await seedReviewDemo(app.workspace);
+  await new Promise(resolve => app.server.listen(0, '127.0.0.1', resolve));
+  const base = `http://127.0.0.1:${app.server.address().port}`;
+  const browser = await chromium.launch({ headless: true });
+  try {
+    const call = async (route, body, token) => (await fetch(base + route, { method: 'POST', headers: { Origin: EXT, 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) }, body: JSON.stringify(body) })).json();
+    const verifier = 'r'.repeat(43);
+    const { requestId } = await call('/api/extension/pair/start', { challenge: challengeOf(verifier) });
+    await fetch(`${base}/api/extension-pairing/approve`, { method: 'POST', headers: { 'X-Plainhand-Token': app.token, 'Content-Type': 'application/json' }, body: JSON.stringify({ requestId }) });
+    const { token } = await call('/api/extension/pair/claim', { requestId, verifier });
+    const { match } = await call('/api/extension/match', { url: REVIEW_FORM }, token);
+    assert.equal(match.packet, 'approved', JSON.stringify(match));
+
+    const page = await browser.newPage();
+    await page.route('**/*', route => route.request().url() === REVIEW_FORM ? route.fulfill({ contentType: 'text/html', body: HTTPBIN_FORM }) : route.abort());
+    await page.goto(REVIEW_FORM);
+    for (const file of ['vendor/plainhand-vendor.js', 'content/fill.js']) await page.addScriptTag({ path: path.join(path.dirname(new URL(import.meta.url).pathname), '../extension', file) });
+    const read = await page.evaluate(() => globalThis.__plainhand.read());
+    // As the service worker's planFields sends them: the field id is the key.
+    const fields = read.fields.filter(f => f.type !== 'time').map(({ id, label, type, required, options }) => ({ key: id, label, type, required, options }));
+    const plan = await call('/api/extension/plan', { jobId: match.jobId, fields }, token);
+    const result = await page.evaluate(request => globalThis.__plainhand.fill(request), { fields: read.fields.filter(f => plan.answers[f.id] !== undefined), answers: plan.answers, identity: plan.identity, files: {}, expectedUrl: REVIEW_FORM, expectedOrigin: new URL(REVIEW_FORM).origin });
+    assert.equal(result.error, undefined, result.error);
+    const values = await page.evaluate(() => ({ name: document.querySelector('[name=custname]').value, comments: document.querySelector('[name=comments]').value, email: document.querySelector('[name=custemail]').value, submitted: window.__submitted, url: location.href }));
+    assert.equal(values.name, REVIEW_ANSWERS[0].answer);
+    assert.equal(values.comments, REVIEW_ANSWERS[1].answer);
+    assert.equal(values.email, 'riley@example.invalid');
+    assert.equal(values.submitted, 0, 'Submit order is never pressed');
+    assert.equal(values.url, REVIEW_FORM);
+    // Reviewer step 4: the console snippet from docs/store/chrome-web-store.md adds pay and
+    // demographic questions; a second Fill leaves both empty.
+    const guide = await readFile(new URL('../docs/store/chrome-web-store.md', import.meta.url), 'utf8');
+    const snippet = guide.match(/```js\n\s*([\s\S]*?)\n\s*```/)[1];
+    await page.evaluate(snippet);
+    const again = await page.evaluate(() => globalThis.__plainhand.read());
+    const againFields = again.fields.filter(f => f.type !== 'time').map(({ id, label, type, required, options }) => ({ key: id, label, type, required, options }));
+    const plan2 = await call('/api/extension/plan', { jobId: match.jobId, fields: againFields }, token);
+    const second = await page.evaluate(request => globalThis.__plainhand.fill(request), { fields: again.fields.filter(f => plan2.answers[f.id] !== undefined), answers: plan2.answers, identity: plan2.identity, files: {}, expectedUrl: REVIEW_FORM, expectedOrigin: new URL(REVIEW_FORM).origin });
+    assert.equal(second.error, undefined);
+    assert.deepEqual(await page.evaluate(() => [document.querySelector('[name=salary]').value, document.querySelector('[name=gender]').value, window.__submitted]), ['', '', 0]);
+  } finally {
+    await browser.close();
+    await app.close();
+    await rm(root, { recursive: true, force: true });
+  }
 });

@@ -1246,3 +1246,173 @@ test('content script reads job details, fills supported controls and keeps exist
     await browser.close();
   }
 });
+
+// ── Content script: security checks, the click guard and the matched page ───────────
+// fill() stops before it types or clicks anything when a CAPTCHA the candidate can see
+// is on the page, ignores the invisible ones application sites preload, never clicks
+// anything but a recognised form control, and enters nothing on a page other than the
+// one Plainhand matched.
+const GUARD_FORM = challenge => `<!doctype html><html><head><title>Apply</title></head><body>
+<form id="app" onsubmit="event.preventDefault(); window.__submitted++">
+  <label for="first">First Name</label><input id="first">
+  <label for="why">Why do you want this role?</label><textarea id="why"></textarea>
+  ${challenge}
+  <button type="submit" id="send">Submit application</button>
+</form>
+<script>
+  window.__submitted = 0; window.__events = []; window.__clicks = 0;
+  for (const t of ['pointerdown', 'mousedown', 'click', 'keydown', 'input', 'change', 'focus']) document.addEventListener(t, e => window.__events.push(t + ':' + (e.target.id || e.target.tagName)), true);
+  document.getElementById('send').addEventListener('click', () => { window.__clicks++; });
+</script></body></html>`;
+
+async function guardPage(browser, challenge, url = 'https://employer.example/apply') {
+  const [vendor, fill] = await Promise.all(['vendor/plainhand-vendor.js', 'content/fill.js'].map(file => readFile(path.join(EXTENSION, file), 'utf8')));
+  const page = await browser.newPage();
+  // The page itself, and an empty document for every vendor frame (no network).
+  await page.route('**/*', route => route.request().url().startsWith(url)
+    ? route.fulfill({ contentType: 'text/html', body: GUARD_FORM(challenge) })
+    : route.fulfill({ contentType: 'text/html', body: '<!doctype html><title>frame</title>' }));
+  await page.goto(url);
+  await page.addScriptTag({ content: vendor });
+  await page.addScriptTag({ content: fill });
+  const read = await page.evaluate(() => globalThis.__plainhand.read());
+  const byLabel = label => read.fields.find(field => field.label === label);
+  const run = (extra = {}) => page.evaluate(request => globalThis.__plainhand.fill(request), {
+    fields: [byLabel('First Name'), byLabel('Why do you want this role?')].filter(Boolean),
+    answers: { [byLabel('First Name').id]: 'Riley', [byLabel('Why do you want this role?').id]: 'I build tested hardware.' },
+    ...extra,
+  });
+  const dom = () => page.evaluate(() => ({ first: document.getElementById('first').value, why: document.getElementById('why').value, submitted: window.__submitted, clicks: window.__clicks, events: window.__events, url: location.href }));
+  return { page, read, byLabel, run, dom };
+}
+
+const VISIBLE_CHALLENGES = {
+  'reCAPTCHA checkbox': '<div class="g-recaptcha" data-sitekey="x"><iframe src="https://www.google.com/recaptcha/api2/anchor?k=x&size=normal" width="304" height="78"></iframe><textarea name="g-recaptcha-response" style="display:none"></textarea></div>',
+  'reCAPTCHA picture puzzle': '<iframe src="https://www.google.com/recaptcha/api2/bframe?k=x" width="400" height="580"></iframe><textarea name="g-recaptcha-response" style="display:none">already-has-a-token</textarea>',
+  'hCaptcha checkbox': '<div class="h-captcha" data-sitekey="x"><iframe src="https://newassets.hcaptcha.com/captcha/v1/abc/static/hcaptcha.html#frame=checkbox" width="303" height="78"></iframe></div>',
+  'Cloudflare Turnstile': '<div class="cf-turnstile" data-sitekey="x" style="width:300px;height:65px"></div>',
+  'Arkose / FunCaptcha': '<iframe src="https://client-api.arkoselabs.com/fc/gc/?token=x" width="400" height="300"></iframe>',
+};
+const SECURITY_CHECK = 'This page has a security check. Complete it yourself, then click Fill this page again.';
+
+test('content script stops at a visible CAPTCHA before it types or clicks anything', { timeout: 90000 }, async () => {
+  const browser = attachBrowserCoverage(await chromium.launch({ headless: true }), 'cloud-extension-fill-challenge');
+  try {
+    for (const [name, challenge] of Object.entries(VISIBLE_CHALLENGES)) {
+      const { page, run, dom } = await guardPage(browser, challenge);
+      await page.evaluate(() => { window.__events.length = 0; });
+      const result = await run();
+      assert.equal(result.error, SECURITY_CHECK, name);
+      assert.equal(result.reason, 'security-check', name);
+      assert.deepEqual([result.filled, result.failed], [[], []], name);
+      const after = await dom();
+      assert.deepEqual({ ...after, url: undefined }, { first: '', why: '', submitted: 0, clicks: 0, events: [], url: undefined }, `${name}: nothing typed, clicked or focused`);
+      await page.close();
+    }
+  } finally { await browser.close(); }
+});
+
+test('content script fills past invisible preloaded CAPTCHA frames and a completed checkbox', { timeout: 60000 }, async () => {
+  const browser = attachBrowserCoverage(await chromium.launch({ headless: true }), 'cloud-extension-fill-challenge');
+  try {
+    for (const [name, challenge] of Object.entries({
+      // Lever preloads hCaptcha frames parked off screen or 1x1 on every form.
+      'Lever invisible hCaptcha': `<div class="h-captcha" data-size="invisible" data-sitekey="x"></div>
+        <iframe src="https://newassets.hcaptcha.com/captcha/v1/abc/static/hcaptcha.html#frame=challenge" style="position:absolute;top:-9999px;left:0;width:400px;height:600px"></iframe>
+        <iframe src="https://newassets.hcaptcha.com/captcha/v1/abc/static/hcaptcha.html#frame=checkbox" width="1" height="1"></iframe>
+        <iframe src="https://newassets.hcaptcha.com/captcha/v1/abc/static/hcaptcha.html#frame=challenge" style="visibility:hidden;width:400px;height:600px"></iframe>`,
+      // Greenhouse's invisible reCAPTCHA shows only its corner badge.
+      'invisible reCAPTCHA badge': '<div class="grecaptcha-badge" style="width:256px;height:60px;position:fixed;bottom:14px;right:0"><iframe src="https://www.google.com/recaptcha/api2/anchor?k=x&size=invisible" width="256" height="60"></iframe></div>',
+      'a checkbox the candidate already completed': '<div class="g-recaptcha"><iframe src="https://www.google.com/recaptcha/api2/anchor?k=x&size=normal" width="304" height="78"></iframe><textarea name="g-recaptcha-response" style="display:none">03AFcWeA-token</textarea></div>',
+    })) {
+      const { page, run, dom } = await guardPage(browser, challenge);
+      const result = await run();
+      assert.equal(result.error, undefined, `${name}: ${result.error}`);
+      assert.equal(result.filled.length, 2, name);
+      const after = await dom();
+      assert.deepEqual([after.first, after.why, after.submitted, after.clicks], ['Riley', 'I build tested hardware.', 0, 0], name);
+      await page.close();
+    }
+  } finally { await browser.close(); }
+});
+
+test('content script clicks only recognised form controls: never a submit button, a link or a reset', { timeout: 60000 }, async () => {
+  const browser = attachBrowserCoverage(await chromium.launch({ headless: true }), 'cloud-extension-fill-guard');
+  try {
+    const { page, read, dom } = await guardPage(browser, `
+      <button role="combobox" id="shift" aria-label="Preferred shift" aria-expanded="false" aria-controls="shifts">Select...</button>
+      <ul id="shifts" role="listbox"><li role="option">Evening</li></ul>
+      <label for="team">Preferred team</label>
+      <div class="form-group"><input id="team" role="combobox" aria-expanded="false" aria-controls="teams">
+        <div id="teams" role="listbox" hidden><a role="option" href="/leave-the-form">Controls</a><button type="submit" role="option" id="opt-submit">Drive trains</button><button type="reset" role="option">Software</button></div></div>
+      <script>
+        document.addEventListener('DOMContentLoaded', () => {
+          const team = document.getElementById('team');
+          team.addEventListener('click', () => { document.getElementById('teams').hidden = false; });
+          document.getElementById('shift').addEventListener('click', () => { window.__shiftClicks = (window.__shiftClicks || 0) + 1; });
+        });
+      </script>`);
+    const field = label => read.fields.find(item => item.label === label);
+    const shift = field('Preferred shift'), team = field('Preferred team');
+    assert.ok(shift && team, read.fields.map(item => item.label).join(', '));
+    const result = await page.evaluate(request => globalThis.__plainhand.fill(request), {
+      fields: [shift, team],
+      answers: { [shift.id]: 'Evening', [team.id]: 'Controls' },
+    });
+    // The typeless button in the form is a submit button by HTML's default: never pressed.
+    assert.equal(Object.fromEntries(result.skipped.map(item => [item.label, item.reason]))['Preferred shift'], 'refused');
+    for (const answer of ['Controls', 'Drive trains', 'Software']) {
+      const again = await page.evaluate(request => globalThis.__plainhand.fill(request), { fields: [team], answers: { [team.id]: answer } });
+      assert.deepEqual(again.filled, [], answer);
+      assert.ok(again.refused.length >= 1, `${answer}: the target was refused`);
+    }
+    const after = await dom();
+    assert.equal(after.submitted, 0, 'the form was never submitted');
+    assert.equal(after.clicks, 0, 'the page\'s Submit was never clicked');
+    assert.equal(after.url, 'https://employer.example/apply', 'no link was followed');
+    assert.equal(await page.evaluate(() => window.__shiftClicks || 0), 0, 'the submit-shaped combobox was never clicked');
+    assert.equal(after.events.some(event => /^(click|mousedown|pointerdown):(opt-submit|A|BUTTON)$/.test(event)), false, after.events.join(' '));
+  } finally { await browser.close(); }
+});
+
+test('content script enters nothing when the frame is no longer the page Plainhand matched', { timeout: 60000 }, async () => {
+  const browser = attachBrowserCoverage(await chromium.launch({ headless: true }), 'cloud-extension-fill-page');
+  try {
+    const { run, dom } = await guardPage(browser, '');
+    for (const expected of [
+      { expectedUrl: 'https://employer.example/other-role', expectedOrigin: 'https://employer.example' },
+      { expectedUrl: 'https://employer.example/apply', expectedOrigin: 'https://evil.example' },
+      { expectedUrl: 'https://evil.example/apply', expectedOrigin: 'https://evil.example' },
+    ]) {
+      const result = await run({ ...expected, files: { resume: { name: 'resume.pdf', base64: Buffer.from('%PDF').toString('base64') } } });
+      assert.equal(result.reason, 'page-changed', JSON.stringify(expected));
+      assert.match(result.error, /changed since Plainhand read it, so nothing was entered/);
+      assert.deepEqual(await dom().then(d => [d.first, d.why, d.events.length]), ['', '', 0]);
+    }
+    // A different #fragment is the same document.
+    const same = await run({ expectedUrl: 'https://employer.example/apply#section-2', expectedOrigin: 'https://employer.example' });
+    assert.equal(same.error, undefined);
+    assert.deepEqual(await dom().then(d => [d.first, d.why]), ['Riley', 'I build tested hardware.']);
+  } finally { await browser.close(); }
+});
+
+test('a Greenhouse job id matches a saved role only on Greenhouse or on the saved role\'s own site', async () => {
+  const { matchJob } = await import('../plainhand/cloud/extension-api.mjs');
+  const jobs = [
+    { id: 'gh', url: 'https://job-boards.greenhouse.io/acme/jobs/4012345' },
+    { id: 'employer', url: 'https://careers.beta.example/open-roles?gh_jid=7777777' },
+  ];
+  for (const [page, id] of [
+    ['https://job-boards.greenhouse.io/acme/jobs/4012345', 'gh'],
+    ['https://boards.greenhouse.io/acme/jobs/4012345?gh_jid=4012345', 'gh'],
+    ['https://boards.greenhouse.io/embed/job_app?for=acme&token=4012345', 'gh'],
+    ['https://careers.beta.example/apply?gh_jid=7777777', 'employer'],
+    ['https://boards.greenhouse.io/beta/jobs/7777777', 'employer'],
+    ['https://evil.example/?gh_jid=4012345', null],
+    ['https://evil.example/jobs/4012345', null],
+    ['https://greenhouse.io.evil.example/?gh_jid=4012345', null],
+    ['https://evil.example/?gh_jid=7777777', null],
+    ['https://other.beta.example/?gh_jid=7777777', null],
+    ['https://evil.example/embed/job_app?token=4012345', null],
+  ]) assert.equal(matchJob(jobs, page)?.id ?? null, id, page);
+});

@@ -25,12 +25,12 @@ test('ignores paths outside /api/extension/', async () => {
   assert.equal(result.served, false);
 });
 
-test('match finds the saved role from the posting, apply page or an embedded Greenhouse page', async () => {
+test('match finds the saved role from the posting, apply page or the embedded Greenhouse form', async () => {
   const deps = await approvedWorkspace();
   for (const url of [
     'https://job-boards.greenhouse.io/acme/jobs/4012345',
     'https://job-boards.greenhouse.io/acme/jobs/4012345/?utm_source=linkedin#app',
-    'https://www.acme-robotics.example/careers/open-roles?gh_jid=4012345',
+    'https://boards.greenhouse.io/embed/job_app?for=acme&token=4012345',
   ]) {
     const { status, json } = await callApi(deps, 'POST', '/api/extension/match', { url });
     assert.equal(status, 200, url);
@@ -41,6 +41,9 @@ test('match finds the saved role from the posting, apply page or an embedded Gre
   assert.equal(lever.json.match.jobId, deps.draftId);
   assert.equal(lever.json.match.packet, 'needs-approval');
   assert.match(lever.json.match.text, /approve/i);
+  // Another site's ?gh_jid= is not Greenhouse saying which role this is.
+  const employer = await callApi(deps, 'POST', '/api/extension/match', { url: 'https://www.acme-robotics.example/careers/open-roles?gh_jid=4012345' });
+  assert.equal(employer.json.match, null);
   const none = await callApi(deps, 'POST', '/api/extension/match', { url: 'https://example.com/jobs/1' });
   assert.equal(none.json.match, null);
   const local = await callApi(deps, 'POST', '/api/extension/match', { url: 'http://127.0.0.1:3000/x' });

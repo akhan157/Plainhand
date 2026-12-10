@@ -19,6 +19,17 @@ const LAYERS = {
   4: () => import('./layer4-ux-critic.mjs'),
 };
 
+// "--layers 1,4" → [1, 4]. Any token that is not a known layer is an error, never a silent
+// filter: "--layers 99" must not run nothing and then report PASS.
+export function parseLayers(value, { live = false } = {}) {
+  const raw = value === undefined || value === null ? (live ? '1,2,3,4' : '1,3,4') : value;
+  if (raw === true || !String(raw).trim()) throw new Error(`--layers needs a comma-separated list of layers (${Object.keys(LAYERS).join(', ')}).`);
+  const tokens = String(raw).split(',').map(token => token.trim());
+  const bad = tokens.filter(token => !/^\d+$/.test(token) || !LAYERS[Number(token)]);
+  if (bad.length) throw new Error(`Unknown layer${bad.length > 1 ? 's' : ''} ${bad.map(t => JSON.stringify(t)).join(', ')} in --layers. Choose from ${Object.keys(LAYERS).join(', ')}.`);
+  return [...new Set(tokens.map(Number))];
+}
+
 export function scorecard(results, { options = {} } = {}) {
   const findings = results.flatMap(r => r.findings);
   const counts = countSeverities(findings);
@@ -37,7 +48,7 @@ export function scorecard(results, { options = {} } = {}) {
 
 export async function runQa(args = {}) {
   const live = Boolean(args.live);
-  const layers = String(args.layers || (live ? '1,2,3,4' : '1,3,4')).split(',').map(Number).filter(n => LAYERS[n]);
+  const layers = parseLayers(args.layers, { live });
   const out = args.out ? path.resolve(args.out) : OUTPUT;
   const results = [];
   for (const n of layers) {
@@ -63,6 +74,8 @@ export async function runQa(args = {}) {
 }
 
 if (isMain(import.meta.url)) {
-  const report = await runQa(parseArgs());
+  const args = parseArgs();
+  try { parseLayers(args.layers, { live: Boolean(args.live) }); } catch (error) { console.error(`qa: ${error.message}`); process.exit(1); }
+  const report = await runQa(args);
   process.exit(report.passed ? 0 : 1);
 }

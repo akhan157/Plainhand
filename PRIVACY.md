@@ -12,8 +12,10 @@ your data.
 
 - Your data stays on your computer, or on a Plainhand website you host yourself on
   your own accounts.
-- The extension sends data only when you click one of its buttons, and only to your
-  own Plainhand (on your computer, or your own website).
+- The extension reads a page only when you click one of its buttons. What it reads goes
+  only to your own Plainhand (on your computer, or your own website). When you click
+  **Fill this page**, it also types your approved answers and attaches your approved
+  files into the employer's form in that tab, as you would by hand.
 - We don't sell your data or share it with anyone, and we have no analytics, tracking,
   advertising or telemetry.
 - Plainhand never submits an application for you, and never bypasses CAPTCHAs.
@@ -41,27 +43,41 @@ The extension helps you with the application page in front of you:
   address and description) and saves it to your Plainhand.
 - **Fill this page** reads the form's questions (their labels, types and choices) and
   the page address, asks your Plainhand for the answers you approved, then fills them
-  in and attaches the resume and cover letter files you approved. It leaves sensitive
-  questions (such as work authorization, pay, demographics and legal consent) for
-  you, and it never presses Submit.
+  in and attaches the resume and cover letter files you approved. It fills only the
+  form it matched to your saved job, in the tab you're on, and nothing in any other
+  frame or site on that page. It leaves sensitive questions (such as work
+  authorization, pay, demographics and legal consent) for you. It stops if the page
+  shows a CAPTCHA or other security check, so you can complete it yourself. It never
+  presses Submit.
 - **I submitted this** tells your Plainhand that you applied, so your tracker shows
   **Applied**.
 
 **What it sends, and where.** The extension reads a page only when you click one of
-these buttons. It sends what it read only to the Plainhand you connected it to:
+these buttons.
 
-- **Plainhand on your computer** (`http://127.0.0.1`). Nothing leaves your computer.
-- **A Plainhand website you host yourself** (see
-  [docs/SELF-HOSTING.md](docs/SELF-HOSTING.md)). The data goes to your own server,
-  on accounts you control.
+- **Save this job** and **I submitted this** send what they read only to the Plainhand
+  you connected the extension to, where it is stored:
+  - **Plainhand on your computer** (`http://127.0.0.1`): the data stays on your
+    computer.
+  - **A Plainhand website you host yourself** (see
+    [docs/SELF-HOSTING.md](docs/SELF-HOSTING.md)): the data goes to your own server,
+    on accounts you control.
+- **Fill this page** gets your approved answers and files from your Plainhand, then
+  enters them into the employer's application form in the tab you're on. That form
+  belongs to the employer (or its hiring system, such as Greenhouse or Lever), so
+  whatever is in it is handled under their privacy policy, exactly as if you had typed
+  it. The extension does this only when you click **Fill this page**, and the employer
+  only receives the application when **you** press their Submit button.
 
 The extension doesn't read your browsing history or watch the pages you visit, and it
-doesn't run on any page until you click a button. It doesn't send data to us or to
-anyone else.
+doesn't run on any page until you click a button. It doesn't send data to us, and it
+doesn't send anything to anyone except your own Plainhand and, when you click **Fill
+this page**, the form you're filling in.
 
 **What it stores in your browser.** In the extension's own storage: the address of
 your Plainhand, and the key that connects the extension to it (a pairing key for
-Plainhand on your computer, or a sign-in token for your own website). To remove them,
+Plainhand on your computer, which stops working after 90 days, or a sign-in token for
+your own website). To remove them,
 click **Disconnect** or **Sign out of the extension**, or remove the extension. You can
 also disconnect a browser from Plainhand itself in **Settings → Browser extension**.
 
@@ -73,7 +89,7 @@ also disconnect a browser from Plainhand itself in **Settings → Browser extens
 | `scripting` | Put the form-filling helper into that tab (and an application form embedded in it) when you click **Fill this page** or **Save this job**. |
 | `storage` | Remember your Plainhand's address and the connection key, in your browser. |
 | `identity` | Sign in to a Plainhand website you host yourself (OAuth). It doesn't read your Google or Microsoft account. |
-| Host access to `127.0.0.1` and `localhost` | Talk to Plainhand running on your own computer. |
+| Host access to `127.0.0.1` | Talk to Plainhand running on your own computer. If you type `localhost`, the extension uses `127.0.0.1` instead. |
 | Optional access to application sites (Greenhouse, Lever, Workday and others) | Asked for only when an application form is embedded from one of those sites, and only after you click **Allow**. |
 
 All of the extension's code ships inside it. It doesn't download or run code from
