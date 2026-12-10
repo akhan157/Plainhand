@@ -218,7 +218,10 @@ new_lock_token() {
   printf '%s' "$t"
 }
 # Publishes a lock at $1 already holding this installer's pid and token $2. Returns 0 when
-# taken, 1 when the lock exists (or cannot be made).
+# taken, 1 when the lock exists, 2 when it cannot be made here at all.
+# There is no fallback for a file system without hard links: a non-atomic create can be
+# seen empty, and two installers could then both believe they hold the lock. ln failing
+# while nothing is at $1 means hard links do not work here, and the install stops.
 publish_lock() {
   target="$1"
   claim="$target.claim.$$"
@@ -229,14 +232,15 @@ publish_lock() {
     # that is not the lock, so undo it and report the lock as taken.
     if [ "$(lock_inode "$target")" = "$(lock_inode "$claim")" ]; then rm -f "$claim"; return 0; fi
     rm -f "$target/$(basename "$claim")"
-  elif [ ! -e "$target" ] && [ ! -L "$target" ]; then
-    # A file system without hard links: an exclusive create (noclobber) of the same
-    # contents. Its owner line follows the create at once; an empty lock is only ever
-    # judged after waiting (below).
-    if ( set -C; cat "$claim" > "$target" ) 2>/dev/null; then rm -f "$claim"; return 0; fi
+    rm -f "$claim"
+    return 1
   fi
   rm -f "$claim"
-  return 1
+  if [ -e "$target" ] || [ -L "$target" ]; then return 1; fi
+  return 2
+}
+lock_unsupported() {
+  echo "Plainhand could not create its install lock in $HOME_DIR: this disk does not support hard links, which the lock needs so two installs never run at once. Install Plainhand on a local disk (set PLAINHAND_HOME to a folder there) and try again." >&2
 }
 # Removes the lock at $1 if it is still the one with inode $2 and owner $3: renamed aside
 # first (one atomic step), then checked and removed. A lock that turns out to be another
@@ -251,9 +255,12 @@ clear_lock() {
 }
 # A no-op hook between judging the lock abandoned and clearing it (tests pause here).
 install_lock_pause() { :; }
+# Returns 0 when taken, 1 when someone else holds it, 2 when it cannot be made here.
 take_recover_lock() {
   rec="$1"
-  publish_lock "$rec" "$INSTALL_LOCK_TOKEN" && return 0
+  rrc=0
+  publish_lock "$rec" "$INSTALL_LOCK_TOKEN" || rrc=$?
+  case $rrc in 0) return 0 ;; 2) return 2 ;; esac
   # Someone else is clearing the lock. If they died doing it (owner gone for more than
   # five seconds), clear theirs the same careful way; the caller tries again.
   rowner=$(lock_owner "$rec")
@@ -276,7 +283,13 @@ acquire_install_lock() {
   mkdir -p "$HOME_DIR"
   INSTALL_LOCK_TOKEN=$(new_lock_token)
   tries=0
-  while ! publish_lock "$lock" "$INSTALL_LOCK_TOKEN"; do
+  while :; do
+    prc=0
+    publish_lock "$lock" "$INSTALL_LOCK_TOKEN" || prc=$?
+    case $prc in
+      0) break ;;
+      2) lock_unsupported; return 1 ;;
+    esac
     owner=$(lock_owner "$lock")
     if owner_alive "$owner"; then
       echo "Another Plainhand install or update is already running (process $owner). Wait for it to finish, then try again." >&2
@@ -290,15 +303,21 @@ acquire_install_lock() {
     lock_node=$(lock_inode "$lock")
     [ -n "$lock_node" ] || continue # released meanwhile: try again
     # Only an older installer's folder (it wrote the pid after making the folder), or a
-    # lock made without hard links, can be seen without an owner: wait before calling it
-    # abandoned.
+    # lock an older installer made without hard links, can be seen without an owner: wait
+    # before calling it abandoned.
     if [ -z "$owner" ]; then
       sleep 2
       owner=$(lock_owner "$lock")
       owner_alive "$owner" && continue
     fi
     install_lock_pause
-    if ! take_recover_lock "$lock.recover"; then sleep 1; continue; fi
+    trc=0
+    take_recover_lock "$lock.recover" || trc=$?
+    case $trc in
+      0) ;;
+      2) lock_unsupported; return 1 ;;
+      *) sleep 1; continue ;;
+    esac
     # Looked at again under $lock.recover: still the same lock, with the same owner,
     # and that owner still gone?
     if [ "$(lock_inode "$lock")" = "$lock_node" ] && [ "$(lock_owner "$lock")" = "$owner" ] && ! owner_alive "$owner"; then

@@ -4,7 +4,7 @@
 // a git checkout), installs Chromium once when needed, starts the local server
 // and opens the browser. No clone, no npm setup, no terminal beyond this.
 import { spawn, spawnSync } from 'node:child_process';
-import { closeSync, existsSync, readFileSync, rmSync } from 'node:fs';
+import { closeSync, existsSync, linkSync, readFileSync, renameSync, unlinkSync } from 'node:fs';
 import { mkdir } from 'node:fs/promises';
 import net from 'node:net';
 import os from 'node:os';
@@ -189,7 +189,33 @@ const openBrowser = url => {
 
 if (localCommand === 'stop') {
   let info = null;
-  try { info = JSON.parse(readFileSync(LOCAL_API, 'utf8')); } catch { /* not running */ }
+  // The exact note this run judges. A server starting meanwhile writes a new one; that
+  // replacement is never removed or signalled on the strength of the old one.
+  let raw = null;
+  try { raw = readFileSync(LOCAL_API, 'utf8'); } catch { /* not running */ }
+  try { info = JSON.parse(raw); } catch { /* not running */ }
+  const sameNote = () => { try { return raw !== null && readFileSync(LOCAL_API, 'utf8') === raw; } catch { return false; } };
+  // Removes the note only if it is still the one read above: it is moved aside first (one
+  // step), checked there, and put back with link() (which never replaces a newer note)
+  // if it turns out to be a replacement.
+  const removeNote = () => {
+    if (!sameNote()) return;
+    const aside = `${LOCAL_API}.stop-${process.pid}`;
+    try { renameSync(LOCAL_API, aside); } catch { return; }
+    let moved = null;
+    try { moved = readFileSync(aside, 'utf8'); } catch { /* checked below */ }
+    if (moved !== raw) {
+      try { linkSync(aside, LOCAL_API); } catch (error) {
+        // No hard links on this disk: rename it back unless a newer note stands.
+        if (error?.code !== 'EEXIST' && !existsSync(LOCAL_API)) { try { renameSync(aside, LOCAL_API); return; } catch { /* keep the copy below */ } }
+      }
+    }
+    try { unlinkSync(aside); } catch { /* already gone */ }
+  };
+  const replaced = () => {
+    console.log('Plainhand was started again while it was being stopped. Its new copy was left running; type plainhand stop again to stop it.');
+    process.exit(0);
+  };
   // The note a server leaves names its pid, boot id and start time. A dead pid, a reused
   // one (another boot, another start time), or nothing Plainhand answering on its port
   // means the note outlived its server: remove it, so an update or the next stop is never
@@ -202,10 +228,14 @@ if (localCommand === 'stop') {
     // A live server that was only slow to answer keeps its note: the MCP bridge and the
     // updater's pause handshake depend on it. The note goes only when its process is gone
     // or nothing at all listens on its port.
-    if (existsSync(LOCAL_API) && (stale || await isFree(portNumber))) rmSync(LOCAL_API, { force: true });
+    if (existsSync(LOCAL_API) && (stale || await isFree(portNumber))) {
+      if (raw !== null && !sameNote()) replaced();
+      removeNote();
+    }
     console.log('Plainhand is not running in the background.');
     process.exit(0);
   }
+  if (!sameNote()) replaced();
   try { process.kill(info.pid, 'SIGTERM'); console.log('Plainhand stopped. Your work is saved.'); }
   catch { console.log('Plainhand is not running in the background.'); }
   process.exit(0);

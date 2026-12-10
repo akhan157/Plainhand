@@ -229,13 +229,24 @@ try {
       $null = $proc.StandardOutput.ReadToEndAsync()
       $null = $proc.StandardError.ReadToEndAsync()
       if (-not $proc.WaitForExit([int][Math]::Ceiling($limitSeconds * 1000))) {
-        try { $proc.Kill($true) } catch { try { $proc.Kill() } catch { } }
+        # Kill($true) ends the whole tree on PowerShell 7 (.NET Core 3+). Windows PowerShell
+        # 5.1 (.NET Framework) has no such overload: taskkill /T ends the tree there, so a
+        # shimmed node (Scoop, Volta) never leaves the real node running.
+        try { $proc.Kill($true) } catch {
+          try { $null = & taskkill.exe /T /F /PID $proc.Id 2>&1 } catch { }
+          try { if (-not $proc.HasExited) { $proc.Kill() } } catch { }
+        }
         $null = $proc.WaitForExit(5000)
         return $false
       }
       return ($proc.ExitCode -eq 0)
     } catch {
-      if ($proc -and -not $proc.HasExited) { try { $proc.Kill($true) } catch { try { $proc.Kill() } catch { } } }
+      if ($proc -and -not $proc.HasExited) {
+        try { $proc.Kill($true) } catch {
+          try { $null = & taskkill.exe /T /F /PID $proc.Id 2>&1 } catch { }
+          try { if (-not $proc.HasExited) { $proc.Kill() } } catch { }
+        }
+      }
       return $false
     } finally {
       if ($proc) { $proc.Dispose() }
