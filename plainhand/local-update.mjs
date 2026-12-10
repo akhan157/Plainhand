@@ -2,13 +2,14 @@
 // Runs lib/plainhand-update.mjs while the current server stays responsive (so errors
 // never strand the user), streams plain progress messages, then hands off to a
 // detached restart helper that starts the updated server on the same port and workspace.
-import { spawn } from 'node:child_process';
-import { randomUUID } from 'node:crypto';
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { spawn, spawnSync } from 'node:child_process';
+import { closeSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { runProcess } from './agents.mjs';
+import { openPrivateLog } from '../lib/plainhand-restart.mjs';
+import { acquireUpdateLock, LOCK_TOKEN_ENV, releaseUpdateLock, updateLockPath } from '../lib/update-lock.mjs';
 
 const DEFAULT_APP_ROOT = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const RESTART_SCRIPT_PATH = path.join(DEFAULT_APP_ROOT, 'lib', 'plainhand-restart.mjs');
@@ -73,19 +74,45 @@ function defaultCheck(appRoot) {
   }).then(({ stdout }) => JSON.parse(stdout)).catch(() => ({ latest: null }));
 }
 
-export function runApplyProcess({ appRoot, dataRoot, onStep, timeoutMs = APPLY_TIMEOUT_MS, env = process.env }) {
+// Stops a process and everything it started. The updater runs npm, git and the installer
+// (which runs npm and Playwright); a timeout must not leave any of them running.
+// POSIX: the child leads its own process group (spawned detached), so the group is
+// signalled. Windows: taskkill /T ends the whole tree.
+export function killProcessTree(child, { platform = process.platform, graceMs = 3000, kill = process.kill.bind(process), taskkill = null } = {}) {
+  const pid = child?.pid;
+  if (!Number.isInteger(pid) || pid <= 0) return;
+  if (platform === 'win32') {
+    const run = taskkill || (args => spawnSync('taskkill', args, { windowsHide: true, stdio: 'ignore' }));
+    try { run(['/PID', String(pid), '/T', '/F']); } catch { /* fall back below */ }
+    try { child.kill?.(); } catch { /* already gone */ }
+    return;
+  }
+  const signalGroup = signal => {
+    try { kill(-pid, signal); return true; } catch {
+      try { child.kill?.(signal); return true; } catch { return false; }
+    }
+  };
+  signalGroup('SIGTERM');
+  const timer = setTimeout(() => signalGroup('SIGKILL'), graceMs);
+  timer.unref?.();
+}
+
+export function runApplyProcess({ appRoot, dataRoot, onStep, timeoutMs = APPLY_TIMEOUT_MS, env = process.env, lockToken = null, script: scriptOverride = null, args: argsOverride = null }) {
   return new Promise((resolve, reject) => {
-    const script = path.join(appRoot, 'lib', 'plainhand-update.mjs');
+    const script = scriptOverride || path.join(appRoot, 'lib', 'plainhand-update.mjs');
     const cwd = isCheckoutRoot(appRoot) ? appRoot : os.tmpdir();
     const childEnv = { ...env, PLAINHAND_APP_ROOT: appRoot };
+    if (lockToken) childEnv[LOCK_TOKEN_ENV] = lockToken;
     if (!childEnv.PLAINHAND_HOME && !isCheckoutRoot(appRoot) && path.basename(appRoot) === 'app') {
       childEnv.PLAINHAND_HOME = path.dirname(appRoot);
     }
-    const child = spawn(process.execPath, [script, 'apply', '--data-root', dataRoot, '--json'], {
+    const child = spawn(process.execPath, [script, ...(argsOverride || ['apply', '--data-root', dataRoot, '--json'])], {
       cwd,
       env: childEnv,
       stdio: ['ignore', 'pipe', 'pipe'],
       windowsHide: true,
+      // Its own process group on POSIX, so a timeout can stop npm/git/installer children too.
+      detached: process.platform !== 'win32',
     });
     let stdout = '';
     let stderr = '';
@@ -102,7 +129,7 @@ export function runApplyProcess({ appRoot, dataRoot, onStep, timeoutMs = APPLY_T
       return next.length > MAX_CAPTURE_BYTES ? next.slice(-MAX_CAPTURE_BYTES) : next;
     };
     const timer = setTimeout(() => {
-      try { child.kill('SIGTERM'); } catch { /* ignore */ }
+      killProcessTree(child);
       finish(reject)(new Error('The update timed out while downloading or installing.'));
     }, timeoutMs);
 
@@ -144,32 +171,36 @@ export function runApplyProcess({ appRoot, dataRoot, onStep, timeoutMs = APPLY_T
   });
 }
 
-export async function spawnRestartHelper({ appRoot, dataRoot, port, pid = process.pid, env = process.env }) {
+export async function spawnRestartHelper({ appRoot, dataRoot, port, pid = process.pid, env = process.env, lockToken = null, expectedVersion = null, source = RESTART_SCRIPT_SOURCE }) {
   if (!Number.isInteger(port) || port < 1 || port > 65535) {
     throw new Error('Could not determine the port Plainhand is running on.');
   }
   const resolvedApp = path.resolve(appRoot);
   const resolvedData = path.resolve(dataRoot);
-  const tempScript = path.join(os.tmpdir(), `plainhand-restart-${randomUUID()}.mjs`);
-  writeFileSync(tempScript, RESTART_SCRIPT_SOURCE, { mode: 0o600 });
-
-  const logFile = path.join(resolvedData, 'data', 'plainhand', 'server.log');
-  mkdirSync(path.dirname(logFile), { recursive: true });
-  try { if (statSync(logFile).size > 1_000_000) writeFileSync(logFile, ''); } catch { /* no log yet */ }
-  const logFd = openSync(logFile, 'a');
-  const childEnv = {
-    ...env,
-    PLAINHAND_CONNECTORS: env.PLAINHAND_CONNECTORS || path.join(resolvedData, 'data', 'plainhand', 'connectors'),
-  };
+  // A private folder (0700) for the helper script, written exclusively (0600): nobody else
+  // can swap the script between writing and running it. The helper removes the folder.
+  const tempDir = mkdtempSync(path.join(os.tmpdir(), 'plainhand-restart-'));
+  let logFd = null;
   try {
-    const child = spawn(process.execPath, [
+    const tempScript = path.join(tempDir, 'plainhand-restart.mjs');
+    writeFileSync(tempScript, source, { flag: 'wx', mode: 0o600 });
+    logFd = openPrivateLog(path.join(resolvedData, 'data', 'plainhand', 'server.log'));
+    const childEnv = {
+      ...env,
+      PLAINHAND_CONNECTORS: env.PLAINHAND_CONNECTORS || path.join(resolvedData, 'data', 'plainhand', 'connectors'),
+    };
+    delete childEnv[LOCK_TOKEN_ENV];
+    const args = [
       tempScript,
       '--pid', String(pid),
       '--port', String(port),
       '--app-root', resolvedApp,
       '--data-root', resolvedData,
       '--cleanup-self',
-    ], {
+    ];
+    if (lockToken) args.push('--lock-file', updateLockPath(resolvedData), '--lock-token', lockToken);
+    if (expectedVersion) args.push('--expected-version', String(expectedVersion));
+    const child = spawn(process.execPath, args, {
       cwd: os.tmpdir(),
       detached: true,
       windowsHide: true,
@@ -183,10 +214,10 @@ export async function spawnRestartHelper({ appRoot, dataRoot, port, pid = proces
     child.unref();
     return child.pid;
   } catch (error) {
-    try { unlinkSync(tempScript); } catch { /* ignore */ }
+    try { rmSync(tempDir, { recursive: true, force: true }); } catch { /* ignore */ }
     throw error;
   } finally {
-    closeSync(logFd);
+    if (logFd !== null) closeSync(logFd);
   }
 }
 
@@ -203,7 +234,13 @@ export function createLocalUpdater({
   restartFn = null,
   restartDelayMs = 250,
   now = () => new Date().toISOString(),
+  // Install-level lock shared with the CLI updater. Tests may pass their own.
+  lock = {
+    acquire: () => acquireUpdateLock(dataRoot, { source: 'app' }),
+    release: token => releaseUpdateLock(dataRoot, token),
+  },
 } = {}) {
+  let reserving = false;
   let releaseCheck = null;
   let releaseCheckedAt = 0;
   let lastRelease = null;
@@ -236,14 +273,35 @@ export function createLocalUpdater({
     releaseCheckedAt = 0;
   }
 
+  const isUpdating = () => reserving || job.state === 'updating' || job.state === 'restarting';
+
   async function start() {
     if (job.state === 'updating' || job.state === 'restarting') {
       return { started: false, status: snapshot() };
     }
-    const busyReason = isBusy ? await isBusy() : null;
-    if (busyReason) {
-      throw Object.assign(new Error(busyReason), { statusCode: 409, code: 'UPDATE_BUSY' });
+    // The slot is reserved synchronously, before the first await, so two requests that
+    // arrive together can never both pass the busy check and launch two updaters.
+    if (reserving) {
+      return { started: false, status: { ...snapshot(), state: 'updating', step: 'Getting ready to update…' } };
     }
+    reserving = true;
+    let lockToken = null;
+    try {
+      const busyReason = isBusy ? await isBusy() : null;
+      if (busyReason) {
+        throw Object.assign(new Error(busyReason), { statusCode: 409, code: 'UPDATE_BUSY' });
+      }
+      const held = lock ? lock.acquire() : null;
+      lockToken = held?.token || null;
+    } catch (error) {
+      reserving = false;
+      if (error?.code === 'UPDATE_LOCKED') error.statusCode = 409;
+      throw error;
+    }
+    const releaseLock = () => {
+      if (lockToken && lock) { try { lock.release(lockToken); } catch { /* ignore */ } }
+      lockToken = null;
+    };
     const kind = lastRelease?.kind || (isCheckoutRoot(appRoot) ? 'checkout' : 'installer');
     const startedAt = now();
     const initial = setJob({
@@ -253,6 +311,7 @@ export function createLocalUpdater({
       step: 'Downloading and installing the new release…',
       startedAt,
     });
+    reserving = false;
 
     activeRun = (async () => {
       try {
@@ -260,6 +319,7 @@ export function createLocalUpdater({
         const result = await runner({
           appRoot,
           dataRoot,
+          lockToken,
           onStep: step => {
             if (job.state === 'updating' && step && step !== job.step) {
               setJob({ ...job, step });
@@ -268,6 +328,7 @@ export function createLocalUpdater({
         });
         clearCheckCache();
         if (!result || result.status === 'current') {
+          releaseLock();
           setJob({
             state: 'current',
             kind: result?.install || kind,
@@ -294,10 +355,18 @@ export function createLocalUpdater({
         const effectiveRestart = restartFn ?? (onRestart ? spawnRestartHelper : null);
         if (effectiveRestart) {
           const port = getPort?.();
-          await effectiveRestart({ appRoot, dataRoot, port, pid: process.pid, env: process.env });
+          await effectiveRestart({ appRoot, dataRoot, port, pid: process.pid, env: process.env, lockToken, expectedVersion: version });
         }
+        // The real restart helper takes the lock over and releases it once the new server
+        // answers; any other restart path releases it here.
+        if (effectiveRestart === spawnRestartHelper) lockToken = null;
+        else releaseLock();
+        // Nothing here can restart this server: say so instead of staying "restarting"
+        // (and refusing every change) forever.
+        if (!effectiveRestart && !onRestart) throw new Error('No restart handler is configured.');
         if (onRestart) await onRestart(result);
       } catch (error) {
+        releaseLock();
         clearCheckCache();
         const alreadyInstalled = job.state === 'restarting';
         const message = alreadyInstalled
@@ -323,6 +392,7 @@ export function createLocalUpdater({
     check,
     status: snapshot,
     start,
+    isUpdating,
     clearCheckCache,
     whenIdle: () => activeRun || Promise.resolve(),
   };

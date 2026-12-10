@@ -77,6 +77,8 @@ const FORMAT_SAMPLE = {
   ],
 };
 
+export const UPDATE_IN_PROGRESS_MESSAGE = 'Plainhand is updating right now. Wait a moment for it to finish and restart.';
+const READ_ONLY_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
 const autofillBudgetMs = () => Number(process.env.PLAINHAND_AUTOFILL_BUDGET_MS) || 150_000;
 export async function createPlainhand({ root = APP_ROOT, workflowOptions = {}, browser, providers = inspectProviders, features = FEATURES, startFeatures = true, chatgptOptions = {}, releaseNotices = false, resumeScanner = readScanWithClaude, localUpdateOptions = {} } = {}) {
   const workspace = new Workspace(root);
@@ -137,6 +139,15 @@ export async function createPlainhand({ root = APP_ROOT, workflowOptions = {}, b
     log: message => serverLog.add(message),
     ...localUpdateOptions,
   });
+  // While an update installs or restarts, nothing may change the workspace: the updater is
+  // migrating it, and work started now would be cut off by the restart.
+  const updateFrozen = () => Boolean(localUpdater.isUpdating?.());
+  const updateInProgressError = () => Object.assign(new Error(UPDATE_IN_PROGRESS_MESSAGE), { statusCode: 409, code: 'UPDATE_IN_PROGRESS' });
+  const enqueueTask = workflow.enqueue.bind(workflow);
+  workflow.enqueue = async (...args) => {
+    if (updateFrozen()) throw updateInProgressError();
+    return enqueueTask(...args);
+  };
   function json(res, status, data) { res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' }); res.end(JSON.stringify(data)); }
   async function body(req) {
     let text = '';
@@ -212,6 +223,9 @@ export async function createPlainhand({ root = APP_ROOT, workflowOptions = {}, b
         return json(res, 403, { error: typed ? `Open Plainhand at http://127.0.0.1:${typed[1]} instead.` : 'Open Plainhand using its 127.0.0.1 address.' });
       }
       const url = new URL(req.url, `http://${host}`);
+      if (!READ_ONLY_METHODS.has(req.method) && url.pathname.startsWith('/api/') && url.pathname !== '/api/update/apply' && updateFrozen()) {
+        return json(res, 409, { error: UPDATE_IN_PROGRESS_MESSAGE, code: 'UPDATE_IN_PROGRESS' });
+      }
       // Extension requests carry the extension's own Origin; the module enforces its own rules.
       if (await localExtension.handle(req, res, url)) return;
       if (req.headers.origin && req.headers.origin !== `http://${host}`) return json(res, 403, { error: 'Cross-origin requests are not permitted.' });

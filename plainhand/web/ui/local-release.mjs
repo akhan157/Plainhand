@@ -14,6 +14,49 @@ export function localReleaseCommand(kind) {
   return kind === 'checkout' ? 'npm run update' : 'plainhand update';
 }
 
+const cleanVersion = value => String(value || '').trim().replace(/^v/, '');
+
+export function compareReleaseVersions(a, b) {
+  const parse = value => cleanVersion(value).split(/[.+-]/).map(part => Number(part) || 0);
+  const left = parse(a);
+  const right = parse(b);
+  for (let index = 0; index < Math.max(left.length, right.length); index++) {
+    const diff = (left[index] || 0) - (right[index] || 0);
+    if (diff) return diff;
+  }
+  return 0;
+}
+
+// What to tell the candidate after the page reloads onto a restarted server, judged by
+// the version that is actually running, never by the version the update aimed for.
+export function completedUpdateMessage({ target, previous, actual }) {
+  const want = target && target !== 'latest' ? cleanVersion(target) : '';
+  const was = previous ? cleanVersion(previous) : '';
+  const now = actual ? cleanVersion(actual) : '';
+  if (!now) {
+    return { ok: true, text: 'Plainhand restarted.' };
+  }
+  const reachedTarget = want ? compareReleaseVersions(now, want) >= 0 : false;
+  const movedForward = was ? compareReleaseVersions(now, was) > 0 : false;
+  if (reachedTarget || movedForward || (!want && !was)) {
+    return { ok: true, text: `Updated to Plainhand ${now}.` };
+  }
+  return {
+    ok: false,
+    text: `Plainhand restarted, but it is still running ${now}${want ? `, not ${want}` : ''}. Your saved work is safe. Try Update & restart again, or run plainhand update in Terminal.`,
+  };
+}
+
+// Stored before the restart: { target, previous } (an older page stored the target alone).
+export function parseUpdatedTo(raw) {
+  if (!raw) return null;
+  try {
+    const value = JSON.parse(raw);
+    if (value && typeof value === 'object') return { target: value.target || null, previous: value.previous || null };
+  } catch { /* plain target string */ }
+  return { target: raw, previous: null };
+}
+
 const listeners = new Set();
 const localState = {
   release: null,
@@ -31,6 +74,8 @@ const localState = {
 let statusPollTimer = null;
 let reconnectTimer = null;
 let reconnectTimeoutTimer = null;
+let reconnectActive = false;
+let reconnectDelay = RECONNECT_FAST_MS;
 let eventsSubscribed = false;
 let announcedUpdate = false;
 
@@ -53,14 +98,65 @@ function stopStatusPoll() {
 }
 
 function stopReconnectWatch() {
-  if (reconnectTimer) { clearInterval(reconnectTimer); reconnectTimer = null; }
+  reconnectActive = false;
+  if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null; }
   if (reconnectTimeoutTimer) { clearTimeout(reconnectTimeoutTimer); reconnectTimeoutTimer = null; }
+}
+
+// The same server answered after all: the update never restarted it (it failed, or the
+// connection only dropped). Leave restart-waiting and show what the server says.
+async function recoverFromSameServer() {
+  let status = null;
+  try { status = await api('update/status'); } catch { return false; }
+  if (!status?.state || status.state === 'restarting') return false;
+  stopReconnectWatch();
+  writeSession(UPDATED_TO_RELEASE, null);
+  localState.reconnecting = false;
+  localState.restartTimedOut = false;
+  if (store.restarting) update({ restarting: false });
+  if (status.state === 'idle' && localState.job.state === 'updating') {
+    localState.job = { state: 'idle' };
+    notify();
+    return true;
+  }
+  applyJobState(status);
+  notify();
+  return true;
+}
+
+// One probe at a time: the next one is scheduled only after the previous one finished,
+// so a slow server never piles up overlapping requests.
+export async function probeRestart({ fetchImpl = typeof fetch === 'undefined' ? null : fetch, currentToken = token, reload = () => location.reload(), recover = recoverFromSameServer } = {}) {
+  if (!fetchImpl) return 'unavailable';
+  let response;
+  try { response = await fetchImpl('/', { cache: 'no-store' }); }
+  catch { return 'down'; }
+  if (!response.ok) return 'down';
+  const nextToken = extractSessionToken(await response.text());
+  if (!nextToken) return 'down';
+  if (currentToken && nextToken === currentToken) {
+    return (await recover()) ? 'recovered' : 'same';
+  }
+  reload();
+  return 'reloaded';
+}
+
+function scheduleProbe() {
+  if (!reconnectActive) return;
+  reconnectTimer = setTimeout(async () => {
+    reconnectTimer = null;
+    if (!reconnectActive) return;
+    const outcome = await probeRestart();
+    if (outcome === 'reloaded' || outcome === 'recovered') { stopReconnectWatch(); return; }
+    scheduleProbe();
+  }, reconnectDelay);
 }
 
 function beginRestartWait(targetVersion) {
   stopStatusPoll();
-  if (targetVersion) writeSession(UPDATED_TO_RELEASE, String(targetVersion));
-  else if (!readSession(UPDATED_TO_RELEASE)) writeSession(UPDATED_TO_RELEASE, localState.release?.latest || 'latest');
+  const previous = localState.release?.version || null;
+  const target = targetVersion ? String(targetVersion) : (parseUpdatedTo(readSession(UPDATED_TO_RELEASE))?.target || localState.release?.latest || 'latest');
+  writeSession(UPDATED_TO_RELEASE, JSON.stringify({ target, previous }));
   writeSession(DISMISSED_RELEASE, null);
   localState.dismissed = false;
   localState.busyError = '';
@@ -69,40 +165,34 @@ function beginRestartWait(targetVersion) {
   update({ restarting: true });
   notify();
 
-  if (reconnectTimer || typeof fetch === 'undefined') return;
-  const probe = async () => {
-    try {
-      const response = await fetch('/', { cache: 'no-store' });
-      if (!response.ok) return;
-      const nextToken = extractSessionToken(await response.text());
-      // Only reload once the new server instance is answering (fresh session token).
-      if (!nextToken || (token && nextToken === token)) return;
-      stopReconnectWatch();
-      location.reload();
-    } catch { /* server is still restarting */ }
-  };
-  reconnectTimer = setInterval(probe, RECONNECT_FAST_MS);
+  if (reconnectActive || typeof fetch === 'undefined') return;
+  reconnectActive = true;
+  reconnectDelay = RECONNECT_FAST_MS;
+  scheduleProbe();
   reconnectTimeoutTimer = setTimeout(() => {
     localState.restartTimedOut = true;
+    reconnectDelay = RECONNECT_SLOW_MS;
     notify();
-    if (reconnectTimer) {
-      clearInterval(reconnectTimer);
-      reconnectTimer = setInterval(probe, RECONNECT_SLOW_MS);
-    }
   }, RESTART_TIMEOUT_MS);
 }
 
 function startStatusPoll() {
   if (statusPollTimer) return;
+  let polling = false;
   statusPollTimer = setInterval(async () => {
+    if (polling) return;
+    polling = true;
     try {
       const next = await api('update/status');
       applyJobState(next);
     } catch (error) {
       // A dropped connection while updating means the server likely began its restart.
+      // If it did not, the restart probe sees the same server and recovers.
       if (!error.status && localState.job.state === 'updating') {
         beginRestartWait(localState.job.targetVersion || localState.release?.latest);
       }
+    } finally {
+      polling = false;
     }
   }, STATUS_POLL_MS);
 }
@@ -144,15 +234,18 @@ function ensureEvents() {
   });
 }
 
-function announceCompletedUpdate() {
+async function announceCompletedUpdate() {
   if (announcedUpdate) return;
   announcedUpdate = true;
-  const updatedTo = readSession(UPDATED_TO_RELEASE);
+  const updatedTo = parseUpdatedTo(readSession(UPDATED_TO_RELEASE));
   if (!updatedTo) return;
   writeSession(UPDATED_TO_RELEASE, null);
   writeSession(DISMISSED_RELEASE, null);
-  const clean = updatedTo === 'latest' ? '' : updatedTo.replace(/^v/, '');
-  toast(clean ? `Updated to Plainhand ${clean}.` : 'Plainhand updated and restarted.');
+  // Ask the server that is running now which version it is.
+  let actual = null;
+  try { actual = (await api('update/check'))?.version || null; } catch { /* unknown */ }
+  const message = completedUpdateMessage({ ...updatedTo, actual });
+  toast(message.text, !message.ok);
 }
 
 export async function syncLocalUpdateStatus() {
