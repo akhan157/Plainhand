@@ -17,7 +17,7 @@ const READ = {
   ],
 };
 
-async function worker({ read = READ, granted = true } = {}) {
+async function worker({ read = READ, reads = null, granted = true } = {}) {
   const deps = await approvedWorkspace();
   const storage = { token: 'test-token', site: 'https://plainhand.test' };
   let listener = null;
@@ -35,7 +35,7 @@ async function worker({ read = READ, granted = true } = {}) {
         calls.push(method);
         // Two frames: the page, and an iframe without the content script.
         if (method === 'posting') return [{ frameId: 0, result: { company: 'Acme Robotics', title: 'Mechanical Engineer', url: PAGE, description: 'Build robots.' } }, { frameId: 3, result: null }];
-        if (method === 'read') return [{ frameId: 0, result: read }, { frameId: 3, result: null }];
+        if (method === 'read') return reads || [{ frameId: 0, result: read }, { frameId: 3, result: null }];
         // fill: (fields, answers, identity, files)
         const [fields, answers, , files] = args;
         calls.push({ fill: fields.map(f => f.id), files });
@@ -133,4 +133,26 @@ test('a form in a frame without access asks the popup to request it, and fills n
   assert.equal(response.ok, true, response.error);
   assert.deepEqual(response.result.needsAccess, ['https://boards.greenhouse.io/*']);
   assert.equal(calls.some(c => Array.isArray(c?.fill)), false, 'nothing is filled before access is granted');
+});
+
+test('a form in an iframe is matched by its own address, and a page naming another role stops the fill', async () => {
+  const EMBED = 'https://boards.greenhouse.io/embed/job_app?for=acme&token=4012345';
+  const frame = { ...READ, url: EMBED, top: false };
+  // The page around the form is another saved role (the Lever draft): refuse.
+  const conflicting = await worker({ reads: [
+    { frameId: 0, result: { url: 'https://jobs.lever.co/beta/8f1e2d3c-1111-2222-3333-444455556666/apply', title: 'Beta', top: true, frames: [EMBED], fields: [] } },
+    { frameId: 4, result: frame },
+  ] });
+  const refused = await conflicting.send('fill-page');
+  assert.equal(refused.ok, false);
+  assert.match(refused.error, /different saved roles/);
+  assert.equal(conflicting.calls.some(c => Array.isArray(c?.fill)), false, 'nothing is filled');
+  // An employer page that embeds the same Greenhouse posting fills the frame.
+  const agreeing = await worker({ reads: [
+    { frameId: 0, result: { url: 'https://careers.acme.example/openings?gh_jid=4012345', title: 'Acme', top: true, frames: [EMBED], fields: [] } },
+    { frameId: 4, result: frame },
+  ] });
+  const ok = await agreeing.send('fill-page');
+  assert.equal(ok.ok, true, ok.error);
+  assert.ok(agreeing.calls.some(c => Array.isArray(c?.fill)));
 });

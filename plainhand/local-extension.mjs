@@ -24,7 +24,11 @@
 //   expires after TOKEN_DAYS, and the extension then asks the person to connect again.
 // - Every change to the pairing file (claim, revoke, disconnect, the lastUsedAt note)
 //   runs one at a time and re-reads the file first, so two browsers connecting at once
-//   both stay connected and a revoked browser can never be written back.
+//   both stay connected and a revoked browser can never be written back. Every bearer
+//   check also confirms the browser inside that lock, so a request that was in flight
+//   when its browser was revoked is refused.
+// - While Plainhand updates itself (isUpdateFrozen), authenticated reads still work but
+//   write nothing, and every other extension request gets 409 UPDATE_IN_PROGRESS.
 // - The approval page shows the requesting extension's ID and says plainly when it is
 //   not a published Plainhand build (PLAINHAND_KNOWN_EXTENSION_IDS lists the published
 //   IDs, comma separated).
@@ -96,7 +100,7 @@ export function extensionCaller(headers = {}) {
   return null;
 }
 
-export function createLocalExtension({ workspace, registry, sessionToken, version = 'unknown', webRoot, knownIds = knownExtensionIds() } = {}) {
+export function createLocalExtension({ workspace, registry, sessionToken, version = 'unknown', webRoot, knownIds = knownExtensionIds(), isUpdateFrozen = () => false } = {}) {
   const pending = new Map();
   const lastTouch = new Map();
   const known = knownIds instanceof Set ? knownIds : knownExtensionIds(knownIds);
@@ -124,21 +128,25 @@ export function createLocalExtension({ workspace, registry, sessionToken, versio
     return Number.isFinite(at) ? at : 0;
   };
 
-  // Notes when a browser was last used, at most hourly per browser. Inside the lock it
-  // re-reads the list and changes only that browser's lastUsedAt, and only if it is
-  // still connected: a revoke or disconnect that landed meanwhile always wins.
-  function touchLastUsed(clientId) {
-    const now = Date.now();
-    if (now - (lastTouch.get(clientId) || 0) < TOUCH_MS) return Promise.resolve(false);
-    lastTouch.set(clientId, now);
+  // Confirms the browser is still connected and notes when it was last used, at most
+  // hourly per browser. It always runs inside the lock, after any revoke or disconnect
+  // already queued, and re-reads the list there, so a browser revoked while its request
+  // was in flight is seen as revoked. It changes only that browser's lastUsedAt, never
+  // while Plainhand is updating (nothing is written during an update).
+  // Returns 'revoked', 'frozen', 'throttled' or 'updated'.
+  function touchLastUsed(clientId, tokenHash) {
     return exclusive(async () => {
       const clients = await loadClients();
-      const client = clients.find(c => c.id === clientId);
-      if (!client) return false;
+      const client = clients.find(c => c.id === clientId && sameSecret(c.tokenHash, tokenHash));
+      if (!client) return 'revoked';
+      if (isUpdateFrozen()) return 'frozen';
+      const now = Date.now();
+      if (now - (lastTouch.get(clientId) || 0) < TOUCH_MS) return 'throttled';
       client.lastUsedAt = new Date(now).toISOString();
-      await saveClients(clients);
-      return true;
-    }).catch(() => false);
+      try { await saveClients(clients); } catch { return 'throttled'; }
+      lastTouch.set(clientId, now);
+      return 'updated';
+    }).catch(() => 'revoked');
   }
 
   // The paired browser this bearer token belongs to: { client }, { expired: true }, or
@@ -151,7 +159,8 @@ export function createLocalExtension({ workspace, registry, sessionToken, versio
     const client = (await loadClients()).find(c => sameSecret(c.tokenHash, hash));
     if (!client || (origin && client.origin !== origin)) return {};
     if (Date.now() >= expiresAt(client)) return { expired: true };
-    await touchLastUsed(client.id);
+    // Revoked between the read above and now: never the stale client.
+    if (await touchLastUsed(client.id, client.tokenHash) === 'revoked') return {};
     return { client };
   }
 
@@ -165,6 +174,12 @@ export function createLocalExtension({ workspace, registry, sessionToken, versio
     if (origin === false) { send(res, 403, { error: 'Only the Plainhand browser extension can use this.' }); return true; }
     if (origin) extensionCors(req, res);
     if (req.method === 'OPTIONS') { res.statusCode = origin ? 204 : 403; res.end(); return true; }
+    // While Plainhand updates itself nothing may be written. Answered here, with the
+    // extension's CORS headers already set, so the extension can read why and say so.
+    if (!['GET', 'HEAD'].includes(req.method) && isUpdateFrozen()) {
+      send(res, 409, { error: 'Plainhand is updating right now. Wait a moment and try again.', code: 'UPDATE_IN_PROGRESS' });
+      return true;
+    }
     const route = url.pathname.slice(EXTENSION_PREFIX.length);
     try {
       if (route === 'health' || route === 'ping') {

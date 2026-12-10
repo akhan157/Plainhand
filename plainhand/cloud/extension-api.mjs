@@ -106,33 +106,73 @@ const boardId = url => {
   for (const [key, value] of url.searchParams) if (POSTING_ID_PARAM.test(key) && POSTING_ID_VALUE.test(value)) ids.add(value);
   return ids.size === 1 ? [...ids][0].toLowerCase() : null;   // none, or contradictory ids
 };
+// An employer or ATS page that names its posting in the query (?gh_jid=, ?job_id=,
+// ?postingId=, ...) is that posting and no other: the page's path is often a shared
+// listing (/openings, /careers) that every role on the site lives under.
+const QUERY_POSTING_ID = /^(?:gh_jid|job_?id|jid|posting_?id|req_?id|requisition_?id)$/i;
+const GREENHOUSE_HOST = /(^|\.)greenhouse\.io$/i;
+const GREENHOUSE_ID = /^\d{4,20}$/;
 export function postingKeys(value) {
   let href;
-  try { href = jobUrl(value); } catch { return { keys: [], ghId: null }; }
+  try { href = jobUrl(value); } catch { return { keys: [], ghId: null, postingId: null }; }
   const url = new URL(href);
+  const host = url.hostname.toLowerCase();
   const path = url.pathname.replace(/\/+$/, '');
   if (boardHost(url.hostname)) {
     const id = boardId(url);
-    return { keys: id ? [`${url.hostname.toLowerCase().replace(/^www\./, '')}:${id}`] : [], ghId: null };
+    return { keys: id ? [`${host.replace(/^www\./, '')}:${id}`] : [], ghId: null, postingId: null, host };
   }
   const base = url.origin + path.replace(/\/(apply|application)$/i, '');
-  // Greenhouse's embedded form (boards.greenhouse.io/embed/job_app?token=<id>) carries the job id as `token`.
-  const embedId = GREENHOUSE_HOST.test(url.hostname) && /^\/embed\/job_app$/i.test(path) ? url.searchParams.get('token') : null;
-  const ghId = [url.searchParams.get('gh_jid'), embedId, url.pathname.match(/\/jobs\/(\d{4,})(?:\/|$)/)?.[1]].find(id => id && /^\d{4,20}$/.test(id)) || null;
-  return { keys: [href, url.origin + path, base], ghId, host: url.hostname.toLowerCase() };
+  // Greenhouse ids only where they are Greenhouse's: ?gh_jid= on any site (an employer
+  // page embedding Greenhouse), and on Greenhouse itself the embedded form's ?token=
+  // and the board's /<company>/jobs/<id>. Another site's /jobs/<n> is its own numbering.
+  const greenhouse = GREENHOUSE_HOST.test(host);
+  const embed = greenhouse && /^\/embed\/job_app$/i.test(path);
+  const boardPath = greenhouse ? path.match(/^\/([^/]+)\/jobs\/(\d{4,20})$/) : null;
+  const ghSlug = (embed ? url.searchParams.get('for') : boardPath && boardPath[1].toLowerCase() !== 'embed' ? boardPath[1] : null)?.toLowerCase() || null;
+  const ghIds = new Set();
+  const queryIds = new Set();
+  for (const [key, raw] of url.searchParams) {
+    const id = raw.trim().toLowerCase();
+    if (!id) continue;
+    if (QUERY_POSTING_ID.test(key) || (embed && key.toLowerCase() === 'token')) {
+      queryIds.add(id);
+      if ((key.toLowerCase() === 'gh_jid' || key.toLowerCase() === 'token') && GREENHOUSE_ID.test(id)) ghIds.add(id);
+    }
+  }
+  if (boardPath) ghIds.add(boardPath[2]);
+  const ids = new Set([...ghIds, ...queryIds]);
+  // Two different ids in one address are not one posting: match nothing.
+  if (ids.size > 1) return { keys: [], ghId: null, postingId: null, host };
+  const postingId = ids.size ? [...ids][0] : null;
+  const ghId = ghIds.size ? [...ghIds][0] : null;
+  // With an id in the query, the queryless path names every posting on the site, so
+  // it is never a key: only the whole address and the id under this page are.
+  const keys = queryIds.size ? [href, `${base}#posting=${postingId}`] : [href, url.origin + path, base];
+  return { keys, ghId, ghSlug, postingId, host };
 }
-// A Greenhouse job id says which saved role a page is only when Greenhouse itself serves
-// the page, or the page is on the saved role's own site (an employer careers page that
-// embeds Greenhouse with ?gh_jid=). Any other site can put any number in its address,
-// and must never be offered a saved role's approved answers because of it.
-const GREENHOUSE_HOST = /(^|\.)greenhouse\.io$/i;
-const ghIdTrusted = (page, known) => GREENHOUSE_HOST.test(page.host) || page.host === known.host;
+// A Greenhouse job id says which saved role a page is only when both addresses carry a
+// real Greenhouse id and Greenhouse itself serves the page, or the page is on the saved
+// role's own site (an employer careers page that embeds Greenhouse with ?gh_jid=). Any
+// other site can put any number in its address, and must never be offered a saved
+// role's approved answers because of it. Two Greenhouse boards for different companies
+// number their jobs independently, so their company names must agree too.
+const ghIdTrusted = (page, known) => Boolean(page.ghId && known.ghId && page.ghId === known.ghId)
+  && (GREENHOUSE_HOST.test(page.host) || page.host === known.host);
+function samePosting(page, known) {
+  // Explicit ids first: two addresses naming different postings never match, whatever
+  // their paths share.
+  if (page.postingId && known.postingId && page.postingId !== known.postingId) return false;
+  if (page.ghId && known.ghId && page.ghId !== known.ghId) return false;
+  if (page.ghSlug && known.ghSlug && page.ghSlug !== known.ghSlug) return false;
+  return known.keys.some(key => page.keys.includes(key)) || ghIdTrusted(page, known);
+}
 export function matchJob(jobs, pageUrl) {
   const page = postingKeys(pageUrl);
   if (!page.keys.length) return null;
   const hits = jobs.filter(job => [job.url, job.applyUrl].filter(Boolean).some(saved => {
     const known = postingKeys(saved);
-    return known.keys.some(key => page.keys.includes(key)) || Boolean(page.ghId && known.ghId === page.ghId && ghIdTrusted(page, known));
+    return known.keys.length > 0 && samePosting(page, known);
   }));
   // One saved role, or nothing. More than one means the identity is ambiguous, and
   // filling the wrong role's packet is worse than asking the candidate.
