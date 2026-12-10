@@ -28,17 +28,24 @@ function ask(request) {
   box.replaceChildren();
   const intro = document.createElement('p');
   intro.textContent = `The Plainhand extension in ${request.browser} wants to use Plainhand on this computer.`;
+  // Which copy of the extension is asking: a published Plainhand build, or one this
+  // Plainhand does not recognise (a developer build, or something pretending to be it).
   const id = document.createElement('p');
-  id.append('Extension ID: ');
-  const code = document.createElement('span'); code.className = 'connect-id'; code.textContent = request.extensionId;
-  id.append(code);
+  id.className = request.verified ? 'connect-verified' : 'connect-unverified';
+  id.id = 'extension-identity';
+  const code = document.createElement('code'); code.className = 'connect-id'; code.textContent = request.extensionId;
+  id.append(request.verified ? 'Published Plainhand extension (ID ' : 'Unverified / developer extension (ID ', code, ')');
+  const why = document.createElement('p');
+  why.textContent = request.verified
+    ? 'This is the Plainhand extension from the store.'
+    : 'Plainhand does not recognise this extension ID as a published Plainhand extension. That is expected if you installed the extension yourself from a folder or a download. If you did not, click Cancel.';
   const hint = document.createElement('p');
   hint.textContent = 'Only click Connect if you just clicked "Connect to local Plainhand" in the extension.';
   const row = document.createElement('div'); row.className = 'action-row';
   const yes = document.createElement('button'); yes.className = 'button primary'; yes.id = 'approve'; yes.textContent = 'Connect';
   const no = document.createElement('button'); no.className = 'button'; no.id = 'deny'; no.textContent = 'Cancel';
   row.append(yes, no);
-  box.append(intro, id, hint, row);
+  box.append(intro, id, why, hint, row);
   const decide = async route => {
     yes.disabled = no.disabled = true;
     try {

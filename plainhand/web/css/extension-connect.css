@@ -5,3 +5,4 @@
 .connect-page .action-row { display: flex; flex-wrap: wrap; gap: 10px; margin: 18px 0; }
 .connect-page .connect-done { padding: 12px 14px; border-radius: 10px; background: var(--surface-2); }
 .connect-page .connect-note { color: var(--text-2); margin-top: 28px; }
+.connect-page .connect-unverified { padding: 10px 12px; border-radius: 10px; border: 1px solid var(--warn-border); background: var(--warn-bg); color: var(--warn-text); }

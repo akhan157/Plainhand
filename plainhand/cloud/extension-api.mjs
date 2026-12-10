@@ -116,15 +116,23 @@ export function postingKeys(value) {
     return { keys: id ? [`${url.hostname.toLowerCase().replace(/^www\./, '')}:${id}`] : [], ghId: null };
   }
   const base = url.origin + path.replace(/\/(apply|application)$/i, '');
-  const ghId = url.searchParams.get('gh_jid') || url.pathname.match(/\/jobs\/(\d{4,})(?:\/|$)/)?.[1] || null;
-  return { keys: [href, url.origin + path, base], ghId };
+  // Greenhouse's embedded form (boards.greenhouse.io/embed/job_app?token=<id>) carries the job id as `token`.
+  const embedId = GREENHOUSE_HOST.test(url.hostname) && /^\/embed\/job_app$/i.test(path) ? url.searchParams.get('token') : null;
+  const ghId = [url.searchParams.get('gh_jid'), embedId, url.pathname.match(/\/jobs\/(\d{4,})(?:\/|$)/)?.[1]].find(id => id && /^\d{4,20}$/.test(id)) || null;
+  return { keys: [href, url.origin + path, base], ghId, host: url.hostname.toLowerCase() };
 }
+// A Greenhouse job id says which saved role a page is only when Greenhouse itself serves
+// the page, or the page is on the saved role's own site (an employer careers page that
+// embeds Greenhouse with ?gh_jid=). Any other site can put any number in its address,
+// and must never be offered a saved role's approved answers because of it.
+const GREENHOUSE_HOST = /(^|\.)greenhouse\.io$/i;
+const ghIdTrusted = (page, known) => GREENHOUSE_HOST.test(page.host) || page.host === known.host;
 export function matchJob(jobs, pageUrl) {
   const page = postingKeys(pageUrl);
   if (!page.keys.length) return null;
   const hits = jobs.filter(job => [job.url, job.applyUrl].filter(Boolean).some(saved => {
     const known = postingKeys(saved);
-    return known.keys.some(key => page.keys.includes(key)) || (page.ghId && known.ghId === page.ghId);
+    return known.keys.some(key => page.keys.includes(key)) || Boolean(page.ghId && known.ghId === page.ghId && ghIdTrusted(page, known));
   }));
   // One saved role, or nothing. More than one means the identity is ambiguous, and
   // filling the wrong role's packet is worse than asking the candidate.
