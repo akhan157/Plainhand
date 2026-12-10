@@ -655,3 +655,66 @@ test('revoking a paired browser while Plainhand updates goes through and ends it
     assert.deepEqual(await s.stored(), []);
   } finally { await s.close(); }
 });
+
+// Round 5 audit (Codex P1 #1, Claude P1): through the real server, with the real disk
+// update lock held, disconnect and revoke reach the extension module (they only take
+// access away) while every other change is still refused with 409 and extension CORS.
+test('the real server lets disconnect and revoke through the update lock; every other change stays frozen', async () => {
+  const { acquireUpdateLock, releaseUpdateLock } = await import('../lib/update-lock.mjs');
+  const h = await harness();
+  let lock = null;
+  try {
+    const token = await h.pair(EXT);
+    const other = await h.pair(OTHER_EXT);
+    const listed = await h.ui('GET', '/api/extension-pairing');
+    assert.equal(listed.status, 200);
+    const otherClient = listed.json.clients.find(c => c.extensionId === new URL(OTHER_EXT).host);
+    assert.ok(otherClient, 'both browsers are paired');
+    const verifier = 'h'.repeat(43);
+    const pending = await h.call('POST', '/api/extension/pair/start', { body: { challenge: challengeOf(verifier) }, origin: EXT });
+    assert.equal(pending.status, 201);
+
+    lock = acquireUpdateLock(h.root, { source: 'test' });
+
+    // Everything that changes the workspace or adds access is refused.
+    for (const [route, body] of [['/api/extension/save-job', { company: 'Acme', title: 'Engineer', url: 'https://example.com/jobs/1' }], ['/api/extension/submitted', { jobId: 'job-acme' }], ['/api/extension/pair/claim', { requestId: pending.json.requestId, verifier }]]) {
+      const blocked = await h.call('POST', route, { token, body });
+      assert.equal(blocked.status, 409, `${route}: ${JSON.stringify(blocked.json)}`);
+      assert.equal(blocked.json.code, 'UPDATE_IN_PROGRESS', route);
+      assert.equal(blocked.headers.get('access-control-allow-origin'), EXT, `${route}: the extension can read why`);
+    }
+    const approve = await h.ui('POST', '/api/extension-pairing/approve', { requestId: pending.json.requestId });
+    assert.equal(approve.status, 409, 'approving a new browser stays frozen');
+    assert.equal(approve.json.code, 'UPDATE_IN_PROGRESS');
+
+    // Disconnect (the browser's own bearer token) goes through.
+    const gone = await h.call('POST', '/api/extension/disconnect', { token });
+    assert.equal(gone.status, 200, JSON.stringify(gone.json));
+    assert.equal(gone.headers.get('access-control-allow-origin'), EXT);
+    // Revoke (Plainhand's own page, with its session token) goes through.
+    const revoke = await h.ui('POST', '/api/extension-pairing/revoke', { clientId: otherClient.id });
+    assert.equal(revoke.status, 200, JSON.stringify(revoke.json));
+    assert.equal(revoke.json.removed, 1);
+    assert.deepEqual(revoke.json.clients, [], 'no browser is left connected');
+
+    // Both tokens are dead at once, while the lock is still held.
+    for (const [bearer, origin] of [[token, EXT], [other, OTHER_EXT]]) {
+      assert.equal((await h.call('GET', '/api/extension/health', { token: bearer, origin })).json.connected, false, origin);
+      assert.equal((await h.call('POST', '/api/extension/match', { token: bearer, origin, body: { url: 'https://example.com/jobs/1' } })).status, 409, 'a write is still refused first while frozen');
+      assert.equal((await h.call('GET', '/api/extension/file?jobId=missing&kind=resume', { token: bearer, origin })).status, 401, `${origin}: the file route refuses the revoked token`);
+    }
+    // The same checks still guard the exempt routes: no token, or a web page.
+    assert.equal((await h.call('POST', '/api/extension/disconnect', {})).status, 401, 'disconnect without a token');
+    assert.equal((await h.call('POST', '/api/extension-pairing/revoke', { body: { all: true }, origin: 'https://evil.example', headers: { 'X-Plainhand-Token': h.app.token } })).status, 403, 'a web page cannot revoke');
+    assert.equal((await h.call('POST', '/api/extension-pairing/revoke', { body: { all: true }, origin: null })).status, 403, 'revoke needs the session token');
+
+    releaseUpdateLock(h.root, lock.token);
+    lock = null;
+    // Once the update is over, a revoked token stays refused on every route.
+    assert.equal((await h.call('POST', '/api/extension/match', { token, body: { url: 'https://example.com/jobs/1' } })).status, 401);
+    assert.equal((await h.call('POST', '/api/extension/match', { token: other, origin: OTHER_EXT, body: { url: 'https://example.com/jobs/1' } })).status, 401);
+  } finally {
+    if (lock) releaseUpdateLock(h.root, lock.token);
+    await h.close();
+  }
+});

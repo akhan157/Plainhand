@@ -827,7 +827,9 @@ test('stopProcessTree on Windows trusts only a confirmed stop: taskkill 128 need
   const base = { platform: 'win32', graceMs: 40, closeWaitMs: 80, pollMs: 10, childExited: () => true };
   const calls = [];
   const taskkill = status => args => { calls.push(args); return { status }; };
-  assert.equal(await stopProcessTree(child, { ...base, taskkill: taskkill(0), treeAlive: () => { throw new Error('not needed'); } }), true, 'taskkill /T /F succeeded and the child is gone');
+  assert.equal(await stopProcessTree(child, { ...base, taskkill: taskkill(0), treeAlive: () => false }), true, 'taskkill /T /F succeeded, the child is gone and nothing is left');
+  assert.equal(await stopProcessTree(child, { ...base, taskkill: taskkill(0), treeAlive: () => null }), false, 'even after taskkill 0, a tree that cannot be checked is not called stopped');
+  assert.equal(await stopProcessTree(child, { ...base, taskkill: taskkill(0), treeAlive: () => [7171] }), false, 'taskkill 0 never reaches an orphan whose parent exited first');
   assert.equal(await stopProcessTree(child, { ...base, taskkill: taskkill(128), treeAlive: () => [5151] }), false, 'a descendant that stays alive keeps the update stuck');
   assert.ok(calls.some(args => args[1] === '5151'), 'the descendant found was killed too');
   assert.equal(await stopProcessTree(child, { ...base, taskkill: taskkill(128), treeAlive: () => null }), false, 'a tree that cannot be checked is not called stopped');
@@ -849,6 +851,52 @@ test('stopProcessTree on Windows trusts only a confirmed stop: taskkill 128 need
   assert.equal(windowsTreeAlive(4242, { exec: () => JSON.stringify([rows[0]]) }), false);
   assert.equal(windowsTreeAlive(4242, { exec: () => null }), null, 'no answer: unknown');
   assert.equal(windowsTreeAlive(4242, { exec: () => 'not json' }), null);
+});
+
+// Round 5 audit (Codex P1 #5): the updater (4242) and an intermediate npm (5000) both
+// exited; their descendant (6000) still runs and names the dead 5000 as its parent. No
+// walk from the root reaches it, so a process started since the launch whose parent is
+// gone counts as possibly the updater's: the stop is not confirmed, and the update stays
+// stuck with the lock and the write freeze.
+test('Windows: an orphan whose intermediate parent exited keeps the updater stuck, and is never killed blindly', async () => {
+  const { epochMsToFileTime } = await import('../plainhand/local-update.mjs');
+  const launchedAt = Date.parse('2026-12-10T10:00:00Z');
+  const at = ms => epochMsToFileTime(launchedAt + ms);
+  const system = [
+    { ProcessId: 0, ParentProcessId: 0, Created: null },
+    { ProcessId: 4, ParentProcessId: 0, Created: at(-86_400_000) },
+    { ProcessId: 700, ParentProcessId: 600, Created: at(-86_400_000) }, // an old orphan: explorer whose launcher is gone
+    { ProcessId: 900, ParentProcessId: 700, Created: at(-60_000) },
+    { ProcessId: 1234, ParentProcessId: 900, Created: at(-30_000) }, // the Plainhand server asking
+  ];
+  const survivor = { ProcessId: 6000, ParentProcessId: 5000, Created: at(4_000) };
+  const grandchild = { ProcessId: 6100, ParentProcessId: 6000, Created: at(5_000) };
+  const snapshot = rows => () => JSON.stringify(rows);
+
+  const found = windowsTreeAlive(4242, { exec: snapshot([...system, survivor, grandchild]), since: launchedAt, self: 1234 });
+  assert.deepEqual([...found], [6000, 6100], 'the orphan and what it started are found');
+  assert.deepEqual(found.unowned, [6000, 6100], 'and marked as not proven to be ours');
+  assert.equal(windowsTreeAlive(4242, { exec: snapshot(system), since: launchedAt, self: 1234 }), false, 'orphans older than the launch are not counted');
+  assert.deepEqual([...windowsTreeAlive(4242, { exec: snapshot([...system, { ...survivor, Created: null }]), since: launchedAt, self: 1234 })], [6000], 'no creation time: counted (fail closed)');
+  assert.deepEqual([...windowsTreeAlive(4242, { exec: snapshot([...system, { ProcessId: 4242, ParentProcessId: 1234, Created: at(0) }, survivor]), since: launchedAt, self: 1234 })], [4242, 6000], 'the root alive is found with the orphan');
+
+  // stopProcessTree with that snapshot: taskkill 128 (the updater had exited), and the
+  // child is gone, yet the stop is not confirmed.
+  const child = { pid: 4242, exitCode: 1, signalCode: null, kill: () => {} };
+  const calls = [];
+  const taskkill = status => args => { calls.push(args); return { status }; };
+  const treeAlive = (pid, options) => windowsTreeAlive(pid, { ...options, exec: snapshot([...system, survivor, grandchild]), self: 1234 });
+  const base = { platform: 'win32', graceMs: 40, closeWaitMs: 80, pollMs: 10, childExited: () => true, since: launchedAt, treeAlive };
+  for (const status of [128, 0, 1]) {
+    calls.length = 0;
+    assert.equal(await stopProcessTree(child, { ...base, taskkill: taskkill(status) }), false, `taskkill ${status}: the surviving orphan keeps the update stuck`);
+    assert.deepEqual(calls.map(args => args[1]), ['4242'], `taskkill ${status}: a process that may not be the updater's is never killed`);
+  }
+  // Once it is gone, the stop is confirmed.
+  assert.equal(await stopProcessTree(child, { ...base, taskkill: taskkill(128), treeAlive: (pid, options) => windowsTreeAlive(pid, { ...options, exec: snapshot(system), self: 1234 }) }), true);
+
+  // The in-app updater gives the check its launch time, so its orphans are looked for.
+  assert.match(await readFile(new URL('../plainhand/local-update.mjs', import.meta.url), 'utf8'), /stopProcessTree\(child, \{ platform, graceMs: killGraceMs, closeWaitMs, childExited, since: launchedAt \}\)/, 'runApplyProcess passes its launch time');
 });
 
 // A literal updater: prints its status, starts a grandchild that keeps stdout/stderr open,
@@ -915,4 +963,71 @@ test('the in-app updater waits for an automatic publish already under way before
     await app?.close?.();
     await rm(root, { recursive: true, force: true });
   }
+});
+
+// ── round 5 audit (Claude P2-2) ──────────────────────────────────
+
+// local-api.json names the server's boot id and start time, so a note whose pid was
+// reused (after a restart, or by another program) is never taken for a live server.
+test('local-api.json records the server boot id and start time', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'plainhand-local-api-id-'));
+  const app = await createPlainhand({ root, providers: fixtureProviders, startFeatures: false });
+  try {
+    await new Promise(resolve => app.server.listen(0, '127.0.0.1', resolve));
+    const file = path.join(root, 'data', 'plainhand', 'local-api.json');
+    let info = null;
+    for (let i = 0; i < 100 && !info; i++) {
+      try { info = JSON.parse(readFileSync(file, 'utf8')); } catch { await new Promise(resolve => setTimeout(resolve, 20)); }
+    }
+    assert.ok(info, 'the note was written');
+    assert.equal(info.pid, process.pid);
+    assert.equal(info.port, app.server.address().port);
+    const identity = processIdentity(process.pid);
+    assert.equal(info.bootId, identity.bootId, 'boot id, where the platform reports one');
+    assert.equal(info.pidStart, identity.pidStart, 'process start time, where the platform reports one');
+    if (process.platform === 'linux') assert.ok(info.bootId && info.pidStart, 'Linux reports both');
+  } finally {
+    await app.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+// plainhand stop with a note left by a server that is gone: the pid is now another
+// program's (pid 1 here, with a different boot id or start time), or nothing listens on
+// its port. The note is removed, nothing is signalled, and the person is told plainly.
+const LAUNCHER = fileURLToPath(new URL('../bin/plainhand.mjs', import.meta.url));
+test('plainhand stop removes a stale local-api.json (reused pid, other boot, nothing listening) and signals nothing', { skip: process.platform === 'win32', timeout: 60000 }, async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'plainhand-stop-stale-'));
+  const file = path.join(root, 'data', 'plainhand', 'local-api.json');
+  await mkdir(path.dirname(file), { recursive: true });
+  // A port with nothing listening on it.
+  const closedPort = await new Promise(resolve => { const probe = net.createServer(); probe.listen(0, '127.0.0.1', () => { const { port } = probe.address(); probe.close(() => resolve(port)); }); });
+  const own = processIdentity(process.pid);
+  const stop = () => spawnSync(process.execPath, [LAUNCHER, 'stop', '--data-root', root], { encoding: 'utf8', timeout: 30000, env: { ...process.env, PLAINHAND_DEFAULT_BACKGROUND: '' } });
+  try {
+    const cases = [
+      ['a pid reused after a restart', { pid: 1, bootId: 'an-earlier-boot', pidStart: '1', port: closedPort, mcpToken: 't' }],
+      ['a pid reused by another program', { pid: 1, ...(own.bootId ? { bootId: own.bootId } : {}), pidStart: 'not-its-start', port: closedPort, mcpToken: 't' }],
+      ['a dead pid', { pid: 2 ** 22 + 7, port: closedPort, mcpToken: 't' }],
+      ['this live pid, but nothing on its port', { pid: process.pid, ...own, port: closedPort, mcpToken: 't' }],
+      ['an unreadable note', null],
+    ];
+    for (const [label, info] of cases) {
+      writeFileSync(file, info ? JSON.stringify(info) : '{not json');
+      const result = stop();
+      assert.equal(result.status, 0, `${label}: ${result.stdout}${result.stderr}`);
+      assert.match(result.stdout, /Plainhand is not running in the background/, label);
+      assert.equal(existsSync(file), false, `${label}: the stale note was removed`);
+    }
+    // A live pid with its own identity, on a port something still listens on, cannot be
+    // proven stale (a slow server looks the same): its note is kept.
+    const other = http.createServer((req, res) => res.end('hello'));
+    await new Promise(resolve => other.listen(0, '127.0.0.1', resolve));
+    try {
+      writeFileSync(file, JSON.stringify({ pid: process.pid, ...own, port: other.address().port, mcpToken: 't' }));
+      const result = stop();
+      assert.equal(result.status, 0);
+      assert.equal(existsSync(file), true, 'a note whose process and port are both alive is not removed');
+    } finally { other.close(); }
+  } finally { await rm(root, { recursive: true, force: true }); }
 });
