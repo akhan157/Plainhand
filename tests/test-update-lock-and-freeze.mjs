@@ -1628,13 +1628,14 @@ test('only ESRCH counts as gone: an EIO from kill keeps a process or group alive
   assert.match(cli, /const groupAlive = pid => \{[\s\S]{0,300}?catch \(error\) \{ return error\?\.code !== 'ESRCH'; \}/, 'the CLI group probe treats only ESRCH as gone');
 });
 
-// Claude P2-2: every taskkill call is bounded; one that times out confirms nothing.
+// Claude P2-2 + Round 10 P2-2: every taskkill call is bounded and shares one overall
+// deadline with the Windows stop budget; a hung taskkill leaves the stop unconfirmed.
 test('Windows: taskkill gets a bounded timeout, and a hung taskkill leaves the stop unconfirmed', async () => {
   const seen = [];
   let exited = false;
   const child = { pid: 5150, exitCode: null, signalCode: null, kill: () => {} };
   const quiet = await stopProcessTree(child, {
-    platform: 'win32', graceMs: 20, closeWaitMs: 20, pollMs: 5,
+    platform: 'win32', graceMs: 12_000, closeWaitMs: 12_000, pollMs: 5,
     childExited: () => exited,
     taskkill: (args, options) => { seen.push(options); exited = true; return { status: 0 }; },
     treeAlive: () => false,
@@ -1651,11 +1652,129 @@ test('Windows: taskkill gets a bounded timeout, and a hung taskkill leaves the s
     treeAlive: () => false,
   });
   assert.equal(unconfirmed, false, 'a timed-out taskkill with the child still running is not a stop');
-  assert.equal(seen[0]?.timeout, 1234);
+  assert.ok(seen[0]?.timeout > 0 && seen[0]?.timeout <= 60, `taskkill timeout clamped to remaining stop budget (got ${seen[0]?.timeout})`);
   const tree = await readFile(new URL('../lib/process-tree.mjs', import.meta.url), 'utf8');
   assert.match(tree, /spawnSync\('taskkill', args, \{[^}]*timeout \}\)/);
   const cli = await readFile(new URL('../lib/plainhand-update.mjs', import.meta.url), 'utf8');
   assert.match(cli, /spawnSync\('taskkill', \['\/PID', String\(pid\), '\/T', '\/F'\], \{[^}]*timeout: TASKKILL_TIMEOUT_MS \}\)/);
+});
+
+// Round 10 P2-2 (Codex + Claude): Windows stop shares one overall deadline across
+// taskkill calls and snapshot checks instead of granting each PID a fresh timeout.
+test('Windows: stopProcessTree enforces one overall deadline across descendant taskkill calls and snapshots', async () => {
+  const child = { pid: 6100, exitCode: 0, signalCode: null, kill: () => {} };
+  const calls = [];
+  const snapshotTimeouts = [];
+  const spin = ms => { const end = Date.now() + ms; while (Date.now() < end) { /* busy wait to simulate blocking spawnSync */ } };
+  const started = Date.now();
+  const quiet = await stopProcessTree(child, {
+    platform: 'win32', graceMs: 15, closeWaitMs: 15, pollMs: 5, taskkillTimeoutMs: 500,
+    childExited: () => true,
+    treeAlive: (_pid, options) => {
+      snapshotTimeouts.push(options?.timeoutMs);
+      return [6101, 6102, 6103];
+    },
+    taskkill: (args, options) => {
+      calls.push({ pid: args[1], timeout: options.timeout });
+      spin(35); // exceeds the 30 ms total budget on the very first descendant
+      return { status: 0 };
+    },
+  });
+  const elapsed = Date.now() - started;
+  assert.equal(quiet, false, 'stop stays unconfirmed once the shared budget is exhausted');
+  assert.equal(calls.length, 1, 'remaining descendants do not get fresh timeouts after the budget expires');
+  assert.ok(calls[0].timeout > 0 && calls[0].timeout <= 30, `first taskkill clamped to remaining budget (${calls[0].timeout})`);
+  assert.ok(snapshotTimeouts[0] > 0 && snapshotTimeouts[0] <= 30, `snapshot timeout clamped to remaining budget (${snapshotTimeouts[0]})`);
+  assert.ok(elapsed < 150, `settled promptly after budget expired (${elapsed} ms)`);
+});
+
+// Round 10 P1 (Codex): an EIO reading an aged lock file must keep the server's write
+// freeze active, never treating a read failure like an abandoned empty file.
+test('isUpdateLockActive keeps the write freeze active when reading an aged lock file hits EIO', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'plainhand-active-eio-'));
+  const file = updateLockPath(root);
+  let restore = () => {};
+  try {
+    const held = acquireUpdateLock(root, { source: 'cli' });
+    assert.equal(armDurableLock(file, held.token), true);
+    assert.equal(markLockStuck(file, held.token), true);
+    // Age the lock past EMPTY_GRACE_MS (10 s).
+    const past = new Date(Date.now() - 20_000);
+    await utimes(file, past, past);
+    assert.equal(isUpdateLockActive(file), true, 'active before EIO');
+    restore = failOpens(file, 1);
+    assert.equal(isUpdateLockActive(file), true, 'stays active during EIO even when mtime > EMPTY_GRACE_MS');
+    restore();
+    assert.equal(isUpdateLockActive(file), true, 'still active after EIO clears');
+
+    // End-to-end check through the real Workspace write guard on createPlainhand.
+    const app = await createPlainhand({ root, providers: fixtureProviders, startFeatures: false });
+    try {
+      restore = failOpens(file, 1);
+      await assert.rejects(
+        () => app.workspace.write('data/plainhand/sentinel.txt', 'should be blocked'),
+        error => error?.code === 'UPDATE_IN_PROGRESS',
+        'server write guard refuses writes during EIO on an aged stuck lock',
+      );
+      restore();
+    } finally {
+      await app.close();
+    }
+  } finally {
+    restore();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+// Round 10 P2-1 (Codex + Claude): a successful in-app update or restart handoff does not
+// strand a durable lock if clearing durable failed, while stuck locks are still never released.
+test('successful in-app update and restart handoff release a leftover durable lock, never a stuck lock', async () => {
+  // 1. In-app "current" success path releases a durable (non-stuck) lock.
+  const rootCurrent = await mkdtemp(path.join(os.tmpdir(), 'plainhand-current-durable-'));
+  try {
+    const file = updateLockPath(rootCurrent);
+    const updater = createLocalUpdater({
+      appRoot: rootCurrent, dataRoot: rootCurrent, getPort: () => 0, restartDelayMs: 0,
+      applyFn: async ({ lockToken }) => {
+        assert.equal(armDurableLock(file, lockToken), true);
+        return { status: 'current', version: '1.4.1' };
+      },
+    });
+    await updater.start();
+    await updater.whenIdle();
+    assert.equal(updater.status().state, 'current');
+    assert.equal(existsSync(file), false, 'durable lock released after clean current result');
+    const next = acquireUpdateLock(rootCurrent, { source: 'app' });
+    next.release();
+  } finally { await rm(rootCurrent, { recursive: true, force: true }); }
+
+  // 2. handoffUpdateLock clears durable on handoff, refuses stuck locks, and allowDurable
+  //    releases durable locks while still refusing stuck locks.
+  const rootHandoff = await mkdtemp(path.join(os.tmpdir(), 'plainhand-handoff-durable-'));
+  try {
+    const file = updateLockPath(rootHandoff);
+    const held = acquireUpdateLock(rootHandoff, { source: 'app' });
+    assert.equal(armDurableLock(file, held.token), true);
+    assert.equal(handoffUpdateLock(file, { token: held.token, pid: process.pid, phase: 'restart' }), true);
+    const handed = readLockFile(file);
+    assert.equal(handed?.phase, 'restart');
+    assert.equal(handed?.durable, undefined, 'handoff clears stale durable flag');
+    assert.equal(releaseLockFile(file, held.token, { allowDurable: true }), true);
+    assert.equal(existsSync(file), false);
+
+    // If handoff failed (or durable remained on disk), allowDurable still lets the restart
+    // helper clean it up, while stuck: true is refused by both handoff and allowDurable.
+    const held2 = acquireUpdateLock(rootHandoff, { source: 'app' });
+    assert.equal(armDurableLock(file, held2.token), true);
+    assert.equal(releaseLockFile(file, held2.token), false, 'default release keeps durable');
+    assert.equal(releaseLockFile(file, held2.token, { allowDurable: true }), true, 'allowDurable releases durable');
+
+    const held3 = acquireUpdateLock(rootHandoff, { source: 'app' });
+    assert.equal(markLockStuck(file, held3.token), true);
+    assert.equal(handoffUpdateLock(file, { token: held3.token, pid: process.pid, phase: 'restart' }), false, 'handoff refuses a stuck lock');
+    assert.equal(releaseLockFile(file, held3.token, { allowDurable: true }), false, 'allowDurable never releases a stuck lock');
+    assert.equal(existsSync(file), true);
+  } finally { await rm(rootHandoff, { recursive: true, force: true }); }
 });
 
 // Claude P2-1: the CLI's installer timeout fits inside the overall one, and its own stop

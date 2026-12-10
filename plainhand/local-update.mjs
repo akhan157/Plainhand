@@ -388,8 +388,8 @@ export function createLocalUpdater({
   // Install-level lock shared with the CLI updater. Tests may pass their own.
   lock = {
     acquire: () => acquireUpdateLock(dataRoot, { source: 'app' }),
-    release: token => releaseUpdateLock(dataRoot, token),
-    releaseIfUnprotected: token => releaseUpdateLockIfUnprotected(dataRoot, token),
+    release: (token, options) => releaseUpdateLock(dataRoot, token, options),
+    releaseIfUnprotected: (token, options) => releaseUpdateLockIfUnprotected(dataRoot, token, options),
   },
 } = {}) {
   let reserving = false;
@@ -462,26 +462,28 @@ export function createLocalUpdater({
       try { holder = readLockFile(updateLockPath(dataRoot)); } catch { holder = null; }
       return holder && holder.token === token && (holder.stuck === true || holder.durable === true) ? holder : null;
     };
-    const releaseLock = () => {
-      if (lockToken && lock) { try { lock.release(lockToken); } catch { /* ignore */ } }
+    const releaseLock = options => {
+      if (lockToken && lock) { try { lock.release(lockToken, options); } catch { /* ignore */ } }
       lockToken = null;
     };
     // After a failed run: release the lock unless what is on disk says an update may still
     // be running. One read decides (releaseUpdateLockIfUnprotected): a lock marked stuck or
     // armed durable, or one that cannot be read (an EIO), is kept. Returns the reason it
     // was kept, or null once released (or not ours).
-    const releaseUnlessKept = () => {
+    const releaseUnlessKept = options => {
       const token = lockToken;
       lockToken = null;
       if (!token || !lock) return null;
       if (typeof lock.releaseIfUnprotected === 'function') {
         let result;
-        try { result = lock.releaseIfUnprotected(token); } catch { result = { kept: true, reason: 'unreadable' }; }
+        try { result = lock.releaseIfUnprotected(token, options); } catch { result = { kept: true, reason: 'unreadable' }; }
         return result?.kept ? result : null;
       }
       const onDisk = lockKeptOnDisk(token);
-      if (onDisk) return { kept: true, reason: onDisk.stuck === true ? 'stuck' : 'durable', holder: onDisk };
-      try { lock.release(token); } catch { /* ignore */ }
+      if (onDisk && !(options?.allowDurable && onDisk.stuck !== true)) {
+        return { kept: true, reason: onDisk.stuck === true ? 'stuck' : 'durable', holder: onDisk };
+      }
+      try { lock.release(token, options); } catch { /* ignore */ }
       return null;
     };
     const kind = lastRelease?.kind || (isCheckoutRoot(appRoot) ? 'checkout' : 'installer');
@@ -496,6 +498,7 @@ export function createLocalUpdater({
     reserving = false;
 
     activeRun = (async () => {
+      let applySucceeded = false;
       try {
         // The state is "updating" (writes are refused) from here on; anything already
         // writing finishes before the updater backs up and migrates the workspace.
@@ -512,9 +515,12 @@ export function createLocalUpdater({
             }
           },
         });
+        applySucceeded = true;
         clearCheckCache();
         if (!result || result.status === 'current') {
-          releaseLock();
+          // The CLI exited 0 and confirmed everything it started stopped: release even if
+          // a transient disk error kept the durable mark from being cleared on disk.
+          releaseLock({ allowDurable: true });
           setJob({
             state: 'current',
             kind: result?.install || kind,
@@ -546,7 +552,7 @@ export function createLocalUpdater({
         // The real restart helper takes the lock over and releases it once the new server
         // answers; any other restart path releases it here.
         if (effectiveRestart === spawnRestartHelper) lockToken = null;
-        else releaseLock();
+        else releaseLock({ allowDurable: true });
         // Nothing here can restart this server: say so instead of staying "restarting"
         // (and refusing every change) forever.
         if (!effectiveRestart && !onRestart) throw new Error('No restart handler is configured.');
@@ -557,8 +563,9 @@ export function createLocalUpdater({
         // copy on disk says an update may still be running (marked stuck, or armed durable
         // before an npm ci or installer run that was never confirmed stopped) or cannot be
         // read: then, whatever the error says, writes stay paused until the computer
-        // restarts.
-        const onDisk = error?.code === 'UPDATE_STUCK' ? null : releaseUnlessKept();
+        // restarts. If the CLI already succeeded cleanly (everything confirmed stopped)
+        // and only the restart step failed, a leftover durable mark may be released.
+        const onDisk = error?.code === 'UPDATE_STUCK' ? null : releaseUnlessKept(applySucceeded ? { allowDurable: true } : undefined);
         if (error?.code === 'UPDATE_STUCK' || onDisk) {
           if (error?.code !== 'UPDATE_STUCK' || !error.bootScoped) error = Object.assign(error instanceof Error ? error : new Error(String(error)), { code: 'UPDATE_STUCK', bootScoped: Boolean(onDisk) || Boolean(error?.bootScoped) });
           // The lock stays held (by this process) and writes stay frozen: the state is
