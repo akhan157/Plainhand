@@ -9,7 +9,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
 import { mkdir, mkdtemp, readFile, rm, symlink, utimes, writeFile } from 'node:fs/promises';
 import net from 'node:net';
@@ -26,6 +26,8 @@ import {
   acquireInstallLock, acquireLockFile, acquireUpdateLock, handoffUpdateLock, installLockPath, isUpdateLockActive, readLockFile, releaseLockFile, updateLockPath,
 } from '../lib/update-lock.mjs';
 import { candidate, fixtureAgent, fixtureProviders } from '../plainhand/test-fixtures.mjs';
+import { assertSafeLockPath, processIdentity, processStartTime, currentBootId } from '../lib/update-lock.mjs';
+import { windowsTreeAlive } from '../plainhand/local-update.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -703,4 +705,214 @@ test('automatic publishing can be drained, and re-checks the freeze right before
       assert.equal(JSON.parse(await read(REMOTE_FILE)).lastError, undefined, 'nothing was saved during the freeze');
     } finally { stop(); }
   } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+// ── round 4 audit ────────────────────────────────────────────────
+
+test('assertSafeLockPath refuses a lock whose root itself is a symbolic link', { skip: process.platform === 'win32' }, async () => {
+  const base = await mkdtemp(path.join(os.tmpdir(), 'plainhand-root-link-'));
+  try {
+    const real = path.join(base, 'real');
+    await mkdir(path.join(real, 'data', 'plainhand'), { recursive: true });
+    const link = path.join(base, 'link');
+    await symlink(real, link);
+    assert.throws(() => assertSafeLockPath(updateLockPath(link), { root: link }), error => error.code === 'UNSAFE_LOCK_PATH');
+    assert.throws(() => acquireUpdateLock(link), error => error.code === 'UNSAFE_LOCK_PATH', 'the update lock is not taken through a linked workspace');
+    assert.equal(existsSync(updateLockPath(real)), false, 'nothing was written through the link');
+    // The real folder (even under a system link such as macOS /var -> /private/var) is fine.
+    assert.doesNotThrow(() => assertSafeLockPath(updateLockPath(real), { root: real }));
+    const held = acquireUpdateLock(real);
+    held.release();
+  } finally { await rm(base, { recursive: true, force: true }); }
+});
+
+test('a lock record without a usable pid ({}) is fail-closed for the grace period, then stale', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'plainhand-empty-record-'));
+  try {
+    const file = updateLockPath(root);
+    await mkdir(path.dirname(file), { recursive: true });
+    for (const record of ['{}\n', '{"pid":"abc"}\n', '{"pid":-4}\n', '{"source":"cli"}\n']) {
+      await writeFile(file, record);
+      assert.equal(isUpdateLockActive(file), true, `a fresh ${record.trim()} counts as active`);
+      assert.throws(() => acquireUpdateLock(root, { attempts: 2 }), error => error.code === 'UPDATE_LOCKED', `a fresh ${record.trim()} is not taken over`);
+      const old = new Date(Date.now() - 60_000);
+      await utimes(file, old, old);
+      assert.equal(isUpdateLockActive(file), false, `an old ${record.trim()} is stale`);
+      const lock = acquireUpdateLock(root);
+      assert.equal(readLockFile(file).token, lock.token, 'an abandoned malformed lock is recovered');
+      lock.release();
+    }
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+test('a lock whose pid was reused (boot id or start time disagrees) is stale; the real owner keeps it however old', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'plainhand-pid-reuse-'));
+  try {
+    const file = updateLockPath(root);
+    await mkdir(path.dirname(file), { recursive: true });
+    const old = new Date(Date.now() - 24 * 3600_000).toISOString();
+    const identity = () => ({ bootId: 'boot-now', pidStart: '555' });
+    const write = record => writeFileSync(file, JSON.stringify({ startedAt: old, source: 'cli', token: 't', ...record }) + '\n');
+    // Injected identity: deterministic on every platform.
+    write({ pid: 1, bootId: 'boot-before-reboot', pidStart: '555' });
+    assert.equal(isUpdateLockActive(file, { identity }), false, 'another boot: the pid was reused');
+    write({ pid: 1, bootId: 'boot-now', pidStart: '111' });
+    assert.equal(isUpdateLockActive(file, { identity }), false, 'another start time: the pid was reused');
+    const taken = acquireUpdateLock(root, { identity });
+    assert.equal(readLockFile(file).token, taken.token, 'the reused-pid lock was recovered');
+    taken.release();
+    write({ pid: 1, bootId: 'boot-now', pidStart: '555' });
+    assert.equal(isUpdateLockActive(file, { identity }), true, 'the matching owner keeps its old lock');
+    assert.throws(() => acquireUpdateLock(root, { identity, attempts: 2 }), error => error.code === 'UPDATE_LOCKED');
+    write({ pid: 1 });
+    assert.equal(isUpdateLockActive(file, { identity }), true, 'a record without identity (older Plainhand) relies on the pid alone');
+    write({ pid: 1, bootId: 'boot-before-reboot' });
+    assert.equal(isUpdateLockActive(file, { identity: () => ({}) }), true, 'nothing to compare on this platform: the pid alone decides');
+
+    // The real identity of this process, where the platform reports one.
+    if (processStartTime(process.pid) || currentBootId()) {
+      const mine = processIdentity(process.pid);
+      write({ pid: process.pid, ...mine });
+      assert.equal(isUpdateLockActive(file), true, 'this live process with its own identity holds the lock');
+      write({ pid: process.pid, ...(mine.bootId ? { bootId: `${mine.bootId}-old` } : {}), ...(mine.pidStart ? { pidStart: `${mine.pidStart}9` } : {}) });
+      assert.equal(isUpdateLockActive(file), false, 'the same pid with another identity is a reused pid');
+      rmSync(file);
+      const lock = acquireUpdateLock(root);
+      const record = readLockFile(file);
+      if (mine.bootId) assert.equal(record.bootId, mine.bootId, 'the record carries the boot id');
+      if (mine.pidStart) assert.equal(record.pidStart, mine.pidStart, 'the record carries the owner start time');
+      lock.release();
+    }
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+test('probeServer accepts only a release version, and falls back to the page only when the health route is missing', async () => {
+  let mode = 'blank';
+  const server = http.createServer((req, res) => {
+    const send = (status, body, type = 'application/json') => { res.writeHead(status, { 'Content-Type': type }); res.end(typeof body === 'string' ? body : JSON.stringify(body)); };
+    if (req.url === '/api/extension/health') {
+      if (mode === 'blank') return send(200, { ok: true, version: '' });
+      if (mode === 'unrelated') return send(200, { ok: true, version: 'unrelated' });
+      if (mode === 'prerelease') return send(200, { ok: true, app: 'plainhand', version: 'v1.5.0-rc.1' });
+      if (mode === 'unknown') return send(200, { ok: true, app: 'plainhand', version: 'unknown' });
+      if (mode === 'server-error') return send(500, { error: 'x' });
+      return send(404, { error: 'Not found.' });
+    }
+    return send(200, '<html><meta name="plainhand-session" content="x"></html>', 'text/html');
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address();
+  try {
+    const probe = () => probeServer({ port, timeoutMs: 1000 });
+    mode = 'blank';
+    assert.equal((await probe()).ok, false, '{ ok: true, version: "" } is not a Plainhand answer');
+    mode = 'unrelated';
+    assert.equal((await probe()).ok, false, '{ ok: true, version: "unrelated" } is not a Plainhand answer');
+    mode = 'prerelease';
+    assert.deepEqual(await probe(), { ok: true, version: '1.5.0-rc.1' });
+    mode = 'unknown';
+    assert.deepEqual(await probe(), { ok: true, version: null }, 'a Plainhand without a VERSION file says so explicitly');
+    mode = 'server-error';
+    assert.equal((await probe()).ok, false, 'a failing health route is not replaced by the page check');
+    mode = 'legacy';
+    assert.deepEqual(await probe(), { ok: true, version: null }, 'an older Plainhand without the health route is recognised by its page');
+  } finally {
+    server.closeAllConnections?.();
+    await new Promise(resolve => server.close(resolve));
+  }
+});
+
+test('stopProcessTree on Windows trusts only a confirmed stop: taskkill 128 needs the tree checked', async () => {
+  const child = { pid: 4242, exitCode: 0, signalCode: null, kill: () => {} };
+  const base = { platform: 'win32', graceMs: 40, closeWaitMs: 80, pollMs: 10, childExited: () => true };
+  const calls = [];
+  const taskkill = status => args => { calls.push(args); return { status }; };
+  assert.equal(await stopProcessTree(child, { ...base, taskkill: taskkill(0), treeAlive: () => { throw new Error('not needed'); } }), true, 'taskkill /T /F succeeded and the child is gone');
+  assert.equal(await stopProcessTree(child, { ...base, taskkill: taskkill(128), treeAlive: () => [5151] }), false, 'a descendant that stays alive keeps the update stuck');
+  assert.ok(calls.some(args => args[1] === '5151'), 'the descendant found was killed too');
+  assert.equal(await stopProcessTree(child, { ...base, taskkill: taskkill(128), treeAlive: () => null }), false, 'a tree that cannot be checked is not called stopped');
+  assert.equal(await stopProcessTree(child, { ...base, taskkill: taskkill(1), treeAlive: () => null }), false, 'a failed taskkill without a check is not called stopped');
+  let checks = 0;
+  assert.equal(await stopProcessTree(child, { ...base, taskkill: taskkill(128), treeAlive: () => (++checks < 3 ? [5151] : false) }), true, 'stopped once the descendants are confirmed gone');
+  assert.equal(await stopProcessTree({ ...child, exitCode: null }, { ...base, childExited: () => false, taskkill: taskkill(0), treeAlive: () => false }), false, 'a direct child still running is not stopped');
+
+  // The tree lookup itself: descendants of the root, started after it.
+  const rows = [
+    { ProcessId: 10, ParentProcessId: 1, Created: 100 },
+    { ProcessId: 20, ParentProcessId: 4242, Created: 300 },
+    { ProcessId: 30, ParentProcessId: 20, Created: 400 },
+    { ProcessId: 40, ParentProcessId: 4242, Created: 50 },
+  ];
+  assert.deepEqual(windowsTreeAlive(4242, { exec: () => JSON.stringify([...rows, { ProcessId: 4242, ParentProcessId: 1, Created: 200 }]) }), [4242, 20, 30], 'a process older than the root, merely naming a parent with the same pid, is not part of the tree');
+  // With the root gone its start time is unknown: everything naming it counts (fail closed).
+  assert.deepEqual(windowsTreeAlive(4242, { exec: () => JSON.stringify(rows) }), [20, 40, 30], 'orphans still naming the exited root as parent are found');
+  assert.equal(windowsTreeAlive(4242, { exec: () => JSON.stringify([rows[0]]) }), false);
+  assert.equal(windowsTreeAlive(4242, { exec: () => null }), null, 'no answer: unknown');
+  assert.equal(windowsTreeAlive(4242, { exec: () => 'not json' }), null);
+});
+
+// A literal updater: prints its status, starts a grandchild that keeps stdout/stderr open,
+// and exits 0.
+const FINISHED_UPDATER = `
+import { spawn } from 'node:child_process';
+import { existsSync } from 'node:fs';
+spawn(process.execPath, ['-e', process.env.GRANDCHILD_SCRIPT], { stdio: 'inherit', env: process.env });
+const deadline = Date.now() + 5000;
+while (!existsSync(process.env.GRANDCHILD_PID) && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 10));
+process.stdout.write(JSON.stringify({ status: 'updated', version: '9.9.9' }) + '\\n');
+process.exit(0);
+`;
+test('an update that exits 0 while something it started holds its output open finishes as a success, after that leftover is stopped', { skip: process.platform === 'win32', timeout: 30000 }, async () => {
+  const work = await mkdtemp(path.join(os.tmpdir(), 'plainhand-exit0-'));
+  try {
+    const script = path.join(work, 'finished.mjs');
+    await writeFile(script, FINISHED_UPDATER);
+    const markers = path.join(work, 'markers');
+    const pidFile = path.join(work, 'grandchild.pid');
+    await writeFile(markers, '');
+    const env = { ...process.env, GRANDCHILD_SCRIPT: STUBBORN_GRANDCHILD, GRANDCHILD_PID: pidFile, MARKERS: markers };
+    const started = Date.now();
+    const result = await runApplyProcess({ appRoot: work, dataRoot: work, script, args: [], timeoutMs: 20_000, killGraceMs: 300, closeWaitMs: 5000, exitStdioWaitMs: 300, env });
+    assert.deepEqual(result, { status: 'updated', version: '9.9.9' }, 'a completed update is not reported as a timeout');
+    assert.ok(Date.now() - started < 15_000, 'it did not wait for the overall timeout');
+    const grandchild = Number(readFileSync(pidFile, 'utf8'));
+    assert.equal(alive(grandchild), false, 'the leftover was stopped before the run settled');
+    const size = statSync(markers).size;
+    await sleep(200);
+    assert.equal(statSync(markers).size, size, 'no marker was written after the run settled');
+  } finally { await rm(work, { recursive: true, force: true }); }
+});
+
+test('the in-app updater waits for an automatic publish already under way before it starts', { timeout: 30000 }, async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'plainhand-inapp-autopub-'));
+  const order = [];
+  let app = null;
+  // The publish timers are unref'd; keep the test's event loop alive while it waits.
+  const keepAlive = setInterval(() => {}, 1000);
+  try {
+    await new Workspace(root).write(REMOTE_FILE, JSON.stringify({ enabled: true, url: 'https://example.invalid' }));
+    app = await createPlainhand({
+      root, providers: fixtureProviders, workflowOptions: { agent: fixtureAgent },
+      startFeatures: true, features: [], autoPublishOptions: { firstDelayMs: 300, intervalMs: 60_000, log: () => {} },
+      localUpdateOptions: { lock: null, applyFn: async () => { order.push('apply'); return { status: 'current' }; } },
+    });
+    const gate = deferred();
+    const entered = deferred();
+    const read = app.workspace.read.bind(app.workspace);
+    app.workspace.read = async (file, fallback) => {
+      if (file === REMOTE_FILE && !order.includes('tick')) { order.push('tick'); entered.resolve(); await gate.promise; order.push('tick:end'); }
+      return read(file, fallback);
+    };
+    await entered.promise; // an automatic publish tick is running
+    await app.localUpdater.start();
+    await sleep(100);
+    assert.deepEqual(order, ['tick'], 'the updater has not started while the publish runs');
+    gate.resolve();
+    await app.localUpdater.whenIdle();
+    assert.deepEqual(order, ['tick', 'tick:end', 'apply']);
+  } finally {
+    clearInterval(keepAlive);
+    await app?.close?.();
+    await rm(root, { recursive: true, force: true });
+  }
 });

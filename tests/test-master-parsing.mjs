@@ -480,3 +480,21 @@ test('French and Spanish month names read as dates', () => {
   assert.equal(done.added[0].heading.dates, 'sept. 2018 – juin 2021');
   assert.equal(done.completeness.counts.roles.missing, 0);
 });
+
+test('French and Spanish section headings, "present" words and title-first lines read as roles', () => {
+  const read = text => masterCompleteness([{ id: 'cv', text }], []).roles.map(({ org, title, dates, start, end, ongoing }) => ({ org, title, dates, start, end, ongoing }));
+  // The section label is never an employer.
+  assert.deepEqual(read('EXPÉRIENCE PROFESSIONNELLE\nIngénieur, Acme, octobre 2018 – novembre 2021'), [{ org: 'Acme', title: 'Ingénieur', dates: 'octobre 2018 – novembre 2021', start: 2018, end: 2021, ongoing: false }]);
+  assert.deepEqual(read('EXPERIENCIA LABORAL\nIngeniero, Acme, septiembre 2018 – actualidad'), [{ org: 'Acme', title: 'Ingeniero', dates: 'septiembre 2018 – actualidad', start: 2018, end: null, ongoing: true }]);
+  assert.deepEqual(read('Expérience\nDéveloppeuse, Acme, janvier 2019 – aujourd’hui'), [{ org: 'Acme', title: 'Développeuse', dates: 'janvier 2019 – aujourd’hui', start: 2019, end: null, ongoing: true }]);
+  assert.deepEqual(read("EXPERIENCIA PROFESIONAL\nAcme, Gerente de ventas, enero 2019 – presente"), [{ org: 'Acme', title: 'Gerente de ventas', dates: 'enero 2019 – presente', start: 2019, end: null, ongoing: true }]);
+  assert.deepEqual(read('EXPERIENCIA\nAnalista, Acme, marzo 2016 – hoy'), [{ org: 'Acme', title: 'Analista', dates: 'marzo 2016 – hoy', start: 2016, end: null, ongoing: true }]);
+  assert.deepEqual(read('EXPÉRIENCE\nChef de projet, Acme, mars 2017 – en cours'), [{ org: 'Acme', title: 'Chef de projet', dates: 'mars 2017 – en cours', start: 2017, end: null, ongoing: true }]);
+  assert.deepEqual(read("EXPÉRIENCE\nDirectrice, Acme, mai 2015 – aujourd'hui"), [{ org: 'Acme', title: 'Directrice', dates: "mai 2015 – aujourd'hui", start: 2015, end: null, ongoing: true }]);
+  // Three-line layout, and an employer whose name merely contains one of the words.
+  assert.deepEqual(read('EXPERIENCIA LABORAL\nAcme\nIngeniero\nseptiembre 2018 – actualidad'), [{ org: 'Acme', title: 'Ingeniero', dates: 'septiembre 2018 – actualidad', start: 2018, end: null, ongoing: true }]);
+  assert.deepEqual(read('EXPERIENCE\nActual Systems, Engineer, 2018 – 2020'), [{ org: 'Actual Systems', title: 'Engineer', dates: '2018 – 2020', start: 2018, end: 2020, ongoing: false }]);
+  for (const heading of ['EXPÉRIENCE PROFESSIONNELLE', 'EXPÉRIENCE', 'EXPERIENCIA LABORAL', 'EXPERIENCIA PROFESIONAL', 'EXPERIENCIA']) {
+    assert.ok(read(`${heading}\nIngénieur, Acme, 2018 – 2020`).every(role => role.org !== heading), `${heading} is a section label`);
+  }
+});
