@@ -13,7 +13,7 @@ A job-application assistant that runs on your computer with your own AI account.
 [![License: MIT](https://img.shields.io/badge/license-MIT-2f8a52)](LICENSE)
 ![Runs locally](https://img.shields.io/badge/runs-locally-2f8a52)
 
-[Quick start](#quick-start) · [Install](docs/INSTALL.md) · [Updating](docs/UPDATING.md) · [User guide](docs/USER-GUIDE.md) · [Mobile & PWA](docs/MOBILE.md) · [Deploy your own](docs/SELF-HOSTING.md) · [Security](SECURITY.md) · [Changelog](CHANGELOG.md)
+[Quick start](#quick-start) · [Browser extension](#chrome--edge-extension) · [Install](docs/INSTALL.md) · [Updating](docs/UPDATING.md) · [User guide](docs/USER-GUIDE.md) · [Mobile & PWA](docs/MOBILE.md) · [Deploy your own](docs/SELF-HOSTING.md) · [Privacy](PRIVACY.md) · [Security](SECURITY.md) · [Changelog](CHANGELOG.md)
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/home-dark.png">
@@ -41,12 +41,13 @@ One command downloads the latest release, sets it up, starts Plainhand and opens
 it in your browser. You don't need to install Node.js first: if your computer
 doesn't have Node.js 22 or newer, the installer downloads a private copy for
 Plainhand. The local app is the full-capability path: your AI account connects
-directly, Plainhand fills forms in its own application browser (Playwright),
+directly, Plainhand fills forms in its own application browser (Playwright) or
+right inside your everyday browser with the [Chrome & Edge extension](#chrome--edge-extension),
 reads careers pages that build their job list with scripts, and runs campaigns
-and Insights, with every file kept on your computer. Run `plainhand update`
-later to upgrade with automatic workspace migrations and rollback
-(`plainhand rollback`); your workspace is kept. See
-[docs/UPDATING.md](docs/UPDATING.md).
+and Insights, with every file kept on your computer. When a new release ships,
+click **Update & restart** inside Plainhand (or run `plainhand update` /
+`plainhand rollback` in Terminal); your workspace is backed up and migrated
+automatically. See [docs/UPDATING.md](docs/UPDATING.md).
 
 On a Mac, open **Terminal** (press Cmd+Space, type Terminal, press Return), paste this line and press Return. On Linux, use your terminal app.
 
@@ -84,7 +85,32 @@ starting. Add `--verbose` to the install command to see every step's output.
 Step-by-step help is in [docs/INSTALL.md](docs/INSTALL.md).
 
 Packaged desktop installers (`.dmg`, `.exe`) are not released yet; the one-line
-installer above is the supported way to install.
+installer above is the supported way to install. Plan on about 15 minutes for
+your first-time profile setup, or click **Take a look around** on Home to try
+the built-in sample workspace first.
+
+### Chrome & Edge extension
+
+Plainhand has a companion browser extension on the Chrome Web Store (works in
+Chrome and Microsoft Edge) that connects directly to Plainhand on your computer
+with one click — nothing to host and no account to create.
+
+1. Open the extension popup and click **Connect to local Plainhand**, then
+   click **Connect** on the Plainhand page that opens.
+2. **Save this job** — send any open job posting straight to your local
+   Plainhand **Jobs** list while browsing.
+3. **Fill this page** — enter your approved answers and attach your approved
+   resume and cover letter PDFs right inside your normal browser tab. Sensitive
+   fields (salary, work authorization, demographics, legal consent) are always
+   left for you, CAPTCHAs pause for you, and **Submit is never pressed**.
+4. **I submitted this** — after you check and submit the form yourself, one
+   click marks it **Applied** in your tracker.
+
+Fixed host access is limited to `127.0.0.1` only; connected browsers can be
+reviewed or disconnected anytime under **Settings → Browser extension**. See
+[PRIVACY.md](PRIVACY.md) and
+[docs/store/chrome-web-store.md](docs/store/chrome-web-store.md) (unpacked
+development installs also work from `extension/`).
 
 ### Self-hosting (optional)
 
@@ -121,9 +147,15 @@ in one and **Workspace → Import** in the other.
 - **Forms filled, gaps flagged.** On Greenhouse, Lever, Ashby, Recruitee,
   Workable, and employers' own careers sites the local app fills what it can
   from your approved packet and profile in its own application browser
-  (Playwright), uploads your resume and cover letter (including Greenhouse S3 and
-  Ashby GraphQL uploads), and shows a pre-submit list of what's filled, what
-  needs you and what to double-check.
+  (Playwright) — or directly in your everyday Chrome/Edge tab via the
+  [browser extension](#chrome--edge-extension) — uploads your resume and cover
+  letter (including Greenhouse S3 and Ashby GraphQL uploads), and shows a
+  pre-submit list of what's filled, what needs you and what to double-check.
+- **One-click updates inside the app.** When a new release is out, click
+  **Update & restart** from the top banner or **Settings → Local app updates**.
+  Plainhand pauses writes cleanly, backs up your workspace, installs the new
+  release, restarts on the same port and reloads your tab automatically — with
+  automatic rollback if anything fails.
 - **Check in from your phone.** Turn on **Workspace → Remote view (Vercel)**
   to read your applications, reports and PDFs on any phone, from a
   password-protected, read-only copy in your own Vercel account. It installs to
@@ -155,10 +187,10 @@ Screenshots use the built-in sample workspace (**Take a look around** on Home). 
 | LinkedIn, Indeed and other job boards | Never opened or automated by Plainhand's browser, because their terms prohibit automation. Save the posting (paste its description) and give Plainhand the employer's own application link. The manual apply kit always works. |
 
 If a site shows a captcha or asks for a code, Plainhand pauses until you deal
-with it. On 5 November 2026 the form reader was checked read-only on live
-postings at Figma, Airbnb, Spotify, Palantir, Ramp, Linear, NVIDIA and
-Salesforce; nothing was typed or submitted. Details are in
-[Verification](docs/VERIFICATION-MATRIX.md).
+with it. Form reading, board adapters, extension safety invariants, and full
+multi-persona journeys are verified continuously by the 4-layer QA harness and
+nightly read-only live canaries ([QA system](docs/QA-SYSTEM.md) ·
+[Verification](docs/VERIFICATION-MATRIX.md)); nothing is ever submitted.
 
 ## What you need
 
@@ -224,11 +256,12 @@ look first? **Take a look around** on the home screen opens a sample workspace.
 
 ## Help and docs
 
-- [Mobile & PWA (iPhone & Android)](docs/MOBILE.md) · [Deploy your own website (optional)](docs/SELF-HOSTING.md)
 - [Install guide](docs/INSTALL.md) · [Updating & rollback](docs/UPDATING.md) · [User guide](docs/USER-GUIDE.md)
+- [Chrome & Edge extension](docs/store/chrome-web-store.md) · [Privacy policy](PRIVACY.md) · [Security](SECURITY.md)
+- [Mobile & PWA (iPhone & Android)](docs/MOBILE.md) · [Deploy your own website (optional)](docs/SELF-HOSTING.md)
 - [Browser app reference](docs/PLAINHAND-BROWSER-APP.md) (features, limits, data files, optional remote view)
 - [ATS compatibility](docs/ATS-COMPATIBILITY.md) · [Use Plainhand from your own agent (MCP)](docs/MCP.md)
-- [What Plainhand measures](docs/METRICS-INVENTORY.md) · [Verification](docs/VERIFICATION-MATRIX.md)
+- [4-layer QA system](docs/QA-SYSTEM.md) · [What Plainhand measures](docs/METRICS-INVENTORY.md) · [Verification](docs/VERIFICATION-MATRIX.md)
 - [Changelog](CHANGELOG.md)
 
 ## Credits and license

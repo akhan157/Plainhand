@@ -8,12 +8,11 @@ AI sign-in on your computer. You do not set Plainhand up again.
 
 | Where you use Plainhand | How updates arrive |
 | --- | --- |
-| Hosted web app and installed iPhone or Android PWA | Deployments are served by the hosted site. Open **Workspace → Web app updates → Check web version** for a manual check, then use **Reload** when a new version is ready. Each open tab can reload when you are ready. |
-| Local browser app | The app checks for a release when it opens and offers a one-click **Update & restart** button if one is available (or choose **Later** to dismiss the notice for that tab session). You can also check and update from **Settings → Local app updates**. Plainhand downloads the release, updates your saved data, restarts itself, and reloads your browser tab automatically. An AI agent session (Claude Code, Codex, Gemini, OpenCode) in a local checkout also checks at startup and offers to run the update. |
-| Windows desktop installer and Linux AppImage | Open **Help → Check for updates**. The updater asks before downloading, then asks before restarting to install. Windows updates require published signed installers. |
-| Native Android app | Open **Workspace → Android app updates → Check for updates**. Open the GitHub release to download the APK and confirm the install in Android. Release APKs must use the same signing key. A debug APK needs to be replaced separately. |
-| Read-only remote dashboard | The dashboard offers **Reload dashboard** after its web interface changes. **Refresh** fetches the current tracker data. |
-| Chrome or Edge extension | The browser manages updates for a store-installed extension. For an unpacked copy, replace the extension files with the new build and click **Reload** on the browser's Extensions page. |
+| Local browser app (default) | The app checks for a release when it opens and offers a one-click **Update & restart** button if one is available (or choose **Later** to dismiss the notice for that tab session). You can also check and update from **Settings → Local app updates**. Plainhand downloads the release, updates your saved data, restarts itself, and reloads your browser tab automatically. An AI agent session (Claude Code, Codex, Gemini, OpenCode) in a local checkout also checks at startup and offers to run the update. |
+| Chrome or Edge extension | The browser manages updates automatically for a Chrome Web Store install. For an unpacked copy, replace the extension files with the new build and click **Reload** on the browser's Extensions page. |
+| Read-only remote dashboard (Vercel) | The dashboard offers **Reload dashboard** after its web interface changes. **Refresh** fetches the current tracker data. |
+| Self-hosted web app / PWA (optional) | Deployments are served by the site you host yourself ([SELF-HOSTING.md](SELF-HOSTING.md)). Open **Workspace → Web app updates → Check web version** for a manual check, then use **Reload** when a new version is ready. Each open tab can reload when you are ready. |
+| Desktop & Android builds (not yet published as signed releases) | Desktop builds check via **Help → Check for updates**; Android builds check via **Workspace → Android app updates → Check for updates**. |
 
 ## Updating inside Plainhand (one click)
 
