@@ -1308,3 +1308,43 @@ if (PWSH) {
   } finally { await rm(home, { recursive: true, force: true }); }
   });
 }
+
+// ── round 6 audit ────────────────────────────────────────────────
+
+// Codex P2 #1: where ln cannot make hard links, install.sh used to fall back to a
+// non-atomic create that could be seen empty, letting two installers both take the lock.
+// Now it refuses: no lock (and no .recover lock) is ever made without a hard link. The
+// stub ln fails without creating anything; paths come in through the environment.
+const NO_LINK_LOCK_SCRIPT = 'PLAINHAND_INSTALL_LIB=1 . ./install.sh; HOME_DIR="$PLAINHAND_HOME"; ln() { return 1; }; acquire_install_lock || exit 1; echo locked; sleep 0.3; release_install_lock';
+test('install.sh fails closed when hard links are unavailable instead of admitting two installers', { skip: process.platform === 'win32', timeout: 60000 }, async () => {
+  const home = await mkdtemp(path.join(os.tmpdir(), 'plainhand-install-nolink-'));
+  const env = { ...process.env, PLAINHAND_HOME: home, HOME: home };
+  try {
+    for (const shell of ['sh', 'bash']) {
+      const runs = await Promise.all([0, 1].map(() => new Promise(resolve => {
+        const child = spawn(shell, ['-c', NO_LINK_LOCK_SCRIPT], { cwd: ROOT, env, stdio: ['ignore', 'pipe', 'pipe'] });
+        let out = '', err = '';
+        child.stdout.on('data', chunk => { out += chunk; });
+        child.stderr.on('data', chunk => { err += chunk; });
+        child.once('close', status => resolve({ status, out, err }));
+      })));
+      for (const run of runs) {
+        assert.equal(run.status, 1, `${shell}: ${run.out}${run.err}`);
+        assert.doesNotMatch(run.out, /locked/, `${shell}: no installer believed it held the lock`);
+        assert.match(run.err, /does not support hard links/);
+      }
+      assert.equal(existsSync(path.join(home, '.install.lock')), false, `${shell}: no lock file was left behind`);
+    }
+    // An abandoned lock (its owner is gone) is cleared under .install.lock.recover, which
+    // is taken the same way: without hard links that fails closed too, and the abandoned
+    // lock is left as it was rather than replaced without one.
+    const abandoned = 'pid=999999999\ntoken=gone\n';
+    await writeFile(path.join(home, '.install.lock'), abandoned);
+    const result = spawnSync('sh', ['-c', NO_LINK_LOCK_SCRIPT], { cwd: ROOT, env, encoding: 'utf8', timeout: 30000 });
+    assert.equal(result.status, 1, result.stdout + result.stderr);
+    assert.doesNotMatch(result.stdout, /locked/);
+    assert.match(result.stderr, /does not support hard links/);
+    assert.equal(existsSync(path.join(home, '.install.lock.recover')), false, 'no .recover lock was made without a hard link');
+    assert.equal(await readFile(path.join(home, '.install.lock'), 'utf8'), abandoned);
+  } finally { await rm(home, { recursive: true, force: true }); }
+});

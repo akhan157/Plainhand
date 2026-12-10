@@ -26,7 +26,7 @@ import {
   acquireInstallLock, acquireLockFile, acquireUpdateLock, handoffUpdateLock, installLockPath, isUpdateLockActive, readLockFile, releaseLockFile, updateLockPath,
 } from '../lib/update-lock.mjs';
 import { candidate, fixtureAgent, fixtureProviders } from '../plainhand/test-fixtures.mjs';
-import { assertSafeLockPath, processIdentity, processStartTime, currentBootId } from '../lib/update-lock.mjs';
+import { assertSafeLockPath, isLockStale, markLockStuck, processIdentity, processStartTime, currentBootId, setIdentityProbe } from '../lib/update-lock.mjs';
 import { windowsTreeAlive } from '../plainhand/local-update.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -890,13 +890,13 @@ test('Windows: an orphan whose intermediate parent exited keeps the updater stuc
   for (const status of [128, 0, 1]) {
     calls.length = 0;
     assert.equal(await stopProcessTree(child, { ...base, taskkill: taskkill(status) }), false, `taskkill ${status}: the surviving orphan keeps the update stuck`);
-    assert.deepEqual(calls.map(args => args[1]), ['4242'], `taskkill ${status}: a process that may not be the updater's is never killed`);
+    assert.deepEqual(calls.map(args => args[1]), [], `taskkill ${status}: neither the exited updater's pid nor a process that may not be the updater's is ever killed`);
   }
   // Once it is gone, the stop is confirmed.
   assert.equal(await stopProcessTree(child, { ...base, taskkill: taskkill(128), treeAlive: (pid, options) => windowsTreeAlive(pid, { ...options, exec: snapshot(system), self: 1234 }) }), true);
 
   // The in-app updater gives the check its launch time, so its orphans are looked for.
-  assert.match(await readFile(new URL('../plainhand/local-update.mjs', import.meta.url), 'utf8'), /stopProcessTree\(child, \{ platform, graceMs: killGraceMs, closeWaitMs, childExited, since: launchedAt \}\)/, 'runApplyProcess passes its launch time');
+  assert.match(await readFile(new URL('../plainhand/local-update.mjs', import.meta.url), 'utf8'), /stopProcessTree\(child, \{ platform, graceMs: killGraceMs, closeWaitMs, childExited, since: launchedAt, treeAlive, taskkill \}\)/, 'runApplyProcess passes its launch time');
 });
 
 // A literal updater: prints its status, starts a grandchild that keeps stdout/stderr open,
@@ -1030,4 +1030,226 @@ test('plainhand stop removes a stale local-api.json (reused pid, other boot, not
       assert.equal(existsSync(file), true, 'a note whose process and port are both alive is not removed');
     } finally { other.close(); }
   } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+// ── round 6 audit ────────────────────────────────────────────────
+
+// Codex P1 #3 + Claude P2-1: the updater (1000) started npm (1100), which started node
+// (1200); 1000 and 1100 exited, and an unrelated program started later was given pid 1100.
+// 1200 still names 1100 as its parent, but that process is newer than 1200, so it cannot
+// be its parent: 1200 is an orphan of the update and keeps the stop unconfirmed.
+test('Windows: a dead intermediate parent whose pid was reused does not hide a surviving grandchild', async () => {
+  const { epochMsToFileTime } = await import('../plainhand/local-update.mjs');
+  const launchedAt = Date.parse('2026-12-10T10:00:00Z');
+  const at = ms => epochMsToFileTime(launchedAt + ms);
+  const system = [
+    { ProcessId: 4, ParentProcessId: 0, Created: at(-86_400_000) },
+    { ProcessId: 600, ParentProcessId: 4, Created: at(-86_400_000) },
+    { ProcessId: 1234, ParentProcessId: 600, Created: at(-30_000) }, // the server asking
+  ];
+  const reusedParent = { ProcessId: 1100, ParentProcessId: 600, Created: at(9_000) };
+  const grandchild = { ProcessId: 1200, ParentProcessId: 1100, Created: at(2_000) };
+  const snapshot = rows => () => JSON.stringify(rows);
+  for (const childExited of [true, false]) {
+    const found = windowsTreeAlive(1000, { exec: snapshot([...system, reusedParent, grandchild]), since: launchedAt, self: 1234, childExited });
+    assert.ok(Array.isArray(found) && found.includes(1200), `childExited ${childExited}: the orphaned grandchild is found`);
+    assert.ok(!found.includes(1100), 'the newer process that took the dead parent\'s pid is not counted');
+    assert.ok(found.unowned.includes(1200), 'and the orphan is waited for, never killed blindly');
+  }
+  // A parent that really is older than its child is still its parent.
+  assert.equal(windowsTreeAlive(1000, { exec: snapshot([...system, { ...reusedParent, Created: at(1_000) }, grandchild]), since: launchedAt, self: 1234, childExited: true }), false);
+
+  const child = { pid: 1000, exitCode: 0, signalCode: null, kill: () => {} };
+  const calls = [];
+  const treeAlive = (pid, options) => windowsTreeAlive(pid, { ...options, exec: snapshot([...system, reusedParent, grandchild]), self: 1234 });
+  assert.equal(await stopProcessTree(child, { platform: 'win32', graceMs: 40, closeWaitMs: 80, pollMs: 10, childExited: () => true, since: launchedAt, treeAlive, taskkill: args => { calls.push(args); return { status: 128 }; } }), false, 'the stop is not confirmed while the grandchild runs');
+  assert.deepEqual(calls, [], 'nothing was killed: not the exited updater\'s pid, not the possible orphan');
+});
+
+// Claude P2-4: once the updater exited, its pid may already belong to another program.
+// taskkill is never run on it, and that program and its children are not reported as
+// the updater's, while the updater's own child (created before the newcomer) is.
+test('Windows: after the updater exits, a process that reused its pid is never killed', async () => {
+  const { epochMsToFileTime } = await import('../plainhand/local-update.mjs');
+  const launchedAt = Date.parse('2026-12-10T10:00:00Z');
+  const at = ms => epochMsToFileTime(launchedAt + ms);
+  const system = [{ ProcessId: 4, ParentProcessId: 0, Created: at(-86_400_000) }, { ProcessId: 1234, ParentProcessId: 4, Created: at(-30_000) }];
+  const reuser = { ProcessId: 4242, ParentProcessId: 1234, Created: at(20_000) };
+  const reusersChild = { ProcessId: 4300, ParentProcessId: 4242, Created: at(21_000) };
+  const ours = { ProcessId: 5000, ParentProcessId: 4242, Created: at(3_000) };
+  let rows = [...system, reuser, reusersChild, ours];
+  const exec = () => JSON.stringify(rows);
+  const found = windowsTreeAlive(4242, { exec, since: launchedAt, self: 1234, childExited: true });
+  assert.ok(!found.includes(4242), 'the reused root pid is never reported');
+  assert.ok(found.includes(5000), 'the updater\'s own child, created before the newcomer, is found');
+  assert.ok(!(found.unowned || []).includes(5000), 'and may be killed');
+
+  const calls = [];
+  const child = { pid: 4242, exitCode: 0, signalCode: null, kill: () => { throw new Error('the exited child is never signalled'); } };
+  const stopped = stopProcessTree(child, {
+    platform: 'win32', graceMs: 200, closeWaitMs: 400, pollMs: 10, childExited: () => true, since: launchedAt,
+    treeAlive: (pid, options) => windowsTreeAlive(pid, { ...options, exec, self: 1234 }),
+    taskkill: args => { calls.push(args[1]); if (args[1] === '5000') rows = rows.filter(row => row.ProcessId !== 5000); return { status: 0 }; },
+  });
+  assert.equal(await stopped, false, 'the newcomer\'s child, which may be an orphan of the update, keeps it unconfirmed');
+  assert.ok(calls.includes('5000'), 'the updater\'s own child was killed');
+  assert.ok(!calls.includes('4242'), 'taskkill was never run on the reused root pid');
+  assert.ok(!calls.includes('4300'), 'nor on the newcomer\'s child');
+});
+
+// Codex P1 #3: on Windows a descendant with its own output handles does not hold the
+// updater's pipes open, so a clean exit 0 used to be reported as success at once. Every
+// Windows exit is now checked with a snapshot; a survivor that does not go makes the run
+// stuck, keeping the lock and the write freeze.
+const EXIT0_WITH_DESCENDANT = `
+import { spawn } from 'node:child_process';
+import { writeFileSync } from 'node:fs';
+const survivor = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore', detached: true });
+writeFileSync(process.env.SURVIVOR_PID, String(survivor.pid));
+survivor.unref();
+process.stdout.write(JSON.stringify({ status: 'updated', version: '9.9.9' }) + '\\n');
+process.exit(0);
+`;
+test('Windows: an updater that exits 0 while a descendant with its own output survives makes the update stuck', { skip: process.platform === 'win32', timeout: 30000 }, async () => {
+  const work = await mkdtemp(path.join(os.tmpdir(), 'plainhand-win-exit0-'));
+  let survivor = 0;
+  try {
+    const script = path.join(work, 'updater.mjs');
+    await writeFile(script, EXIT0_WITH_DESCENDANT);
+    const pidFile = path.join(work, 'survivor.pid');
+    const snapshots = [];
+    const kills = [];
+    let unreadable = 0;
+    // A snapshot that lists the survivor (parent gone, started after the launch) while
+    // it is alive. Its pid comes from the file the updater wrote.
+    const treeAlive = (pid, options) => {
+      snapshots.push(options);
+      try { survivor = Number(readFileSync(pidFile, 'utf8')); } catch { unreadable++; return null; }
+      if (!alive(survivor)) return false;
+      const found = [survivor];
+      Object.defineProperty(found, 'unowned', { value: [survivor] });
+      return found;
+    };
+    const runner = options => runApplyProcess({ ...options, script, args: [], env: { ...process.env, SURVIVOR_PID: pidFile }, platform: 'win32', killGraceMs: 100, closeWaitMs: 300, exitStdioWaitMs: 200, treeAlive, taskkill: args => { kills.push(args); return { status: 0 }; } });
+    const released = [];
+    const updater = createLocalUpdater({
+      appRoot: work, dataRoot: work, applyFn: runner, restartFn: async () => {}, restartDelayMs: 0,
+      lock: { acquire: () => ({ token: 'tok' }), release: token => released.push(token) },
+    });
+    await updater.start();
+    await updater.whenIdle();
+    const status = updater.status();
+    assert.equal(status.state, 'failed', JSON.stringify(status));
+    assert.equal(status.stuck, true, 'the update is stuck, not a success');
+    assert.equal(unreadable, 0, 'the survivor itself kept it stuck, not an unreadable snapshot');
+    assert.equal(updater.isUpdating(), true, 'writes stay frozen');
+    assert.deepEqual(released, [], 'the lock is kept');
+    assert.ok(snapshots.length >= 1 && snapshots.every(options => options.childExited === true && Number(options.since) > 0), 'the exit was checked with the launch time, as an exited child');
+    assert.deepEqual(kills, [], 'neither the exited updater\'s pid nor the possible orphan was killed');
+
+    // Once the survivor is gone, a clean exit is a success again.
+    assert.ok(survivor > 0, 'the survivor started');
+    process.kill(survivor, 'SIGKILL');
+    await waitFor('the survivor to go', async () => !alive(survivor));
+    snapshots.length = 0;
+    const ok = await runApplyProcess({ appRoot: work, dataRoot: work, script: path.join(work, 'quiet.mjs'), args: [], platform: 'win32', killGraceMs: 100, closeWaitMs: 300, treeAlive: () => false, taskkill: () => ({ status: 0 }) })
+      .catch(error => error);
+    assert.ok(ok instanceof Error, 'a missing script is an error, not stuck');
+    assert.notEqual(ok.code, 'UPDATE_STUCK');
+  } finally {
+    if (survivor > 0 && alive(survivor)) process.kill(survivor, 'SIGKILL');
+    await rm(work, { recursive: true, force: true });
+  }
+});
+
+// Codex P2 #2: Windows locks and local-api.json now carry the owner's creation time; a
+// live pid whose creation time differs is someone else (stale). A stuck lock outlives its
+// owner until the boot changes.
+test('Windows: lock pidStart comes from the process creation time, and a mismatch is stale', () => {
+  const answers = { boot: '2026-12-10T08:00:00.0000000Z', process: '2026-12-10T09:00:00.0000000Z' };
+  const queries = [];
+  setIdentityProbe({ platform: 'win32', windowsQuery: (kind, pid) => { queries.push([kind, pid]); return answers[kind]; } });
+  try {
+    const identity = processIdentity(4321);
+    assert.deepEqual(identity, { bootId: `boottime-${answers.boot}`, pidStart: answers.process });
+    assert.ok(queries.some(([kind, pid]) => kind === 'process' && pid === 4321));
+    const holder = { pid: 4321, token: 't', ...identity };
+    assert.equal(isLockStale(holder, { alive: () => true }), false, 'same creation time: the owner');
+    answers.process = '2026-12-10T09:30:00.0000000Z';
+    setIdentityProbe({ platform: 'win32', windowsQuery: kind => answers[kind] });
+    assert.equal(isLockStale(holder, { alive: () => true }), true, 'another creation time: a reused pid, stale');
+    setIdentityProbe({ platform: 'win32', windowsQuery: () => null });
+    assert.equal(isLockStale(holder, { alive: () => true }), false, 'no answer: never stale on that alone');
+    setIdentityProbe({ platform: 'win32', windowsQuery: () => 'garbage' });
+    assert.equal(processStartTime(4321), null, 'an unreadable answer is ignored');
+  } finally { setIdentityProbe(); }
+});
+
+test('a lock marked stuck outlives its owner until the computer restarts', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'plainhand-stuck-lock-'));
+  try {
+    const held = acquireUpdateLock(root, { source: 'cli:apply' });
+    const file = updateLockPath(root);
+    assert.equal(markLockStuck(file, 'not-the-token'), false, 'only the holder can mark it');
+    assert.equal(markLockStuck(file, held.token, { reason: 'npm ci could not be confirmed stopped' }), true);
+    const record = readLockFile(file);
+    assert.equal(record.stuck, true);
+    assert.equal(record.token, held.token);
+    const dead = { alive: () => false };
+    assert.equal(isLockStale(record, { ...dead, bootId: () => record.stuckBootId || 'same' }), false, 'owner gone, same boot: still held');
+    assert.equal(isLockStale({ ...record, stuckBootId: 'b1' }, { ...dead, bootId: () => 'b2' }), true, 'after a restart: stale');
+    assert.equal(isLockStale({ ...record, stuckBootId: undefined }, { ...dead, bootId: () => null }), false, 'boot unknown: held (fail closed)');
+    if (currentBootId()) {
+      assert.equal(isUpdateLockActive(file), true, 'the running server stays frozen');
+      assert.throws(() => acquireUpdateLock(root, { source: 'cli:apply', alive: () => false }), /could not stop everything it started.*Restart your computer/);
+    }
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+// Codex P2 #2 / Claude P2-3: plainhand stop re-reads local-api.json before removing it or
+// signalling its pid. A server that started meanwhile wrote a new note: that note stays
+// and its process is never signalled.
+test('plainhand stop leaves a local-api.json that was replaced while it checked the old one', { skip: process.platform === 'win32', timeout: 60000 }, async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'plainhand-stop-replaced-'));
+  const file = path.join(root, 'data', 'plainhand', 'local-api.json');
+  await mkdir(path.dirname(file), { recursive: true });
+  const spawnIdle = () => spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
+  const original = spawnIdle();
+  const replacement = spawnIdle();
+  const own = pid => processIdentity(pid);
+  const runStop = () => new Promise(resolve => {
+    const child = spawn(process.execPath, [LAUNCHER, 'stop', '--data-root', root], { env: { ...process.env, PLAINHAND_DEFAULT_BACKGROUND: '' }, stdio: ['ignore', 'pipe', 'pipe'] });
+    let out = '';
+    child.stdout.on('data', chunk => { out += chunk; });
+    child.stderr.on('data', chunk => { out += chunk; });
+    child.once('close', status => resolve({ status, out }));
+  });
+  try {
+    await Promise.all([original, replacement].map(child => new Promise(resolve => child.once('spawn', resolve))));
+    for (const mode of ['answers as Plainhand', 'goes away']) {
+      let replacementNote = '';
+      const server = http.createServer((req, res) => {
+        // While stop probes the old port, a new server writes its own note.
+        replacementNote = JSON.stringify({ pid: replacement.pid, ...own(replacement.pid), port: 1, mcpToken: 'new' }) + '\n';
+        writeFileSync(file, replacementNote);
+        if (mode === 'answers as Plainhand') { res.end('<meta name="plainhand-session" content="x">'); return; }
+        req.socket.destroy();
+        server.close();
+      });
+      await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+      writeFileSync(file, JSON.stringify({ pid: original.pid, ...own(original.pid), port: server.address().port, mcpToken: 'old' }) + '\n');
+      const result = await runStop();
+      server.closeAllConnections?.();
+      await new Promise(resolve => server.close(() => resolve()));
+      assert.equal(result.status, 0, `${mode}: ${result.out}`);
+      assert.ok(replacementNote, `${mode}: the replacement was written during the probe`);
+      assert.equal(readFileSync(file, 'utf8'), replacementNote, `${mode}: the replacement note is untouched`);
+      assert.ok(alive(original.pid), `${mode}: the old pid was not signalled on a note that changed`);
+      assert.ok(alive(replacement.pid), `${mode}: the replacement server was not signalled`);
+    }
+  } finally {
+    original.kill('SIGKILL');
+    replacement.kill('SIGKILL');
+    await rm(root, { recursive: true, force: true });
+  }
 });

@@ -157,12 +157,16 @@ export async function stopProcessTree(child, { platform = process.platform, grac
   };
   if (platform === 'win32') {
     const run = taskkill || (args => spawnSync('taskkill', args, { windowsHide: true, stdio: 'ignore' }));
-    try { run(['/PID', String(pid), '/T', '/F']); } catch { /* confirmed by the snapshot below */ }
-    try { child.kill?.(); } catch { /* already gone */ }
+    // Once the child has exited its pid may already belong to another program: it is
+    // never passed to taskkill (or signalled) again.
+    if (!childExited()) {
+      try { run(['/PID', String(pid), '/T', '/F']); } catch { /* confirmed by the snapshot below */ }
+      try { child.kill?.(); } catch { /* already gone */ }
+    }
     if (!(await waitUntil(childExited, graceMs + closeWaitMs))) return false;
     // Neither a taskkill exit 0 nor 128 proves an orphaned descendant is gone: look, kill
     // the confirmed descendants, and wait until nothing is left.
-    const left = () => { try { return treeAlive(pid, { since }); } catch { return null; } };
+    const left = () => { try { return treeAlive(pid, { since, childExited: true }); } catch { return null; } };
     const deadline = Date.now() + graceMs + closeWaitMs;
     for (;;) {
       const remaining = left();
@@ -171,7 +175,7 @@ export async function stopProcessTree(child, { platform = process.platform, grac
       if (Array.isArray(remaining)) {
         const unowned = new Set(remaining.unowned || []);
         for (const other of remaining) {
-          if (unowned.has(other)) continue;
+          if (unowned.has(other) || other === pid) continue;
           try { run(['/PID', String(other), '/T', '/F']); } catch { /* checked again below */ }
         }
       }
@@ -191,19 +195,24 @@ export async function stopProcessTree(child, { platform = process.platform, grac
 
 // Windows: the pids of processes descended from `rootPid` that are still running, false
 // when there are none, or null when it cannot be told. Windows does not re-parent orphans,
-// so a process whose parent is the exited updater still names it as its parent. Only
-// processes created after the root count (an unrelated process may have inherited the
-// recycled pid as its parent id long before).
+// so a process whose parent is the exited updater still names it as its parent.
+// A parent id only counts while a process with that id is running AND was created no
+// later than the child: a pid is recycled, and a process created after the child cannot
+// be its parent (the real parent exited and the child is an orphan). The same rule keeps
+// the walk from adopting the children of a newer process that reused a pid in the tree.
 // A descendant whose own parent (an intermediate npm or cmd) already exited names a
-// parent that is no longer in the snapshot, so no walk from the root reaches it. When the
+// parent that is no longer running, so no walk from the root reaches it. When the
 // updater's launch time is known (`since`, epoch ms, or the root's own creation time), any
 // process started at or after it (or with no creation time) whose parent is not running is
 // counted too, with everything under it, as possibly the updater's: those pids are listed
 // in `.unowned` on the result, so the caller waits for them but never kills them.
+// `childExited`: the root itself has exited, so a process now running with its pid is
+// someone else. The root pid is then never reported (nobody may kill it), and only
+// processes created before that newcomer are taken as the root's children.
 const FILETIME_EPOCH_OFFSET_MS = 11_644_473_600_000;
 const SNAPSHOT_SLACK_100NS = 2_000 * 10_000;
 export const epochMsToFileTime = ms => (ms + FILETIME_EPOCH_OFFSET_MS) * 10_000;
-export function windowsTreeAlive(rootPid, { exec = null, since = null, self = process.pid } = {}) {
+export function windowsTreeAlive(rootPid, { exec = null, since = null, self = process.pid, childExited = false } = {}) {
   const query = "Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId,@{n='Created';e={$_.CreationDate.ToFileTimeUtc()}} | ConvertTo-Json -Compress";
   const run = exec || (() => {
     const result = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', query], { windowsHide: true, encoding: 'utf8', timeout: 15_000 });
@@ -217,48 +226,71 @@ export function windowsTreeAlive(rootPid, { exec = null, since = null, self = pr
   } catch { return null; }
   if (!Array.isArray(rows)) rows = rows ? [rows] : [];
   const children = new Map();
-  const live = new Set();
+  const byPid = new Map();
   for (const row of rows) {
     const parent = Number(row?.ParentProcessId);
-    live.add(Number(row?.ProcessId));
+    byPid.set(Number(row?.ProcessId), row);
     if (!children.has(parent)) children.set(parent, []);
     children.get(parent).push(row);
   }
-  const root = rows.find(row => Number(row?.ProcessId) === rootPid);
+  const createdOf = row => Number(row?.Created) || 0;
+  // Is `row`'s parent the process that is running under that pid now?
+  const parentLive = row => {
+    const parentId = Number(row?.ParentProcessId);
+    if (childExited && parentId === rootPid) return false;
+    const parent = byPid.get(parentId);
+    if (!parent) return false;
+    const parentCreated = createdOf(parent);
+    const created = createdOf(row);
+    return !(parentCreated && created && parentCreated > created);
+  };
+  const liveRoot = childExited ? null : byPid.get(rootPid) || null;
+  // After the root exited, a process now holding its pid marks where its children end.
+  const reuser = childExited ? byPid.get(rootPid) || null : null;
   const found = [];
-  if (root) found.push(rootPid);
-  const rootCreated = Number(root?.Created) || null;
+  if (liveRoot) found.push(rootPid);
+  const rootCreated = createdOf(liveRoot) || null;
+  const sinceMs = Number(since);
+  const sinceCutoff = Number.isFinite(sinceMs) && sinceMs > 0 ? epochMsToFileTime(sinceMs) - SNAPSHOT_SLACK_100NS : null;
+  const cutoff = rootCreated || sinceCutoff;
   const seen = new Set([rootPid]);
-  const walk = (start, cutoff) => {
-    const queue = [start];
+  const walk = (start, startCreated, { before = 0, after = 0 } = {}) => {
+    const queue = [[start, startCreated]];
     while (queue.length) {
-      const at = queue.shift();
+      const [at, atCreated] = queue.shift();
       for (const row of children.get(at) || []) {
         const id = Number(row.ProcessId);
         if (!Number.isInteger(id) || seen.has(id)) continue;
-        if (cutoff && Number(row.Created) && Number(row.Created) < cutoff) continue;
+        const created = createdOf(row);
+        // Created before its supposed parent: the child of an earlier holder of that pid.
+        if (atCreated && created && created < atCreated) continue;
+        if (at === start && after && created && created < after) continue;
+        if (at === start && before && created && created >= before) continue;
         seen.add(id);
         found.push(id);
-        queue.push(id);
+        queue.push([id, created]);
       }
     }
   };
-  walk(rootPid, rootCreated);
-  const sinceMs = Number(since);
-  const cutoff = rootCreated || (Number.isFinite(sinceMs) && sinceMs > 0 ? epochMsToFileTime(sinceMs) - SNAPSHOT_SLACK_100NS : null);
+  if (liveRoot) walk(rootPid, rootCreated);
+  else {
+    // The root is gone: its children still name it. Only those started after it was
+    // launched (when that is known), and before any newcomer took its pid, are its own.
+    walk(rootPid, 0, { after: sinceCutoff || 0, before: createdOf(reuser) });
+  }
   const unowned = [];
   if (cutoff) {
     for (const row of rows) {
       const id = Number(row?.ProcessId);
-      const parent = Number(row?.ParentProcessId);
       // 0 and 4 are the idle and System processes; this process is the one asking.
-      if (!Number.isInteger(id) || id <= 4 || id === self || seen.has(id) || live.has(parent)) continue;
-      const created = Number(row?.Created);
+      if (!Number.isInteger(id) || id <= 4 || id === self || seen.has(id) || parentLive(row)) continue;
+      if (childExited && id === rootPid) continue;
+      const created = createdOf(row);
       if (created && created < cutoff) continue;
       const before = found.length;
       seen.add(id);
       found.push(id);
-      walk(id, null);
+      walk(id, created);
       unowned.push(...found.slice(before));
     }
   }
@@ -278,7 +310,7 @@ export function killProcessTree(child, options = {}) {
 // started (on a timeout, or anything left behind after a normal exit) has exited, so the
 // lock and the write freeze are never released while an updater process is still
 // changing files. If something cannot be stopped, it rejects with code UPDATE_STUCK.
-export function runApplyProcess({ appRoot, dataRoot, onStep, timeoutMs = APPLY_TIMEOUT_MS, npmTimeoutMs = NPM_CI_TIMEOUT_MS, killGraceMs = KILL_GRACE_MS, closeWaitMs = CLOSE_WAIT_MS, exitStdioWaitMs = EXIT_STDIO_WAIT_MS, signal = null, env = process.env, lockToken = null, script: scriptOverride = null, args: argsOverride = null, log = null, platform = process.platform }) {
+export function runApplyProcess({ appRoot, dataRoot, onStep, timeoutMs = APPLY_TIMEOUT_MS, npmTimeoutMs = NPM_CI_TIMEOUT_MS, killGraceMs = KILL_GRACE_MS, closeWaitMs = CLOSE_WAIT_MS, exitStdioWaitMs = EXIT_STDIO_WAIT_MS, signal = null, env = process.env, lockToken = null, script: scriptOverride = null, args: argsOverride = null, log = null, platform = process.platform, treeAlive = windowsTreeAlive, taskkill = null }) {
   return new Promise((resolve, reject) => {
     const script = scriptOverride || path.join(appRoot, 'lib', 'plainhand-update.mjs');
     const cwd = isCheckoutRoot(appRoot) ? appRoot : os.tmpdir();
@@ -326,7 +358,7 @@ export function runApplyProcess({ appRoot, dataRoot, onStep, timeoutMs = APPLY_T
     // settles with when the tree is quiet: a rejection reason, or { value } to resolve.
     const stopTree = outcome => {
       if (stopping || settled) return stopping;
-      stopping = stopProcessTree(child, { platform, graceMs: killGraceMs, closeWaitMs, childExited, since: launchedAt })
+      stopping = stopProcessTree(child, { platform, graceMs: killGraceMs, closeWaitMs, childExited, since: launchedAt, treeAlive, taskkill })
         .catch(() => false)
         .then(quiet => {
           if (!quiet) {
@@ -367,7 +399,10 @@ export function runApplyProcess({ appRoot, dataRoot, onStep, timeoutMs = APPLY_T
       clearTimeout(exitWait);
       if (stderrLine.trim()) reportStep(stderrLine);
       let outcome;
-      if (code !== 0) outcome = new Error(stderr.trim() || stdout.trim() || `Updater exited with status ${code}`);
+      // The CLI updater could not stop something it started (npm ci) and kept its locks:
+      // the run is stuck, not merely failed.
+      if (code !== 0 && /^stuck: UPDATE_STUCK\s*$/m.test(stderr)) outcome = Object.assign(new Error(stderr.trim()), { code: 'UPDATE_STUCK' });
+      else if (code !== 0) outcome = new Error(stderr.trim() || stdout.trim() || `Updater exited with status ${code}`);
       else {
         const line = stdout.trim().split(/\r?\n/).filter(Boolean).pop();
         if (!line) outcome = new Error('The updater finished without returning a status.');
@@ -381,6 +416,15 @@ export function runApplyProcess({ appRoot, dataRoot, onStep, timeoutMs = APPLY_T
       // released.
       if (leftover || (platform !== 'win32' && processGroupAlive(child.pid))) {
         log?.(`The updater exited but left processes running in its group (pid ${child.pid}); stopping them.`);
+        stopTree(outcome);
+        return;
+      }
+      // Windows has no process group to look at, and a descendant with its own output
+      // handles does not hold the pipes open: every exit, even a clean one, is checked with
+      // a process snapshot (anything started since launch whose parent is gone counts)
+      // before the lock and the freeze are released. stopTree never touches the exited
+      // updater's own pid; if something is still running after the wait, the run is stuck.
+      if (platform === 'win32') {
         stopTree(outcome);
         return;
       }
