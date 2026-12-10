@@ -8,7 +8,8 @@
   const root = document.documentElement;
   root.classList.add('js');
   const websiteSection = /^#(?:checked|how|install|features|sites|control|faq|start)$/.test(location.hash);
-  const staticSite = root.dataset.landingView === 'website' || location.hostname.endsWith('.github.io');
+  const staticSite = root.dataset.staticSite === 'true' || root.dataset.landingView === 'website' || location.hostname.endsWith('.github.io');
+  if (location.hostname.endsWith('.github.io')) root.dataset.staticSite = 'true';
   const websiteRequested = staticSite || new URLSearchParams(location.search).get('view') === 'website' || websiteSection;
   if (websiteRequested) root.dataset.landingView = 'website';
   else if (navigator.standalone || navigator.userAgent.includes('PlainhandAndroid/')

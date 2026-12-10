@@ -215,6 +215,7 @@ legend { padding: 0; }
 .gh-link { display: inline-flex; align-items: center; gap: 7px; padding: 8px 10px; border-radius: 9px; text-decoration: none; font-size: 14.5px; font-weight: 500; color: var(--text-2); transition: color .15s, background-color .15s; }
 .gh-link svg { width: 18px; height: 18px; }
 .gh-link:hover { color: var(--text); background: var(--surface-2); }
+:root[data-static-site="true"] .hosted-only { display: none; }
 .menu-btn { display: none; }
 
 /* ---------- Shared section parts ---------- */

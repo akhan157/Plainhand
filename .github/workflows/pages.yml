@@ -37,7 +37,7 @@ jobs:
           rm -rf _site
           mkdir -p _site/css
           cp plainhand/web/landing.html _site/index.html
-          sed -i 's/<html lang="en">/<html lang="en" data-landing-view="website">/' _site/index.html
+          sed -i 's/<html lang="en">/<html lang="en" data-landing-view="website" data-static-site="true">/' _site/index.html
           sed -i 's|href="/apple-touch-icon.png"|href="apple-touch-icon.png"|g' _site/index.html
           sed -i '/<link rel="manifest" href="\/manifest\.webmanifest">/d' _site/index.html
           cp plainhand/web/landing.js _site/landing.js
