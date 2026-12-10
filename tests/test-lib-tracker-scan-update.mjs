@@ -1263,6 +1263,14 @@ test('plainhand-update apply and rollback move a checkout between release tags',
   assert.equal(result.status, 0, result.out);
   assert.equal(JSON.parse(result.stdout.trim().split('\n').pop()).status, 'rolled back');
   assert.equal(git(app, 'rev-parse', 'HEAD'), git(app, 'rev-parse', 'v1.0.0'));
+  // The rollback was journaled before the code changed, and closed when it finished.
+  const journals = readdirSync(path.join(ws, 'data/plainhand/backups'))
+    .map(name => { try { return JSON.parse(read(path.join(ws, 'data/plainhand/backups', name, 'UPDATE.json'))); } catch { return null; } })
+    .filter(entry => entry?.kind === 'rollback');
+  assert.equal(journals.length, 1);
+  assert.equal(journals[0].status, 'rolled back');
+  assert.equal(journals[0].fromVersion, '1.1.0');
+  assert.equal(journals[0].targetVersion, '1.0.0');
 
   result = update('rollback', '--version', 'v1.1.0', '--no-install');
   assert.equal(result.status, 0, result.out);
@@ -1311,6 +1319,30 @@ test('plainhand-update undoes a checkout switch that was cut off before it finis
   assert.doesNotMatch(status.stdout, /Last update/);
 });
 
+test('plainhand-update undoes a rollback that was cut off half-way: code and saved state go back together', () => {
+  const app = plainhandCheckout();
+  const ws = workspace('ph-interrupted-rollback');
+  const fromRef = git(app, 'rev-parse', 'v1.1.0');
+  const targetRef = git(app, 'rev-parse', 'v1.0.0');
+  const log = path.join(TMP, 'ph-interrupted-rollback.log');
+  // The state the newer release wrote, copied aside by the rollback before it stepped the
+  // state down; then the process died with the code on 1.0.0 and the state half-changed.
+  const newer = JSON.stringify({ version: 2, revision: 7, profile: { name: 'Newer' }, jobs: [], sources: [], tasks: [], conversation: [], events: [] }, null, 2) + '\n';
+  write(path.join(ws, 'data/plainhand/backups/rollback-2026-04-01/workspace.json'), newer);
+  write(path.join(ws, 'data/plainhand/workspace.json'), '{"version":1,"half":true}\n');
+  write(path.join(ws, 'data/plainhand/backups/update-2026-04-01T00-00-00-000Z/UPDATE.json'), JSON.stringify({ kind: 'rollback', install: 'checkout', fromRef, fromVersion: '1.1.0', targetRef, targetVersion: '1.0.0', stage: 'restoring', snapshot: 'data/plainhand/backups/rollback-2026-04-01/workspace.json', status: 'rolling-back' }));
+  git(app, 'checkout', '-q', '--detach', targetRef);
+
+  const result = run('plainhand-update.mjs', ['apply', '--version', 'v1.1.0', '--no-migrate', '--data-root', ws], { env: { PLAINHAND_APP_ROOT: app, FAKE_LOG: log } });
+  assert.equal(result.status, 0, result.out);
+  assert.match(result.out, /earlier rollback .*did not finish/);
+  assert.equal(git(app, 'rev-parse', 'HEAD'), fromRef, 'the code is back on the version the rollback started from');
+  assert.match(read(log), /npm ci/, 'its components were reinstalled');
+  assert.equal(read(path.join(ws, 'data/plainhand/workspace.json')), newer, 'the saved state matches that code again');
+  const record = JSON.parse(read(path.join(ws, 'data/plainhand/backups/update-2026-04-01T00-00-00-000Z/UPDATE.json')));
+  assert.equal(record.status, 'recovered');
+});
+
 test('plainhand-update apply refuses unsafe moves and reverts a failed install', () => {
   const app = plainhandCheckout();
   const ws = workspace('ph-guard-data');
@@ -1352,7 +1384,10 @@ test('plainhand-update drives the installer for installs without git history', (
   const app = workspace('ph-installer');
   linkCode(app);
   write(path.join(app, 'VERSION'), '1.0.0\n');
-  write(path.join(app, 'plainhand-server.mjs'), '');
+  // The updater checks that the installed app loads: its server module must import cleanly
+  // and export createPlainhand, and its launcher must be there.
+  write(path.join(app, 'plainhand-server.mjs'), 'export function createPlainhand() {}\n');
+  write(path.join(app, 'bin', 'plainhand.mjs'), '');
   mkdirSync(path.join(app, 'node_modules'), { recursive: true });
   // The stand-in installer "installs" the requested version by rewriting VERSION.
   write(path.join(app, 'install.sh'), `[ -n "$FAKE_INSTALL_STATUS" ] && exit "$FAKE_INSTALL_STATUS"
@@ -1381,6 +1416,15 @@ printf '%s\\n' "$v" > "${app}/VERSION"
 
   result = update(['apply', '--json']);
   assert.equal(JSON.parse(result.stdout.trim().split('\n').pop()).version, '2.0.0');
+
+  // An installed app whose server does not load (a module it imports is missing) is not
+  // treated as a finished update.
+  write(path.join(app, 'plainhand-server.mjs'), "import './plainhand/gone-module.mjs';\nexport function createPlainhand() {}\n");
+  result = run('plainhand-update.mjs', ['apply', '--version', '2.0.1', '--data-root', workspace('ph-installer-broken')], { env: { PLAINHAND_APP_ROOT: app } });
+  assert.equal(result.status, 1, result.out);
+  assert.match(result.stderr, /does not start/);
+  write(path.join(app, 'plainhand-server.mjs'), 'export function createPlainhand() {}\n');
+  write(path.join(app, 'VERSION'), '2.0.0\n');
 
   result = update(['rollback']);
   assert.equal(result.status, 0, result.out);
