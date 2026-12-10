@@ -83,7 +83,7 @@ fictional role whose application is already approved, so nothing needs ChatGPT,
 Claude or any paid account. Its "application page" is httpbin.org's public test form,
 which belongs to no employer and only echoes what it receives.
 
-Steps (about five minutes, Node.js 20 or newer):
+Steps (about five minutes, Node.js 22.17 or newer):
 
 1. ```bash
    git clone https://github.com/akhan157/Plainhand.git && cd Plainhand

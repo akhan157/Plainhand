@@ -301,3 +301,50 @@ test('CORS is opened for extension origins only, and preflight is answered', asy
 test('handler exports the contract signature', () => {
   assert.equal(typeof handleExtensionApi, 'function');
 });
+
+test('an explicit posting id in the query decides the posting before any shared path', () => {
+  const saved = [{ id: 'one', url: 'https://acme.example/openings?gh_jid=10001' }];
+  assert.equal(matchJob(saved, 'https://acme.example/openings?gh_jid=10002'), null, 'a different gh_jid on the same path is another posting');
+  assert.equal(matchJob(saved, 'https://acme.example/openings'), null, 'the bare listing path is not the posting');
+  assert.equal(matchJob(saved, 'https://acme.example/openings?gh_jid=10001&utm_source=x')?.id, 'one');
+  assert.equal(matchJob(saved, 'https://acme.example/careers?gh_jid=10001')?.id, 'one', 'the same Greenhouse id on the saved role\'s own site');
+  assert.equal(matchJob(saved, 'https://boards.greenhouse.io/embed/job_app?token=10001')?.id, 'one', 'Greenhouse\'s own embedded form for that id');
+  assert.equal(matchJob(saved, 'https://boards.greenhouse.io/embed/job_app?token=10002'), null);
+  // And the other way: a role saved at the bare listing is not every posting under it.
+  const listing = [{ id: 'list', url: 'https://acme.example/openings' }];
+  assert.equal(matchJob(listing, 'https://acme.example/openings?gh_jid=10001'), null);
+  // The queryless path is never a key once the query names a posting.
+  assert.equal(new Set(postingKeys('https://acme.example/openings?gh_jid=10001').keys).has('https://acme.example/openings'), false);
+  // Other query ids behave the same way, and two different ids in one address match nothing.
+  const generic = [{ id: 'g', url: 'https://jobs.acme.example/apply?job_id=A-17' }];
+  assert.equal(matchJob(generic, 'https://jobs.acme.example/apply?job_id=A-18'), null);
+  assert.equal(matchJob(generic, 'https://jobs.acme.example/apply?job_id=a-17&utm_campaign=x')?.id, 'g');
+  assert.equal(matchJob(generic, 'https://jobs.acme.example/apply?job_id=A-17&postingId=B-2'), null);
+  assert.equal(matchJob(saved, 'https://acme.example/openings?gh_jid=10001&job_id=999'), null);
+  // A Greenhouse-saved role and its embedded form.
+  const gh = [{ id: 'gh', url: 'https://boards.greenhouse.io/embed/job_app?for=acme&token=10001' }];
+  assert.equal(matchJob(gh, 'https://acme.example/openings?gh_jid=10001'), null, 'another site\'s gh_jid is not Greenhouse saying so');
+  assert.equal(matchJob(gh, 'https://job-boards.greenhouse.io/acme/jobs/10001')?.id, 'gh');
+  assert.equal(matchJob(gh, 'https://boards.greenhouse.io/embed/job_app?for=otherco&token=10001'), null);
+});
+
+test('a Greenhouse id comes only from Greenhouse addresses and the same company board', () => {
+  assert.equal(postingKeys('https://other-ats.example/jobs/12345').ghId, null, 'another site\'s /jobs/<n> is its own numbering');
+  assert.equal(postingKeys('https://other-ats.example/embed/job_app?token=12345').ghId, null);
+  assert.equal(postingKeys('https://job-boards.greenhouse.io/acme/jobs/12345').ghId, '12345');
+  const other = [{ id: 'other', url: 'https://other-ats.example/jobs/12345' }];
+  assert.equal(matchJob(other, 'https://job-boards.greenhouse.io/acme/jobs/12345'), null);
+  const gh = [{ id: 'gh', url: 'https://job-boards.greenhouse.io/acme/jobs/12345' }];
+  assert.equal(matchJob(gh, 'https://other-ats.example/jobs/12345'), null);
+  assert.equal(matchJob(gh, 'https://job-boards.greenhouse.io/otherco/jobs/12345'), null, 'another company\'s board');
+  assert.equal(matchJob(gh, 'https://boards.greenhouse.io/otherco/jobs/12345'), null);
+  assert.equal(matchJob(gh, 'https://boards.greenhouse.io/acme/jobs/12345')?.id, 'gh');
+  assert.equal(matchJob(gh, 'https://job-boards.greenhouse.io/acme/jobs/12345/apply')?.id, 'gh');
+  // Lever and Ashby /apply steps still match their posting.
+  const ats = [
+    { id: 'lever', url: 'https://jobs.lever.co/beta/8f1e2d3c-1111-2222-3333-444455556666' },
+    { id: 'ashby', url: 'https://jobs.ashbyhq.com/acme/1b2c3d4e-0000-1111-2222-333344445555' },
+  ];
+  assert.equal(matchJob(ats, 'https://jobs.lever.co/beta/8f1e2d3c-1111-2222-3333-444455556666/apply')?.id, 'lever');
+  assert.equal(matchJob(ats, 'https://jobs.ashbyhq.com/acme/1b2c3d4e-0000-1111-2222-333344445555/application')?.id, 'ashby');
+});

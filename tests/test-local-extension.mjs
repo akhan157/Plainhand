@@ -238,12 +238,13 @@ test('an unanswered connection request expires', async () => {
 // ── Pairing-file changes run one at a time ──────────────────────────────────
 // A standalone local extension whose workspace reads can be watched and whose lock can
 // be held, so the interleavings that used to lose or restore a browser are forced.
-async function standalone({ knownIds = '' } = {}) {
+async function standalone({ knownIds = '', isUpdateFrozen } = {}) {
   const inner = new Workspace('memory', { storage: new MemoryStorage() });
   const reads = [];
-  const workspace = { read: async (...args) => { reads.push(args[0]); return inner.read(...args); }, write: (...args) => inner.write(...args) };
   const session = 's'.repeat(64);
-  const ext = createLocalExtension({ workspace, sessionToken: session, version: '9.9.9', knownIds });
+  const writes = [];
+  const workspace = { read: async (...args) => { reads.push(args[0]); return inner.read(...args); }, write: (...args) => { writes.push(args[0]); return inner.write(...args); } };
+  const ext = createLocalExtension({ workspace, sessionToken: session, version: '9.9.9', knownIds, ...(isUpdateFrozen ? { isUpdateFrozen } : {}) });
   const server = http.createServer(async (req, res) => { if (!await ext.handle(req, res, new URL(req.url, 'http://127.0.0.1'))) { res.statusCode = 404; res.end(); } });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   const base = `http://127.0.0.1:${server.address().port}`;
@@ -253,7 +254,7 @@ async function standalone({ knownIds = '' } = {}) {
       headers: { ...(origin ? { Origin: origin } : {}), ...(token ? { Authorization: `Bearer ${token}` } : {}), ...(ui ? { 'X-Plainhand-Token': session } : {}), ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}) },
       ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
     });
-    return { status: response.status, json: await response.json().catch(() => null) };
+    return { status: response.status, headers: response.headers, json: await response.json().catch(() => null) };
   };
   const start = async (origin, verifier) => (await call('POST', '/api/extension/pair/start', { body: { challenge: challengeOf(verifier) }, origin })).json.requestId;
   const approve = requestId => call('POST', '/api/extension-pairing/approve', { body: { requestId }, origin: null, ui: true });
@@ -268,7 +269,7 @@ async function standalone({ knownIds = '' } = {}) {
   const hold = () => { let release; const gate = new Promise(resolve => { release = resolve; }); ext.exclusive(() => gate); return release; };
   const stored = async () => JSON.parse(await inner.read(PAIRING_FILE) || '{"clients":[]}').clients;
   const close = () => new Promise(resolve => server.close(resolve));
-  return { ext, inner, reads, call, start, approve, claim, pair, hold, stored, close };
+  return { ext, inner, reads, writes, call, start, approve, claim, pair, hold, stored, close };
 }
 const until = async (check, what) => {
   for (let i = 0; i < 200; i++) { if (await check()) return; await new Promise(resolve => setTimeout(resolve, 10)); }
@@ -346,6 +347,69 @@ test('the lastUsedAt note changes only that browser and keeps one connected mean
     await inFlight;
     assert.equal((await claim).status, 200);
     assert.deepEqual((await s.stored()).map(c => c.origin).sort(), [EXT, OTHER_EXT].sort(), 'the note never drops a browser that connected meanwhile');
+  } finally { await s.close(); }
+});
+
+test('a browser revoked while its request waits for the lock is never authorized, even when its note is throttled', async () => {
+  const s = await standalone();
+  try {
+    const token = await s.pair(EXT);
+    // The first use notes lastUsedAt; every later one inside the hour is throttled.
+    assert.equal((await s.call('GET', '/api/extension/health', { token })).json.connected, true);
+    const [client] = await s.stored();
+    // Revoke queued first; the workspace request reads the (still listed) browser and then
+    // waits behind it. It must come back 401, not with the client it read before the lock.
+    const release = s.hold();
+    const revoke = s.call('POST', '/api/extension-pairing/revoke', { body: { clientId: client.id }, origin: null, ui: true });
+    await new Promise(resolve => setTimeout(resolve, 30));
+    const before = s.reads.length;
+    const inFlight = s.call('POST', '/api/extension/match', { token, body: { url: 'https://job-boards.greenhouse.io/acme/jobs/4012345' } });
+    const health = s.call('GET', '/api/extension/health', { token });
+    await until(() => s.reads.length >= before + 2, 'both in-flight requests to read the list');
+    release();
+    assert.equal((await revoke).json.removed, 1);
+    const stale = await inFlight;
+    assert.equal(stale.status, 401, JSON.stringify(stale.json));
+    assert.equal((await health).json.connected, false, 'health does not report the revoked browser as connected');
+    assert.deepEqual(await s.stored(), []);
+  } finally { await s.close(); }
+});
+
+test('while Plainhand updates, authenticated reads write nothing and extension writes get 409 with CORS', async () => {
+  let frozen = false;
+  const s = await standalone({ isUpdateFrozen: () => frozen });
+  try {
+    const token = await s.pair(EXT);
+    const [before] = await s.stored();
+    frozen = true;
+    const writesBefore = s.writes.length;
+    const health = await s.call('GET', '/api/extension/health', { token });
+    assert.equal(health.status, 200);
+    assert.equal(health.json.connected, true);
+    const file = await s.call('GET', '/api/extension/file?jobId=missing&kind=resume', { token });
+    assert.notEqual(file.status, 401, 'the paired browser is still recognised');
+    assert.notEqual(file.status, 409, 'reads are not blocked');
+    assert.equal(s.writes.length, writesBefore, 'no lastUsedAt write during the update');
+    assert.deepEqual(await s.stored(), [before]);
+    for (const [route, body] of [['/api/extension/save-job', { company: 'Acme', title: 'Engineer', url: 'https://example.com/jobs/1' }], ['/api/extension/match', { url: 'https://example.com/jobs/1' }], ['/api/extension/disconnect', {}], ['/api/extension/pair/claim', { requestId: 'x', verifier: 'y' }]]) {
+      const blocked = await s.call('POST', route, { token, body });
+      assert.equal(blocked.status, 409, route);
+      assert.deepEqual(blocked.json, { error: 'Plainhand is updating right now. Wait a moment and try again.', code: 'UPDATE_IN_PROGRESS' }, route);
+      assert.equal(blocked.headers.get('access-control-allow-origin'), EXT, `${route}: the extension can read why`);
+    }
+    const preflight = await s.call('OPTIONS', '/api/extension/save-job');
+    assert.equal(preflight.status, 204);
+    assert.equal(preflight.headers.get('access-control-allow-origin'), EXT);
+    // A web page is still refused first, with no CORS.
+    const page = await s.call('POST', '/api/extension/save-job', { origin: 'https://evil.example', token, body: {} });
+    assert.equal(page.status, 403);
+    assert.equal(page.headers.get('access-control-allow-origin'), null);
+    assert.equal(s.writes.length, writesBefore, 'nothing at all was written while frozen');
+    assert.equal((await s.stored()).length, 1, 'disconnect did not run');
+    // After the update the note is written again.
+    frozen = false;
+    assert.equal((await s.call('POST', '/api/extension/disconnect', { token })).status, 200);
+    assert.deepEqual(await s.stored(), []);
   } finally { await s.close(); }
 });
 

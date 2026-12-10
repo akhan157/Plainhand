@@ -132,6 +132,14 @@ const actions = {
     const matchResponse = await api('/api/extension/match', { method: 'POST', body: JSON.stringify({ url: main.url }) });
     const { match, text } = await matchResponse.json();
     if (!match) throw new Error(text || 'This page is not one of your saved roles.');
+    // The form is matched by its own frame's full address (query ids such as ?token=
+    // or ?gh_jid= included). When it sits in an iframe and the page around it names a
+    // different saved role, the two disagree about which application this is: stop.
+    const top = reads.find(r => r.top);
+    if (!main.top && top?.url && top.url !== main.url) {
+      const outer = await (await api('/api/extension/match', { method: 'POST', body: JSON.stringify({ url: top.url }) })).json();
+      if (outer.match && outer.match.jobId !== match.jobId) throw new Error('This page and the form inside it belong to different saved roles, so nothing was entered. Open the role\'s own application page and try again.');
+    }
     if (match.packet !== 'approved') throw new Error(match.text || 'Approve the application in Plainhand first, then fill here.');
     const planResponse = await api('/api/extension/plan', { method: 'POST', body: JSON.stringify({ jobId: match.jobId, fields: planFields(main.fields) }) });
     const plan = await planResponse.json();

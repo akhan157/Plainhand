@@ -16,8 +16,9 @@
 //
 // It never gets past a security check. If a visible CAPTCHA or "are you human" widget is
 // on the page, fill() stops before it types or clicks anything and asks the candidate to
-// complete it themselves. And fill() only works on the page the plan was made for: if
-// the frame navigated or is now another site, it enters nothing.
+// complete it themselves; it looks again before every field and after every wait, so a
+// check that appears mid-fill stops it there. And fill() only works on the page the plan
+// was made for: if the frame navigated or is now another site, it enters nothing.
 (() => {
   'use strict';
   if (globalThis.__plainhand) return;
@@ -83,12 +84,29 @@
     '[class*="select__control"]', '[class*="select__option"]', '[class*="select__dropdown-indicator"]',
   ].join(',');
   const SENDS = 'button[type="submit"],input[type="submit"],input[type="image"],input[type="reset"],button[type="reset"]';
+  // A click bubbles: dispatched on a <span role="option"> inside a submit button, it
+  // runs that button's activation and sends the form; inside a link it follows the
+  // link; inside a <label> it clicks the labelled control. So every ancestor is read,
+  // through shadow roots and slots too (the events are composed), not just the target.
+  const parentOf = node => node.assignedSlot || node.parentElement || (node.getRootNode?.() instanceof ShadowRoot ? node.getRootNode().host : null);
+  function factsSubmit(node) {
+    try { return V.isSubmitControl(V.factsOf(node, null)); } catch { return true; }
+  }
+  // An ancestor a click on its descendant would act through.
+  function actsOnClick(node) {
+    if (node.matches('a[href],area[href],[role="link"]') || node.matches(SENDS)) return true;
+    // <button> with no honoured type is a submit button (in a form) by HTML's default.
+    if (node.tagName === 'BUTTON' && node.type !== 'button') return true;
+    if (node.tagName === 'LABEL' && node.control && node.control !== node && (node.control.matches(SENDS) || (node.control.tagName === 'BUTTON' && node.control.type !== 'button') || factsSubmit(node.control))) return true;
+    return factsSubmit(node);
+  }
   function recognizedControl(el) {
     if (!el.matches(CLICKABLE)) return false;
-    // A click inside a link follows it; a submit, image or reset input acts on the form;
-    // a button with no type inside a form is a submit button by default.
-    if (el.closest('a[href],area[href]') || el.matches(SENDS)) return false;
-    if (el.tagName === 'BUTTON' && !el.hasAttribute('type') && el.form) return false;
+    // A submit, image or reset input acts on the form; a button with no type inside a
+    // form is a submit button by default.
+    if (el.matches(SENDS) || el.matches('a[href],area[href],[role="link"]')) return false;
+    if (el.tagName === 'BUTTON' && el.type !== 'button' && el.form) return false;
+    for (let node = parentOf(el); node && node.nodeType === 1; node = parentOf(node)) if (actsOnClick(node)) return false;
     return true;
   }
   function safeToClick(el) {
@@ -193,12 +211,14 @@
     if (!press(el)) return 'refused';
     if (el.tagName === 'INPUT') { nativeSet(el, 'value', value.slice(0, 200)); el.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: value })); }
     let options = [];
-    for (let i = 0; i < 20 && !options.length; i++) { await sleep(75); options = optionsFor(el); }
+    for (let i = 0; i < 20 && !options.length; i++) { await sleep(75); guard(); options = optionsFor(el); }
     const index = V.pickComboboxOption(options.map(o => o.textContent), value);
     const close = () => { if (el.tagName === 'INPUT' && el.value) { nativeSet(el, 'value', ''); fire(el, 'input'); } key(el, 'Escape'); };
     if (index < 0) { close(); return 'no-match'; }
+    guard();
     if (!press(options[index])) { close(); return 'refused'; }
     await sleep(50);
+    guard();
     return comboboxShows(el, value) ? 'filled' : 'failed';
   }
 
@@ -246,17 +266,26 @@
   function securityCheck() {
     for (const frame of document.querySelectorAll('iframe')) {
       const vendor = challengeFrame(frame);
-      if (!vendor || vendor.invisible || frame.closest('.grecaptcha-badge,[data-size="invisible"]')) continue;
-      if (!onScreen(frame)) continue;
-      // An open picture puzzle is never "done"; a checkbox widget is done once it holds a token.
-      if (vendor.challenge || !solved(frame)) return true;
+      if (!vendor || !onScreen(frame)) continue;
+      // An open challenge (the picture puzzle an invisible widget pops up) is on screen
+      // and asking the candidate: it counts whatever widget it came from.
+      if (vendor.challenge) return true;
+      if (vendor.invisible || frame.closest('.grecaptcha-badge,[data-size="invisible"]')) continue;
+      // A checkbox widget is done once it holds a token.
+      if (!solved(frame)) return true;
     }
     for (const widget of document.querySelectorAll(CHALLENGE_WIDGET)) {
-      if (widget.matches('[data-size="invisible"]') || widget.closest('.grecaptcha-badge')) continue;
+      if (!widget.matches('[data-plainhand-challenge]') && (widget.matches('[data-size="invisible"]') || widget.closest('.grecaptcha-badge'))) continue;
       if (onScreen(widget) && !solved(widget)) return true;
     }
     return false;
   }
+
+  // Checked again before every field and after every wait: a check can appear at any
+  // moment (a widget that pops a puzzle once the form is touched), and the fill stops
+  // there, leaving the rest for the candidate.
+  class SecurityStop extends Error {}
+  function guard() { if (securityCheck()) throw new SecurityStop(SECURITY_CHECK); }
 
   // The page the plan was made for. Fragments do not change the document.
   const pageOf = href => String(href || '').split('#')[0];
@@ -282,8 +311,10 @@
     // Read again: if the page changed since the plan, a stale answer must never land in a different question.
     const now = new Map((await read()).fields.map(field => [field.id, field]));
     if (!samePage(expectedUrl, expectedOrigin)) return stop('This page changed since Plainhand read it, so nothing was entered. Click Fill this page again.', 'page-changed');
+    if (securityCheck()) return stop(SECURITY_CHECK, 'security-check');
     for (const field of fields) {
       if (!samePage(expectedUrl, expectedOrigin)) { failed.push({ id: field.id, label: field.label }); continue; }
+      if (securityCheck()) return stop(SECURITY_CHECK, 'security-check');
       const value = answers[field.id];
       const current = now.get(field.id);
       if (!current || current.label !== field.label || current.type !== field.type) { if (value !== undefined) skip(field, 'changed'); continue; }
@@ -333,7 +364,10 @@
         if (outcome === 'filled') filled.push({ id: field.id, label: field.label });
         else if (outcome === 'failed') failed.push({ id: field.id, label: field.label });
         else skip(field, outcome);
-      } catch { failed.push({ id: field.id, label: field.label }); }
+      } catch (error) {
+        if (error instanceof SecurityStop) return stop(SECURITY_CHECK, 'security-check');
+        failed.push({ id: field.id, label: field.label });
+      }
     }
     return { url: location.href, filled, skipped, failed, refused: [...refusals] };
   }

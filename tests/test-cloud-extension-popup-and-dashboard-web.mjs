@@ -1375,6 +1375,143 @@ test('content script clicks only recognised form controls: never a submit button
   } finally { await browser.close(); }
 });
 
+// A click bubbles to every ancestor: on a <span role="option"> inside a submit button
+// (or a typeless one, a reset, a link or a label for Submit) it would run that control's
+// activation and send the form. Every ancestor is screened, not just the target.
+test('content script never clicks a role-decorated child inside a submit, reset, link or label ancestor', { timeout: 60000 }, async () => {
+  const browser = attachBrowserCoverage(await chromium.launch({ headless: true }), 'cloud-extension-fill-guard');
+  try {
+    const NESTED = {
+      'typeless button': '<button id="host"><span role="option" id="opt">Controls</span></button>',
+      'empty-type button': '<button type="" id="host"><span role="option" id="opt">Controls</span></button>',
+      'submit button': '<button type="submit" id="host"><span role="option" id="opt">Controls</span></button>',
+      'submit button, checkbox child': '<button type="submit" id="host"><span role="option" aria-checked="false" id="opt">Controls</span></button>',
+      'reset button': '<button type="reset" id="host"><span role="option" id="opt">Controls</span></button>',
+      'link': '<a href="/leave" id="host"><span role="option" id="opt">Controls</span></a>',
+      'role=link': '<div role="link" tabindex="0" id="host"><span role="option" id="opt">Controls</span></div>',
+      'label for Submit': '<label for="send" id="host"><span role="option" id="opt">Controls</span></label>',
+      'deep inside a submit button': '<button type="submit" id="host"><div><div><span role="option" id="opt">Controls</span></div></div></button>',
+    };
+    for (const [name, nested] of Object.entries(NESTED)) {
+      const { page, read, dom } = await guardPage(browser, `
+        <label for="team">Preferred team</label>
+        <div class="form-group"><input id="team" role="combobox" aria-expanded="false" aria-controls="teams">
+          <div id="teams" role="listbox" hidden>${nested}</div></div>
+        <script>
+          window.__optClicks = 0; window.__hostClicks = 0;
+          document.addEventListener('DOMContentLoaded', () => {
+            document.getElementById('team').addEventListener('click', () => { document.getElementById('teams').hidden = false; });
+            document.getElementById('opt').addEventListener('click', () => { window.__optClicks++; });
+            document.getElementById('host').addEventListener('click', () => { window.__hostClicks++; });
+          });
+        </script>`);
+      const team = read.fields.find(item => item.label === 'Preferred team');
+      assert.ok(team, `${name}: ${read.fields.map(item => item.label).join(', ')}`);
+      const result = await page.evaluate(request => globalThis.__plainhand.fill(request), { fields: [team], answers: { [team.id]: 'Controls' } });
+      assert.deepEqual(result.filled, [], name);
+      assert.ok(result.refused.length >= 1, `${name}: the nested option was refused`);
+      const after = await dom();
+      assert.equal(after.submitted, 0, `${name}: the form was never submitted`);
+      assert.equal(after.clicks, 0, `${name}: the page's Submit was never clicked`);
+      assert.equal(after.url, 'https://employer.example/apply', `${name}: no link was followed`);
+      assert.deepEqual(await page.evaluate(() => [window.__optClicks, window.__hostClicks]), [0, 0], `${name}: neither the option nor its ancestor was clicked`);
+      await page.close();
+    }
+    // A checkbox the plan would tick, nested in a typeless (submit) button.
+    {
+      const { page, read, dom } = await guardPage(browser, `<button id="host"><input type="checkbox" id="news" aria-label="Email me about future roles"></button>
+        <script>window.__hostClicks = 0; document.addEventListener('DOMContentLoaded', () => document.getElementById('host').addEventListener('click', () => { window.__hostClicks++; }));</script>`);
+      const news = read.fields.find(item => item.type === 'checkbox');
+      assert.ok(news, read.fields.map(item => item.label).join(', '));
+      const result = await page.evaluate(request => globalThis.__plainhand.fill(request), { fields: [news], answers: { [news.id]: 'yes' } });
+      assert.deepEqual(result.filled, [], JSON.stringify(result));
+      assert.equal(await page.evaluate(() => document.getElementById('news').checked), false);
+      const after = await dom();
+      assert.deepEqual([after.submitted, after.clicks, await page.evaluate(() => window.__hostClicks)], [0, 0, 0]);
+      await page.close();
+    }
+    // A plain button (type="button") wrapping an option is not a submit control, and an
+    // ordinary option elsewhere still fills: the guard reads ancestors, it does not refuse everything.
+    const { page, read } = await guardPage(browser, `
+      <label for="team">Preferred team</label>
+      <div class="form-group"><input id="team" role="combobox" aria-expanded="false" aria-controls="teams">
+        <div id="teams" role="listbox" hidden><div role="option">Controls</div></div></div>
+      <script>document.addEventListener('DOMContentLoaded', () => document.getElementById('team').addEventListener('click', () => { document.getElementById('teams').hidden = false; }));</script>`);
+    const team = read.fields.find(item => item.label === 'Preferred team');
+    const ok = await page.evaluate(request => globalThis.__plainhand.fill(request), { fields: [team], answers: { [team.id]: 'Controls' } });
+    assert.deepEqual(ok.refused, [], JSON.stringify(ok));
+    await page.close();
+  } finally { await browser.close(); }
+});
+
+test('content script stops when a security check appears mid-fill, before the next field or option', { timeout: 60000 }, async () => {
+  const browser = attachBrowserCoverage(await chromium.launch({ headless: true }), 'cloud-extension-fill-challenge');
+  const PUZZLE = 'https://www.google.com/recaptcha/api2/bframe?k=x';
+  try {
+    // (a) The page pops a picture puzzle once the first field is typed into.
+    {
+      const { page, run, dom } = await guardPage(browser, `<script>
+        document.addEventListener('DOMContentLoaded', () => document.getElementById('first').addEventListener('input', () => {
+          const frame = document.createElement('iframe'); frame.src = '${PUZZLE}'; frame.width = 400; frame.height = 580; document.body.appendChild(frame);
+        }, { once: true }));
+      </script>`);
+      const result = await run();
+      assert.equal(result.reason, 'security-check', JSON.stringify(result));
+      assert.equal(result.error, SECURITY_CHECK);
+      assert.deepEqual(result.filled.map(item => item.label), ['First Name']);
+      const after = await dom();
+      assert.deepEqual([after.first, after.why, after.submitted, after.clicks], ['Riley', '', 0, 0], 'the second field was never touched');
+      assert.equal(after.events.some(event => event.endsWith(':why')), false, after.events.join(' '));
+      await page.close();
+    }
+    // (b) The puzzle appears while a dropdown is opening: its option is never clicked.
+    {
+      const { page, read, dom } = await guardPage(browser, `
+        <label for="team">Preferred team</label>
+        <div class="form-group"><input id="team" role="combobox" aria-expanded="false" aria-controls="teams">
+          <div id="teams" role="listbox" hidden><div role="option" id="opt">Controls</div></div></div>
+        <script>
+          window.__optClicks = 0;
+          document.addEventListener('DOMContentLoaded', () => {
+            document.getElementById('opt').addEventListener('click', () => { window.__optClicks++; });
+            document.getElementById('team').addEventListener('click', () => {
+              const frame = document.createElement('iframe'); frame.src = '${PUZZLE}'; frame.width = 400; frame.height = 580; document.body.appendChild(frame);
+              setTimeout(() => { document.getElementById('teams').hidden = false; }, 150);
+            });
+          });
+        </script>`);
+      const team = read.fields.find(item => item.label === 'Preferred team');
+      const first = read.fields.find(item => item.label === 'First Name');
+      const result = await page.evaluate(request => globalThis.__plainhand.fill(request), { fields: [team, first], answers: { [team.id]: 'Controls', [first.id]: 'Riley' } });
+      assert.equal(result.reason, 'security-check', JSON.stringify(result));
+      assert.equal(await page.evaluate(() => window.__optClicks), 0, 'the option was never clicked');
+      assert.equal((await dom()).first, '', 'nothing after the check was typed');
+      await page.close();
+    }
+  } finally { await browser.close(); }
+});
+
+test('a visible challenge counts even when it sits in or beside an invisible-classified widget', { timeout: 60000 }, async () => {
+  const browser = attachBrowserCoverage(await chromium.launch({ headless: true }), 'cloud-extension-fill-challenge');
+  try {
+    for (const [name, challenge] of Object.entries({
+      'puzzle inside an invisible reCAPTCHA widget': '<div class="g-recaptcha" data-size="invisible"><iframe src="https://www.google.com/recaptcha/api2/bframe?k=x" width="400" height="580"></iframe></div>',
+      'puzzle whose own address says invisible': '<iframe src="https://www.google.com/recaptcha/api2/bframe?k=x&size=invisible" width="400" height="580"></iframe>',
+      'puzzle beside the invisible badge': '<div class="grecaptcha-badge" style="width:256px;height:60px"><iframe src="https://www.google.com/recaptcha/api2/anchor?k=x&size=invisible" width="256" height="60"></iframe></div><div style="visibility:visible;position:absolute;top:10px;left:10px"><iframe title="recaptcha challenge expires in two minutes" src="https://www.google.com/recaptcha/api2/bframe?k=x" width="400" height="580"></iframe></div>',
+      'hCaptcha challenge under an invisible widget': '<div class="h-captcha" data-size="invisible"><iframe src="https://newassets.hcaptcha.com/captcha/v1/abc/static/hcaptcha.html#frame=challenge" width="400" height="600"></iframe></div>',
+      'a page-marked check inside an invisible widget': '<div data-size="invisible"><div data-plainhand-challenge style="width:300px;height:80px">Verify you are human</div></div>',
+    })) {
+      const { page, run, dom } = await guardPage(browser, challenge);
+      await page.evaluate(() => { window.__events.length = 0; });
+      const result = await run();
+      assert.equal(result.reason, 'security-check', name);
+      const after = await dom();
+      assert.deepEqual([after.first, after.why, after.events], ['', '', []], `${name}: nothing typed or clicked`);
+      await page.close();
+    }
+  } finally { await browser.close(); }
+});
+
 test('content script enters nothing when the frame is no longer the page Plainhand matched', { timeout: 60000 }, async () => {
   const browser = attachBrowserCoverage(await chromium.launch({ headless: true }), 'cloud-extension-fill-page');
   try {
