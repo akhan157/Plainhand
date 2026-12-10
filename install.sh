@@ -148,8 +148,9 @@ app_ok() {
 # files and node_modules), without starting it. The path goes in through the environment,
 # never as argv[1], so the server's "run as main" check stays false: nothing listens on a
 # port and no workspace is touched. Skipped (but app_ok still required) when node is not
-# on the PATH.
-APP_IMPORT_CHECK="import { pathToFileURL } from 'node:url'; const m = await import(pathToFileURL(process.env.PLAINHAND_CHECK_ENTRY).href); if (typeof m.createPlainhand !== 'function') process.exit(1); process.exit(0);"
+# on the PATH. An import that hangs fails the check after 30 seconds (exit 124) instead of
+# hanging the installer.
+APP_IMPORT_CHECK="import { pathToFileURL } from 'node:url'; const t = setTimeout(() => process.exit(124), Number(process.env.PLAINHAND_CHECK_TIMEOUT_MS) > 0 ? Number(process.env.PLAINHAND_CHECK_TIMEOUT_MS) : 30000); const m = await import(pathToFileURL(process.env.PLAINHAND_CHECK_ENTRY).href); clearTimeout(t); if (typeof m.createPlainhand !== 'function') process.exit(1); process.exit(0);"
 app_starts() {
   app_ok "$1" || return 1
   [ -n "$(head -n 1 "$1/VERSION" 2>/dev/null | tr -d '[:space:]')" ] || return 1
@@ -164,29 +165,72 @@ app_starts() {
 
 # One install or update at a time per Plainhand home. mkdir is atomic; the folder holds
 # the owner's pid so a lock left by a killed installer is noticed and cleared.
+#
+# Clearing an abandoned lock is itself serialized by a second lock folder ($lock.recover).
+# Only while holding it is the lock looked at again, and it is moved aside only if it is
+# still the same folder with the same dead (or still missing) owner that was judged
+# abandoned. An installer that paused after judging the lock stale can therefore never
+# remove a lock another installer has taken over meanwhile.
 INSTALL_LOCK=""
+lock_owner() { cat "$1/pid" 2>/dev/null || echo ""; }
+lock_inode() { ls -di "$1" 2>/dev/null | awk '{print $1}'; }
+owner_alive() { [ -n "$1" ] && kill -0 "$1" 2>/dev/null; }
+# A no-op hook between judging the lock abandoned and clearing it (tests pause here).
+install_lock_pause() { :; }
+take_recover_lock() {
+  rec="$1"
+  if mkdir "$rec" 2>/dev/null; then echo "$$" > "$rec/pid"; return 0; fi
+  # Someone else is clearing the lock. If they died doing it (owner gone for more than
+  # five seconds), clear their folder the same careful way; the caller tries again.
+  rowner=$(lock_owner "$rec")
+  owner_alive "$rowner" && return 1
+  rnode=$(lock_inode "$rec")
+  sleep 5
+  [ "$(lock_inode "$rec")" = "$rnode" ] || return 1
+  [ "$(lock_owner "$rec")" = "$rowner" ] || return 1
+  owner_alive "$rowner" && return 1
+  if mv "$rec" "$rec.stale.$$" 2>/dev/null; then
+    if [ "$(lock_owner "$rec.stale.$$")" = "$rowner" ]; then rm -rf "$rec.stale.$$"
+    elif ! mv "$rec.stale.$$" "$rec" 2>/dev/null; then rm -rf "$rec.stale.$$"; fi
+  fi
+  return 1
+}
+release_recover_lock() {
+  [ "$(lock_owner "$1")" = "$$" ] && rm -rf "$1"
+  return 0
+}
 acquire_install_lock() {
   lock="$HOME_DIR/.install.lock"
   mkdir -p "$HOME_DIR"
   tries=0
   while ! mkdir "$lock" 2>/dev/null; do
-    owner=$(cat "$lock/pid" 2>/dev/null || echo "")
-    if [ -n "$owner" ] && kill -0 "$owner" 2>/dev/null; then
+    owner=$(lock_owner "$lock")
+    if owner_alive "$owner"; then
       echo "Another Plainhand install or update is already running (process $owner). Wait for it to finish, then try again." >&2
       return 1
     fi
     tries=$((tries + 1))
-    if [ "$tries" -gt 3 ]; then
+    if [ "$tries" -gt 5 ]; then
       echo "Plainhand could not take the install lock ($lock). If no other install is running, delete that folder and try again." >&2
       return 1
     fi
+    lock_node=$(lock_inode "$lock")
+    [ -n "$lock_node" ] || continue # released meanwhile: try again
     # No owner yet may mean it is being created right now: wait before calling it abandoned.
-    if [ -z "$owner" ]; then sleep 1; owner=$(cat "$lock/pid" 2>/dev/null || echo ""); fi
-    if [ -z "$owner" ] || ! kill -0 "$owner" 2>/dev/null; then
-      # Renamed aside first (one atomic step), then removed: two installers clearing the
-      # same abandoned lock can never remove a lock the other has just created.
+    if [ -z "$owner" ]; then
+      sleep 2
+      owner=$(lock_owner "$lock")
+      owner_alive "$owner" && continue
+    fi
+    install_lock_pause
+    if ! take_recover_lock "$lock.recover"; then sleep 1; continue; fi
+    # Looked at again under $lock.recover: still the same folder, with the same owner,
+    # and that owner still gone?
+    if [ "$(lock_inode "$lock")" = "$lock_node" ] && [ "$(lock_owner "$lock")" = "$owner" ] && ! owner_alive "$owner"; then
+      # Renamed aside first (one atomic step), then removed.
       if mv "$lock" "$lock.stale.$$" 2>/dev/null; then rm -rf "$lock.stale.$$"; fi
     fi
+    release_recover_lock "$lock.recover"
   done
   echo "$$" > "$lock/pid"
   INSTALL_LOCK="$lock"

@@ -102,7 +102,7 @@ export function readRestartError(dataRoot) {
   } catch { return null; }
 }
 const autofillBudgetMs = () => Number(process.env.PLAINHAND_AUTOFILL_BUDGET_MS) || 150_000;
-export async function createPlainhand({ root = APP_ROOT, workflowOptions = {}, browser, providers = inspectProviders, features = FEATURES, startFeatures = true, chatgptOptions = {}, releaseNotices = false, resumeScanner = readScanWithClaude, localUpdateOptions = {} } = {}) {
+export async function createPlainhand({ root = APP_ROOT, workflowOptions = {}, browser, providers = inspectProviders, features = FEATURES, startFeatures = true, chatgptOptions = {}, releaseNotices = false, resumeScanner = readScanWithClaude, localUpdateOptions = {}, autoPublishOptions = {} } = {}) {
   const workspace = new Workspace(root);
   // A workspace written by an older Plainhand is migrated before anything reads it. The
   // state file is backed up first; a corrupt or newer-than-this-code state is refused.
@@ -160,8 +160,10 @@ export async function createPlainhand({ root = APP_ROOT, workflowOptions = {}, b
     isBusy: updateBusyReason,
     emit: broadcast,
     log: message => serverLog.add(message),
-    // Writes admitted before the freeze finish before the updater starts.
-    drain: () => workspace.drain(),
+    // Writes admitted before the freeze, and an automatic publish already under way,
+    // finish before the updater starts (the same wait as /api/internal/freeze-drain).
+    // drainAutoPublish is defined below; it is only called once an update starts.
+    drain: () => Promise.all([workspace.drain(), drainAutoPublish()]),
     ...localUpdateOptions,
   });
   // While an update installs or restarts, nothing may change the workspace: the updater is
@@ -861,7 +863,8 @@ export async function createPlainhand({ root = APP_ROOT, workflowOptions = {}, b
     // The aborted task writes "stopped when Plainhand closed" before the app goes away.
     await Promise.race([stopped, new Promise(resolve => setTimeout(resolve, 8000))]);
     chatgpt.close();
-    for (const stop of stops.splice(0)) await stop?.().catch?.(() => {});
+    // A stop may return nothing (automatic publishing) or a promise; neither may break close.
+    for (const stop of stops.splice(0)) { try { await stop?.(); } catch { /* keep closing */ } }
     for (const stream of streams) stream.end();
     await rm(path.join(workspace.root, LOCAL_API_FILE), { force: true }).catch(() => {});
     await browser.closeAll();
@@ -873,7 +876,7 @@ export async function createPlainhand({ root = APP_ROOT, workflowOptions = {}, b
   // Background feature work (e.g. scheduled scans) starts once the app is assembled.
   if (startFeatures) {
     for (const feature of features) { const stop = await feature.start?.({ workspace, workflow, registry, emit: broadcast }); if (stop) stops.push(stop); }
-    const stopRemote = await startAutoPublish({ workspace, emit: broadcast, isUpdateFrozen: updateFrozen });
+    const stopRemote = await startAutoPublish({ ...autoPublishOptions, workspace, emit: broadcast, isUpdateFrozen: updateFrozen });
     if (stopRemote) { remotePublisher = stopRemote; stops.push(stopRemote); }
   }
   return { server, workspace, workflow, registry, agent, token, close, chatgpt, localUpdater };

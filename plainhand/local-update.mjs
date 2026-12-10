@@ -32,6 +32,10 @@ export const APPLY_TIMEOUT_MS = 18 * 60_000;
 const KILL_GRACE_MS = 5_000;
 const CLOSE_WAIT_MS = 15_000;
 const QUIESCE_POLL_MS = 50;
+// After the updater exits with 0, how long its output pipes get to close. Something it
+// started may still hold them open; the run then settles from what it already printed
+// (after stopping that leftover) instead of waiting for the overall timeout.
+const EXIT_STDIO_WAIT_MS = 2_000;
 export const UPDATE_STUCK_MESSAGE = 'The update was stopped, but part of it is still running and could not be ended. To keep your saved work safe, Plainhand will not save changes or start another update until it is restarted. Quit Plainhand (type plainhand stop in Terminal, or restart your computer), then open it again.';
 const MAX_CAPTURE_BYTES = 32 * 1024;
 
@@ -129,8 +133,12 @@ export function processGroupAlive(pgid, { kill = process.kill.bind(process) } = 
 // POSIX: the child leads its own process group (spawned detached), so the group is
 // signalled and polled until it is empty, even after the direct child has exited (a
 // grandchild that ignores SIGTERM keeps the group alive). Windows: taskkill /T /F ends
-// the whole tree.
-export async function stopProcessTree(child, { platform = process.platform, graceMs = KILL_GRACE_MS, closeWaitMs = CLOSE_WAIT_MS, pollMs = QUIESCE_POLL_MS, kill = process.kill.bind(process), taskkill = null, childExited = () => child?.exitCode !== null && child?.exitCode !== undefined || (child?.signalCode ?? null) !== null } = {}) {
+// the whole tree; only its success (exit 0) with the child gone counts as stopped. When it
+// fails (128: the child had already exited, so /T found no tree to walk), the processes
+// the child started are looked up (windowsTreeAlive) and the stop counts only once none
+// is left. If that cannot be checked, the answer is false: the update stays "stuck" and
+// keeps the lock and the write freeze rather than guess.
+export async function stopProcessTree(child, { platform = process.platform, graceMs = KILL_GRACE_MS, closeWaitMs = CLOSE_WAIT_MS, pollMs = QUIESCE_POLL_MS, kill = process.kill.bind(process), taskkill = null, treeAlive = windowsTreeAlive, childExited = () => child?.exitCode !== null && child?.exitCode !== undefined || (child?.signalCode ?? null) !== null } = {}) {
   const pid = child?.pid;
   if (!Number.isInteger(pid) || pid <= 0) return true;
   const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -144,9 +152,24 @@ export async function stopProcessTree(child, { platform = process.platform, grac
   };
   if (platform === 'win32') {
     const run = taskkill || (args => spawnSync('taskkill', args, { windowsHide: true, stdio: 'ignore' }));
-    try { run(['/PID', String(pid), '/T', '/F']); } catch { /* fall back below */ }
+    let status = null;
+    try { status = run(['/PID', String(pid), '/T', '/F'])?.status ?? null; } catch { status = null; }
     try { child.kill?.(); } catch { /* already gone */ }
-    return waitUntil(childExited, graceMs + closeWaitMs);
+    if (!(await waitUntil(childExited, graceMs + closeWaitMs))) return false;
+    if (status === 0) return true;
+    // taskkill did not confirm the tree: check for anything the child started, kill what
+    // is found, and wait for it to be gone.
+    const left = () => { try { return treeAlive(pid); } catch { return null; } };
+    const deadline = Date.now() + graceMs + closeWaitMs;
+    for (;;) {
+      const remaining = left();
+      if (remaining === false) return true;
+      if (remaining === null || Date.now() >= deadline) return false;
+      if (Array.isArray(remaining)) {
+        for (const other of remaining) { try { run(['/PID', String(other), '/T', '/F']); } catch { /* checked again below */ } }
+      }
+      await sleep(pollMs);
+    }
   }
   const signalGroup = signal => {
     try { kill(-pid, signal); } catch { /* group already empty */ }
@@ -157,6 +180,50 @@ export async function stopProcessTree(child, { platform = process.platform, grac
   if (await waitUntil(quiet, graceMs)) return true;
   signalGroup('SIGKILL');
   return waitUntil(quiet, closeWaitMs);
+}
+
+// Windows: the pids of processes descended from `rootPid` that are still running, false
+// when there are none, or null when it cannot be told. Windows does not re-parent orphans,
+// so a process whose parent is the exited updater still names it as its parent. Only
+// processes created after the root count (an unrelated process may have inherited the
+// recycled pid as its parent id long before).
+export function windowsTreeAlive(rootPid, { exec = null } = {}) {
+  const query = "Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId,@{n='Created';e={$_.CreationDate.ToFileTimeUtc()}} | ConvertTo-Json -Compress";
+  const run = exec || (() => {
+    const result = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', query], { windowsHide: true, encoding: 'utf8', timeout: 15_000 });
+    return result.status === 0 ? result.stdout : null;
+  });
+  let rows;
+  try {
+    const out = run();
+    if (!out) return null;
+    rows = JSON.parse(out);
+  } catch { return null; }
+  if (!Array.isArray(rows)) rows = rows ? [rows] : [];
+  const children = new Map();
+  for (const row of rows) {
+    const parent = Number(row?.ParentProcessId);
+    if (!children.has(parent)) children.set(parent, []);
+    children.get(parent).push(row);
+  }
+  const root = rows.find(row => Number(row?.ProcessId) === rootPid);
+  const found = [];
+  if (root) found.push(rootPid);
+  const rootCreated = Number(root?.Created) || null;
+  const seen = new Set([rootPid]);
+  const queue = [rootPid];
+  while (queue.length) {
+    const at = queue.shift();
+    for (const row of children.get(at) || []) {
+      const id = Number(row.ProcessId);
+      if (!Number.isInteger(id) || seen.has(id)) continue;
+      if (rootCreated && Number(row.Created) && Number(row.Created) < rootCreated) continue;
+      seen.add(id);
+      found.push(id);
+      queue.push(id);
+    }
+  }
+  return found.length ? found : false;
 }
 
 // Kept for older callers: starts stopping the tree and returns a no-op canceller. The
@@ -170,7 +237,7 @@ export function killProcessTree(child, options = {}) {
 // started (on a timeout, or anything left behind after a normal exit) has exited, so the
 // lock and the write freeze are never released while an updater process is still
 // changing files. If something cannot be stopped, it rejects with code UPDATE_STUCK.
-export function runApplyProcess({ appRoot, dataRoot, onStep, timeoutMs = APPLY_TIMEOUT_MS, npmTimeoutMs = NPM_CI_TIMEOUT_MS, killGraceMs = KILL_GRACE_MS, closeWaitMs = CLOSE_WAIT_MS, signal = null, env = process.env, lockToken = null, script: scriptOverride = null, args: argsOverride = null, log = null, platform = process.platform }) {
+export function runApplyProcess({ appRoot, dataRoot, onStep, timeoutMs = APPLY_TIMEOUT_MS, npmTimeoutMs = NPM_CI_TIMEOUT_MS, killGraceMs = KILL_GRACE_MS, closeWaitMs = CLOSE_WAIT_MS, exitStdioWaitMs = EXIT_STDIO_WAIT_MS, signal = null, env = process.env, lockToken = null, script: scriptOverride = null, args: argsOverride = null, log = null, platform = process.platform }) {
   return new Promise((resolve, reject) => {
     const script = scriptOverride || path.join(appRoot, 'lib', 'plainhand-update.mjs');
     const cwd = isCheckoutRoot(appRoot) ? appRoot : os.tmpdir();
@@ -196,12 +263,14 @@ export function runApplyProcess({ appRoot, dataRoot, onStep, timeoutMs = APPLY_T
     let stopping = null;
     let lastStep = null;
     let exited = false;
-    child.once('exit', () => { exited = true; });
+    let concluded = false;
+    let exitWait = null;
     const childExited = () => exited || child.exitCode !== null || child.signalCode !== null;
     const finish = fn => value => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      clearTimeout(exitWait);
       signal?.removeEventListener?.('abort', onAbort);
       fn(value);
     };
@@ -246,8 +315,13 @@ export function runApplyProcess({ appRoot, dataRoot, onStep, timeoutMs = APPLY_T
       for (const line of lines) reportStep(line);
     });
     child.once('error', error => { if (!stopping) finish(reject)(error); });
-    child.once('close', code => {
-      if (stopping) return; // the stop settles the run once the whole tree is gone
+    // Settles the run from the updater's exit status and what it printed. Called once:
+    // from 'close' (all output read), or shortly after a clean exit whose output pipes a
+    // leftover process still holds open (that leftover is then stopped first).
+    const conclude = (code, { leftover = false } = {}) => {
+      if (concluded || stopping || settled) return;
+      concluded = true;
+      clearTimeout(exitWait);
       if (stderrLine.trim()) reportStep(stderrLine);
       let outcome;
       if (code !== 0) outcome = new Error(stderr.trim() || stdout.trim() || `Updater exited with status ${code}`);
@@ -259,16 +333,23 @@ export function runApplyProcess({ appRoot, dataRoot, onStep, timeoutMs = APPLY_T
           catch { outcome = new Error('The updater returned an unreadable status.'); }
         }
       }
-      // Something the updater started may still be running in its process group (POSIX):
-      // stop it before the lock and the write freeze are released.
-      if (platform !== 'win32' && processGroupAlive(child.pid)) {
+      // Something the updater started may still be running in its process group (POSIX),
+      // or holding its output open: stop it before the lock and the write freeze are
+      // released.
+      if (leftover || (platform !== 'win32' && processGroupAlive(child.pid))) {
         log?.(`The updater exited but left processes running in its group (pid ${child.pid}); stopping them.`);
         stopTree(outcome);
         return;
       }
       if (outcome instanceof Error) finish(reject)(outcome);
       else finish(resolve)(outcome.value);
+    };
+    child.once('exit', code => {
+      exited = true;
+      if (code !== 0 || stopping || settled) return;
+      exitWait = setTimeout(() => conclude(0, { leftover: true }), exitStdioWaitMs);
     });
+    child.once('close', code => conclude(code));
   });
 }
 

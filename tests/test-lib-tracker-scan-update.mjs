@@ -7,10 +7,11 @@
 // fetch, npm and notify-send are fake executables on PATH.
 import test, { after } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawnSync, execFileSync } from 'node:child_process';
+import { spawn, spawnSync, execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync, chmodSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import http from 'node:http';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import { normalizeReportLink } from '../lib/tracker-links.mjs';
@@ -1457,4 +1458,102 @@ test('score-calibration writes a calibration report for a workspace', () => {
   const dir = readdirSync(path.join(ws, 'output')).find(name => name.startsWith('calibration-'));
   assert.match(read(path.join(ws, 'output', dir, 'SUMMARY.md')), /\| Band \| Evaluated \|/);
   assert.ok(JSON.parse(read(path.join(ws, 'output', dir, 'report.json'))).bands.length > 0);
+});
+
+// ── round 4 audit: the CLI updater and a running server ──────────────────────
+
+// Like run(), but asynchronous, so a loopback server in this process can answer it.
+function runAsync(script, args = [], { env = {}, cwd = TMP, timeout = 120000 } = {}) {
+  return new Promise(resolve => {
+    const child = spawn(process.execPath, [path.join(LIB, script), ...args], {
+      cwd,
+      env: { ...process.env, PATH: `${FAKEBIN}${path.delimiter}${process.env.PATH}`, CAREER_OPS_TRACKER: '', CAREER_OPS_ADDITIONS: '', CAREER_OPS_ROOT: '', ...env },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    let stdout = '', stderr = '';
+    child.stdout.on('data', chunk => { stdout += chunk; });
+    child.stderr.on('data', chunk => { stderr += chunk; });
+    const timer = setTimeout(() => child.kill('SIGKILL'), timeout);
+    child.once('close', status => { clearTimeout(timer); resolve({ status, stdout, stderr, out: stdout + stderr }); });
+  });
+}
+
+test('plainhand-update refuses before touching the workspace when a running server does not confirm freeze-drain', async () => {
+  let answer = { status: 404, body: { error: 'Not found.' } };
+  const requests = [];
+  const server = http.createServer((req, res) => {
+    requests.push(`${req.method} ${req.url}`);
+    res.writeHead(answer.status, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify(answer.body));
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  try {
+    for (const [label, reply] of [['404 (a running v1.4.0 server)', { status: 404, body: { error: 'Not found.' } }], ['200 without ok', { status: 200, body: { frozen: true } }], ['500', { status: 500, body: { error: 'x' } }]]) {
+      answer = reply;
+      const app = plainhandCheckout();
+      const ws = workspace('ph-freeze-refused');
+      const fromRef = git(app, 'rev-parse', 'v1.1.0');
+      const targetRef = git(app, 'rev-parse', 'v1.0.0');
+      // A rollback cut off half-way: the next run would restore the snapshot and the code.
+      const newer = JSON.stringify({ version: 2, revision: 7, profile: { name: 'Newer' }, jobs: [], sources: [], tasks: [], conversation: [], events: [] }, null, 2) + '\n';
+      const half = '{"version":1,"half":true}\n';
+      const journal = path.join(ws, 'data/plainhand/backups/update-2026-04-01T00-00-00-000Z/UPDATE.json');
+      write(path.join(ws, 'data/plainhand/backups/rollback-2026-04-01/workspace.json'), newer);
+      write(path.join(ws, 'data/plainhand/workspace.json'), half);
+      const journalText = JSON.stringify({ kind: 'rollback', install: 'checkout', fromRef, fromVersion: '1.1.0', targetRef, targetVersion: '1.0.0', stage: 'restoring', snapshot: 'data/plainhand/backups/rollback-2026-04-01/workspace.json', status: 'rolling-back' });
+      write(journal, journalText);
+      git(app, 'checkout', '-q', '--detach', targetRef);
+      // The live server this workspace names: this test process, on the loopback port.
+      write(path.join(ws, 'data/plainhand/local-api.json'), JSON.stringify({ port: server.address().port, pid: process.pid, mcpToken: 'token' }));
+
+      for (const args of [['apply', '--version', 'v1.1.0', '--no-migrate'], ['rollback', '--version', 'v1.0.0']]) {
+        const before = requests.length;
+        const result = await runAsync('plainhand-update.mjs', [...args, '--data-root', ws], { env: { PLAINHAND_APP_ROOT: app } });
+        assert.equal(result.status, 1, `${label} ${args[0]}: ${result.out}`);
+        assert.ok(requests.slice(before).includes('POST /api/internal/freeze-drain'), 'the server was asked first');
+        assert.match(result.stderr, /Plainhand is running .*Nothing was changed\. Stop Plainhand first \(type plainhand stop\), then run the (update|rollback) again\./);
+        if (reply.status === 404) assert.match(result.stderr, /older version/);
+        assert.equal(read(path.join(ws, 'data/plainhand/workspace.json')), half, `${label} ${args[0]}: the workspace state was not restored or changed`);
+        assert.equal(read(journal), journalText, `${label} ${args[0]}: the pending journal was left for a later run`);
+        assert.equal(git(app, 'rev-parse', 'HEAD'), targetRef, `${label} ${args[0]}: the code was not switched`);
+      }
+    }
+  } finally {
+    server.closeAllConnections?.();
+    await new Promise(resolve => server.close(resolve));
+  }
+});
+
+// A fake npm whose `ci` starts a SIGTERM-ignoring grandchild in its process group, then
+// ignores SIGTERM itself and never finishes. Paths come in through the environment.
+const STUBBORN_NPM_GRANDCHILD = "const { appendFileSync } = require('node:fs'); process.on('SIGTERM', () => {}); appendFileSync(process.env.NPM_GRANDCHILDREN, process.pid + '\\n'); setInterval(() => appendFileSync(process.env.NPM_MARKERS, 'x'), 20);";
+test('a timed-out npm ci is waited for until its whole process group is gone', { skip: process.platform === 'win32', timeout: 120000 }, async () => {
+  const bin = path.join(TMP, 'stubborn-npm-bin');
+  mkdirSync(bin, { recursive: true });
+  writeFileSync(path.join(bin, 'npm'), '#!/bin/sh\nnode -e "$STUBBORN_NPM_SCRIPT" &\ntrap \'\' TERM\nwhile :; do sleep 1; done\n');
+  chmodSync(path.join(bin, 'npm'), 0o755);
+  const app = plainhandCheckout();
+  const ws = workspace('ph-npm-group');
+  const children = path.join(TMP, 'npm-grandchildren');
+  const markers = path.join(TMP, 'npm-markers');
+  writeFileSync(children, '');
+  writeFileSync(markers, '');
+  const result = await runAsync('plainhand-update.mjs', ['apply', '--version', 'v1.1.0', '--no-migrate', '--data-root', ws], {
+    env: {
+      PLAINHAND_APP_ROOT: app,
+      PATH: `${bin}${path.delimiter}${FAKEBIN}${path.delimiter}${process.env.PATH}`,
+      PLAINHAND_NPM_CI_TIMEOUT_MS: '1500', PLAINHAND_NPM_KILL_GRACE_MS: '300',
+      STUBBORN_NPM_SCRIPT: STUBBORN_NPM_GRANDCHILD, NPM_GRANDCHILDREN: children, NPM_MARKERS: markers,
+    },
+  });
+  assert.equal(result.status, 1, result.out);
+  assert.match(result.stderr, /npm ci failed: it did not finish/);
+  const pids = read(children).split('\n').filter(Boolean).map(Number);
+  assert.ok(pids.length >= 1, 'the grandchild did start');
+  for (const pid of pids) assert.throws(() => process.kill(pid, 0), error => error.code === 'ESRCH', `grandchild ${pid} was gone before the update finished`);
+  const size = readFileSync(markers).length;
+  assert.ok(size > 0, 'the grandchild did run');
+  await new Promise(resolve => setTimeout(resolve, 200));
+  assert.equal(readFileSync(markers).length, size, 'no marker was written after the update finished');
+  assert.equal(git(app, 'rev-parse', 'HEAD'), git(app, 'rev-parse', 'v1.0.0'), 'the code is back on the previous version');
 });

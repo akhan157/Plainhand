@@ -70,8 +70,47 @@ if (-not (Test-Node)) {
 
 # One install or update at a time per Plainhand home. Creating the folder fails if it
 # exists; it holds the owner's process id so a lock left by a killed installer is cleared.
+# Clearing an abandoned lock is serialized by a second lock folder (.install.lock.recover):
+# only while holding it is the lock looked at again, and it is moved aside only if it is
+# still the same folder (same creation time) with the same dead (or missing) owner that
+# was judged abandoned. An installer that paused after judging the lock stale can never
+# remove a lock another installer has taken over meanwhile.
 $installLock = Join-Path $HomeDir ".install.lock"
+$recoverLock = "$installLock.recover"
 $ownsInstallLock = $false
+function Get-LockOwner([string]$Dir) {
+  try { return [int](Get-Content -Path (Join-Path $Dir "pid") -ErrorAction Stop | Select-Object -First 1) } catch { return $null }
+}
+function Get-LockStamp([string]$Dir) {
+  try { return (Get-Item -LiteralPath $Dir -Force -ErrorAction Stop).CreationTimeUtc.Ticks } catch { return $null }
+}
+function Test-OwnerAlive($Owner) {
+  return [bool]($Owner -and (Get-Process -Id $Owner -ErrorAction SilentlyContinue))
+}
+function Enter-RecoverLock {
+  try {
+    New-Item -ItemType Directory -Path $recoverLock -ErrorAction Stop | Out-Null
+    Set-Content -Path (Join-Path $recoverLock "pid") -Value $PID -Encoding ASCII
+    return $true
+  } catch { }
+  # Someone else is clearing the lock. If they died doing it (owner gone for more than
+  # five seconds), clear their folder the same careful way; the caller tries again.
+  $recoverOwner = Get-LockOwner $recoverLock
+  if (Test-OwnerAlive $recoverOwner) { return $false }
+  $recoverStamp = Get-LockStamp $recoverLock
+  Start-Sleep -Seconds 5
+  if ((Get-LockStamp $recoverLock) -ne $recoverStamp -or (Get-LockOwner $recoverLock) -ne $recoverOwner -or (Test-OwnerAlive $recoverOwner)) { return $false }
+  $staleRecover = "$recoverLock.stale.$PID"
+  try { Move-Item -Path $recoverLock -Destination $staleRecover -ErrorAction Stop } catch { return $false }
+  if ((Get-LockOwner $staleRecover) -eq $recoverOwner) { Remove-Item -Path $staleRecover -Recurse -Force -ErrorAction SilentlyContinue }
+  else {
+    try { Move-Item -Path $staleRecover -Destination $recoverLock -ErrorAction Stop } catch { Remove-Item -Path $staleRecover -Recurse -Force -ErrorAction SilentlyContinue }
+  }
+  return $false
+}
+function Exit-RecoverLock {
+  if ((Get-LockOwner $recoverLock) -eq $PID) { Remove-Item -Path $recoverLock -Recurse -Force -ErrorAction SilentlyContinue }
+}
 New-Item -ItemType Directory -Path $HomeDir -Force | Out-Null
 for ($try = 0; -not $ownsInstallLock; $try++) {
   try {
@@ -79,22 +118,30 @@ for ($try = 0; -not $ownsInstallLock; $try++) {
     Set-Content -Path (Join-Path $installLock "pid") -Value $PID -Encoding ASCII
     $ownsInstallLock = $true
   } catch {
-    $owner = $null
-    try { $owner = [int](Get-Content -Path (Join-Path $installLock "pid") -ErrorAction Stop | Select-Object -First 1) } catch { $owner = $null }
-    if ($owner -and (Get-Process -Id $owner -ErrorAction SilentlyContinue)) {
+    $owner = Get-LockOwner $installLock
+    if (Test-OwnerAlive $owner) {
       Fail "Another Plainhand install or update is already running (process $owner). Wait for it to finish, then try again."
     }
-    if ($try -ge 3) { Fail "Plainhand could not take the install lock ($installLock). If no other install is running, delete that folder and try again." }
-    if (-not $owner) { Start-Sleep -Seconds 1 }
-    try { $owner = [int](Get-Content -Path (Join-Path $installLock "pid") -ErrorAction Stop | Select-Object -First 1) } catch { $owner = $null }
-    if (-not $owner -or -not (Get-Process -Id $owner -ErrorAction SilentlyContinue)) {
-      # Renamed aside first (one atomic step), then removed: two installers clearing the
-      # same abandoned lock can never remove a lock the other has just created.
-      $staleLock = "$installLock.stale.$PID"
-      $movedAside = $false
-      try { Move-Item -Path $installLock -Destination $staleLock -ErrorAction Stop; $movedAside = $true } catch { }
-      if ($movedAside) { Remove-Item -Path $staleLock -Recurse -Force -ErrorAction SilentlyContinue }
+    if ($try -ge 5) { Fail "Plainhand could not take the install lock ($installLock). If no other install is running, delete that folder and try again." }
+    $lockStamp = Get-LockStamp $installLock
+    if ($null -eq $lockStamp) { continue } # released meanwhile: try again
+    # No owner yet may mean it is being created right now: wait before calling it abandoned.
+    if (-not $owner) {
+      Start-Sleep -Seconds 2
+      $owner = Get-LockOwner $installLock
+      if (Test-OwnerAlive $owner) { continue }
     }
+    if (-not (Enter-RecoverLock)) { Start-Sleep -Seconds 1; continue }
+    try {
+      # Looked at again under the recover lock: same folder, same owner, still gone?
+      if ((Get-LockStamp $installLock) -eq $lockStamp -and (Get-LockOwner $installLock) -eq $owner -and -not (Test-OwnerAlive $owner)) {
+        # Renamed aside first (one atomic step), then removed.
+        $staleLock = "$installLock.stale.$PID"
+        $movedAside = $false
+        try { Move-Item -Path $installLock -Destination $staleLock -ErrorAction Stop; $movedAside = $true } catch { }
+        if ($movedAside) { Remove-Item -Path $staleLock -Recurse -Force -ErrorAction SilentlyContinue }
+      }
+    } finally { Exit-RecoverLock }
   }
 }
 
@@ -185,7 +232,7 @@ try {
     if ($LASTEXITCODE -ne 0) { return $false }
     & node --check $cli 2>&1 | Out-Null
     if ($LASTEXITCODE -ne 0) { return $false }
-    $importCheck = 'import { pathToFileURL } from ''node:url''; const m = await import(pathToFileURL(process.env.PLAINHAND_CHECK_ENTRY).href); if (typeof m.createPlainhand !== ''function'') process.exit(1); process.exit(0);'
+    $importCheck = 'import { pathToFileURL } from ''node:url''; const t = setTimeout(() => process.exit(124), Number(process.env.PLAINHAND_CHECK_TIMEOUT_MS) > 0 ? Number(process.env.PLAINHAND_CHECK_TIMEOUT_MS) : 30000); const m = await import(pathToFileURL(process.env.PLAINHAND_CHECK_ENTRY).href); clearTimeout(t); if (typeof m.createPlainhand !== ''function'') process.exit(1); process.exit(0);'
     $previousEntry = $env:PLAINHAND_CHECK_ENTRY
     $env:PLAINHAND_CHECK_ENTRY = $server
     try {

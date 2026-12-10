@@ -77,8 +77,9 @@ const isNumberBearing = text => !CONTACT.test(text) && numbersOf(text).length > 
 
 // A line that is only a section label ("Experience", "## Certifications:").
 // Japanese, Chinese and Korean resumes head their sections in their own script (職歴, 職務経歴,
-// 工作经历, 工作经验, 경력; 学歴, 教育背景, 학력).
-const SECTION_EXPERIENCE = /^(?:(?:professional |work |relevant |career |employment )?experience|employment(?: history| record)?|work history|career history|professional history|positions held|職歴|職務経歴|職務経歴書|工作经历|工作經歷|工作经验|工作經驗|경력|경력 사항|경력사항)$/u;
+// 工作经历, 工作经验, 경력; 学歴, 教育背景, 학력). French and Spanish resumes use Expérience
+// (professionnelle) and Experiencia (laboral / profesional).
+const SECTION_EXPERIENCE = /^(?:(?:professional |work |relevant |career |employment )?experience|exp[ée]rience(?: professionnelle)?|experiencia(?: laboral| profesional)?|employment(?: history| record)?|work history|career history|professional history|positions held|職歴|職務経歴|職務経歴書|工作经历|工作經歷|工作经验|工作經驗|경력|경력 사항|경력사항)$/u;
 const SECTION_EDUCATION = /^(?:学歴|教育背景|教育经历|教育經歷|학력|education|training|education (?:&|and) training|academic (?:qualifications?|background|profile|record)|educational (?:qualifications?|background)|qualifications|education (?:&|and) (?:licen[cs]es?|certifications?|credentials)|education,? (?:certifications?|licen[cs]es?) (?:&|and) [a-z ]+)$/;
 const SECTION_CREDENTIALS = /^(?:certifications?|licen[cs]e?s?|licenses? (?:&|and) certifications?|certifications? (?:&|and) licen[cs]es?|certificates?|credentials?|professional (?:certifications?|licen[cs]es?))$/;
 // Sections whose lines are results, not roles or degrees: a publications or patents list, awards,
@@ -98,7 +99,12 @@ function sectionOf(line) {
 
 const stripLine = line => clean(line).replace(/^[#>\s*•·\-–—▪◦]+/, '').trim();
 const DATE_TOKEN_LEFT = /(?:(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\.?|(?:19|20)\d{2})$/i;
-const DATE_TOKEN_RIGHT = /^(?:(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\.?|(?:19|20)\d{2}|present|current|now|ongoing|today)\b/i;
+// "Present" in French and Spanish: aujourd'hui, présent, en cours; actualidad, actual,
+// presente, hoy. Read as "Present" before the date parser sees them.
+const LOCAL_PRESENT_RE = "(?:aujourd['’]hui|pr[ée]sente?|en cours|actualidad|actualmente|actual|hoy)";
+const PRESENT_WORDS = new RegExp(`present|current|now|ongoing|today|${LOCAL_PRESENT_RE}`, 'i');
+const LOCAL_PRESENT = new RegExp(`(?<![a-zà-öø-ÿ])${LOCAL_PRESENT_RE}(?![a-zà-öø-ÿ])`, 'gi');
+const DATE_TOKEN_RIGHT = new RegExp(`^(?:(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\\.?|(?:19|20)\\d{2}|present|current|now|ongoing|today|${LOCAL_PRESENT_RE})(?![a-zà-öø-ÿ0-9_])`, 'i');
 function splitHeading(line) {
   const raw = String(line ?? '');
   const out = [];
@@ -146,10 +152,10 @@ const MONTH_PREFIXES = [
   [/^(?:sep|set)/, 'Sep'], [/^oct/, 'Oct'], [/^nov/, 'Nov'], [/^(?:dec|d[ée]c|dic)/, 'Dec'],
 ];
 const englishMonth = word => MONTH_PREFIXES.find(([prefix]) => prefix.test(word.toLowerCase()))?.[1] || word;
-const englishMonths = text => String(text ?? '').replace(LOCAL_MONTH, englishMonth);
+const englishMonths = text => String(text ?? '').replace(LOCAL_MONTH, englishMonth).replace(LOCAL_PRESENT, 'Present');
 const YEAR_RE = '(?:19|20)\\d{2}';
 const POINT_RE = `(?:${MONTH_RE}\\s+${YEAR_RE}|(?:0?[1-9]|1[0-2])[/.]${YEAR_RE}|${YEAR_RE})`;
-const END_RE = `(?:${POINT_RE}|present|current|now|ongoing|today)`;
+const END_RE = `(?:${POINT_RE}|${LOCAL_PRESENT_RE}|present|current|now|ongoing|today)`;
 const JOIN_RE = '(?:\\s*[-–—]\\s*|\\s+(?:to|until|through|thru)\\s+)';
 const DATES_RE = new RegExp(`(?<![\\w/])(?:${MONTH_RE}\\s*[-–—]\\s*${MONTH_RE}\\s+${YEAR_RE}|${POINT_RE}(?:${JOIN_RE}${END_RE})?)(?![\\w/])`, 'gi');
 const STRONG_SEPARATOR = /\s*\|\s*|\s+[—–-]\s+|\s*—\s*|\s+[·•]\s+/;
@@ -182,7 +188,9 @@ const TITLE_WORD = /\b(?:manager|director|specialist|consultant|representative|r
 const bulletLine = raw => /^\s*(?:[•·▪◦‣●■○*]|[-–—]\s)\s*\S/.test(raw);
 // Japanese, Chinese and Korean titles carry no word boundaries ("シニアソフトウェアエンジニア").
 const CJK_TITLE = /(?:エンジニア|マネージャー|マネジャー|ディレクター|コンサルタント|アナリスト|デザイナー|プログラマー|リーダー|スペシャリスト|アーキテクト|プロデューサー|インターン|開発者|技術者|研究員|部長|課長|係長|主任|社長|取締役|執行役員|工程师|经理|總監|总监|研究员|엔지니어|매니저|개발자|디자이너)/u;
-const titleish = text => TITLE_WORD.test(String(text || '')) || CJK_TITLE.test(String(text || ''));
+// French and Spanish title words (accented letters are not \\w, so word edges are letters).
+const LOCAL_TITLE = /(?<![\p{L}])(?:ing[ée]nieure?|ingenier[oa]|d[ée]veloppeu(?:r|se)|desarrollador(?:a)?|analyste|analista|directeur|directrice|director[a]?|chef de projet|jefe de proyecto|gerente|responsable|consultante?|consultor[a]?|architecte|arquitect[oa]|t[ée]cnico|technicien(?:ne)?|stagiaire|becari[oa]|coordinat(?:eur|rice)|coordinador[a]?|asistente|assistante?|conseill(?:er|[eè]re)|vendeu(?:r|se)|comptable|contador[a]?|profesor[a]?|professeure?|enseignante?|dise[ñn]ador[a]?)(?![\p{L}])/iu;
+const titleish = text => TITLE_WORD.test(String(text || '')) || CJK_TITLE.test(String(text || '')) || LOCAL_TITLE.test(String(text || ''));
 const wordsOf = text => String(text || '').split(/\s+/).filter(Boolean);
 const containsDates = text => [...String(text || '').matchAll(DATES_RE)].some(match => readDates(match[0]));
 const SEPARATOR_BEFORE = /[|,;·•—–(\[-]\s*$/;
@@ -206,7 +214,7 @@ function splitDates(line) {
   const found = [...text.matchAll(DATES_RE)].filter(match => readDates(match[0]));
   for (const match of found.reverse()) {
     const before = text.slice(0, match.index), after = text.slice(match.index + match[0].length);
-    const ranged = Boolean(readDates(match[0])) && (match[0].match(new RegExp(POINT_RE, 'gi')) || []).length + (/present|current|now|ongoing|today/i.test(match[0]) ? 1 : 0) >= 2 || /^[a-z]+\.?\s*[-–—]/i.test(match[0]);
+    const ranged = Boolean(readDates(match[0])) && (match[0].match(new RegExp(POINT_RE, 'gi')) || []).length + (PRESENT_WORDS.test(match[0]) ? 1 : 0) >= 2 || /^[a-z]+\.?\s*[-–—]/i.test(match[0]);
     const atEnd = !after.replace(/[\s).,;\]]+/g, ''), atStart = !before.replace(/[\s([]+/g, '');
     const marked = SEPARATOR_BEFORE.test(before) || SEPARATOR_AFTER.test(after);
     if (ranged ? !(atEnd || atStart || marked) : !marked) continue;
