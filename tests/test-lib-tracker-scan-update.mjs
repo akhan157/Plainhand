@@ -1557,3 +1557,72 @@ test('a timed-out npm ci is waited for until its whole process group is gone', {
   assert.equal(readFileSync(markers).length, size, 'no marker was written after the update finished');
   assert.equal(git(app, 'rev-parse', 'HEAD'), git(app, 'rev-parse', 'v1.0.0'), 'the code is back on the previous version');
 });
+
+// Round 5 audit (Codex P1 #5, Claude P2-3): on Windows, the npm ci stop path used to call
+// taskkill and report success without looking at anything. The updater runs here as if on
+// Windows (a preload sets process.platform), with a taskkill that exits 128 without
+// ending anything and a process snapshot that still lists a descendant whose parent (an
+// intermediate npm process) is gone. The update must say npm ci could not be confirmed
+// stopped, never carry on as if it were. Paths and the fake programs' code come in
+// through the environment and files, never interpolated into a shell string.
+const WIN32_PRELOAD = "Object.defineProperty(process, 'platform', { value: 'win32' });\n";
+const HANGING_NPM_CLI = "setInterval(() => {}, 1000);\n";
+const FAKE_TASKKILL = "#!/bin/sh\necho \"$*\" >> \"$TASKKILL_LOG\"\nexit 128\n";
+const FAKE_SNAPSHOT = "#!/bin/sh\necho snapshot >> \"$TASKKILL_LOG\"\nexec node -e \"$SNAPSHOT_SCRIPT\"\n";
+// A process started just now whose parent (999989) is no longer running.
+const SNAPSHOT_SCRIPT = "const now = (Date.now() + 11644473600000) * 10000; process.stdout.write(JSON.stringify([{ ProcessId: 4, ParentProcessId: 0, Created: 1 }, { ProcessId: 999990, ParentProcessId: 999989, Created: now }]));";
+test('on Windows a timed-out npm ci whose descendant survives is reported, not called stopped', { skip: process.platform === 'win32', timeout: 180000 }, async () => {
+  const bin = path.join(TMP, 'win32-npm-bin');
+  mkdirSync(bin, { recursive: true });
+  const preload = path.join(bin, 'preload-win32.mjs');
+  const npmCli = path.join(bin, 'npm-cli.js');
+  writeFileSync(preload, WIN32_PRELOAD);
+  writeFileSync(npmCli, HANGING_NPM_CLI);
+  writeFileSync(path.join(bin, 'taskkill'), FAKE_TASKKILL);
+  writeFileSync(path.join(bin, 'powershell.exe'), FAKE_SNAPSHOT);
+  chmodSync(path.join(bin, 'taskkill'), 0o755);
+  chmodSync(path.join(bin, 'powershell.exe'), 0o755);
+  const taskkillLog = path.join(bin, 'taskkill.log');
+  writeFileSync(taskkillLog, '');
+  const app = plainhandCheckout();
+  const ws = workspace('ph-win32-npm');
+  const started = Date.now();
+  const result = await runAsync('plainhand-update.mjs', ['apply', '--version', 'v1.1.0', '--no-migrate', '--data-root', ws], {
+    timeout: 170000,
+    env: {
+      PLAINHAND_APP_ROOT: app,
+      PATH: `${bin}${path.delimiter}${FAKEBIN}${path.delimiter}${process.env.PATH}`,
+      NODE_OPTIONS: `--import=${pathToFileURL(preload).href}`,
+      npm_execpath: npmCli,
+      PLAINHAND_NPM_CI_TIMEOUT_MS: '1000', PLAINHAND_NPM_KILL_GRACE_MS: '200',
+      TASKKILL_LOG: taskkillLog, SNAPSHOT_SCRIPT,
+    },
+  });
+  assert.equal(result.status, 1, result.out);
+  assert.match(result.stderr, /npm ci could not be confirmed stopped/, result.out);
+  assert.doesNotMatch(result.out, /Plainhand is now on|"status":"updated"/, 'the update did not carry on');
+  const calls = read(taskkillLog).split('\n').filter(Boolean);
+  assert.ok(calls.includes('snapshot'), 'the process snapshot was taken');
+  // A snapshot that could not be read fails at once; the orphan is waited for first.
+  assert.ok(Date.now() - started >= 15_000, 'the updater waited for the orphan to go before giving up');
+  const killed = calls.filter(line => line !== 'snapshot');
+  assert.ok(killed.length >= 1 && killed.every(line => /^\/PID \d+ \/T \/F$/.test(line)), `taskkill was asked to end npm's tree: ${killed.join(' | ')}`);
+  assert.ok(!killed.some(line => line.includes('999990')), 'the possible orphan was never killed blindly');
+});
+
+// Round 5 audit (Claude P2-2): a local-api.json left behind by a server that is gone, whose
+// pid now belongs to another live program (pid 1, with another boot id or start time),
+// is not a running Plainhand: the update goes ahead instead of asking the person to stop
+// a Plainhand that is not running (which they could never do).
+test('plainhand-update treats a local-api.json with a reused pid as stale, not as a running server', { skip: process.platform === 'win32', timeout: 120000 }, async () => {
+  const closedPort = await new Promise(resolve => { const probe = http.createServer(); probe.listen(0, '127.0.0.1', () => { const { port } = probe.address(); probe.close(() => resolve(port)); }); });
+  for (const [label, identity] of [['another boot', { bootId: 'an-earlier-boot', pidStart: '1' }], ['another start time', { pidStart: 'not-its-start' }]]) {
+    const app = plainhandCheckout();
+    const ws = workspace(`ph-stale-api-${label.replace(/\W+/g, '-')}`);
+    write(path.join(ws, 'data/plainhand/local-api.json'), JSON.stringify({ port: closedPort, pid: 1, mcpToken: 'token', ...identity }));
+    const result = await runAsync('plainhand-update.mjs', ['apply', '--version', 'v1.1.0', '--no-migrate', '--data-root', ws], { env: { PLAINHAND_APP_ROOT: app } });
+    assert.doesNotMatch(result.out, /Plainhand is running/, `${label}: ${result.out}`);
+    assert.equal(result.status, 0, `${label}: ${result.out}`);
+    assert.equal(git(app, 'rev-parse', 'HEAD'), git(app, 'rev-parse', 'v1.1.0'), `${label}: the update went ahead`);
+  }
+});

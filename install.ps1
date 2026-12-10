@@ -68,82 +68,54 @@ if (-not (Test-Node)) {
   if (-not (Test-Node)) { Fail "Node.js was downloaded but does not start on this computer. Install it from https://nodejs.org and run this again." }
 }
 
-# One install or update at a time per Plainhand home. Creating the folder fails if it
-# exists; it holds the owner's process id so a lock left by a killed installer is cleared.
-# Clearing an abandoned lock is serialized by a second lock folder (.install.lock.recover):
-# only while holding it is the lock looked at again, and it is moved aside only if it is
-# still the same folder (same creation time) with the same dead (or missing) owner that
-# was judged abandoned. An installer that paused after judging the lock stale can never
-# remove a lock another installer has taken over meanwhile.
+# One install or update at a time per Plainhand home. The lock is an operating-system lock
+# on the file .install.lock: it is opened for writing with no sharing, so a second
+# installer cannot open it while the first has it open (Windows share modes; flock on
+# macOS and Linux). The operating system drops it the moment its installer exits or
+# crashes, so there is never a lock without a live owner, nothing to judge stale and no
+# pid to be reused. The file itself stays in place (removing it would let two installers
+# lock two different files); it only notes the last owner's pid.
+# Older installers used a folder of the same name holding a pid file. Such a folder is
+# still honoured: refused while its owner runs, removed once its owner is gone.
 $installLock = Join-Path $HomeDir ".install.lock"
-$recoverLock = "$installLock.recover"
-$ownsInstallLock = $false
-function Get-LockOwner([string]$Dir) {
+$LockStream = $null
+function Get-LegacyLockOwner([string]$Dir) {
   try { return [int](Get-Content -Path (Join-Path $Dir "pid") -ErrorAction Stop | Select-Object -First 1) } catch { return $null }
-}
-function Get-LockStamp([string]$Dir) {
-  try { return (Get-Item -LiteralPath $Dir -Force -ErrorAction Stop).CreationTimeUtc.Ticks } catch { return $null }
 }
 function Test-OwnerAlive($Owner) {
   return [bool]($Owner -and (Get-Process -Id $Owner -ErrorAction SilentlyContinue))
 }
-function Enter-RecoverLock {
-  try {
-    New-Item -ItemType Directory -Path $recoverLock -ErrorAction Stop | Out-Null
-    Set-Content -Path (Join-Path $recoverLock "pid") -Value $PID -Encoding ASCII
-    return $true
-  } catch { }
-  # Someone else is clearing the lock. If they died doing it (owner gone for more than
-  # five seconds), clear their folder the same careful way; the caller tries again.
-  $recoverOwner = Get-LockOwner $recoverLock
-  if (Test-OwnerAlive $recoverOwner) { return $false }
-  $recoverStamp = Get-LockStamp $recoverLock
-  Start-Sleep -Seconds 5
-  if ((Get-LockStamp $recoverLock) -ne $recoverStamp -or (Get-LockOwner $recoverLock) -ne $recoverOwner -or (Test-OwnerAlive $recoverOwner)) { return $false }
-  $staleRecover = "$recoverLock.stale.$PID"
-  try { Move-Item -Path $recoverLock -Destination $staleRecover -ErrorAction Stop } catch { return $false }
-  if ((Get-LockOwner $staleRecover) -eq $recoverOwner) { Remove-Item -Path $staleRecover -Recurse -Force -ErrorAction SilentlyContinue }
-  else {
-    try { Move-Item -Path $staleRecover -Destination $recoverLock -ErrorAction Stop } catch { Remove-Item -Path $staleRecover -Recurse -Force -ErrorAction SilentlyContinue }
-  }
-  return $false
-}
-function Exit-RecoverLock {
-  if ((Get-LockOwner $recoverLock) -eq $PID) { Remove-Item -Path $recoverLock -Recurse -Force -ErrorAction SilentlyContinue }
-}
 New-Item -ItemType Directory -Path $HomeDir -Force | Out-Null
-for ($try = 0; -not $ownsInstallLock; $try++) {
-  try {
-    New-Item -ItemType Directory -Path $installLock -ErrorAction Stop | Out-Null
-    Set-Content -Path (Join-Path $installLock "pid") -Value $PID -Encoding ASCII
-    $ownsInstallLock = $true
-  } catch {
-    $owner = Get-LockOwner $installLock
+for ($try = 0; -not $LockStream; $try++) {
+  if (Test-Path -LiteralPath $installLock -PathType Container) {
+    $owner = Get-LegacyLockOwner $installLock
+    # An older installer writes its pid just after making the folder: wait before calling
+    # a folder without one abandoned.
+    if (-not $owner) { Start-Sleep -Seconds 2; $owner = Get-LegacyLockOwner $installLock }
     if (Test-OwnerAlive $owner) {
       Fail "Another Plainhand install or update is already running (process $owner). Wait for it to finish, then try again."
     }
     if ($try -ge 5) { Fail "Plainhand could not take the install lock ($installLock). If no other install is running, delete that folder and try again." }
-    $lockStamp = Get-LockStamp $installLock
-    if ($null -eq $lockStamp) { continue } # released meanwhile: try again
-    # No owner yet may mean it is being created right now: wait before calling it abandoned.
-    if (-not $owner) {
-      Start-Sleep -Seconds 2
-      $owner = Get-LockOwner $installLock
-      if (Test-OwnerAlive $owner) { continue }
-    }
-    if (-not (Enter-RecoverLock)) { Start-Sleep -Seconds 1; continue }
-    try {
-      # Looked at again under the recover lock: same folder, same owner, still gone?
-      if ((Get-LockStamp $installLock) -eq $lockStamp -and (Get-LockOwner $installLock) -eq $owner -and -not (Test-OwnerAlive $owner)) {
-        # Renamed aside first (one atomic step), then removed.
-        $staleLock = "$installLock.stale.$PID"
-        $movedAside = $false
-        try { Move-Item -Path $installLock -Destination $staleLock -ErrorAction Stop; $movedAside = $true } catch { }
-        if ($movedAside) { Remove-Item -Path $staleLock -Recurse -Force -ErrorAction SilentlyContinue }
-      }
-    } finally { Exit-RecoverLock }
+    $staleLock = "$installLock.stale.$PID"
+    try { Move-Item -LiteralPath $installLock -Destination $staleLock -ErrorAction Stop; Remove-Item -LiteralPath $staleLock -Recurse -Force -ErrorAction SilentlyContinue } catch { }
+    continue
+  }
+  try {
+    $LockStream = [System.IO.File]::Open($installLock, [System.IO.FileMode]::OpenOrCreate, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::None)
+  } catch [System.IO.IOException] {
+    if (Test-Path -LiteralPath $installLock -PathType Container) { continue }
+    Fail "Another Plainhand install or update is already running. Wait for it to finish, then try again."
+  } catch [System.UnauthorizedAccessException] {
+    if ((Test-Path -LiteralPath $installLock -PathType Container) -and $try -lt 5) { continue }
+    Fail "Plainhand could not open its install lock ($installLock). Check that your user can write to $HomeDir, then try again."
   }
 }
+try {
+  $ownerBytes = [System.Text.Encoding]::ASCII.GetBytes("$PID`n")
+  $LockStream.SetLength(0)
+  $LockStream.Write($ownerBytes, 0, $ownerBytes.Length)
+  $LockStream.Flush()
+} catch { } # only a note; the lock is the open handle
 
 $temp = Join-Path ([System.IO.Path]::GetTempPath()) ("plainhand-" + [guid]::NewGuid().ToString("N"))
 New-Item -ItemType Directory -Path $temp -Force | Out-Null
@@ -233,15 +205,41 @@ try {
     & node --check $cli 2>&1 | Out-Null
     if ($LASTEXITCODE -ne 0) { return $false }
     $importCheck = 'import { pathToFileURL } from ''node:url''; const t = setTimeout(() => process.exit(124), Number(process.env.PLAINHAND_CHECK_TIMEOUT_MS) > 0 ? Number(process.env.PLAINHAND_CHECK_TIMEOUT_MS) : 30000); const m = await import(pathToFileURL(process.env.PLAINHAND_CHECK_ENTRY).href); clearTimeout(t); if (typeof m.createPlainhand !== ''function'') process.exit(1); process.exit(0);'
-    $previousEntry = $env:PLAINHAND_CHECK_ENTRY
-    $env:PLAINHAND_CHECK_ENTRY = $server
+    # Node's own timer cannot fire if the import blocks its event loop (a synchronous
+    # endless loop), so this installer also bounds the check: past the limit the check
+    # and anything it started are ended, and the app does not count as starting.
+    $limitSeconds = 30.0
+    $asked = 0.0
+    if ($env:PLAINHAND_APP_START_TIMEOUT -and [double]::TryParse($env:PLAINHAND_APP_START_TIMEOUT, [System.Globalization.NumberStyles]::Float, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$asked) -and $asked -gt 0) { $limitSeconds = $asked }
+    $info = New-Object System.Diagnostics.ProcessStartInfo
+    $info.FileName = (Get-Command node -ErrorAction Stop).Source
+    # The script holds single quotes only, so one pair of double quotes keeps it one argument.
+    $info.Arguments = '--input-type=module -e "' + $importCheck + '"'
+    $info.UseShellExecute = $false
+    $info.CreateNoWindow = $true
+    $info.RedirectStandardInput = $true
+    $info.RedirectStandardOutput = $true
+    $info.RedirectStandardError = $true
+    $info.EnvironmentVariables["PLAINHAND_CHECK_ENTRY"] = $server
+    $proc = $null
     try {
-      & node --input-type=module -e $importCheck 2>&1 | Out-Null
-      $loaded = ($LASTEXITCODE -eq 0)
+      $proc = [System.Diagnostics.Process]::Start($info)
+      $proc.StandardInput.Close()
+      # Read both outputs in the background so a chatty failure never fills a pipe.
+      $null = $proc.StandardOutput.ReadToEndAsync()
+      $null = $proc.StandardError.ReadToEndAsync()
+      if (-not $proc.WaitForExit([int][Math]::Ceiling($limitSeconds * 1000))) {
+        try { $proc.Kill($true) } catch { try { $proc.Kill() } catch { } }
+        $null = $proc.WaitForExit(5000)
+        return $false
+      }
+      return ($proc.ExitCode -eq 0)
+    } catch {
+      if ($proc -and -not $proc.HasExited) { try { $proc.Kill($true) } catch { try { $proc.Kill() } catch { } } }
+      return $false
     } finally {
-      $env:PLAINHAND_CHECK_ENTRY = $previousEntry
+      if ($proc) { $proc.Dispose() }
     }
-    return $loaded
   }
   $prevApp = "$App.prev"
   # A swap interrupted earlier can leave the previous app in $App.prev. Put it back first.
@@ -359,9 +357,6 @@ node "$App\bin\plainhand.mjs" --data-root "$Workspace" %*
 } finally {
   Remove-Item -Path $temp -Recurse -Force -ErrorAction SilentlyContinue
   if ($stage) { Remove-Item -Path $stage -Recurse -Force -ErrorAction SilentlyContinue }
-  if ($ownsInstallLock) {
-    $owner = $null
-    try { $owner = [int](Get-Content -Path (Join-Path $installLock "pid") -ErrorAction Stop | Select-Object -First 1) } catch { }
-    if ($owner -eq $PID) { Remove-Item -Path $installLock -Recurse -Force -ErrorAction SilentlyContinue }
-  }
+  # Closing the handle releases the lock; the file stays for the next installer.
+  if ($LockStream) { $LockStream.Dispose(); $LockStream = $null }
 }

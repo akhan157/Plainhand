@@ -1104,21 +1104,22 @@ test('install.sh: an installer that paused after judging the lock stale never di
     await waitFor('A to judge the lock stale and pause', async () => existsSync(flags.A_PAUSED));
     const b = run(HOLDING_LOCK_SCRIPT);
     await waitFor('B to clear the stale lock and take it', async () => /locked/.test(b.stdout));
-    assert.equal((await readFile(path.join(lock, 'pid'), 'utf8')).trim(), String(b.child.pid));
+    const ownerOf = async () => (/^pid=(\d+)$/m.exec(await readFile(lock, 'utf8')) || [])[1];
+    assert.equal(await ownerOf(), String(b.child.pid), "B's lock file names B");
 
     await writeFile(flags.A_GO, '');
     const resultA = await a.done;
     assert.equal(resultA.status, 1, 'A does not get the lock while B holds it');
     assert.match(resultA.stderr, new RegExp(`Another Plainhand install or update is already running \\(process ${b.child.pid}\\)`));
     assert.doesNotMatch(resultA.stdout, /locked/);
-    assert.equal((await readFile(path.join(lock, 'pid'), 'utf8')).trim(), String(b.child.pid), "B's live lock was not moved aside");
+    assert.equal(await ownerOf(), String(b.child.pid), "B's live lock was not moved aside");
     assert.equal(existsSync(`${lock}.recover`), false, 'A released the recovery lock');
 
     await writeFile(flags.B_GO, '');
     const resultB = await b.done;
     assert.equal(resultB.status, 0, resultB.stderr);
     assert.equal(existsSync(lock), false, 'B released its lock');
-    assert.deepEqual(readdirSync(home).filter(name => name.includes('.stale.') || name.endsWith('.recover')), []);
+    assert.deepEqual(readdirSync(home).filter(name => name.includes('.stale.') || name.endsWith('.recover') || name.includes('.claim.')), []);
   } finally {
     for (const child of started) { try { child.kill('SIGKILL'); } catch { /* gone */ } }
     await rm(home, { recursive: true, force: true });
@@ -1137,6 +1138,171 @@ test('install.sh app_starts gives up on a server import that hangs instead of ha
     const installer = await readFile(path.join(ROOT, 'install.sh'), 'utf8');
     const windows = await readFile(path.join(ROOT, 'install.ps1'), 'utf8');
     for (const text of [installer, windows]) assert.match(text, /setTimeout\(\(\) => process\.exit\(124\), [^;]*30000\)/, 'both installers bound the import check at 30 seconds');
-    assert.match(windows, /\.install\.lock\.recover|\$installLock\.recover/, 'install.ps1 serializes stale-lock recovery too');
+    assert.match(windows, /\[System\.IO\.File\]::Open\(\$installLock, \[System\.IO\.FileMode\]::OpenOrCreate, \[System\.IO\.FileAccess\]::ReadWrite, \[System\.IO\.FileShare\]::None\)/, 'install.ps1 holds an operating-system lock, which needs no stale-lock recovery');
+  } finally { await rm(home, { recursive: true, force: true }); }
+});
+
+// ── round 5 audit ────────────────────────────────────────────────
+
+// Codex P1 #4: an installer that pauses right after its lock appears (here: right after
+// the hard link that publishes it) already owns a lock naming it. A second installer is
+// refused, naming the first, and never sees an owner-less lock it could take over.
+const LINK_PAUSE_SCRIPT = 'PLAINHAND_INSTALL_LIB=1 . ./install.sh; HOME_DIR="$PLAINHAND_HOME"; ln() { command ln "$@" || return 1; : > "$A_LINKED"; while [ ! -f "$A_GO" ]; do sleep 0.05; done; }; acquire_install_lock || exit 1; echo locked; release_install_lock';
+test('install.sh: the install lock appears with its owner already in it, so it is never taken over mid-creation', { skip: process.platform === 'win32', timeout: 60000 }, async () => {
+  const home = await mkdtemp(path.join(os.tmpdir(), 'plainhand-install-atomic-'));
+  const lock = path.join(home, '.install.lock');
+  const flags = { A_LINKED: path.join(home, 'a.linked'), A_GO: path.join(home, 'a.go') };
+  const env = { ...process.env, PLAINHAND_HOME: home, HOME: home, ...flags };
+  const a = spawn('sh', ['-c', LINK_PAUSE_SCRIPT], { cwd: ROOT, env, stdio: ['ignore', 'pipe', 'pipe'] });
+  let aOut = '';
+  a.stdout.on('data', chunk => { aOut += chunk; });
+  const aDone = new Promise(resolve => a.once('close', resolve));
+  try {
+    await waitFor('A to publish its lock', async () => existsSync(flags.A_LINKED));
+    // Paused right after the lock appeared: it already names A, with a token.
+    const text = await readFile(lock, 'utf8');
+    assert.match(text, new RegExp(`^pid=${a.pid}$`, 'm'), 'the lock names its owner from the moment it exists');
+    assert.match(text, /^token=[0-9a-z-]{8,}$/m);
+    assert.equal(statSync(lock).mode & 0o077, 0, 'the lock is private');
+    for (const shell of ['sh', 'bash']) {
+      const b = spawnSync(shell, ['-c', LOCK_SCRIPT], { cwd: ROOT, encoding: 'utf8', env: { ...env, A_LINKED: '', A_GO: '' }, timeout: 30000 });
+      assert.equal(b.status, 1, `${shell}: ${b.stdout}${b.stderr}`);
+      assert.match(b.stderr, new RegExp(`Another Plainhand install or update is already running \\(process ${a.pid}\\)`), shell);
+      assert.doesNotMatch(b.stdout, /locked/);
+      assert.equal(await readFile(lock, 'utf8'), text, `${shell}: A's lock is untouched`);
+    }
+    await writeFile(flags.A_GO, '');
+    assert.equal(await aDone, 0);
+    assert.match(aOut, /locked/);
+    assert.equal(existsSync(lock), false, 'A released its lock');
+    assert.deepEqual(readdirSync(home).filter(name => name.includes('.claim.') || name.includes('.stale.') || name.includes('.recover')), [], 'no claim file is left behind');
+  } finally {
+    try { a.kill('SIGKILL'); } catch { /* gone */ }
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
+// Many installers at once: at most one holds the lock at any moment, and nobody ever
+// reads an empty lock.
+const CONTEND_SCRIPT = 'PLAINHAND_INSTALL_LIB=1 . ./install.sh; HOME_DIR="$PLAINHAND_HOME"; acquire_install_lock 2>/dev/null || exit 1; echo "in $$" >> "$LOCK_LOG"; sleep 0.2; echo "out $$" >> "$LOCK_LOG"; release_install_lock';
+test('install.sh: concurrent installers never hold the lock together and never see it empty', { skip: process.platform === 'win32', timeout: 60000 }, async () => {
+  const home = await mkdtemp(path.join(os.tmpdir(), 'plainhand-install-contend-'));
+  const log = path.join(home, 'lock.log');
+  const lock = path.join(home, '.install.lock');
+  await writeFile(log, '');
+  const env = { ...process.env, PLAINHAND_HOME: home, HOME: home, LOCK_LOG: log };
+  try {
+    let empty = 0;
+    let watching = true;
+    const watcher = (async () => {
+      while (watching) {
+        try { if ((await readFile(lock, 'utf8')) === '') empty++; } catch { /* not held */ }
+        await new Promise(resolve => setImmediate(resolve));
+      }
+    })();
+    for (let round = 0; round < 3; round++) {
+      const runs = Array.from({ length: 6 }, () => new Promise(resolve => {
+        const child = spawn('sh', ['-c', CONTEND_SCRIPT], { cwd: ROOT, env, stdio: 'ignore' });
+        child.once('close', resolve);
+      }));
+      const codes = await Promise.all(runs);
+      assert.ok(codes.filter(code => code === 0).length >= 1, `round ${round}: someone got the lock`);
+    }
+    watching = false;
+    await watcher;
+    assert.equal(empty, 0, 'the lock was never seen empty');
+    let holder = null;
+    for (const line of (await readFile(log, 'utf8')).split('\n').filter(Boolean)) {
+      const [what, pid] = line.split(' ');
+      if (what === 'in') { assert.equal(holder, null, `${pid} took the lock while ${holder} held it`); holder = pid; }
+      else { assert.equal(holder, pid); holder = null; }
+    }
+    assert.equal(existsSync(lock), false);
+  } finally { await rm(home, { recursive: true, force: true }); }
+});
+
+// Codex P2: Node's own timer cannot end an import that blocks its event loop; the shell
+// ends it. PLAINHAND_APP_START_TIMEOUT takes fractions of a second for this test.
+test('install.sh app_starts kills a server import stuck in a synchronous loop', { skip: process.platform === 'win32', timeout: 30000 }, async () => {
+  const home = await mkdtemp(path.join(os.tmpdir(), 'plainhand-app-spin-'));
+  try {
+    const spin = path.join(home, 'spin');
+    await makeInstalledApp(spin, '1.5.0', { server: "import { writeFileSync } from 'node:fs';\nwriteFileSync(process.env.SPIN_PID, String(process.pid));\nwhile (true) {}\nexport function createPlainhand() {}\n" });
+    const pidFile = path.join(home, 'spin.pid');
+    for (const shell of ['sh', 'bash']) {
+      const started = Date.now();
+      const result = spawnSync(shell, ['-c', APP_STARTS_SCRIPT], { cwd: ROOT, encoding: 'utf8', timeout: 20000, env: { ...process.env, PLAINHAND_HOME: home, HOME: home, CHECK_APP: spin, SPIN_PID: pidFile, PLAINHAND_APP_START_TIMEOUT: '0.3', PLAINHAND_CHECK_TIMEOUT_MS: '60000' } });
+      const took = Date.now() - started;
+      assert.equal(result.status, 1, `${shell}: a spinning import fails the check`);
+      assert.ok(took < 5000, `${shell}: ended by the shell after about 0.3 s, not by Node (${took} ms)`);
+      const pid = Number(await readFile(pidFile, 'utf8'));
+      assert.ok(pid > 0);
+      await waitFor(`${shell}: the spinning node to be gone`, async () => { try { process.kill(pid, 0); return false; } catch { return true; } }, 5000);
+    }
+    // A healthy app still passes (default 30-second limit).
+    const good = path.join(home, 'good');
+    await makeInstalledApp(good, '1.5.0');
+    assert.equal(spawnSync('sh', ['-c', APP_STARTS_SCRIPT], { cwd: ROOT, encoding: 'utf8', env: { ...process.env, PLAINHAND_HOME: home, HOME: home, CHECK_APP: good } }).status, 0);
+  } finally { await rm(home, { recursive: true, force: true }); }
+});
+
+// install.ps1 under PowerShell 7 (pwsh), when this computer has it. Its lock section and
+// its app check are cut from the real script by their markers and run on their own.
+const PWSH = (() => {
+  if (process.platform === 'win32') return 'pwsh';
+  for (const dir of String(process.env.PATH || '').split(path.delimiter)) {
+    if (dir && existsSync(path.join(dir, 'pwsh'))) return path.join(dir, 'pwsh');
+  }
+  return null;
+})();
+async function ps1Section(from, to) {
+  const text = await readFile(path.join(ROOT, 'install.ps1'), 'utf8');
+  const start = text.indexOf(from);
+  const end = text.indexOf(to, start);
+  assert.ok(start >= 0 && end > start, `install.ps1 still has ${from}`);
+  return text.slice(start, end);
+}
+test('install.ps1 (pwsh): two installers never hold the lock together; a spinning import is ended', { skip: !PWSH && 'pwsh is not installed', timeout: 120000 }, async () => {
+  const home = await mkdtemp(path.join(os.tmpdir(), 'plainhand-ps1-'));
+  try {
+    const lockPart = await ps1Section('$installLock = Join-Path $HomeDir ".install.lock"', '$temp = Join-Path');
+    const holder = path.join(home, 'hold.ps1');
+    await writeFile(holder, `$ErrorActionPreference = "Stop"\n$HomeDir = $env:PLAINHAND_HOME\nfunction Fail($message) { [Console]::Error.WriteLine($message); exit 1 }\n${lockPart}\n[Console]::Out.WriteLine("locked")\n[Console]::Out.Flush()\nwhile (-not (Test-Path -LiteralPath $env:HOLD_GO)) { Start-Sleep -Milliseconds 50 }\n$LockStream.Dispose()\n`);
+    const go = path.join(home, 'go');
+    const env = { ...process.env, PLAINHAND_HOME: home, HOLD_GO: go };
+    const a = spawn(PWSH, ['-NoProfile', '-NonInteractive', '-File', holder], { env, stdio: ['ignore', 'pipe', 'pipe'] });
+    let aOut = '';
+    a.stdout.on('data', chunk => { aOut += chunk; });
+    const aDone = new Promise(resolve => a.once('close', resolve));
+    try {
+      await waitFor('the first installer to hold the lock', async () => /locked/.test(aOut), 60000);
+      const b = spawnSync(PWSH, ['-NoProfile', '-NonInteractive', '-File', holder], { env, encoding: 'utf8', timeout: 60000 });
+      assert.equal(b.status, 1, b.stdout + b.stderr);
+      assert.match(b.stderr, /Another Plainhand install or update is already running/);
+      assert.doesNotMatch(b.stdout, /locked/);
+    } finally {
+      await writeFile(go, '');
+      assert.equal(await aDone, 0);
+    }
+    // Released with the handle: the next installer gets it at once.
+    const c = spawnSync(PWSH, ['-NoProfile', '-NonInteractive', '-File', holder], { env, encoding: 'utf8', timeout: 60000 });
+    assert.equal(c.status, 0, c.stdout + c.stderr);
+    assert.match(c.stdout, /locked/);
+
+    // The app check ends a spinning import from outside Node.
+    const checkPart = await ps1Section('  function Test-PlainhandApp([string]$Dir) {', '  $prevApp = "$App.prev"');
+    const spin = path.join(home, 'spin');
+    await makeInstalledApp(spin, '1.5.0', { server: 'while (true) {}\nexport function createPlainhand() {}\n' });
+    const good = path.join(home, 'good');
+    await makeInstalledApp(good, '1.5.0');
+    const checker = path.join(home, 'check.ps1');
+    await writeFile(checker, `${checkPart}\nif (Test-PlainhandStarts $env:CHECK_APP) { exit 0 } else { exit 1 }\n`);
+    for (const [dir, expected] of [[spin, 1], [good, 0]]) {
+      const started = Date.now();
+      const limit = expected === 1 ? { PLAINHAND_APP_START_TIMEOUT: '0.3', PLAINHAND_CHECK_TIMEOUT_MS: '60000' } : {};
+      const result = spawnSync(PWSH, ['-NoProfile', '-NonInteractive', '-File', checker], { env: { ...process.env, CHECK_APP: dir, ...limit }, encoding: 'utf8', timeout: 60000 });
+      assert.equal(result.status, expected, `${path.basename(dir)}: ${result.stdout}${result.stderr}`);
+      if (expected === 1) assert.ok(Date.now() - started < 20000, 'the spinning import was ended by the installer');
+    }
   } finally { await rm(home, { recursive: true, force: true }); }
 });

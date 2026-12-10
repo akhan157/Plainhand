@@ -4,7 +4,7 @@
 // a git checkout), installs Chromium once when needed, starts the local server
 // and opens the browser. No clone, no npm setup, no terminal beyond this.
 import { spawn, spawnSync } from 'node:child_process';
-import { closeSync, existsSync, readFileSync } from 'node:fs';
+import { closeSync, existsSync, readFileSync, rmSync } from 'node:fs';
 import { mkdir } from 'node:fs/promises';
 import net from 'node:net';
 import os from 'node:os';
@@ -190,7 +190,19 @@ const openBrowser = url => {
 if (localCommand === 'stop') {
   let info = null;
   try { info = JSON.parse(readFileSync(LOCAL_API, 'utf8')); } catch { /* not running */ }
-  if (!info?.pid || !(await isPlainhand(info.port))) {
+  // The note a server leaves names its pid, boot id and start time. A dead pid, a reused
+  // one (another boot, another start time), or nothing Plainhand answering on its port
+  // means the note outlived its server: remove it, so an update or the next stop is never
+  // held up by it, and never signal the program that now has that pid.
+  const { isLockStale } = await import(pathToFileURL(path.join(APP_ROOT, 'lib', 'update-lock.mjs')).href);
+  const portNumber = Number(info?.port);
+  const validPort = Number.isInteger(portNumber) && portNumber > 0 && portNumber < 65536;
+  const stale = !info?.pid || isLockStale(info) || !validPort;
+  if (stale || !(await isPlainhand(portNumber))) {
+    // A live server that was only slow to answer keeps its note: the MCP bridge and the
+    // updater's pause handshake depend on it. The note goes only when its process is gone
+    // or nothing at all listens on its port.
+    if (existsSync(LOCAL_API) && (stale || await isFree(portNumber))) rmSync(LOCAL_API, { force: true });
     console.log('Plainhand is not running in the background.');
     process.exit(0);
   }

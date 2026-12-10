@@ -44,7 +44,7 @@ import { buildProblemReport, serverLog, captureConsole } from './plainhand/suppo
 import { createLocalExtension } from './plainhand/local-extension.mjs';
 import { remoteStatus, beginVercelLogin, cancelVercelLogin, publishDashboard, updateRemoteSettings, forgetRemote, rotateRemotePassword, startAutoPublish } from './plainhand/remote.mjs';
 import { createLocalUpdater } from './plainhand/local-update.mjs';
-import { isUpdateLockActive, updateLockPath } from './lib/update-lock.mjs';
+import { isUpdateLockActive, updateLockPath, processIdentity } from './lib/update-lock.mjs';
 import { restartErrorPath } from './lib/plainhand-restart.mjs';
 
 const APP_ROOT = path.dirname(fileURLToPath(import.meta.url));
@@ -81,6 +81,8 @@ const FORMAT_SAMPLE = {
 
 export const UPDATE_IN_PROGRESS_MESSAGE = 'Plainhand is updating right now. Wait a moment for it to finish and restart.';
 const READ_ONLY_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
+// Routes that only remove access, allowed through the update freeze (see the handler).
+const ACCESS_REMOVAL_ROUTES = new Set(['/api/extension/disconnect', '/api/extension-pairing/revoke']);
 const EXTENSION_ORIGIN = /^(chrome-extension|moz-extension):\/\/[a-z0-9-]{1,64}$/i;
 // The 409 "updating" answer to the browser extension carries CORS headers, so the
 // extension can read it and say "Plainhand is updating" instead of "not running".
@@ -281,7 +283,11 @@ export async function createPlainhand({ root = APP_ROOT, workflowOptions = {}, b
         await Promise.all([workspace.drain(), drainAutoPublish()]);
         return json(res, 200, { ok: true, frozen: updateFrozen() });
       }
-      if (!READ_ONLY_METHODS.has(req.method) && url.pathname.startsWith('/api/') && url.pathname !== '/api/update/apply' && updateFrozen()) {
+      // Disconnect and revoke only take a browser's access away. They must work during an
+      // update (a stuck update must never keep a browser connected), so they go to
+      // localExtension.handle, which still checks their bearer or session token and origin,
+      // runs them one at a time, and writes the pairing file straight to storage.
+      if (!READ_ONLY_METHODS.has(req.method) && url.pathname.startsWith('/api/') && url.pathname !== '/api/update/apply' && !ACCESS_REMOVAL_ROUTES.has(url.pathname) && updateFrozen()) {
         if (url.pathname.startsWith('/api/extension/')) extensionUpdateCors(req, res);
         return json(res, 409, { error: UPDATE_IN_PROGRESS_MESSAGE, code: 'UPDATE_IN_PROGRESS' });
       }
@@ -849,10 +855,12 @@ export async function createPlainhand({ root = APP_ROOT, workflowOptions = {}, b
     } catch (error) { serverLog.add(`${req.method} ${String(req.url).split('?')[0]} failed: ${error.message}`); const status = error?.code === 'UPDATE_IN_PROGRESS' ? 409 : Number.isInteger(error.statusCode) ? error.statusCode : 400; if (status === 409 && error?.code === 'UPDATE_IN_PROGRESS' && String(req.url).startsWith('/api/extension/') && !res.headersSent) extensionUpdateCors(req, res); return json(res, status, { error: error.message, ...(error.code ? { code: error.code } : {}), ...(error.panel ? { panel: error.panel } : {}), ...(error.undoConsumed ? { undoConsumed: true } : {}) }); }
   });
   server.requestTimeout = 240000;
-  // Tell a local MCP bridge where this server is. Owner-only, removed on shutdown.
+  // Tell a local MCP bridge where this server is. Owner-only, removed on shutdown. The
+  // boot id and process start time (where the platform reports them) let an updater or
+  // `plainhand stop` tell this server from an unrelated process that reused its pid.
   // Written straight to storage: it describes this process, not the person's work, so it is
   // written even while a CLI update holds the install lock.
-  server.on('listening', () => { Promise.resolve().then(() => workspace.storage.write(LOCAL_API_FILE, Buffer.from(JSON.stringify({ port: server.address().port, mcpToken, pid: process.pid, startedAt: now() }) + '\n', 'utf8'))).catch(() => {}); });
+  server.on('listening', () => { Promise.resolve().then(() => workspace.storage.write(LOCAL_API_FILE, Buffer.from(JSON.stringify({ port: server.address().port, mcpToken, pid: process.pid, ...processIdentity(process.pid), startedAt: now() }) + '\n', 'utf8'))).catch(() => {}); });
   server.headersTimeout = 15000;
   let closing = null;
   const close = () => (closing ||= (async () => {
