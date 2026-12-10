@@ -481,10 +481,13 @@ test('a hash-routed careers page names its posting in the route', () => {
   // A saved role keeps no fragment, so it cannot say which routed posting it was.
   assert.equal(matchJobResult(jobs, 'https://acme.example/careers#/jobs/2').reason, 'conflict');
   assert.equal(matchJob(jobs, 'https://acme.example/careers#apply')?.id, 'one');
-  // Two routed addresses compare by route.
+  // Two routed addresses compare by route, and jobUrl keeps SPA hash routes when saving.
   const routed = postingKeys('https://acme.example/careers#/jobs/1');
   assert.equal(routed.keys.some(key => postingKeys('https://acme.example/careers#!/jobs/1').keys.includes(key)), true);
   assert.equal(routed.keys.some(key => postingKeys('https://acme.example/careers#/jobs/2').keys.includes(key)), false);
+  const savedRouted = [{ id: 'r1', url: 'https://acme.example/careers#/jobs/1' }];
+  assert.equal(matchJob(savedRouted, 'https://acme.example/careers#/jobs/1')?.id, 'r1');
+  assert.equal(matchJobResult(savedRouted, 'https://acme.example/careers#/jobs/2').reason, 'conflict');
 });
 
 test('a Greenhouse company slug fits an employer host only as a whole name', () => {
