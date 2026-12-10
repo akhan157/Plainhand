@@ -860,7 +860,10 @@ test('install.sh swaps the app folder atomically and restores the previous app o
     await writeFile(path.join(dir, 'plainhand-server.mjs'), '');
     if (modules) await mkdir(path.join(dir, 'node_modules'), { recursive: true });
   };
-  const swap = (extra = '') => spawnSync('sh', ['-c', `PLAINHAND_INSTALL_LIB=1 . "$1"; ${extra} swap_app`, 'sh', path.join(ROOT, 'install.sh')], {
+  const SWAP_SCRIPT = 'PLAINHAND_INSTALL_LIB=1 . ./install.sh; swap_app';
+  const SWAP_FAIL_MV_SCRIPT = 'PLAINHAND_INSTALL_LIB=1 . ./install.sh; mv() { case "$1" in *app.new) return 1 ;; esac; command mv "$@"; }; swap_app';
+  const swap = ({ failMove = false } = {}) => spawnSync('sh', ['-c', failMove ? SWAP_FAIL_MV_SCRIPT : SWAP_SCRIPT], {
+    cwd: ROOT,
     encoding: 'utf8', env: { ...process.env, PLAINHAND_HOME: home, HOME: home },
   });
   const version = async dir => (await readFile(path.join(dir, 'VERSION'), 'utf8')).trim();
@@ -883,7 +886,7 @@ test('install.sh swaps the app folder atomically and restores the previous app o
 
     // Moving the new tree in fails: the previous app is put back.
     await makeApp(`${app}.new`, '1.4.2');
-    result = swap(`mv() { case "$1" in *app.new) return 1 ;; esac; command mv "$@"; };`);
+    result = swap({ failMove: true });
     assert.equal(result.status, 1);
     assert.match(result.stderr, /Restoring the previous version/);
     assert.equal(await version(app), '1.4.1');
