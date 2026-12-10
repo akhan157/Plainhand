@@ -68,8 +68,34 @@ if (-not (Test-Node)) {
   if (-not (Test-Node)) { Fail "Node.js was downloaded but does not start on this computer. Install it from https://nodejs.org and run this again." }
 }
 
+# One install or update at a time per Plainhand home. Creating the folder fails if it
+# exists; it holds the owner's process id so a lock left by a killed installer is cleared.
+$installLock = Join-Path $HomeDir ".install.lock"
+$ownsInstallLock = $false
+New-Item -ItemType Directory -Path $HomeDir -Force | Out-Null
+for ($try = 0; -not $ownsInstallLock; $try++) {
+  try {
+    New-Item -ItemType Directory -Path $installLock -ErrorAction Stop | Out-Null
+    Set-Content -Path (Join-Path $installLock "pid") -Value $PID -Encoding ASCII
+    $ownsInstallLock = $true
+  } catch {
+    $owner = $null
+    try { $owner = [int](Get-Content -Path (Join-Path $installLock "pid") -ErrorAction Stop | Select-Object -First 1) } catch { $owner = $null }
+    if ($owner -and (Get-Process -Id $owner -ErrorAction SilentlyContinue)) {
+      Fail "Another Plainhand install or update is already running (process $owner). Wait for it to finish, then try again."
+    }
+    if ($try -ge 3) { Fail "Plainhand could not take the install lock ($installLock). If no other install is running, delete that folder and try again." }
+    if (-not $owner) { Start-Sleep -Seconds 1 }
+    try { $owner = [int](Get-Content -Path (Join-Path $installLock "pid") -ErrorAction Stop | Select-Object -First 1) } catch { $owner = $null }
+    if (-not $owner -or -not (Get-Process -Id $owner -ErrorAction SilentlyContinue)) {
+      Remove-Item -Path $installLock -Recurse -Force -ErrorAction SilentlyContinue
+    }
+  }
+}
+
 $temp = Join-Path ([System.IO.Path]::GetTempPath()) ("plainhand-" + [guid]::NewGuid().ToString("N"))
 New-Item -ItemType Directory -Path $temp -Force | Out-Null
+$stage = $null
 try {
   if ($Version -eq "main") {
     $Ref = "refs/heads/main"; $Label = "development version (main)"
@@ -97,9 +123,13 @@ try {
   if (-not $src) { throw "The download did not contain Plainhand." }
 
   New-Item -ItemType Directory -Path $HomeDir -Force | Out-Null
-  $newApp = "$App.new"
-  if (Test-Path $newApp) { Remove-Item -Path $newApp -Recurse -Force }
-  New-Item -ItemType Directory -Path $newApp -Force | Out-Null
+  # A private staging folder for this run, beside the app (same disk, so the final move is
+  # a rename). A leftover from an older installer is removed under the lock.
+  if (Test-Path "$App.new") { Remove-Item -Path "$App.new" -Recurse -Force -ErrorAction SilentlyContinue }
+  $stage = Join-Path $HomeDir (".app-stage-" + [guid]::NewGuid().ToString("N"))
+  New-Item -ItemType Directory -Path $stage | Out-Null
+  $newApp = Join-Path $stage "app"
+  New-Item -ItemType Directory -Path $newApp | Out-Null
   Copy-Item -Path (Join-Path $src.FullName "*") -Destination $newApp -Recurse -Force
 
   Write-Host "Setting Plainhand up. This takes a minute or two..."
@@ -128,40 +158,75 @@ try {
 
   # Replace the app so that a failure at any point leaves a working Plainhand: the new
   # folder is checked first, the current app is moved aside to $App.prev, the new one is
-  # moved in and checked, and on any failure the previous app is moved back. $App.prev is
-  # deleted only after the new app is in place and whole.
+  # moved in and checked to start, and on any failure the previous app is moved back.
+  # $App.prev is deleted only after the new app is in place and passes its checks.
   function Test-PlainhandApp([string]$Dir) {
     (Test-Path (Join-Path $Dir "VERSION")) -and (Test-Path (Join-Path $Dir "plainhand-server.mjs")) -and (Test-Path (Join-Path $Dir "node_modules"))
   }
+  function Test-PlainhandStarts([string]$Dir) {
+    if (-not (Test-PlainhandApp $Dir)) { return $false }
+    $first = (Get-Content -Path (Join-Path $Dir "VERSION") -ErrorAction SilentlyContinue | Select-Object -First 1)
+    if (-not $first -or -not $first.Trim()) { return $false }
+    if (-not (Get-Command node -ErrorAction SilentlyContinue)) { return $true }
+    $ErrorActionPreference = "Continue"
+    & node --check (Join-Path $Dir "plainhand-server.mjs") 2>&1 | Out-Null
+    if ($LASTEXITCODE -ne 0) { return $false }
+    $cli = Join-Path $Dir "bin\plainhand.mjs"
+    if (Test-Path $cli) {
+      & node --check $cli 2>&1 | Out-Null
+      if ($LASTEXITCODE -ne 0) { return $false }
+    }
+    return $true
+  }
   $prevApp = "$App.prev"
-  # A swap interrupted earlier left only $App.prev.
-  if (-not (Test-Path $App) -and (Test-Path $prevApp)) { try { Move-Item -Path $prevApp -Destination $App } catch { } }
-  if (-not (Test-PlainhandApp $newApp)) {
-    Remove-Item -Path $newApp -Recurse -Force -ErrorAction SilentlyContinue
+  # A swap interrupted earlier can leave the previous app in $App.prev. Put it back first.
+  # If it cannot be moved back, stop: $App.prev may be the only working copy, so it is
+  # never deleted here.
+  if (Test-Path $prevApp) {
+    if ((Test-Path $App) -and (Test-PlainhandApp $App)) {
+      Remove-Item -Path $prevApp -Recurse -Force -ErrorAction SilentlyContinue
+    } elseif (Test-PlainhandApp $prevApp) {
+      if (Test-Path $App) {
+        try { Move-Item -Path $App -Destination "$App.failed" -ErrorAction Stop }
+        catch { Fail "Plainhand could not move the broken app folder $App aside to restore $prevApp (is Plainhand still running?). Nothing else was changed." }
+      }
+      try { Move-Item -Path $prevApp -Destination $App -ErrorAction Stop }
+      catch { Fail "Plainhand could not restore the previous app from $prevApp. It was kept there: rename it to $App to use it again, then run the installer again." }
+      Remove-Item -Path "$App.failed" -Recurse -Force -ErrorAction SilentlyContinue
+    } else {
+      if (Test-Path "$App.old") { Remove-Item -Path "$App.old" -Recurse -Force -ErrorAction SilentlyContinue }
+      try { Move-Item -Path $prevApp -Destination "$App.old" -ErrorAction Stop }
+      catch { Fail "Plainhand could not move the incomplete earlier copy $prevApp out of the way. Nothing was changed." }
+    }
+  }
+  if (-not (Test-PlainhandStarts $newApp)) {
     Fail "The downloaded Plainhand is incomplete, so it was not installed. Your current Plainhand was not changed."
   }
-  foreach ($leftover in @($prevApp, "$App.old")) {
-    if (Test-Path $leftover) { Remove-Item -Path $leftover -Recurse -Force }
-  }
+  if (Test-Path "$App.old") { Remove-Item -Path "$App.old" -Recurse -Force -ErrorAction SilentlyContinue }
   if (Test-Path $App) {
     try { Move-Item -Path $App -Destination $prevApp -ErrorAction Stop }
     catch {
-      Remove-Item -Path $newApp -Recurse -Force -ErrorAction SilentlyContinue
       Fail "Plainhand could not move the current app folder aside (is Plainhand still running?). Your current Plainhand was not changed."
     }
   }
   $swapped = $false
   try {
     Move-Item -Path $newApp -Destination $App -ErrorAction Stop
-    $swapped = Test-PlainhandApp $App
+    $swapped = Test-PlainhandStarts $App
   } catch { $swapped = $false }
   if (-not $swapped) {
     if (Test-Path $prevApp) {
-      if (Test-Path $App) { Remove-Item -Path $App -Recurse -Force -ErrorAction SilentlyContinue }
+      if (Test-Path $App) {
+        try { Move-Item -Path $App -Destination "$App.failed" -ErrorAction Stop }
+        catch {
+          Remove-Item -Path $App -Recurse -Force -ErrorAction SilentlyContinue
+          if (Test-Path $App) { Fail "Plainhand could not put the new version in place, and the previous version is kept in $prevApp. Remove $App, then rename $prevApp to $App to use it again." }
+        }
+      }
       try { Move-Item -Path $prevApp -Destination $App -ErrorAction Stop }
-      catch { Write-Host "The previous version is kept in $prevApp. Rename it to $App to use it again." -ForegroundColor Yellow }
+      catch { Fail "Plainhand could not put the new version in place. The previous version is kept in $prevApp. Rename it to $App to use it again." }
+      Remove-Item -Path "$App.failed" -Recurse -Force -ErrorAction SilentlyContinue
     }
-    Remove-Item -Path $newApp -Recurse -Force -ErrorAction SilentlyContinue
     Fail "Plainhand could not put the new version in place. The previous version was restored."
   }
   if (Test-Path $prevApp) { Remove-Item -Path $prevApp -Recurse -Force -ErrorAction SilentlyContinue }
@@ -218,4 +283,10 @@ node "$App\bin\plainhand.mjs" --data-root "$Workspace" %*
   & $launcher
 } finally {
   Remove-Item -Path $temp -Recurse -Force -ErrorAction SilentlyContinue
+  if ($stage) { Remove-Item -Path $stage -Recurse -Force -ErrorAction SilentlyContinue }
+  if ($ownsInstallLock) {
+    $owner = $null
+    try { $owner = [int](Get-Content -Path (Join-Path $installLock "pid") -ErrorAction Stop | Select-Object -First 1) } catch { }
+    if ($owner -eq $PID) { Remove-Item -Path $installLock -Recurse -Force -ErrorAction SilentlyContinue }
+  }
 }

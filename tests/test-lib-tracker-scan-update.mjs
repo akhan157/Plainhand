@@ -1270,6 +1270,47 @@ test('plainhand-update apply and rollback move a checkout between release tags',
   assert.match(result.stdout, /workspace state/);
 });
 
+test('plainhand-update rollback switches the code first and never downgrades the workspace when the code switch fails', () => {
+  const app = plainhandCheckout();
+  const ws = workspace('ph-rollback-order');
+  const update = (args, extra = {}) => run('plainhand-update.mjs', [...args, '--data-root', ws], { env: { PLAINHAND_APP_ROOT: app, ...extra } });
+  let result = update(['apply', '--version', 'v1.1.0', '--no-migrate']);
+  assert.equal(result.status, 0, result.out);
+  // A workspace at state version 2 (what 1.2.0+ writes); release 1.0.0 understands 1.
+  const stateFile = path.join(ws, 'data/plainhand/workspace.json');
+  const state = JSON.stringify({ version: 2, revision: 3, profile: {}, jobs: [], sources: [], tasks: [], conversation: [], events: [] }, null, 2) + '\n';
+  write(stateFile, state);
+
+  // npm ci fails for the previous release: the code is put back on 1.1.0 and the state is untouched.
+  result = update(['rollback', '--version', 'v1.0.0'], { FAKE_NPM_STATUS: '1' });
+  assert.equal(result.status, 1, result.out);
+  assert.match(result.stderr, /npm ci failed/);
+  assert.match(result.stderr, /stopped before changing your workspace state/);
+  assert.equal(git(app, 'rev-parse', 'HEAD'), git(app, 'rev-parse', 'v1.1.0'), 'the newer code is back in place');
+  assert.equal(read(stateFile), state, 'the workspace state was not downgraded');
+});
+
+test('plainhand-update undoes a checkout switch that was cut off before it finished', () => {
+  const app = plainhandCheckout();
+  const ws = workspace('ph-interrupted');
+  const previousRef = git(app, 'rev-parse', 'v1.0.0');
+  const ref = git(app, 'rev-parse', 'v1.1.0');
+  // The journal entry an update writes before switching, then the switch, then nothing:
+  // the process was killed before npm ci or the migration.
+  write(path.join(ws, 'data/plainhand/backups/update-2026-03-01T00-00-00-000Z/UPDATE.json'), JSON.stringify({ kind: 'update', install: 'checkout', previousRef, previousVersion: '1.0.0', ref, version: '1.1.0', status: 'switching' }));
+  git(app, 'checkout', '-q', '--detach', ref);
+
+  const result = run('plainhand-update.mjs', ['apply', '--version', 'v1.0.0', '--no-migrate', '--data-root', ws], { env: { PLAINHAND_APP_ROOT: app } });
+  assert.equal(result.status, 0, result.out);
+  assert.match(result.stdout, /did not finish\. Returning the code to 1\.0\.0/);
+  assert.equal(git(app, 'rev-parse', 'HEAD'), previousRef);
+  const record = JSON.parse(read(path.join(ws, 'data/plainhand/backups/update-2026-03-01T00-00-00-000Z/UPDATE.json')));
+  assert.equal(record.status, 'recovered');
+  // A recovered (never finished) update is not something to roll back from.
+  const status = run('plainhand-update.mjs', ['status', '--data-root', ws], { env: { PLAINHAND_APP_ROOT: app } });
+  assert.doesNotMatch(status.stdout, /Last update/);
+});
+
 test('plainhand-update apply refuses unsafe moves and reverts a failed install', () => {
   const app = plainhandCheckout();
   const ws = workspace('ph-guard-data');

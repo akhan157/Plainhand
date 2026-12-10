@@ -462,12 +462,15 @@ export async function publishDashboard(workspace, options = {}) {
   return activePublish;
 }
 
-export async function startAutoPublish({ workspace, emit = null, intervalMs = 15 * 60 * 1000, log = console.log } = {}) {
+// isUpdateFrozen: while Plainhand is updating (in-app or CLI), ticks are skipped; the
+// workspace may be mid-migration and the publish would be cut off by the restart.
+export async function startAutoPublish({ workspace, emit = null, intervalMs = 15 * 60 * 1000, log = console.log, isUpdateFrozen = () => false, firstDelayMs = 30_000 } = {}) {
   const config = await loadRemote(workspace);
   if (!config.enabled || !config.url) return null;
   let stopped = false, running = false, timer = null, first = null;
   const tick = async () => {
     if (stopped || running) return;
+    if (isUpdateFrozen()) return;
     const current = await loadRemote(workspace);
     if (!current.enabled || !current.url) return;
     const currentFingerprint = await fingerprint(workspace);
@@ -477,16 +480,18 @@ export async function startAutoPublish({ workspace, emit = null, intervalMs = 15
       await publishDashboard(workspace, { reason: 'automatic publish', log });
       emit?.('state', { remote: 'published' });
     } catch (error) {
-      await saveRemote(workspace, { lastError: error.message });
+      if (error?.code !== 'UPDATE_IN_PROGRESS') await saveRemote(workspace, { lastError: error.message }).catch(() => {});
       emit?.('state', { remote: 'error' });
       log(`Remote publish failed: ${error.message}`);
     } finally {
       running = false;
     }
   };
-  timer = setInterval(tick, intervalMs);
+  // A tick never rejects unhandled (a frozen workspace or an unreadable file just logs).
+  const safeTick = () => tick().catch(error => log(`Remote publish skipped: ${error.message}`));
+  timer = setInterval(safeTick, intervalMs);
   timer.unref?.();
-  first = setTimeout(tick, 30_000);
+  first = setTimeout(safeTick, firstDelayMs);
   first.unref?.();
   return () => { stopped = true; clearInterval(timer); clearTimeout(first); };
 }

@@ -9,15 +9,24 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { runProcess } from './agents.mjs';
 import { openPrivateLog } from '../lib/plainhand-restart.mjs';
-import { acquireUpdateLock, LOCK_TOKEN_ENV, releaseUpdateLock, updateLockPath } from '../lib/update-lock.mjs';
+import { acquireUpdateLock, handoffUpdateLock, LOCK_TOKEN_ENV, releaseUpdateLock, updateLockPath } from '../lib/update-lock.mjs';
 
 const DEFAULT_APP_ROOT = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const RESTART_SCRIPT_PATH = path.join(DEFAULT_APP_ROOT, 'lib', 'plainhand-restart.mjs');
 // Read once at startup so the restart handoff still works after APP_ROOT is replaced on disk.
 const RESTART_SCRIPT_SOURCE = readFileSync(RESTART_SCRIPT_PATH, 'utf8');
+// The helper imports ./update-lock.mjs; a copy is staged beside it.
+const UPDATE_LOCK_SOURCE = readFileSync(path.join(DEFAULT_APP_ROOT, 'lib', 'update-lock.mjs'), 'utf8');
 
 const CHECK_CACHE_MS = 60_000;
-const APPLY_TIMEOUT_MS = 10 * 60_000;
+// The updater child gives `npm ci` NPM_CI_TIMEOUT_MS (lib/plainhand-update.mjs); the
+// whole run gets longer than that, so the child's own, clearer timeout always fires first.
+export const NPM_CI_TIMEOUT_MS = 10 * 60_000;
+export const APPLY_TIMEOUT_MS = 16 * 60_000;
+// After a timeout: SIGTERM, then SIGKILL after KILL_GRACE_MS; if the child still has not
+// closed CLOSE_WAIT_MS later, the run is settled anyway (and says so in the log).
+const KILL_GRACE_MS = 5_000;
+const CLOSE_WAIT_MS = 15_000;
 const MAX_CAPTURE_BYTES = 32 * 1024;
 
 export const isCheckoutRoot = appRoot => existsSync(path.join(appRoot, '.git'));
@@ -42,6 +51,26 @@ export function friendlyUpdateError(rawMessage, kind = 'installer') {
   if (/changes to versioned files/i.test(text)) {
     return 'This Plainhand folder has uncommitted changes, so the update stopped before touching anything. Commit or stash your changes, then try again.';
   }
+  // Specific, actionable installer and updater messages are kept, never replaced by the
+  // generic "check your connection" text below (their output often also mentions a
+  // connection or a timeout somewhere earlier).
+  const lines = text.split(/\r?\n/).map(item => item.trim()).filter(Boolean);
+  const specific = pattern => [...lines].reverse().find(item => pattern.test(item) && item.length <= 300);
+  const stillRunning = specific(/still running\?|another Plainhand (update|install)|already running/i);
+  if (stillRunning) return stillRunning;
+  if (/ENOSPC|no space left|disk (is )?full|not enough (disk )?space/i.test(text)) {
+    return 'Your computer ran out of disk space during the update. Nothing was switched and your saved work was not changed. Free up some space, then try again.';
+  }
+  if (/EACCES|EPERM|permission denied|operation not permitted|access (to the path .* )?is denied/i.test(text)) {
+    const line = specific(/permission|not permitted|denied|EACCES|EPERM/i);
+    return `Plainhand does not have permission to change its own folder, so the update stopped.${line && !/\bat\s/.test(line) ? ` (${line})` : ''} Your saved work was not changed.`;
+  }
+  const integrity = specific(/checksum|signature|did not match|integrity|EINTEGRITY/i);
+  if (integrity) return `${integrity}${/not changed|nothing was/i.test(integrity) ? '' : ' Nothing was switched, and your saved work was not changed.'}`;
+  if (/could not be switched back|kept in .*\.prev|Rename it to|backup .*rollback|plainhand rollback|Run git checkout/i.test(text)) {
+    const recovery = specific(/could not be switched back|kept in|Rename it to|Run git checkout|rollback|backup/i);
+    if (recovery) return recovery;
+  }
   if (/Could not reach|Could not find the latest|Could not download|ENOTFOUND|EAI_AGAIN|ETIMEDOUT|ECONNREFUSED|Could not resolve host|connection|timed out|offline/i.test(text)) {
     return 'Plainhand could not reach the internet to download the update. Your saved work was not changed. Check your connection and try again.';
   }
@@ -57,7 +86,6 @@ export function friendlyUpdateError(rawMessage, kind = 'installer') {
   if (/The installer did not finish/i.test(text)) {
     return 'The update could not finish downloading or installing. Your saved work was not changed. Check your connection and try again.';
   }
-  const lines = text.split(/\r?\n/).map(item => item.trim()).filter(Boolean);
   const useful = [...lines].reverse().find(item => !/^at\s+/.test(item) && !/^step:\s*/i.test(item));
   if (useful && useful.length <= 240 && !/ENOENT|EACCES|spawn|stack/i.test(useful)) {
     return useful;
@@ -85,7 +113,7 @@ export function killProcessTree(child, { platform = process.platform, graceMs = 
     const run = taskkill || (args => spawnSync('taskkill', args, { windowsHide: true, stdio: 'ignore' }));
     try { run(['/PID', String(pid), '/T', '/F']); } catch { /* fall back below */ }
     try { child.kill?.(); } catch { /* already gone */ }
-    return;
+    return () => {};
   }
   const signalGroup = signal => {
     try { kill(-pid, signal); return true; } catch {
@@ -95,13 +123,17 @@ export function killProcessTree(child, { platform = process.platform, graceMs = 
   signalGroup('SIGTERM');
   const timer = setTimeout(() => signalGroup('SIGKILL'), graceMs);
   timer.unref?.();
+  return () => clearTimeout(timer);
 }
 
-export function runApplyProcess({ appRoot, dataRoot, onStep, timeoutMs = APPLY_TIMEOUT_MS, env = process.env, lockToken = null, script: scriptOverride = null, args: argsOverride = null }) {
+// Runs the updater child. The promise settles only after the child (and, on a timeout,
+// everything it started) has exited, so the lock and the write freeze are never released
+// while an updater process is still changing files.
+export function runApplyProcess({ appRoot, dataRoot, onStep, timeoutMs = APPLY_TIMEOUT_MS, npmTimeoutMs = NPM_CI_TIMEOUT_MS, killGraceMs = KILL_GRACE_MS, closeWaitMs = CLOSE_WAIT_MS, signal = null, env = process.env, lockToken = null, script: scriptOverride = null, args: argsOverride = null, log = null }) {
   return new Promise((resolve, reject) => {
     const script = scriptOverride || path.join(appRoot, 'lib', 'plainhand-update.mjs');
     const cwd = isCheckoutRoot(appRoot) ? appRoot : os.tmpdir();
-    const childEnv = { ...env, PLAINHAND_APP_ROOT: appRoot };
+    const childEnv = { ...env, PLAINHAND_APP_ROOT: appRoot, PLAINHAND_NPM_CI_TIMEOUT_MS: String(Math.min(npmTimeoutMs, Math.max(1000, timeoutMs - 60_000))) };
     if (lockToken) childEnv[LOCK_TOKEN_ENV] = lockToken;
     if (!childEnv.PLAINHAND_HOME && !isCheckoutRoot(appRoot) && path.basename(appRoot) === 'app') {
       childEnv.PLAINHAND_HOME = path.dirname(appRoot);
@@ -118,20 +150,37 @@ export function runApplyProcess({ appRoot, dataRoot, onStep, timeoutMs = APPLY_T
     let stderr = '';
     let stderrLine = '';
     let settled = false;
+    let stopReason = null;
+    let cancelEscalation = null;
+    let closeWait = null;
     const finish = fn => value => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      clearTimeout(closeWait);
+      cancelEscalation?.();
+      signal?.removeEventListener?.('abort', onAbort);
       fn(value);
     };
     const appendBounded = (current, chunk) => {
       const next = current + chunk;
       return next.length > MAX_CAPTURE_BYTES ? next.slice(-MAX_CAPTURE_BYTES) : next;
     };
-    const timer = setTimeout(() => {
-      killProcessTree(child);
-      finish(reject)(new Error('The update timed out while downloading or installing.'));
-    }, timeoutMs);
+    // Stop the whole tree, then wait for it to close before settling.
+    const stop = reason => {
+      if (stopReason || settled) return;
+      stopReason = reason;
+      cancelEscalation = killProcessTree(child, { graceMs: killGraceMs }) || null;
+      closeWait = setTimeout(() => {
+        log?.(`The updater (pid ${child.pid}) did not close ${Math.round((killGraceMs + closeWaitMs) / 1000)} seconds after it was stopped.`);
+        finish(reject)(reason);
+      }, killGraceMs + closeWaitMs);
+      closeWait.unref?.();
+    };
+    const timer = setTimeout(() => stop(new Error('The update timed out while downloading or installing.')), timeoutMs);
+    const onAbort = () => stop(new Error('The update was stopped.'));
+    if (signal?.aborted) queueMicrotask(onAbort);
+    else signal?.addEventListener?.('abort', onAbort, { once: true });
 
     child.stdout.on('data', chunk => {
       stdout = appendBounded(stdout, String(chunk));
@@ -147,8 +196,9 @@ export function runApplyProcess({ appRoot, dataRoot, onStep, timeoutMs = APPLY_T
         if (step) onStep?.(step);
       }
     });
-    child.once('error', error => finish(reject)(error));
+    child.once('error', error => { if (!stopReason) finish(reject)(error); });
     child.once('close', code => {
+      if (stopReason) { finish(reject)(stopReason); return; }
       if (stderrLine.trim()) {
         const step = parseUpdateStep(stderrLine);
         if (step) onStep?.(step);
@@ -171,7 +221,7 @@ export function runApplyProcess({ appRoot, dataRoot, onStep, timeoutMs = APPLY_T
   });
 }
 
-export async function spawnRestartHelper({ appRoot, dataRoot, port, pid = process.pid, env = process.env, lockToken = null, expectedVersion = null, source = RESTART_SCRIPT_SOURCE }) {
+export async function spawnRestartHelper({ appRoot, dataRoot, port, pid = process.pid, env = process.env, lockToken = null, expectedVersion = null, source = RESTART_SCRIPT_SOURCE, lockSource = UPDATE_LOCK_SOURCE, log = null }) {
   if (!Number.isInteger(port) || port < 1 || port > 65535) {
     throw new Error('Could not determine the port Plainhand is running on.');
   }
@@ -184,7 +234,8 @@ export async function spawnRestartHelper({ appRoot, dataRoot, port, pid = proces
   try {
     const tempScript = path.join(tempDir, 'plainhand-restart.mjs');
     writeFileSync(tempScript, source, { flag: 'wx', mode: 0o600 });
-    logFd = openPrivateLog(path.join(resolvedData, 'data', 'plainhand', 'server.log'));
+    writeFileSync(path.join(tempDir, 'update-lock.mjs'), lockSource, { flag: 'wx', mode: 0o600 });
+    logFd = openPrivateLog(path.join(resolvedData, 'data', 'plainhand', 'server.log'), { root: resolvedData });
     const childEnv = {
       ...env,
       PLAINHAND_CONNECTORS: env.PLAINHAND_CONNECTORS || path.join(resolvedData, 'data', 'plainhand', 'connectors'),
@@ -212,6 +263,11 @@ export async function spawnRestartHelper({ appRoot, dataRoot, port, pid = proces
       child.once('error', reject);
     });
     child.unref();
+    // The lock moves to the helper now, while this server is still alive, so it never
+    // looks abandoned between this process exiting and the helper's release.
+    if (lockToken && !handoffUpdateLock(updateLockPath(resolvedData), { token: lockToken, pid: child.pid, phase: 'restart' })) {
+      log?.('Could not hand the update lock to the restart helper; it will be released when the restart finishes.');
+    }
     return child.pid;
   } catch (error) {
     try { rmSync(tempDir, { recursive: true, force: true }); } catch { /* ignore */ }
@@ -233,6 +289,8 @@ export function createLocalUpdater({
   applyFn = null,
   restartFn = null,
   restartDelayMs = 250,
+  // Waits for workspace writes admitted before the freeze to finish (Workspace.drain).
+  drain = null,
   now = () => new Date().toISOString(),
   // Install-level lock shared with the CLI updater. Tests may pass their own.
   lock = {
@@ -315,11 +373,15 @@ export function createLocalUpdater({
 
     activeRun = (async () => {
       try {
+        // The state is "updating" (writes are refused) from here on; anything already
+        // writing finishes before the updater backs up and migrates the workspace.
+        if (drain) await drain();
         const runner = applyFn || runApplyProcess;
         const result = await runner({
           appRoot,
           dataRoot,
           lockToken,
+          log,
           onStep: step => {
             if (job.state === 'updating' && step && step !== job.step) {
               setJob({ ...job, step });
@@ -355,7 +417,7 @@ export function createLocalUpdater({
         const effectiveRestart = restartFn ?? (onRestart ? spawnRestartHelper : null);
         if (effectiveRestart) {
           const port = getPort?.();
-          await effectiveRestart({ appRoot, dataRoot, port, pid: process.pid, env: process.env, lockToken, expectedVersion: version });
+          await effectiveRestart({ appRoot, dataRoot, port, pid: process.pid, env: process.env, lockToken, expectedVersion: version, log });
         }
         // The real restart helper takes the lock over and releases it once the new server
         // answers; any other restart path releases it here.
