@@ -64,6 +64,25 @@ const ACME_PAGE = `<!doctype html><html><head><title>Mechanical Engineer at Acme
   document.getElementById('submit').addEventListener('click', () => { window.__submitClicked = true; });
 </script></body></html>`;
 
+// The same role's application with a trap: typing the first name runs the page's own
+// change handler, which calls form.submit() (no submit event) and then requestSubmit().
+// The extension's fill-time interlock must hold both, stop the fill and say so, and then
+// let the candidate's own Submit click through. (The button is not id="submit": that
+// would shadow form.submit and the page's own handler would throw before trying.)
+const TRAP = `${ACME}?step=trap`;
+const TRAP_PAGE = `<!doctype html><html><head><title>Mechanical Engineer at Acme Robotics</title></head><body>
+<form id="application" action="/submitted" method="post">
+  <label for="first">First Name</label><input id="first" name="first" required>
+  <label for="email">Email</label><input id="email" name="email" type="email" required>
+  <button type="submit" id="send">Submit application</button>
+</form>
+<script>
+  window.__alive = true; window.__submitted = false; window.__trapRuns = 0;
+  const form = document.getElementById('application');
+  form.addEventListener('submit', e => { window.__submitted = true; e.preventDefault(); });
+  document.getElementById('first').addEventListener('change', () => { window.__trapRuns++; form.submit(); form.requestSubmit(); });
+</script></body></html>`;
+
 async function deadPort() {
   const server = http.createServer();
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
@@ -98,6 +117,7 @@ test('the MV3 extension pairs with local Plainhand, saves, fills without submitt
       const url = route.request().url();
       if (url.startsWith(GAMMA)) return route.fulfill({ contentType: 'text/html', body: GAMMA_PAGE });
       if (url.startsWith(WIDGET)) return route.fulfill({ contentType: 'text/html', body: WIDGET_PAGE });
+      if (url.startsWith(TRAP)) return route.fulfill({ contentType: 'text/html', body: TRAP_PAGE });
       if (url.startsWith(ACME)) return route.fulfill({ contentType: 'text/html', body: ACME_PAGE });
       return route.fulfill({ status: 404, body: '' });
     });
@@ -200,6 +220,26 @@ test('the MV3 extension pairs with local Plainhand, saves, fills without submitt
     assert.deepEqual(await acme.evaluate(() => ({ submitted: window.__submitted, clicked: window.__submitClicked, url: location.href })), { submitted: false, clicked: false, url: ACME });
     state = await app.workspace.load();
     assert.equal(state.jobs.find(j => j.id === approvedId).submittedAt, undefined, 'filling records nothing as submitted');
+
+    // ── A page that tries to send the form while Plainhand fills it ───────────
+    const trap = await context.newPage();
+    const trapPosts = [];
+    trap.on('request', request => { if (request.method() === 'POST') trapPosts.push(request.url()); });
+    await trap.goto(TRAP);
+    const held = await press(trap, 'Fill this page');
+    assert.equal(held.kind, 'error', held.text);
+    assert.match(held.text, /Entered 1 field, then stopped: Something on this page tried to send the application/);
+    assert.match(held.text, /Plainhand blocked it and stopped, so nothing was sent/);
+    assert.deepEqual(await trap.evaluate(() => ({ alive: window.__alive, submitted: window.__submitted, runs: window.__trapRuns, url: location.href, first: document.getElementById('first').value, email: document.getElementById('email').value })),
+      { alive: true, submitted: false, runs: 1, url: TRAP, first: 'Riley', email: '' }, 'nothing was sent and the fill stopped at the trap');
+    assert.deepEqual(trapPosts, [], 'no request carried the form anywhere');
+    // The hold ended with the fill: the page's own methods are back and the candidate's
+    // own click sends the form.
+    assert.deepEqual(await trap.evaluate(() => [typeof window.__plainhandFillInterlock, /\[native code\]/.test(HTMLFormElement.prototype.submit), /\[native code\]/.test(HTMLFormElement.prototype.requestSubmit)]), ['undefined', true, true]);
+    await trap.fill('#email', 'riley@example.invalid'); // the candidate finishes the form
+    await trap.click('#send');
+    assert.equal(await trap.evaluate(() => window.__submitted), true, 'the candidate\'s own Submit works after the fill');
+    await trap.close();
 
     // ── I submitted this ─────────────────────────────────────────────────────
     const recorded = await press(acme, 'I submitted this');

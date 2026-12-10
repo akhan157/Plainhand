@@ -3,7 +3,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { approvedWorkspace, callApi, WHY_QUESTION, WHY_ANSWER, RESUME_BYTES, COVER_BYTES } from './extension-fixture.mjs';
-import { handleExtensionApi, matchJob, postingKeys } from '../plainhand/cloud/extension-api.mjs';
+import { handleExtensionApi, matchJob, matchJobResult, postingKeys } from '../plainhand/cloud/extension-api.mjs';
 
 const FIELDS = [
   { key: '0:co0', label: 'First Name', type: 'text', required: true },
@@ -347,4 +347,90 @@ test('a Greenhouse id comes only from Greenhouse addresses and the same company 
   ];
   assert.equal(matchJob(ats, 'https://jobs.lever.co/beta/8f1e2d3c-1111-2222-3333-444455556666/apply')?.id, 'lever');
   assert.equal(matchJob(ats, 'https://jobs.ashbyhq.com/acme/1b2c3d4e-0000-1111-2222-333344445555/application')?.id, 'ashby');
+});
+
+// Round 3 audit (Claude P1-1): ATS query ids that used to fall back to the shared path.
+test('Taleo, SuccessFactors, UltiPro, generic ?id= and ?token= pages with another id never match', () => {
+  const cases = [
+    ['https://acme.taleo.net/careersection/ex/jobdetail.ftl?job=12345', 'https://acme.taleo.net/careersection/ex/jobdetail.ftl?job=99999'],
+    ['https://jobs.acme.example/career?company=acme&career_job_req_id=123', 'https://jobs.acme.example/career?company=acme&career_job_req_id=456'],
+    ['https://recruiting.ultipro.com/ACM/JobBoard/1/OpportunityDetail?opportunityId=aaa-111', 'https://recruiting.ultipro.com/ACM/JobBoard/1/OpportunityDetail?opportunityId=bbb-222'],
+    ['https://careers.acme.com/job?id=111', 'https://careers.acme.com/job?id=222'],
+    ['https://acme.com/careers?token=1', 'https://acme.com/careers?token=2'],
+  ];
+  for (const [saved, other] of cases) {
+    const jobs = [{ id: 'saved', url: saved }];
+    assert.equal(matchJob(jobs, other), null, `${other} is not ${saved}`);
+    assert.equal(matchJobResult(jobs, other).reason, 'conflict', other);
+    assert.equal(matchJob(jobs, saved)?.id, 'saved', saved);
+  }
+  // The same posting still matches with tracking or locale parameters added.
+  assert.equal(matchJob([{ id: 't', url: cases[0][0] }], `${cases[0][0]}&lang=en&utm_source=x&gclid=abc`)?.id, 't');
+  assert.equal(matchJob([{ id: 'u', url: cases[2][0] }], cases[2][0].replace('aaa-111', 'AAA-111'))?.id, 'u', 'ids compare case-insensitively');
+});
+
+test('any non-tracking parameter that differs on the same path, or a posting id on one side only, is not the same posting', () => {
+  const jobs = [{ id: 'one', url: 'https://jobs.acme.example/view?team=robotics&slot=7' }];
+  assert.equal(matchJob(jobs, 'https://jobs.acme.example/view?team=robotics&slot=8'), null);
+  assert.equal(matchJobResult(jobs, 'https://jobs.acme.example/view?team=robotics&slot=8').reason, 'conflict');
+  assert.equal(matchJob(jobs, 'https://jobs.acme.example/view?team=robotics&slot=7&ref=mail&hl=de')?.id, 'one');
+  const listing = [{ id: 'list', url: 'https://careers.acme.com/job' }];
+  assert.equal(matchJob(listing, 'https://careers.acme.com/job?id=111'), null, 'a posting id on one side only');
+  assert.equal(matchJob([{ id: 'p', url: 'https://careers.acme.com/job?id=111' }], 'https://careers.acme.com/job'), null);
+});
+
+test('matchJobResult says matched, ambiguous, conflict or unmatched', () => {
+  const jobs = [
+    { id: 'a', url: 'https://acme.example/openings?gh_jid=10001' },
+    { id: 'b', url: 'https://www.indeed.com/viewjob?jk=aaaaaaaaaaaaaaaa' },
+    { id: 'c', url: 'https://www.indeed.com/viewjob?jk=aaaaaaaaaaaaaaaa' },
+  ];
+  assert.deepEqual(matchJobResult(jobs, 'https://acme.example/openings?gh_jid=10001'), { job: jobs[0], reason: 'matched' });
+  assert.deepEqual(matchJobResult(jobs, 'https://www.indeed.com/viewjob?jk=aaaaaaaaaaaaaaaa'), { job: null, reason: 'ambiguous' });
+  assert.deepEqual(matchJobResult(jobs, 'https://acme.example/openings?gh_jid=10002'), { job: null, reason: 'conflict' });
+  assert.deepEqual(matchJobResult(jobs, 'https://unrelated.example/jobs/1'), { job: null, reason: 'unmatched' });
+  assert.equal(matchJobResult(jobs, 'https://acme.example/openings?gh_jid=10001&job_id=999').reason, 'conflict', 'an address naming two postings');
+  // matchJob keeps its old shape.
+  assert.equal(matchJob(jobs, 'https://acme.example/openings?gh_jid=10001'), jobs[0]);
+  assert.equal(matchJob(jobs, 'https://acme.example/openings?gh_jid=10002'), null);
+});
+
+test('a Greenhouse company slug never matches another company, and an employer page must fit the slug', () => {
+  const gh = [{ id: 'gh', url: 'https://job-boards.greenhouse.io/acme/jobs/10001' }];
+  assert.equal(matchJobResult(gh, 'https://boards.greenhouse.io/embed/job_app?for=otherco&token=10001').reason, 'conflict');
+  assert.equal(matchJobResult(gh, 'https://job-boards.greenhouse.io/otherco/jobs/10001').reason, 'conflict');
+  // Saved on the employer's own page: Greenhouse's form for that id fits only under a matching company.
+  const employer = [{ id: 'emp', url: 'https://careers.acme.example/openings?gh_jid=10001' }];
+  assert.equal(matchJob(employer, 'https://boards.greenhouse.io/embed/job_app?for=acme&token=10001')?.id, 'emp');
+  assert.equal(matchJob(employer, 'https://boards.greenhouse.io/embed/job_app?token=10001')?.id, 'emp', 'no slug to disagree with');
+  assert.equal(matchJob(employer, 'https://boards.greenhouse.io/embed/job_app?for=otherco&token=10001'), null, 'another company\'s Greenhouse form');
+  assert.equal(matchJobResult(employer, 'https://boards.greenhouse.io/embed/job_app?for=otherco&token=10001').reason, 'conflict');
+  assert.equal(matchJob(employer, 'https://job-boards.greenhouse.io/otherco/jobs/10001'), null);
+});
+
+test('match answers with a reason the extension can act on', async () => {
+  const deps = await approvedWorkspace();
+  const hit = await callApi(deps, 'POST', '/api/extension/match', { url: 'https://job-boards.greenhouse.io/acme/jobs/4012345' });
+  assert.equal(hit.json.reason, 'matched');
+  const other = await callApi(deps, 'POST', '/api/extension/match', { url: 'https://job-boards.greenhouse.io/acme/jobs/4099999' });
+  assert.equal(other.json.match, null);
+  assert.equal(other.json.reason, 'conflict');
+  assert.match(other.json.text, /different posting/);
+  const none = await callApi(deps, 'POST', '/api/extension/match', { url: 'https://example.com/jobs/1' });
+  assert.deepEqual({ match: none.json.match, reason: none.json.reason }, { match: null, reason: 'unmatched' });
+});
+
+test('a write refused because Plainhand is updating keeps 409 UPDATE_IN_PROGRESS through the action registry', async () => {
+  const deps = await approvedWorkspace();
+  deps.workspace.writeGuard = () => 'Updating.';
+  try {
+    const save = await callApi(deps, 'POST', '/api/extension/save-job', { company: 'Zeta', title: 'Engineer', url: 'https://zeta.example/jobs/77', description: 'x' }, { origin: 'chrome-extension://abcdefghijklmnopabcdefghijklmnop' });
+    assert.equal(save.status, 409, JSON.stringify(save.json));
+    assert.equal(save.json.code, 'UPDATE_IN_PROGRESS');
+    assert.equal(save.headers['access-control-allow-origin'], 'chrome-extension://abcdefghijklmnopabcdefghijklmnop');
+    const done = await callApi(deps, 'POST', '/api/extension/submitted', { jobId: deps.approvedId });
+    assert.equal(done.status, 409, JSON.stringify(done.json));
+    assert.equal(done.json.code, 'UPDATE_IN_PROGRESS');
+    await assert.rejects(deps.registry.run('jobs.confirmSubmitted', { jobId: deps.approvedId }, { actor: 'ui' }), error => error.code === 'UPDATE_IN_PROGRESS' && error.statusCode === 409);
+  } finally { deps.workspace.writeGuard = null; }
 });

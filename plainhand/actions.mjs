@@ -318,7 +318,7 @@ export function createRegistry({ workspace, workflow, usage = workflow?.usage, f
       let applied = false;
       if (input.decision === 'use-suggestion' && claim.suggestion && workflow?.applySuggestedWording) {
         try { await workflow.applySuggestedWording(job.id, claim.id); applied = true; }
-        catch (error) { throw new ActionError('failed', error.message); }
+        catch (error) { if (error?.code === 'UPDATE_IN_PROGRESS') throw error; throw new ActionError('failed', error.message); }
       }
       let entry;
       await workspace.mutate(latest => { entry = recordDecision(latest, { jobId: job.id, claim, decision: input.decision }); });
@@ -891,7 +891,9 @@ export function createRegistry({ workspace, workflow, usage = workflow?.usage, f
       if (actor === 'mcp' && definition.tier === 'task') throw new ActionError('confirmation_required', `${definition.title} runs from Plainhand, not from an external agent.`);
       let outcome;
       try { outcome = await definition.run({ actor }, input); }
-      catch (error) { if (error instanceof ActionError) throw error; throw new ActionError('failed', error.message); }
+      // A write refused mid-update keeps its UPDATE_IN_PROGRESS code and 409 status, so
+      // every caller (the local server, the extension API) can answer "wait for the update".
+      catch (error) { if (error instanceof ActionError || error?.code === 'UPDATE_IN_PROGRESS') throw error; throw new ActionError('failed', error.message); }
       const { result = outcome, undo = null, taintSources = [] } = outcome && typeof outcome === 'object' && ('result' in outcome || 'undo' in outcome) ? outcome : { result: outcome };
       let undoToken = null;
       if (undo) {

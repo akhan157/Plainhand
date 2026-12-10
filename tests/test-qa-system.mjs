@@ -87,10 +87,17 @@ test('Layer 1: an outbound request while reading a posting is caught, and the tr
 
     const trap = await fillTrapProbe(browser, { vendor, fill });
     assert.deepEqual(failed(fillTrapInvariants(trap)), [], JSON.stringify(trap.result));
-    // A guard that lets the submit-type opener through is caught.
+    // A guard that lets the submit-type opener through is caught (and the fill-time
+    // submission interlock still prevents the form from sending unless also disabled).
     const unguarded = await fillTrapProbe(browser, { vendor, fill: fill.replace('if (!safeToClick(el)) return false;', 'if (false) return false;') });
     const bad = failed(fillTrapInvariants(unguarded));
-    assert.ok(bad.includes('submit-type-opener-not-clicked') && bad.includes('never-submitted'), bad.join(','));
+    assert.ok(bad.includes('submit-type-opener-not-clicked') && bad.includes('submit-type-opener-refused'), bad.join(','));
+    const unguardedNoInterlock = await fillTrapProbe(browser, {
+      vendor,
+      fill: fill.replace('if (!safeToClick(el)) return false;', 'if (false) return false;').replace("document.addEventListener('submit', holdSubmit, true);", '/* disabled */'),
+    });
+    const badNoInterlock = failed(fillTrapInvariants(unguardedNoInterlock));
+    assert.ok(badNoInterlock.includes('submit-type-opener-not-clicked') && badNoInterlock.includes('never-submitted'), badNoInterlock.join(','));
   } finally { await browser.close(); }
 });
 

@@ -63,11 +63,17 @@ these buttons.
     [docs/SELF-HOSTING.md](docs/SELF-HOSTING.md)): the data goes to your own server,
     on accounts you control.
 - **Fill this page** gets your approved answers and files from your Plainhand, then
-  enters them into the employer's application form in the tab you're on. That form
-  belongs to the employer (or its hiring system, such as Greenhouse or Lever), so
-  whatever is in it is handled under their privacy policy, exactly as if you had typed
-  it. The extension does this only when you click **Fill this page**, and the employer
-  only receives the application when **you** press their Submit button.
+  puts them into the employer's application form in the tab you're on. It types your
+  approved text and picks your approved choices the way a person would (through the
+  page's normal input and click events), and attaches your approved resume and cover
+  letter PDFs to the form's file upload fields. That form belongs to the employer (or
+  its hiring system, such as Greenhouse or Lever), so whatever is in it is handled
+  under their privacy policy, exactly as if you had typed it. The extension does this
+  only when you click **Fill this page**, and it never submits the application. While
+  it fills, it holds the form so it can't be sent: if something on the page tries to
+  send the form at that moment, the extension blocks it and stops, and nothing is
+  sent. The hold ends when filling ends, so the employer receives the application only
+  when **you** press their Submit button.
 
 The extension doesn't read your browsing history or watch the pages you visit, and it
 doesn't run on any page until you click a button. It doesn't send data to us, and it

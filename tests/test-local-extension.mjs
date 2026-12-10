@@ -243,7 +243,13 @@ async function standalone({ knownIds = '', isUpdateFrozen } = {}) {
   const reads = [];
   const session = 's'.repeat(64);
   const writes = [];
-  const workspace = { read: async (...args) => { reads.push(args[0]); return inner.read(...args); }, write: (...args) => { writes.push(args[0]); return inner.write(...args); } };
+  const loads = [];
+  const workspace = {
+    read: async (...args) => { reads.push(args[0]); return inner.read(...args); },
+    write: (...args) => { writes.push(args[0]); return inner.write(...args); },
+    load: (...args) => { loads.push('load'); return inner.load(...args); },
+    readBinary: (...args) => { loads.push(`file:${args[0]}`); return inner.readBinary(...args); },
+  };
   const ext = createLocalExtension({ workspace, sessionToken: session, version: '9.9.9', knownIds, ...(isUpdateFrozen ? { isUpdateFrozen } : {}) });
   const server = http.createServer(async (req, res) => { if (!await ext.handle(req, res, new URL(req.url, 'http://127.0.0.1'))) { res.statusCode = 404; res.end(); } });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
@@ -269,7 +275,27 @@ async function standalone({ knownIds = '', isUpdateFrozen } = {}) {
   const hold = () => { let release; const gate = new Promise(resolve => { release = resolve; }); ext.exclusive(() => gate); return release; };
   const stored = async () => JSON.parse(await inner.read(PAIRING_FILE) || '{"clients":[]}').clients;
   const close = () => new Promise(resolve => server.close(resolve));
-  return { ext, inner, reads, writes, call, start, approve, claim, pair, hold, stored, close };
+  // A POST whose body arrives in two parts: the headers and half the body now, the rest
+  // when finish() is called. The server has authorized the request by the time the first
+  // half is in, and then waits for the rest.
+  const streaming = (route, { token, body, origin = EXT }) => {
+    const text = JSON.stringify(body);
+    const half = Math.floor(text.length / 2);
+    const { port } = server.address();
+    let finish;
+    const response = new Promise((resolve, reject) => {
+      const req = http.request({ host: '127.0.0.1', port, path: route, method: 'POST', headers: { Origin: origin, Authorization: `Bearer ${token}`, 'Content-Type': 'application/json', 'Transfer-Encoding': 'chunked' } }, res => {
+        const chunks = [];
+        res.on('data', chunk => chunks.push(chunk));
+        res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, json: JSON.parse(Buffer.concat(chunks).toString('utf8') || 'null') }));
+      });
+      req.on('error', reject);
+      req.write(text.slice(0, half));
+      finish = () => req.end(text.slice(half));
+    });
+    return { response, finish: () => finish() };
+  };
+  return { ext, inner, reads, writes, loads, call, start, approve, claim, pair, hold, stored, close, streaming };
 }
 const until = async (check, what) => {
   for (let i = 0; i < 200; i++) { if (await check()) return; await new Promise(resolve => setTimeout(resolve, 10)); }
@@ -525,4 +551,68 @@ test('the reviewer demo needs no AI: its sample role matches the public test for
     await app.close();
     await rm(root, { recursive: true, force: true });
   }
+});
+
+// Round 3 audit (Codex P1): the browser and the freeze are checked again once the body has
+// arrived, right before the protected read or write.
+test('a browser revoked while its request body is still arriving gets 401 and reads nothing', async () => {
+  const s = await standalone();
+  try {
+    const token = await s.pair(EXT);
+    const [client] = await s.stored();
+    for (const [route, body] of [['/api/extension/match', { url: 'https://job-boards.greenhouse.io/acme/jobs/4012345' }], ['/api/extension/plan', { jobId: 'job-acme', fields: [{ key: 'a', label: 'Email', type: 'email' }] }], ['/api/extension/save-job', { company: 'Acme', title: 'Engineer', url: 'https://example.com/jobs/1', description: 'x'.repeat(200) }], ['/api/extension/submitted', { jobId: 'job-acme' }]]) {
+      const fresh = route === '/api/extension/match' ? token : await s.pair(EXT);
+      const [current] = await s.stored();
+      const before = s.reads.length;
+      const slow = s.streaming(route, { token: fresh, body });
+      // Authorized: the list was read and the lastUsedAt note handled.
+      await until(() => s.reads.length >= before + 2, `${route}: the request to be authorized`);
+      await new Promise(resolve => setTimeout(resolve, 30));
+      const revoked = await s.call('POST', '/api/extension-pairing/revoke', { body: { clientId: current.id }, origin: null, ui: true });
+      assert.equal(revoked.json.removed, 1, route);
+      const writesBefore = s.writes.length;
+      slow.finish();
+      const result = await slow.response;
+      assert.equal(result.status, 401, `${route}: ${JSON.stringify(result.json)}`);
+      assert.equal(result.headers['access-control-allow-origin'], EXT, route);
+      assert.deepEqual(s.loads, [], `${route}: the workspace and files were never read`);
+      assert.equal(s.writes.length, writesBefore, `${route}: nothing written`);
+    }
+    assert.ok(client);
+  } finally { await s.close(); }
+});
+
+test('an update that starts while a request body is still arriving gets 409 UPDATE_IN_PROGRESS with CORS', async () => {
+  let frozen = false;
+  const s = await standalone({ isUpdateFrozen: () => frozen });
+  try {
+    const token = await s.pair(EXT);
+    for (const [route, body] of [['/api/extension/save-job', { company: 'Acme', title: 'Engineer', url: 'https://example.com/jobs/1', description: 'x'.repeat(200) }], ['/api/extension/submitted', { jobId: 'job-acme' }], ['/api/extension/plan', { jobId: 'job-acme', fields: [{ key: 'a', label: 'Email', type: 'email' }] }]]) {
+      frozen = false;
+      const before = s.reads.length;
+      const slow = s.streaming(route, { token, body });
+      await until(() => s.reads.length >= before + 1, `${route}: the request to be authorized`);
+      await new Promise(resolve => setTimeout(resolve, 30));
+      frozen = true;
+      const writesBefore = s.writes.length;
+      slow.finish();
+      const result = await slow.response;
+      assert.equal(result.status, 409, `${route}: ${JSON.stringify(result.json)}`);
+      assert.deepEqual(result.json, { error: 'Plainhand is updating right now. Wait a moment and try again.', code: 'UPDATE_IN_PROGRESS' }, route);
+      assert.equal(result.headers['access-control-allow-origin'], EXT, `${route}: the extension can read why`);
+      assert.deepEqual(s.loads, [], `${route}: nothing was read or run`);
+      assert.equal(s.writes.length, writesBefore, `${route}: nothing written`);
+    }
+    // Pairing changes that arrive as the update starts are refused too.
+    frozen = false;
+    const verifier = 'f'.repeat(43);
+    const requestId = await s.start(OTHER_EXT, verifier);
+    frozen = true;
+    assert.equal((await s.approve(requestId)).status, 409, 'approve while updating');
+    const [client] = await s.stored();
+    const revoke = await s.call('POST', '/api/extension-pairing/revoke', { body: { clientId: client.id }, origin: null, ui: true });
+    assert.equal(revoke.status, 409);
+    assert.equal(revoke.json.code, 'UPDATE_IN_PROGRESS');
+    assert.equal((await s.stored()).length, 1, 'still connected');
+  } finally { await s.close(); }
 });

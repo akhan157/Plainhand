@@ -26,9 +26,13 @@
 //   runs one at a time and re-reads the file first, so two browsers connecting at once
 //   both stay connected and a revoked browser can never be written back. Every bearer
 //   check also confirms the browser inside that lock, so a request that was in flight
-//   when its browser was revoked is refused.
+//   when its browser was revoked is refused. Once a request's body has arrived, and
+//   right before it reads a file or the workspace, the browser is confirmed again
+//   (isStillAuthorized), so a revoke that lands while a slow body streams in still wins.
 // - While Plainhand updates itself (isUpdateFrozen), authenticated reads still work but
-//   write nothing, and every other extension request gets 409 UPDATE_IN_PROGRESS.
+//   write nothing, and every other extension request gets 409 UPDATE_IN_PROGRESS. That is
+//   checked again after the body arrives and inside the pairing lock, so an update that
+//   starts mid-request still writes nothing (pairing approve/decline/revoke included).
 // - The approval page shows the requesting extension's ID and says plainly when it is
 //   not a published Plainhand build (PLAINHAND_KNOWN_EXTENSION_IDS lists the published
 //   IDs, comma separated).
@@ -164,6 +168,17 @@ export function createLocalExtension({ workspace, registry, sessionToken, versio
     return { client };
   }
 
+  // Still connected, from the origin it was issued to, and not expired: read inside the
+  // lock, so a revoke or disconnect queued while this request's body was arriving wins.
+  function isStillAuthorized(clientId, origin) {
+    return exclusive(async () => {
+      const client = (await loadClients()).find(c => c.id === clientId);
+      return Boolean(client && (!origin || client.origin === origin) && Date.now() < expiresAt(client));
+    }).catch(() => false);
+  }
+  const writes = method => !['GET', 'HEAD', 'OPTIONS'].includes(method);
+  const UPDATING = { error: 'Plainhand is updating right now. Wait a moment and try again.', code: 'UPDATE_IN_PROGRESS' };
+
   function prune() {
     const now = Date.now();
     for (const [id, request] of pending) if (request.expiresAt <= now) pending.delete(id);
@@ -177,7 +192,7 @@ export function createLocalExtension({ workspace, registry, sessionToken, versio
     // While Plainhand updates itself nothing may be written. Answered here, with the
     // extension's CORS headers already set, so the extension can read why and say so.
     if (!['GET', 'HEAD'].includes(req.method) && isUpdateFrozen()) {
-      send(res, 409, { error: 'Plainhand is updating right now. Wait a moment and try again.', code: 'UPDATE_IN_PROGRESS' });
+      send(res, 409, UPDATING);
       return true;
     }
     const route = url.pathname.slice(EXTENSION_PREFIX.length);
@@ -203,6 +218,8 @@ export function createLocalExtension({ workspace, registry, sessionToken, versio
       if (route === 'pair/claim') {
         if (req.method !== 'POST') return send(res, 405, { error: 'Use POST.' }), true;
         const input = await readJson(req);
+        // An update that started while the body was arriving: nothing is issued or written.
+        if (isUpdateFrozen()) return send(res, 409, UPDATING), true;
         prune();
         const request = typeof input.requestId === 'string' ? pending.get(input.requestId) : null;
         if (!request) return send(res, 410, { error: 'That connection request expired. Click Connect to local Plainhand again.' }), true;
@@ -213,11 +230,14 @@ export function createLocalExtension({ workspace, registry, sessionToken, versio
         const token = randomBytes(32).toString('base64url');
         const now = Date.now();
         const extensionId = EXTENSION_ORIGIN.exec(request.origin)[2];
-        await exclusive(async () => {
+        const saved = await exclusive(async () => {
+          if (isUpdateFrozen()) return false;
           const clients = (await loadClients()).filter(c => c.origin !== request.origin).slice(-(MAX_CLIENTS - 1));
           clients.push({ id: randomBytes(8).toString('hex'), origin: request.origin, extensionId, browser: browserName(request.origin), verified: verified(extensionId), tokenHash: sha(token), createdAt: new Date(now).toISOString(), lastUsedAt: new Date(now).toISOString(), expiresAt: new Date(now + TOKEN_MS).toISOString() });
           await saveClients(clients);
+          return true;
         });
+        if (!saved) { pending.set(request.id, request); return send(res, 409, UPDATING), true; }
         send(res, 200, { status: 'connected', token, kind: 'local', version, expiresAt: new Date(now + TOKEN_MS).toISOString() });
         return true;
       }
@@ -225,16 +245,27 @@ export function createLocalExtension({ workspace, registry, sessionToken, versio
       if (!client) return send(res, 401, { error: expired ? EXPIRED : UNKNOWN, ...(expired ? { expired: true } : {}) }), true;
       if (route === 'disconnect') {
         if (req.method !== 'POST') return send(res, 405, { error: 'Use POST.' }), true;
-        await exclusive(async () => {
+        const done = await exclusive(async () => {
+          if (isUpdateFrozen()) return false;
           const clients = await loadClients();
           const keep = clients.filter(c => c.id !== client.id);
           if (keep.length !== clients.length) await saveClients(keep);
+          return true;
         });
+        if (!done) return send(res, 409, UPDATING), true;
         send(res, 200, { ok: true });
         return true;
       }
-      return handleExtensionApi(req, res, { userId: 'local', workspace, registry });
+      // Re-checked once the body has arrived and right before the read or write: a browser
+      // revoked, or an update started, while a slow body streamed in gets nothing.
+      const guard = async (route, method) => {
+        if (!await isStillAuthorized(client.id, origin)) return { status: 401, body: { error: UNKNOWN } };
+        if (writes(method) && isUpdateFrozen()) return { status: 409, body: UPDATING };
+        return null;
+      };
+      return handleExtensionApi(req, res, { userId: 'local', workspace, registry, guard });
     } catch (error) {
+      if (error?.code === 'UPDATE_IN_PROGRESS') { send(res, 409, UPDATING); return true; }
       send(res, error.status || 400, { error: error.status ? error.message : 'Something went wrong in Plainhand. Try again.' });
       return true;
     }
@@ -271,6 +302,9 @@ export function createLocalExtension({ workspace, registry, sessionToken, versio
       }
       if (req.method !== 'POST' || !/^application\/json\b/.test(req.headers['content-type'] || '')) { send(res, 415, { error: 'Send application/json.' }); return true; }
       const input = await readJson(req);
+      // Approve, decline and revoke change who can reach the workspace: never while
+      // Plainhand updates, including an update that started while the body arrived.
+      if (isUpdateFrozen()) { send(res, 409, UPDATING); return true; }
       if (route === '/approve' || route === '/deny') {
         const request = pending.get(input.requestId);
         if (!request || request.status !== 'pending') { send(res, 410, { error: 'That connection request expired. Click Connect to local Plainhand in the extension again.' }); return true; }
@@ -280,18 +314,23 @@ export function createLocalExtension({ workspace, registry, sessionToken, versio
       }
       if (route === '/revoke') {
         const result = await exclusive(async () => {
+          if (isUpdateFrozen()) return 'frozen';
           const clients = await loadClients();
           const keep = input.all === true ? [] : clients.filter(c => c.id !== input.clientId);
           if (keep.length === clients.length && input.all !== true) return null;
           await saveClients(keep);
           return { keep, removed: clients.length - keep.length };
         });
+        if (result === 'frozen') { send(res, 409, UPDATING); return true; }
         if (!result) { send(res, 404, { error: 'That browser is not connected.' }); return true; }
         send(res, 200, { clients: result.keep.map(publicClient), removed: result.removed });
         return true;
       }
       send(res, 404, { error: 'Not found.' });
-    } catch (error) { send(res, error.status || 400, { error: error.message }); }
+    } catch (error) {
+      if (error?.code === 'UPDATE_IN_PROGRESS') send(res, 409, UPDATING);
+      else send(res, error.status || 400, { error: error.message });
+    }
     return true;
   }
 
