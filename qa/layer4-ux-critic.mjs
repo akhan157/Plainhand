@@ -156,8 +156,10 @@ export function parseVision(text) {
 
 const VISION_PROMPT = file => `You are a strict UX reviewer for Plainhand, a job-application app for non-technical people. Read the screenshot at ${file} and list real problems a first-time, non-technical user would hit: unreadable or overlapping text, cut-off buttons, confusing or technical wording, missing next step, broken layout, poor contrast. Severity: P0 = blocks the task or leaks private data; P1 = clearly broken or confusing; P2 = polish. Do not report taste. Reply with JSON only: {"findings":[{"severity":"P1","title":"...","detail":"..."}]}. Reply {"findings":[]} if nothing is wrong.`;
 
+// Returns how many captured screenshots the vision model actually reviewed.
 export async function vision(rec, captured, { cmd = process.env.QA_VISION_CMD || 'claude -p --output-format json --allowedTools Read', timeoutMs = 240000 } = {}) {
   const [bin, ...base] = cmd.split(/\s+/);
+  let reviewed = 0;
   for (const { where, file } of captured) {
     const output = await new Promise(resolve => {
       const child = spawn(bin, [...base, VISION_PROMPT(file)], { cwd: path.dirname(file), stdio: ['ignore', 'pipe', 'pipe'] });
@@ -173,8 +175,19 @@ export async function vision(rec, captured, { cmd = process.env.QA_VISION_CMD ||
     if (read.error) { rec.check(`vision.${where}.invalid-output`, false, `the vision model did not return valid {"findings":[...]} JSON (${read.error}): ${String(output.text || '').replace(/\s+/g, ' ').slice(0, 200)}`, { severity: 'P1', title: `vision review for ${where} returned unreadable output` }); continue; }
     const parsed = read.findings;
     rec.checks.push({ id: `vision.${where}`, ok: true, detail: `${parsed.length} findings` });
+    reviewed++;
     for (const x of parsed) rec.finding(x.severity, `vision.${where}.${x.title.toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 40)}`, `${where} (vision): ${x.title}`, x.detail || '');
   }
+  return reviewed;
+}
+
+// The vision-specific floor. The deterministic checks alone clear the Layer 4 check floor, so
+// a --vision run that reviewed no screenshot, or fewer than were captured, would otherwise
+// pass on them: it is a P1 instead. Returns the counts the summary records.
+export function visionFloor(rec, { captured = 0, reviewed = 0 } = {}) {
+  const ok = captured > 0 && reviewed > 0 && reviewed >= captured;
+  rec.check('vision.reviewed-all', ok, `the vision critic reviewed ${reviewed} of ${captured} captured screenshots`, { severity: 'P1', title: captured ? 'The vision critic did not review every captured screen' : 'No screens were captured for the vision critic to review' });
+  return { visionReviewed: reviewed, visionExpected: captured };
 }
 
 async function popupScreen(rec, shots, captured) {
@@ -208,6 +221,7 @@ export async function run({ vision: withVision = false, 'vision-cmd': visionCmd,
   const browser = await chromium.launch({ headless: true });
   const captured = [];
   const errors = [];
+  let visionSummary = {};
   try {
     for (const [size, viewport] of Object.entries(VIEWPORTS)) {
       for (const theme of ['light', 'dark']) {
@@ -243,9 +257,15 @@ export async function run({ vision: withVision = false, 'vision-cmd': visionCmd,
     await rec.step('extension-popup', () => popupScreen(rec, shots, captured));
     rec.check('no-page-errors', !errors.length, errors.slice(0, 5).join(' | '));
     rec.check('screens-captured', captured.length >= EXPECTED_SCREENS, `${captured.length} of ${EXPECTED_SCREENS} expected screens captured; skipped or failed screens are not reviewed`, { severity: 'P1', title: 'Some screens were never captured' });
-    if (withVision) await vision(rec, captured, visionCmd ? { cmd: visionCmd } : {});
+    if (withVision) {
+      const reviewed = await vision(rec, captured, visionCmd ? { cmd: visionCmd } : {});
+      visionSummary = visionFloor(rec, { captured: captured.length, reviewed });
+    }
   } finally { await browser.close(); await app.close(); await rm(root, { recursive: true, force: true }); }
-  return rec.result({ screenshots: path.relative(ROOT, shots), screens: captured.length, notes: [`${captured.length} screens captured to ${path.relative(ROOT, shots)} (desktop 1440×900, mobile 390×844, light and dark, extension popup 360×520).`] });
+  // A --vision run that never reached the review (a crash before it) still reports 0 reviewed.
+  if (withVision && !('visionReviewed' in visionSummary)) visionSummary = visionFloor(rec, { captured: captured.length, reviewed: 0 });
+  const visionNote = withVision ? [`Vision critic reviewed ${visionSummary.visionReviewed} of ${visionSummary.visionExpected} captured screens.`] : [];
+  return rec.result({ screenshots: path.relative(ROOT, shots), screens: captured.length, ...visionSummary, notes: [`${captured.length} screens captured to ${path.relative(ROOT, shots)} (desktop 1440×900, mobile 390×844, light and dark, extension popup 360×520).`, ...visionNote] });
 }
 
 if (isMain(import.meta.url)) {

@@ -401,3 +401,82 @@ test('duplicate-role safety net: a master row with the same dates and an employe
   const unrelated = [{ section: 'Experience', heading: { org: 'Globex', title: 'Accountant', location: '', dates: '2010 - 2012' }, text: '' }];
   assert.equal(completeMasterResume(sources, unrelated).added.length, 1);
 });
+
+// --- Round 3 audit: sequential same-year roles, CJK layouts, partner firms, places, months ---
+
+test('duplicate-role safety net keeps sequential same-year roles at one employer', () => {
+  const sources = [{ id: 'cv', text: 'EXPERIENCE\nEngineer, Acme, Jan 2023 - Mar 2023\nAnalyst, Acme, Apr 2023 - Jun 2023' }];
+  const master = [{ section: 'Experience', heading: { org: 'Acme', title: 'Engineer', location: '', dates: 'Jan 2023 - Mar 2023' }, text: '' }];
+  const report = masterCompleteness(sources, master);
+  assert.deepEqual(report.missing.filter(item => item.kind === 'role').map(item => item.title), ['Analyst']);
+  const done = completeMasterResume(sources, master);
+  assert.deepEqual(done.added.map(row => row.heading.title), ['Analyst'], 'the later role is added, not swallowed by the earlier one');
+  assert.equal(done.added[0].heading.dates, 'Apr 2023 - Jun 2023');
+  assert.equal(done.completeness.counts.roles.missing, 0);
+  // Different titles at one employer stay two jobs even when the years and the months agree.
+  const sameDatesOtherTitle = [{ section: 'Experience', heading: { org: 'Acme', title: 'Intern', location: '', dates: 'Apr 2023 - Jun 2023' }, text: '' }];
+  assert.equal(completeMasterResume([{ id: 'cv', text: 'EXPERIENCE\nSoftware Engineer, Acme, Apr 2023 - Jun 2023' }], sameDatesOtherTitle).added.length, 1);
+  // Different months with the same title are different stints, too.
+  const otherMonths = [{ section: 'Experience', heading: { org: 'Acme', title: 'Analyst', location: '', dates: 'Jan 2023 - Mar 2023' }, text: '' }];
+  assert.equal(completeMasterResume([{ id: 'cv', text: 'EXPERIENCE\nAnalyst, Acme, Apr 2023 - Jun 2023' }], otherMonths).added.length, 1);
+});
+
+test('duplicate-role safety net still suppresses the same job written with another location format', () => {
+  const sources = [{ id: 'cv', text: 'EXPERIENCE\nEngineer, Acme Rockets, Smallville, Jan 2023 - Mar 2023' }];
+  const master = [{ section: 'Experience', heading: { org: 'Acme Rockets', title: 'Engineer', location: 'Smallville, Kansas', dates: 'Jan 2023 – Mar 2023' }, text: '' }];
+  assert.equal(completeMasterResume(sources, master).added.length, 0);
+  // A year-only master row is the same job only when the titles agree.
+  const yearOnly = [{ section: 'Experience', heading: { org: 'Acme Rockets', title: 'Engineer', location: '', dates: '2023' }, text: '' }];
+  assert.equal(completeMasterResume(sources, yearOnly).added.length, 0);
+  const yearOnlyUntitled = [{ section: 'Experience', heading: { org: 'Acme Rockets', title: '', location: '', dates: '2023' }, text: '' }];
+  assert.equal(completeMasterResume(sources, yearOnlyUntitled).added.length, 1, 'an untitled row needs the exact same dates');
+});
+
+test('Japanese three-line roles and CJK section headings read like inline ones', () => {
+  for (const section of ['職歴', '職務経歴', '工作经历', '工作经验', '경력']) {
+    const text = `${section}\n株式会社サンプル\nシニアソフトウェアエンジニア\n2021年4月 - 現在\n- 決済APIのレイテンシを40%削減`;
+    const [found] = sourceRoleLines([{ id: 'cv', text }]);
+    assert.deepEqual(found.roles.map(({ org, title, dates }) => ({ org, title, dates })), [{ org: '株式会社サンプル', title: 'シニアソフトウェアエンジニア', dates: '4/2021 - Present' }], section);
+    // Under a recognized experience heading, the bullet is a result of that role.
+    assert.ok(masterCompleteness([{ id: 'cv', text }], []).results.some(item => item.text.includes('40%')), section);
+  }
+});
+
+test('employer-first partner firms and a firm on its own line stay one employer', () => {
+  assert.deepEqual(heading('Cravath, Swaine & Moore LLP, Associate, 2019 - 2022'), [{ org: 'Cravath, Swaine & Moore LLP', title: 'Associate', location: '', dates: '2019 - 2022' }]);
+  assert.deepEqual(heading('McKinsey & Co.\nBusiness Analyst\nJan 2017 - Jun 2019'), [{ org: 'McKinsey & Co.', title: 'Business Analyst', location: '', dates: 'Jan 2017 - Jun 2019' }]);
+  // Without a title on the line, an employer and its department are still not merged.
+  assert.deepEqual(splitTopLevelCommas('Acme, Sales & Marketing'), ['Acme', 'Sales & Marketing']);
+});
+
+test('a parenthesized phrase is a location only with positive evidence; a work mode after a title is a location', () => {
+  assert.deepEqual(heading('Engineer, Acme (Équipe Sécurité), 2020 - 2022'), [{ org: 'Acme (Équipe Sécurité)', title: 'Engineer', location: '', dates: '2020 - 2022' }]);
+  assert.deepEqual(heading('Engineer, Acme (Équipe Sécurité) — 2020 – 2022').map(role => role.location), ['']);
+  for (const place of ['東京', '大阪', '京都', '北京', '上海', '深圳', 'ソウル', '台北', '香港', 'São Paulo', 'München']) {
+    assert.deepEqual(heading(`Engineer, Acme (${place}) — 2020 – 2022`).map(role => role.location), [place], place);
+  }
+  assert.deepEqual(heading('Product Manager (Remote), Acme, 2020 - 2022'), [{ org: 'Acme', title: 'Product Manager', location: 'Remote', dates: '2020 - 2022' }]);
+  assert.deepEqual(heading('Acme\nProduct Manager (Hybrid)\n2020 - 2022'), [{ org: 'Acme', title: 'Product Manager', location: 'Hybrid', dates: '2020 - 2022' }]);
+  assert.deepEqual(heading('Senior Engineer (Backend), Acme, 2020 - 2022').map(role => role.title), ['Senior Engineer (Backend)'], 'a team after a title stays');
+});
+
+test('international City, Country locations are peeled off the employer', () => {
+  assert.deepEqual(heading('Engineer, Acme, La Paz, Bolivia, 2020 - 2022'), [{ org: 'Acme', title: 'Engineer', location: 'La Paz, Bolivia', dates: '2020 - 2022' }]);
+  assert.deepEqual(heading('Engineer, Acme, Lausanne, Switzerland, 2020 - 2022'), [{ org: 'Acme', title: 'Engineer', location: 'Lausanne, Switzerland', dates: '2020 - 2022' }]);
+  assert.deepEqual(heading('Engineer, Acme (La Paz, Bolivia) — 2020 – 2022'), [{ org: 'Acme', title: 'Engineer', location: 'La Paz, Bolivia', dates: '2020 – 2022' }]);
+  assert.deepEqual(heading('Engineer, Acme, Lausanne, 2020 - 2022'), [{ org: 'Acme', title: 'Engineer', location: 'Lausanne', dates: '2020 - 2022' }]);
+});
+
+test('French and Spanish month names read as dates', () => {
+  const month = text => masterCompleteness([{ id: 'cv', text: `EXPERIENCE\n${text}` }], []).roles.map(({ org, title, dates, start, startMonth, end, endMonth }) => ({ org, title, dates, start, startMonth, end, endMonth }));
+  assert.deepEqual(month('Engineer, Acme, sept. 2018 – juin 2021'), [{ org: 'Acme', title: 'Engineer', dates: 'sept. 2018 – juin 2021', start: 2018, startMonth: 9, end: 2021, endMonth: 6 }]);
+  assert.deepEqual(month('Engineer, Acme, ene 2019 – dic 2021'), [{ org: 'Acme', title: 'Engineer', dates: 'ene 2019 – dic 2021', start: 2019, startMonth: 1, end: 2021, endMonth: 12 }]);
+  for (const [text, startMonth, endMonth] of [['févr. 2018 – août 2021', 2, 8], ['janv. 2018 – juil. 2021', 1, 7], ['avr 2018 – mai 2021', 4, 5], ['abr 2018 – ago 2021', 4, 8], ['mars 2018 – déc. 2021', 3, 12]]) {
+    assert.deepEqual(month(`Engineer, Acme, ${text}`).map(role => [role.startMonth, role.endMonth]), [[startMonth, endMonth]], text);
+  }
+  // The master row keeps the source's own words and still satisfies the role.
+  const sources = [{ id: 'cv', text: 'EXPERIENCE\nEngineer, Acme, sept. 2018 – juin 2021' }];
+  const done = completeMasterResume(sources, []);
+  assert.equal(done.added[0].heading.dates, 'sept. 2018 – juin 2021');
+  assert.equal(done.completeness.counts.roles.missing, 0);
+});

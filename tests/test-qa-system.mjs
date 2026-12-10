@@ -11,10 +11,10 @@ import { spawn } from 'node:child_process';
 import { chromium } from 'playwright';
 import { scanJargon, createRecorder, enforceMinChecks, LAYER_MIN_CHECKS } from '../qa/lib/common.mjs';
 import { importInvariants, contactInvariants, errorMessageInvariants, manifestInvariants, remoteCodeInvariants, contentScriptInvariants, workerInvariants, portalInvariants, postingReadProbe, postingReadInvariants, fillTrapProbe, fillTrapInvariants } from '../qa/layer1-corpus.mjs';
-import { classifyError, jobContractProblems, classifyReach, classifyFormRow, boardResult, recordCanary, summarize, postingFinderFindings, strictReachabilityFindings } from '../qa/layer2-live-canaries.mjs';
+import { classifyError, jobContractProblems, classifyReach, classifyFormRow, boardResult, recordCanary, summarize, postingFinderFindings, strictReachabilityFindings, strictFormChallengeFindings } from '../qa/layer2-live-canaries.mjs';
 import { personaAgent, PERSONAS, iframeProbeChecks } from '../qa/layer3-e2e-personas.mjs';
-import { measurePage, uxFindings, parseVision, readVision, vision, SCREENS, SCREEN_HEADINGS, EXPECTED_SCREENS } from '../qa/layer4-ux-critic.mjs';
-import { scorecard, parseLayers, layerMinChecks } from '../qa/run-qa.mjs';
+import { measurePage, uxFindings, parseVision, readVision, vision, visionFloor, SCREENS, SCREEN_HEADINGS, EXPECTED_SCREENS } from '../qa/layer4-ux-critic.mjs';
+import { scorecard, parseLayers, layerMinChecks, validateRunArgs } from '../qa/run-qa.mjs';
 import { ATS_FIXTURES, EXTENSION_FORM } from '../qa/fixtures/ats-fixtures.mjs';
 import { careerGaps } from '../plainhand/career-gaps.mjs';
 import { fixtureAgent } from '../plainhand/test-fixtures.mjs';
@@ -346,6 +346,82 @@ test('the scorecard fails on P0/P1 and passes with P2 only; jargon scan ignores 
   assert.match(markdown, /Gate: FAIL/);
   assert.deepEqual(scanJargon('Your application was recorded. Nothing was sent.'), []);
   assert.deepEqual(scanJargon('Loaded {"ok":true,"jobs":[1,2]}').map(h => h.id), ['raw-json']);
+});
+
+// --- Round 3 audit: --vision without Layer 4, the vision floor, challenge forms ---
+
+const runQaChild = args => new Promise(resolve => {
+  const child = spawn(process.execPath, [path.join(ROOT, 'qa/run-qa.mjs'), ...args], { cwd: ROOT, stdio: ['ignore', 'pipe', 'pipe'] });
+  let log = '';
+  child.stdout.on('data', d => { log += d; });
+  child.stderr.on('data', d => { log += d; });
+  child.on('close', code => resolve({ code, log }));
+});
+
+test('the runner rejects --vision when Layer 4 is not selected, instead of passing without a visual review', async () => {
+  assert.throws(() => validateRunArgs({ layers: '1', vision: true }), /Layer 4/);
+  assert.throws(() => validateRunArgs({ layers: '1,3', 'vision-cmd': 'claude -p' }), /Layer 4/);
+  assert.deepEqual(validateRunArgs({ layers: '1,4', vision: true }), [1, 4]);
+  assert.deepEqual(validateRunArgs({ vision: true }), [1, 3, 4]);
+  const out = await mkdtemp(path.join(tmpdir(), 'plainhand-qa-vision-layers-'));
+  try {
+    for (const args of [['--layers', '1', '--vision'], ['--layers', '1', '--vision-cmd', 'claude -p']]) {
+      const { code, log } = await runQaChild([...args, '--out', out]);
+      assert.equal(code, 1, log);
+      assert.match(log, /does not run Layer 4/);
+      assert.doesNotMatch(log, /QA gate: PASS/);
+    }
+    await assert.rejects(readFile(path.join(out, 'qa-report.json')), 'no report (and no "vision: true") is written for an invalid run');
+  } finally { await rm(out, { recursive: true, force: true }); }
+});
+
+test('Layer 4: a --vision run that reviewed no screenshot, or fewer than were captured, fails with a P1', () => {
+  const deterministic = rec => { for (let i = 0; i < LAYER_MIN_CHECKS[4] + 5; i++) rec.check(`screen.${i}`, true); };
+  for (const [captured, reviewed] of [[51, 0], [51, 50], [0, 0]]) {
+    const rec = createRecorder(4, 'x', 'deterministic+vision', { minChecks: LAYER_MIN_CHECKS[4] });
+    deterministic(rec);
+    const summary = visionFloor(rec, { captured, reviewed });
+    const result = rec.result(summary);
+    assert.ok(result.checks.length >= LAYER_MIN_CHECKS[4], 'the deterministic floor alone is met');
+    assert.equal(result.passed, false, `${reviewed} of ${captured}`);
+    assert.equal(result.findings.find(f => f.id === '4.vision.reviewed-all')?.severity, 'P1');
+    assert.deepEqual([result.visionReviewed, result.visionExpected], [reviewed, captured]);
+    assert.equal(scorecard([result]).json.layers[0].visionReviewed, reviewed, 'the scorecard records the vision counts');
+  }
+  const full = createRecorder(4, 'x', 'deterministic+vision', { minChecks: LAYER_MIN_CHECKS[4] });
+  deterministic(full);
+  assert.equal(full.result(visionFloor(full, { captured: 51, reviewed: 51 })).passed, true);
+});
+
+test('Layer 4: vision() counts only the screenshots it actually reviewed', async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'plainhand-qa-vision-count-'));
+  try {
+    const screens = [{ where: 'a', file: path.join(dir, 'a.png') }, { where: 'b', file: path.join(dir, 'b.png') }];
+    const ok = createRecorder(4, 'x');
+    assert.equal(await vision(ok, screens, { cmd: `${process.execPath} -e process.stdout.write('{"findings":[]}')`, timeoutMs: 20000 }), 2);
+    const broken = createRecorder(4, 'x');
+    assert.equal(await vision(broken, screens, { cmd: `${process.execPath} -e process.exit(3)`, timeoutMs: 20000 }), 0);
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+test('Layer 2: a form seen behind a challenge is blocked, never an extraction pass, and P1 in strict mode', () => {
+  const row = { portal: 'workday', opened: true, required: 2, planned: 3, flagged: 0, posting: { url: 'https://x.wd1.myworkdayjobs.com/job/1' } };
+  for (const observation of ['challenge', 'captcha', 'blocked', 'bot-check']) {
+    const c = classifyFormRow({ ...row, observation, fields: 5 });
+    assert.notEqual(c.status, 'pass', observation);
+    assert.notEqual(c.extraction, 'pass', observation);
+    assert.equal(c.status, 'blocked', observation);
+  }
+  const challenged = classifyFormRow({ ...row, observation: 'challenge', fields: 5 });
+  // Non-strict: a P2 blocked finding, never a silent pass.
+  const rec = createRecorder(2, 'x');
+  recordCanary(rec, challenged);
+  assert.deepEqual(rec.findings.map(f => f.severity), ['P2']);
+  assert.equal(rec.checks.find(c => c.id === challenged.id).ok, false);
+  // Strict: a P1.
+  const strict = strictFormChallengeFindings([challenged]);
+  assert.deepEqual(strict.map(f => [f.id, f.severity]), [['ats-form.workday.strict-challenge', 'P1']]);
+  assert.deepEqual(strictFormChallengeFindings([classifyFormRow({ ...row, observation: 'ready', fields: 9 })]), []);
 });
 
 if (process.env.QA_SELFTEST_QUICK !== '1') {

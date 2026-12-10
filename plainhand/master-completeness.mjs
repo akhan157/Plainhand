@@ -76,8 +76,10 @@ const allNumbers = text => new Set((String(text || '').match(/\d[\d,]*(?:\.\d+)?
 const isNumberBearing = text => !CONTACT.test(text) && numbersOf(text).length > 0;
 
 // A line that is only a section label ("Experience", "## Certifications:").
-const SECTION_EXPERIENCE = /^(?:(?:professional |work |relevant |career |employment )?experience|employment(?: history| record)?|work history|career history|professional history|positions held)$/;
-const SECTION_EDUCATION = /^(?:education|training|education (?:&|and) training|academic (?:qualifications?|background|profile|record)|educational (?:qualifications?|background)|qualifications|education (?:&|and) (?:licen[cs]es?|certifications?|credentials)|education,? (?:certifications?|licen[cs]es?) (?:&|and) [a-z ]+)$/;
+// Japanese, Chinese and Korean resumes head their sections in their own script (職歴, 職務経歴,
+// 工作经历, 工作经验, 경력; 学歴, 教育背景, 학력).
+const SECTION_EXPERIENCE = /^(?:(?:professional |work |relevant |career |employment )?experience|employment(?: history| record)?|work history|career history|professional history|positions held|職歴|職務経歴|職務経歴書|工作经历|工作經歷|工作经验|工作經驗|경력|경력 사항|경력사항)$/u;
+const SECTION_EDUCATION = /^(?:学歴|教育背景|教育经历|教育經歷|학력|education|training|education (?:&|and) training|academic (?:qualifications?|background|profile|record)|educational (?:qualifications?|background)|qualifications|education (?:&|and) (?:licen[cs]es?|certifications?|credentials)|education,? (?:certifications?|licen[cs]es?) (?:&|and) [a-z ]+)$/;
 const SECTION_CREDENTIALS = /^(?:certifications?|licen[cs]e?s?|licenses? (?:&|and) certifications?|certifications? (?:&|and) licen[cs]es?|certificates?|credentials?|professional (?:certifications?|licen[cs]es?))$/;
 // Sections whose lines are results, not roles or degrees: a publications or patents list, awards,
 // teaching and service, activities, projects. Their lines can state numbers a master must keep.
@@ -129,7 +131,22 @@ const dateField = value => String(value ?? '').replace(/[.,;]+$/, '');
 // employer. A line that cannot be read with confidence is not a role: a heading the
 // sources do not clearly state must never become a row the master is required to hold.
 // ---------------------------------------------------------------------------
-const MONTH_RE = '(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\\.?';
+// English, French and Spanish month names and abbreviations ("sept. 2018 – juin 2021",
+// "ene 2019 – dic 2021"). The date parser knows English months only, so a heading's
+// dates are read through englishMonths() before parseDates sees them; the date field
+// itself keeps the words the source used.
+// English stems take any ending as before ("Sept", "September", "février" is not one); the
+// French and Spanish forms the English stems do not cover are listed whole, so a word that
+// merely starts like one ("Abroad 2019", "Main 2019") is not a date.
+const MONTH_RE = '(?:(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*|f[ée]vr?(?:ier)?|avr(?:il)?|mai|juin|juil(?:let)?|ao[uû]t|d[ée]c(?:embre)?|ene(?:ro)?|abr(?:il)?|ago(?:sto)?|set(?:iembre)?|dic(?:iembre)?)\\.?';
+const LOCAL_MONTH = new RegExp(`(?<![a-zà-öø-ÿ])${MONTH_RE}(?![a-zà-öø-ÿ])`, 'gi');
+const MONTH_PREFIXES = [
+  [/^(?:jan|ene)/, 'Jan'], [/^(?:feb|f[ée]v)/, 'Feb'], [/^mar/, 'Mar'], [/^(?:apr|avr|abr)/, 'Apr'],
+  [/^ma[iy]/, 'May'], [/^(?:juin|jun)/, 'Jun'], [/^(?:juil|jul)/, 'Jul'], [/^(?:aug|ao[uû]|ago)/, 'Aug'],
+  [/^(?:sep|set)/, 'Sep'], [/^oct/, 'Oct'], [/^nov/, 'Nov'], [/^(?:dec|d[ée]c|dic)/, 'Dec'],
+];
+const englishMonth = word => MONTH_PREFIXES.find(([prefix]) => prefix.test(word.toLowerCase()))?.[1] || word;
+const englishMonths = text => String(text ?? '').replace(LOCAL_MONTH, englishMonth);
 const YEAR_RE = '(?:19|20)\\d{2}';
 const POINT_RE = `(?:${MONTH_RE}\\s+${YEAR_RE}|(?:0?[1-9]|1[0-2])[/.]${YEAR_RE}|${YEAR_RE})`;
 const END_RE = `(?:${POINT_RE}|present|current|now|ongoing|today)`;
@@ -167,7 +184,7 @@ const bulletLine = raw => /^\s*(?:[•·▪◦‣●■○*]|[-–—]\s)\s*\S/.
 const CJK_TITLE = /(?:エンジニア|マネージャー|マネジャー|ディレクター|コンサルタント|アナリスト|デザイナー|プログラマー|リーダー|スペシャリスト|アーキテクト|プロデューサー|インターン|開発者|技術者|研究員|部長|課長|係長|主任|社長|取締役|執行役員|工程师|经理|總監|总监|研究员|엔지니어|매니저|개발자|디자이너)/u;
 const titleish = text => TITLE_WORD.test(String(text || '')) || CJK_TITLE.test(String(text || ''));
 const wordsOf = text => String(text || '').split(/\s+/).filter(Boolean);
-const containsDates = text => [...String(text || '').matchAll(DATES_RE)].some(match => parseDates(match[0]));
+const containsDates = text => [...String(text || '').matchAll(DATES_RE)].some(match => readDates(match[0]));
 const SEPARATOR_BEFORE = /[|,;·•—–(\[-]\s*$/;
 const SEPARATOR_AFTER = /^\s*[|,;·•—–)\]-]/;
 
@@ -182,12 +199,14 @@ const cjkDates = text => String(text || '')
   .replace(/((?:19|20)\d{2})\s*年/gu, '$1')
   .replace(/\s*[～〜~]\s*/gu, ' - ')
   .replace(/(?:現在まで|現在|現職|至今|在職中|현재)/gu, 'Present');
+// A heading's date field as the date parser reads it: East Asian and French/Spanish forms in English.
+const readDates = value => parseDates(englishMonths(cjkDates(value)));
 function splitDates(line) {
   const text = cjkDates(line);
-  const found = [...text.matchAll(DATES_RE)].filter(match => parseDates(match[0]));
+  const found = [...text.matchAll(DATES_RE)].filter(match => readDates(match[0]));
   for (const match of found.reverse()) {
     const before = text.slice(0, match.index), after = text.slice(match.index + match[0].length);
-    const ranged = Boolean(parseDates(match[0])) && (match[0].match(new RegExp(POINT_RE, 'gi')) || []).length + (/present|current|now|ongoing|today/i.test(match[0]) ? 1 : 0) >= 2 || /^[a-z]+\.?\s*[-–—]/i.test(match[0]);
+    const ranged = Boolean(readDates(match[0])) && (match[0].match(new RegExp(POINT_RE, 'gi')) || []).length + (/present|current|now|ongoing|today/i.test(match[0]) ? 1 : 0) >= 2 || /^[a-z]+\.?\s*[-–—]/i.test(match[0]);
     const atEnd = !after.replace(/[\s).,;\]]+/g, ''), atStart = !before.replace(/[\s([]+/g, '');
     const marked = SEPARATOR_BEFORE.test(before) || SEPARATOR_AFTER.test(after);
     if (ranged ? !(atEnd || atStart || marked) : !marked) continue;
@@ -200,11 +219,15 @@ function splitDates(line) {
 const CONNECTOR = /^(?:of|and|the|for|at|in|on|de|la|du|van|von|&|to|a|an)$/i;
 function looksLikeHeadingText(text) {
   const value = clean(text);
-  if (!value || value.length > 110 || /[.:;!?]$/.test(value) || CONTACT.test(value) || sectionOf(value)) return false;
+  // A line that ends a sentence is not a heading, but an employer ending in its entity
+  // suffix ("McKinsey & Co.", "Acme, Inc.") is.
+  if (!value || value.length > 110 || (/[.:;!?]$/.test(value) && !(/\.$/.test(value) && ENDS_WITH_ENTITY.test(value))) || CONTACT.test(value) || sectionOf(value)) return false;
   const words = wordsOf(value);
   if (words.length > 12) return false;
-  const letters = words.filter(word => /[A-Za-z]/.test(word) && !CONNECTOR.test(word));
-  return letters.length > 0 && letters.filter(word => /^[^a-z]*[A-Z0-9]/.test(word)).length / letters.length >= 0.6;
+  // Unicode-aware: a Japanese employer or title line ("株式会社サンプル") has letters but no case,
+  // so an uncased letter counts like a capital; only a lowercase start reads as prose.
+  const letters = words.filter(word => /\p{L}/u.test(word) && !CONNECTOR.test(word));
+  return letters.length > 0 && letters.filter(word => /^[^\p{L}\p{N}]*[\p{Lu}\p{Lt}\p{Lo}\p{N}]/u.test(word)).length / letters.length >= 0.6;
 }
 
 // Comma-separated heading parts, split only at bracket depth zero so "Acme Corp (San
@@ -243,7 +266,9 @@ function mergePartnerFirms(parts) {
     let start = i;
     while (start > 0 && SURNAME.test(out[start - 1]) && !titleish(out[start - 1]) && !knownPlace(out[start - 1])) start--;
     if (start === i) continue;
-    if (!out.slice(0, start).some(titleish)) continue;
+    // The title may come before the firm ("Associate, Cravath, Swaine & Moore LLP") or after
+    // it ("Cravath, Swaine & Moore LLP, Associate"); either way the firm is never cut into it.
+    if (!out.slice(0, start).some(titleish) && !out.slice(i + 1).some(titleish)) continue;
     out.splice(start, i - start + 1, out.slice(start, i + 1).join(', '));
     i = start;
   }
@@ -256,8 +281,11 @@ function mergePartnerFirms(parts) {
 // work mode, a city before a known country, or the field after a corporate entity
 // ("Tata Consultancy Services Pvt. Ltd., Pune").
 const WORK_MODES = new Set(['remote', 'hybrid', 'on-site', 'onsite', 'on site', 'in-office', 'in office', 'wfh', 'remote-first', 'fully remote', 'distributed']);
-const COUNTRIES = new Set(['usa', 'us', 'u.s.', 'u.s.a.', 'united states', 'united states of america', 'uk', 'u.k.', 'united kingdom', 'great britain', 'england', 'scotland', 'wales', 'northern ireland', 'ireland', 'canada', 'mexico', 'brazil', 'argentina', 'chile', 'colombia', 'peru', 'uruguay', 'germany', 'deutschland', 'france', 'spain', 'españa', 'portugal', 'italy', 'italia', 'netherlands', 'the netherlands', 'holland', 'belgium', 'luxembourg', 'switzerland', 'schweiz', 'suisse', 'austria', 'österreich', 'sweden', 'norway', 'denmark', 'finland', 'iceland', 'poland', 'czech republic', 'czechia', 'slovakia', 'hungary', 'romania', 'bulgaria', 'greece', 'croatia', 'serbia', 'slovenia', 'estonia', 'latvia', 'lithuania', 'ukraine', 'turkey', 'türkiye', 'israel', 'uae', 'u.a.e.', 'united arab emirates', 'saudi arabia', 'qatar', 'egypt', 'morocco', 'nigeria', 'kenya', 'ghana', 'south africa', 'india', 'pakistan', 'bangladesh', 'sri lanka', 'nepal', 'china', 'prc', 'hong kong', 'taiwan', 'japan', 'south korea', 'korea', 'singapore', 'malaysia', 'indonesia', 'philippines', 'thailand', 'vietnam', 'viet nam', 'australia', 'new zealand', 'eu', 'europe', 'emea', 'apac', 'latam', 'north america', 'asia', 'africa', 'middle east', '日本', '中国', '韓国', '한국', '台湾']);
-const CITIES = new Set(['new york', 'new york city', 'nyc', 'sf', 'la', 'dc', 'san francisco', 'bay area', 'sf bay area', 'los angeles', 'chicago', 'boston', 'seattle', 'austin', 'denver', 'atlanta', 'miami', 'dallas', 'houston', 'phoenix', 'philadelphia', 'washington', 'washington dc', 'washington, d.c.', 'san jose', 'san diego', 'mountain view', 'palo alto', 'menlo park', 'sunnyvale', 'cupertino', 'redmond', 'portland', 'minneapolis', 'pittsburgh', 'detroit', 'nashville', 'raleigh', 'salt lake city', 'toronto', 'vancouver', 'montreal', 'montréal', 'ottawa', 'calgary', 'waterloo', 'mexico city', 'são paulo', 'sao paulo', 'rio de janeiro', 'buenos aires', 'santiago', 'bogotá', 'bogota', 'lima', 'london', 'manchester', 'edinburgh', 'glasgow', 'cambridge', 'oxford', 'bristol', 'birmingham', 'leeds', 'belfast', 'dublin', 'cork', 'paris', 'lyon', 'marseille', 'toulouse', 'berlin', 'munich', 'münchen', 'muenchen', 'hamburg', 'frankfurt', 'cologne', 'köln', 'stuttgart', 'düsseldorf', 'dusseldorf', 'amsterdam', 'rotterdam', 'the hague', 'eindhoven', 'utrecht', 'brussels', 'antwerp', 'zurich', 'zürich', 'geneva', 'genève', 'basel', 'lausanne', 'bern', 'vienna', 'wien', 'madrid', 'barcelona', 'valencia', 'lisbon', 'lisboa', 'porto', 'milan', 'milano', 'rome', 'roma', 'turin', 'stockholm', 'gothenburg', 'oslo', 'copenhagen', 'helsinki', 'warsaw', 'kraków', 'krakow', 'wrocław', 'wroclaw', 'prague', 'budapest', 'bucharest', 'athens', 'istanbul', 'kyiv', 'kiev', 'tel aviv', 'jerusalem', 'haifa', 'dubai', 'abu dhabi', 'riyadh', 'doha', 'cairo', 'lagos', 'nairobi', 'cape town', 'johannesburg', 'bangalore', 'bengaluru', 'mumbai', 'bombay', 'delhi', 'new delhi', 'gurgaon', 'gurugram', 'noida', 'hyderabad', 'chennai', 'pune', 'kolkata', 'ahmedabad', 'kochi', 'jaipur', 'chandigarh', 'karachi', 'lahore', 'dhaka', 'colombo', 'beijing', 'shanghai', 'shenzhen', 'guangzhou', 'hangzhou', 'chengdu', 'taipei', 'tokyo', 'osaka', 'kyoto', 'yokohama', 'seoul', 'busan', 'kuala lumpur', 'jakarta', 'manila', 'bangkok', 'ho chi minh city', 'hanoi', 'sydney', 'melbourne', 'brisbane', 'perth', 'adelaide', 'canberra', 'auckland', 'wellington', '東京', '大阪', '京都', '横浜', '名古屋', '福岡', '札幌', '北京', '上海', '深圳', '서울']);
+const COUNTRIES = new Set(['usa', 'us', 'u.s.', 'u.s.a.', 'united states', 'united states of america', 'uk', 'u.k.', 'united kingdom', 'great britain', 'england', 'scotland', 'wales', 'northern ireland', 'ireland', 'canada', 'mexico', 'brazil', 'argentina', 'chile', 'colombia', 'peru', 'uruguay', 'germany', 'deutschland', 'france', 'spain', 'españa', 'portugal', 'italy', 'italia', 'netherlands', 'the netherlands', 'holland', 'belgium', 'luxembourg', 'switzerland', 'schweiz', 'suisse', 'austria', 'österreich', 'sweden', 'norway', 'denmark', 'finland', 'iceland', 'poland', 'czech republic', 'czechia', 'slovakia', 'hungary', 'romania', 'bulgaria', 'greece', 'croatia', 'serbia', 'slovenia', 'estonia', 'latvia', 'lithuania', 'ukraine', 'turkey', 'türkiye', 'israel', 'uae', 'u.a.e.', 'united arab emirates', 'saudi arabia', 'qatar', 'egypt', 'morocco', 'nigeria', 'kenya', 'ghana', 'south africa', 'india', 'pakistan', 'bangladesh', 'sri lanka', 'nepal', 'china', 'prc', 'hong kong', 'taiwan', 'japan', 'south korea', 'korea', 'singapore', 'malaysia', 'indonesia', 'philippines', 'thailand', 'vietnam', 'viet nam', 'australia', 'new zealand', 'eu', 'europe', 'emea', 'apac', 'latam', 'north america', 'asia', 'africa', 'middle east', '日本', '中国', '韓国', '한국', '台湾',
+  // Latin America, the Caribbean, the rest of Europe and Asia, Africa and Oceania, plus local spellings.
+  'bolivia', 'ecuador', 'venezuela', 'paraguay', 'costa rica', 'panama', 'panamá', 'guatemala', 'honduras', 'el salvador', 'nicaragua', 'dominican republic', 'república dominicana', 'puerto rico', 'cuba', 'jamaica', 'trinidad and tobago', 'bahamas', 'barbados', 'belize', 'haiti', 'guyana', 'suriname', 'méxico', 'brasil', 'perú', 'cyprus', 'malta', 'monaco', 'liechtenstein', 'andorra', 'albania', 'bosnia and herzegovina', 'montenegro', 'north macedonia', 'kosovo', 'moldova', 'belarus', 'russia', 'russian federation', 'georgia', 'armenia', 'azerbaijan', 'kazakhstan', 'uzbekistan', 'kyrgyzstan', 'mongolia', 'iran', 'iraq', 'lebanon', 'kuwait', 'bahrain', 'oman', 'afghanistan', 'myanmar', 'cambodia', 'laos', 'brunei', 'bhutan', 'maldives', 'papua new guinea', 'fiji', 'algeria', 'tunisia', 'ethiopia', 'tanzania', 'uganda', 'rwanda', 'senegal', 'ivory coast', "côte d'ivoire", 'cameroon', 'zimbabwe', 'zambia', 'botswana', 'namibia', 'mozambique', 'angola', 'madagascar', 'mauritius', 'drc', 'burkina faso', 'benin', 'togo', 'sierra leone', 'liberia', 'malawi', 'gabon', 'suiza', 'svizzera', 'españa', 'deutschland', '香港', '台灣', '新加坡', '美国', '美國', '英国', '대한민국', '미국']);
+const CITIES = new Set(['new york', 'new york city', 'nyc', 'sf', 'la', 'dc', 'san francisco', 'bay area', 'sf bay area', 'los angeles', 'chicago', 'boston', 'seattle', 'austin', 'denver', 'atlanta', 'miami', 'dallas', 'houston', 'phoenix', 'philadelphia', 'washington', 'washington dc', 'washington, d.c.', 'san jose', 'san diego', 'mountain view', 'palo alto', 'menlo park', 'sunnyvale', 'cupertino', 'redmond', 'portland', 'minneapolis', 'pittsburgh', 'detroit', 'nashville', 'raleigh', 'salt lake city', 'toronto', 'vancouver', 'montreal', 'montréal', 'ottawa', 'calgary', 'waterloo', 'mexico city', 'são paulo', 'sao paulo', 'rio de janeiro', 'buenos aires', 'santiago', 'bogotá', 'bogota', 'lima', 'london', 'manchester', 'edinburgh', 'glasgow', 'cambridge', 'oxford', 'bristol', 'birmingham', 'leeds', 'belfast', 'dublin', 'cork', 'paris', 'lyon', 'marseille', 'toulouse', 'berlin', 'munich', 'münchen', 'muenchen', 'hamburg', 'frankfurt', 'cologne', 'köln', 'stuttgart', 'düsseldorf', 'dusseldorf', 'amsterdam', 'rotterdam', 'the hague', 'eindhoven', 'utrecht', 'brussels', 'antwerp', 'zurich', 'zürich', 'geneva', 'genève', 'basel', 'lausanne', 'bern', 'vienna', 'wien', 'madrid', 'barcelona', 'valencia', 'lisbon', 'lisboa', 'porto', 'milan', 'milano', 'rome', 'roma', 'turin', 'stockholm', 'gothenburg', 'oslo', 'copenhagen', 'helsinki', 'warsaw', 'kraków', 'krakow', 'wrocław', 'wroclaw', 'prague', 'budapest', 'bucharest', 'athens', 'istanbul', 'kyiv', 'kiev', 'tel aviv', 'jerusalem', 'haifa', 'dubai', 'abu dhabi', 'riyadh', 'doha', 'cairo', 'lagos', 'nairobi', 'cape town', 'johannesburg', 'bangalore', 'bengaluru', 'mumbai', 'bombay', 'delhi', 'new delhi', 'gurgaon', 'gurugram', 'noida', 'hyderabad', 'chennai', 'pune', 'kolkata', 'ahmedabad', 'kochi', 'jaipur', 'chandigarh', 'karachi', 'lahore', 'dhaka', 'colombo', 'beijing', 'shanghai', 'shenzhen', 'guangzhou', 'hangzhou', 'chengdu', 'taipei', 'tokyo', 'osaka', 'kyoto', 'yokohama', 'seoul', 'busan', 'kuala lumpur', 'jakarta', 'manila', 'bangkok', 'ho chi minh city', 'hanoi', 'sydney', 'melbourne', 'brisbane', 'perth', 'adelaide', 'canberra', 'auckland', 'wellington', '東京', '大阪', '京都', '横浜', '名古屋', '福岡', '札幌', '北京', '上海', '深圳', '서울',
+  'la paz', 'santa cruz', 'cochabamba', 'quito', 'guayaquil', 'caracas', 'asunción', 'asuncion', 'montevideo', 'medellín', 'medellin', 'cali', 'guadalajara', 'monterrey', 'panama city', 'san josé', 'havana', 'santo domingo', 'san juan', 'valparaíso', 'córdoba', 'cordoba', 'rosario', 'brasília', 'brasilia', 'belo horizonte', 'curitiba', 'porto alegre', 'recife', 'luxembourg city', 'lucerne', 'luzern', 'zug', 'lugano', 'st. gallen', 'winterthur', 'graz', 'salzburg', 'innsbruck', 'linz', 'seville', 'sevilla', 'bilbao', 'málaga', 'malaga', 'nice', 'nantes', 'bordeaux', 'lille', 'strasbourg', 'grenoble', 'montpellier', 'rennes', 'florence', 'firenze', 'naples', 'napoli', 'bologna', 'genoa', 'genova', 'tallinn', 'riga', 'vilnius', 'sofia', 'belgrade', 'zagreb', 'ljubljana', 'bratislava', 'reykjavik', 'moscow', 'saint petersburg', 'st. petersburg', 'tbilisi', 'yerevan', 'baku', 'almaty', 'tashkent', 'beirut', 'amman', 'kuwait city', 'muscat', 'manama', 'tehran', 'accra', 'addis ababa', 'kigali', 'kampala', 'dar es salaam', 'casablanca', 'rabat', 'tunis', 'algiers', 'dakar', 'abidjan', 'harare', 'lusaka', 'durban', 'pretoria', 'kathmandu', 'islamabad', 'chittagong', 'yangon', 'phnom penh', 'cebu', 'penang', 'surabaya', 'bandung', 'hong kong', 'macau', 'kaohsiung', 'taichung', 'incheon', 'daejeon', 'christchurch', 'ソウル', '台北', '香港', '广州', '廣州', '杭州', '成都', '南京', '武汉', '天津', '重庆', '西安', '苏州', '台中', '高雄', '神戸', '仙台', '부산', '인천']);
 const US_STATES = new Set(['al', 'ak', 'az', 'ar', 'ca', 'co', 'ct', 'de', 'fl', 'ga', 'hi', 'id', 'il', 'in', 'ia', 'ks', 'ky', 'la', 'me', 'md', 'ma', 'mi', 'mn', 'ms', 'mo', 'mt', 'ne', 'nv', 'nh', 'nj', 'nm', 'ny', 'nc', 'nd', 'oh', 'ok', 'or', 'pa', 'ri', 'sc', 'sd', 'tn', 'tx', 'ut', 'vt', 'va', 'wa', 'wv', 'wi', 'wy', 'dc']);
 const placeKey = text => clean(text).toLowerCase().replace(/\s+/g, ' ').replace(/[.]+$/, '');
 const isWorkMode = text => WORK_MODES.has(placeKey(text));
@@ -272,10 +300,11 @@ const ENDS_WITH_ENTITY = /(?:^|[\s,])(?:inc\.?|incorporated|llc|l\.l\.c\.|llp|lt
 // Department, team and employment words that a parenthesized qualifier uses: never a place.
 const NOT_A_LOCATION = new Set(['enterprise', 'platform', 'cloud', 'core', 'infrastructure', 'infra', 'growth', 'consumer', 'retail', 'global', 'internal', 'product', 'products', 'engineering', 'research', 'finance', 'operations', 'contract', 'contractor', 'part-time', 'full-time', 'internship', 'intern', 'temporary', 'freelance', 'acquired', 'formerly', 'subsidiary', 'division', 'group', 'team', 'unit', 'holdings', 'labs', 'ventures', 'partners', 'security', 'payments', 'ai', 'ml', 'data', 'analytics', 'mobile', 'web', 'backend', 'frontend', 'devops', 'sre', 'sales', 'marketing', 'design', 'legal', 'hr', 'people', 'support', 'services', 'consulting', 'commerce', 'ads', 'search', 'devices', 'hardware', 'software', 'gaming', 'health', 'healthcare', 'media', 'studio', 'studios', 'it', 'risk', 'compliance', 'trust', 'safety', 'identity', 'networking', 'storage', 'compute', 'api', 'apis', 'integrations', 'billing', 'logistics', 'supply', 'chain', 'manufacturing', 'quality', 'qa', 'education', 'learning', 'foundation']);
 // A parenthesized qualifier is a location when it names a known place or work mode
-// ("(NYC)", "(Remote)", "(München)"), or a "City, Region" pair whose last part is a known
-// country or a US state ("(Bengaluru, Karnataka, India)", "(Austin, TX)"). An unknown
-// single word stays part of the employer unless it is a place name only a place has
-// (non-ASCII letters, as in "(São Paulo)"), so "(Security)" and "(Platform)" are teams.
+// ("(NYC)", "(Remote)", "(München)", "(東京)"), or a "City, Region" pair whose last part is a
+// known country or a US state ("(Bengaluru, Karnataka, India)", "(Austin, TX)"). Anything
+// else needs positive evidence it does not have, so it stays part of the employer:
+// "(Security)" and "(Platform)" are teams, and so is "(Équipe Sécurité)" — accented letters
+// alone say nothing about a place.
 const PLACE_PART = /^\p{Lu}[\p{L}.'’-]*(?:\s+[\p{L}.'’-]+){0,3}$/u;
 function parenIsLocation(inner) {
   const value = clean(inner);
@@ -285,7 +314,7 @@ function parenIsLocation(inner) {
   if (parts.length > 3 || !parts.every(part => PLACE_PART.test(part) || knownPlace(part))) return false;
   if (parts.some(part => part.split(/\s+/).some(word => NOT_A_LOCATION.has(word.toLowerCase().replace(/[.'’]+$/, ''))))) return false;
   if (parts.length >= 2) return parts.slice(1).every(part => knownPlace(part) || isUsState(part) || PLACE_PART.test(part)) && (knownPlace(parts.at(-1)) || isUsState(parts.at(-1)) || parts.some(knownPlace));
-  return /[^\x00-\x7F]/.test(value);
+  return false;
 }
 
 // Peel trailing location fields off comma-separated parts: "Siemens AG, Munich, Germany",
@@ -337,7 +366,7 @@ function confident({ org, title }) {
 }
 
 function roleItem({ org, title, location = '', dates, sourceId, line, dateLine, at }) {
-  const parsed = parseDates(dates);
+  const parsed = readDates(dates);
   if (!parsed) return null;
   if (GAP_HEADING.test(org) || GAP_HEADING.test(title)) return { gap: true, start: parsed.start, end: parsed.end, startMonth: parsed.startMonth, endMonth: parsed.endMonth, ongoing: parsed.ongoing };
   if (!confident({ org, title })) return null;
@@ -351,7 +380,13 @@ function roleItem({ org, title, location = '', dates, sourceId, line, dateLine, 
 function readHeading(found, above, context) {
   const fields = found.rest ? found.rest.split(STRONG_SEPARATOR).map(part => part.trim()).filter(Boolean) : [];
   const [near, far] = above;
-  const result = (org, title, location, used = []) => ({ org, title, location: location || '', used });
+  const result = (org, title, location, used = []) => {
+    // "Product Manager (Remote)": a work mode or known place after the title is where the job
+    // was, not part of the title. A team ("Senior Engineer (Backend)") stays.
+    const placed = String(title ?? '').match(/^(.*\S)\s*\(([^()]+)\)$/);
+    if (placed && knownPlace(placed[2])) return { org, title: placed[1].trim(), location: location || placed[2].trim(), used };
+    return { org, title, location: location || '', used };
+  };
   if (fields.length >= 2) {
     let [first, second, ...more] = fields;
     // "Customer Success Manager | Mid-Market | dates" under an employer line.
@@ -371,7 +406,13 @@ function readHeading(found, above, context) {
       const place = orgAndLocation(near.text);
       return result(place.org, text, place.location, [near]);
     }
-    if (context.org) return result(context.org, text, context.location);
+    if (context.org) {
+      // "Analyst, Acme, Apr 2023 - Jun 2023" right after "Engineer, Acme, …" restates its
+      // employer: read it on its own, so the employer is not folded into the title.
+      const own = splitTopLevelCommas(text).length >= 2 ? readHeading(found, [], { org: '', location: '' }) : null;
+      if (own?.org && own?.title && orgPresent(context.org, own.org) && orgPresent(own.org, context.org)) return own;
+      return result(context.org, text, context.location);
+    }
     // "Org, Title, dates", "Title, Org, dates", "Title, Org (City), dates" or "Org, City, ST, dates".
     const place = orgAndLocation(text);
     const baseText = place.location ? place.org : text;
@@ -712,9 +753,8 @@ function roleIndex(role, master) {
     if (role.dates) {
       // Two titles held one after the other at one employer share a heading whose dates are
       // each range, separated by ";" ("Jan 2021 - Feb 2022; Aug 2019 - Dec 2020"): any of them is the role's.
-      const stated = String(heading.dates ?? '').split(/\s*;\s*/).map(part => parseDates(part)).filter(Boolean);
-      const match = dates => dates.start === role.start && (role.ongoing ? dates.ongoing : !dates.ongoing && dates.end === role.end);
-      if (!stated.some(match)) return false;
+      // Months count when both sides state them: "Apr 2023 - Jun 2023" is not "Jan 2023 - Mar 2023".
+      if (!datesAgree(role, heading.dates)) return false;
     }
     return true;
   });
@@ -917,26 +957,59 @@ function storyQuote(sources, candidate) {
 }
 
 // The duplicate-role safety net. A role the parser reports missing is still held when a
-// master entry has the same dates and its employer or its title is named, word for word,
-// on the source line the role was read from: the parser split that line differently
-// ("Smith, Jones & Co." read as "Jones & Co."), but the master already states the job, and
-// injecting a second row would print it twice.
+// master entry states the same job: the parser may have split the source line differently
+// ("Smith, Jones & Co." read as "Jones & Co."), and injecting a second row would print the
+// job twice. "The same job" needs both of:
+//   - the same dates, months included whenever both sides state them ("Jan 2023 - Mar 2023"
+//     is not "Apr 2023 - Jun 2023"); a year-only side matches a dated side by its years
+//     only when the titles agree;
+//   - the same role identity: titles that agree, with an employer that agrees or a field
+//     named on the source line; or, when one side has no title, the same employer with the
+//     exact same dates. Two different titles at one employer are two jobs, never one:
+//     an "Engineer" then an "Analyst" at Acme in the same year are both kept.
 const tokenIn = (field, line) => {
   const want = normalize(field);
   return want.length >= 2 && ` ${normalize(line)} `.includes(` ${want} `);
 };
-function sameDates(role, headingDates) {
-  const stated = String(headingDates ?? '').split(/\s*;\s*/).map(part => parseDates(cjkDates(part))).filter(Boolean);
-  return stated.some(dates => dates.start === role.start && (role.ongoing ? dates.ongoing : !dates.ongoing && dates.end === role.end));
+// 'exact' when start, end and every stated month agree; 'years' when only the years agree
+// because one side states no months; '' when the dates differ.
+function datesAgree(role, headingDates) {
+  const stated = String(headingDates ?? '').split(/\s*;\s*/).map(part => readDates(part)).filter(Boolean);
+  let best = '';
+  for (const dates of stated) {
+    if (dates.start !== role.start) continue;
+    if (role.ongoing ? !dates.ongoing : (dates.ongoing || dates.end !== role.end)) continue;
+    const roleMonths = role.startMonth != null || (!role.ongoing && role.endMonth != null);
+    const headMonths = dates.startMonth != null || (!dates.ongoing && dates.endMonth != null);
+    if (roleMonths && headMonths) {
+      if ((role.startMonth ?? null) !== (dates.startMonth ?? null)) continue;
+      if (!role.ongoing && (role.endMonth ?? null) !== (dates.endMonth ?? null)) continue;
+      return 'exact';
+    }
+    if (!roleMonths && !headMonths) return 'exact';
+    best = 'years';
+  }
+  return best;
 }
+const titlesAgree = (role, heading, line) => fieldPresent(role.title, heading.title) || fieldPresent(heading.title, role.title) || tokenIn(heading.title, line);
+const orgsAgree = (role, heading, line) => orgPresent(role.org, heading.org) || orgPresent(heading.org, role.org)
+  || tokenIn(heading.org, line) || tokenIn(String(heading.org ?? '').split(',')[0], line);
 export function roleAlreadyHeld(role, master) {
   const line = [role?.line, role?.dateLine].filter(Boolean).join(' ');
   if (!line || !Number.isFinite(role?.start)) return false;
   return (Array.isArray(master) ? master : []).some(entry => {
     const heading = entryHeading(entry);
     if (!heading.org && !heading.title) return false;
-    if (!sameDates(role, heading.dates)) return false;
-    return tokenIn(heading.org, line) || tokenIn(String(heading.org ?? '').split(',')[0], line) || tokenIn(heading.title, line);
+    const dates = datesAgree(role, heading.dates);
+    if (!dates) return false;
+    const roleTitle = clean(role.title), headTitle = clean(heading.title);
+    if (roleTitle && headTitle) {
+      // Two stated titles: they must name the same job, never only a shared employer.
+      if (!titlesAgree(role, heading, line)) return false;
+      return orgsAgree(role, heading, line) || tokenIn(heading.title, line);
+    }
+    // One side has no title: only the same employer with the exact same dates is the same job.
+    return dates === 'exact' && orgsAgree(role, heading, line);
   });
 }
 
