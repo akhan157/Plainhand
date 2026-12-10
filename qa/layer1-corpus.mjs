@@ -95,7 +95,8 @@ export function manifestInvariants(manifest, { exists = () => true } = {}) {
   const csp = manifest.content_security_policy?.extension_pages || '';
   out.push({ id: 'mv3', ok: manifest.manifest_version === 3, detail: `manifest_version ${manifest.manifest_version}`, severity: 'P0' });
   out.push({ id: 'csp-self-only', ok: /script-src 'self'(?:;|$)/.test(csp) && !/unsafe-eval|unsafe-inline|https?:|\*/.test(csp), detail: `extension_pages CSP: ${csp || '(none)'}`, severity: 'P0' });
-  out.push({ id: 'no-broad-hosts', ok: !(manifest.host_permissions || []).length && !(manifest.permissions || []).some(p => /<all_urls>|:\/\//.test(p)), detail: 'host access must be optional and requested per site', severity: 'P0' });
+  const loopbackOnly = (manifest.host_permissions || []).every(h => /^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?\/\*$/.test(h));
+  out.push({ id: 'no-broad-hosts', ok: loopbackOnly && !(manifest.permissions || []).some(p => /<all_urls>|:\/\//.test(p)), detail: `non-loopback host_permissions: ${(manifest.host_permissions || []).join(', ')}`, severity: 'P0' });
   out.push({ id: 'optional-hosts-https', ok: (manifest.optional_host_permissions || []).every(h => /^https:\/\/[^/]+\/\*$/.test(h) && h !== 'https://*/*'), detail: (manifest.optional_host_permissions || []).join(', ') });
   out.push({ id: 'no-web-accessible', ok: !(manifest.web_accessible_resources || []).length, detail: 'web_accessible_resources must stay empty' });
   out.push({ id: 'no-external-connect', ok: !manifest.externally_connectable, detail: 'externally_connectable lets web pages message the worker' });
@@ -267,6 +268,7 @@ async function senderRuntimeCheck(rec, ext) {
   try {
     await mkdir(path.join(dir, 'background'));
     await copyFile(path.join(ext, 'background/service-worker.js'), path.join(dir, 'background/service-worker.js'));
+    await copyFile(path.join(ext, 'background/local.js'), path.join(dir, 'background/local.js'));
     await writeFile(path.join(dir, 'background/oauth.js'), 'export const freshToken = async () => null;\n');
     let listener = null;
     const calls = [];

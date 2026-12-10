@@ -147,7 +147,7 @@ async function popupScreen(rec, shots, captured) {
     const errors = [];
     page.on('pageerror', e => errors.push(e.message));
     await page.goto(`chrome-extension://${new URL(worker.url()).host}/popup/popup.html`);
-    await page.getByRole('button', { name: 'Sign in to Plainhand' }).waitFor({ timeout: 15000 });
+    await page.getByRole('button', { name: 'Connect to local Plainhand' }).waitFor({ timeout: 15000 });
     await audit(rec, page, 'extension-popup-signed-out', shots, captured);
     rec.check('extension-popup.no-errors', !errors.length, errors.join(' | '));
   } finally { await context.close(); await rm(profile, { recursive: true, force: true }); }

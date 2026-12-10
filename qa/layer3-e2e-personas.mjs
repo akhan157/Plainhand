@@ -353,7 +353,7 @@ async function extensionFlow(rec, P, persona, { shots, ats, app, timeoutMs }) {
     const errors = [];
     popup.on('pageerror', e => errors.push(e.message));
     await popup.goto(`chrome-extension://${id}/popup/popup.html`);
-    await popup.getByRole('button', { name: 'Sign in to Plainhand' }).waitFor({ timeout: 15000 });
+    await popup.getByRole('button', { name: 'Connect to local Plainhand' }).waitFor({ timeout: 15000 });
     await popup.screenshot({ path: path.join(shots, `${P}-extension-popup.png`) });
     rec.check(`${P}.extension.popup-errors`, !errors.length, errors.join(' | '));
     for (const hit of scanJargon(await popup.locator('body').innerText())) rec.check(`${P}.extension.popup-copy.${hit.id}`, false, hit.sample, { severity: hit.severity });
