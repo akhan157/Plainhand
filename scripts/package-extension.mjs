@@ -17,6 +17,12 @@ const SKIP = new Set(['README.md', 'icon.svg']); // docs and the icon source sta
 // The vendor copy checked is the one inside the folder being packaged.
 execFileSync(process.execPath, [path.join(ROOT, 'scripts/build-extension.mjs'), '--check', '--out', path.join(SOURCE, 'vendor/plainhand-vendor.js')], { stdio: 'inherit' });
 const manifest = JSON.parse(await readFile(path.join(SOURCE, 'manifest.json'), 'utf8'));
+// The store listing and Plainhand release say the same version.
+const VERSION = (await readFile(path.join(ROOT, 'VERSION'), 'utf8')).trim().split(/\s+/)[0];
+if (!flag('--source') && manifest.version !== VERSION) {
+  console.error(`extension/manifest.json says ${manifest.version} but VERSION says ${VERSION}. Set the manifest "version" to ${VERSION}, then package again.`);
+  process.exit(1);
+}
 
 async function list(dir) {
   const out = [];

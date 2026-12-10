@@ -234,7 +234,7 @@ test('local startup announces an available release and Later only dismisses that
     release = { ...release, latest: 'v1.2.0', updateAvailable: true };
     await page.reload();
     await expect(notice).toContainText('Plainhand 1.2.0 is available.');
-    await expect(notice).toContainText('npm run update');
+    await expect(notice.getByRole('button', { name: 'Update & restart' })).toBeVisible();
     await notice.getByRole('button', { name: 'Later' }).click();
     await expect(notice).toHaveCount(0);
     const checked = page.waitForResponse(response => response.url().endsWith('/api/update/check'));
@@ -243,11 +243,14 @@ test('local startup announces an available release and Later only dismisses that
     await expect(notice).toHaveCount(0);
     await page.getByRole('button', { name: 'Check local release' }).click();
     await expect(page.getByText('Plainhand 1.2.0 is available.', { exact: true })).toBeVisible();
+    await expect(page.getByText('npm run update', { exact: true })).toBeVisible();
 
     release = { ...release, kind: 'installer', latest: 'v1.2.1' };
     await page.reload();
     await expect(notice).toContainText('Plainhand 1.2.1 is available.');
-    await expect(notice).toContainText('plainhand update');
+    await expect(notice.getByRole('button', { name: 'Update & restart' })).toBeVisible();
+    await page.getByRole('button', { name: 'Check local release' }).click();
+    await expect(page.getByText('plainhand update', { exact: true })).toBeVisible();
   } finally {
     await page.close();
     await local.close();

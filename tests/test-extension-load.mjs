@@ -19,8 +19,15 @@ test('manifest is store-ready: PNG icons, toolbar popup, no unused permissions',
   for (const icon of [...Object.values(manifest.icons), ...Object.values(manifest.action.default_icon)]) assert.match(icon, /\.png$/);
   assert.equal(manifest.action.default_popup, 'popup/popup.html');
   assert.deepEqual([...manifest.permissions].sort(), ['activeTab', 'identity', 'scripting', 'storage']);
-  assert.equal(manifest.host_permissions, undefined, 'site access is optional and requested when needed');
+  // Only this computer is a fixed host: local Plainhand. Application sites are optional
+  // and requested at the moment of use; nothing asks for every site.
+  assert.deepEqual(manifest.host_permissions, ['http://127.0.0.1/*', 'http://localhost/*']);
   assert.ok(manifest.optional_host_permissions.includes('https://*.myworkdayjobs.com/*'));
+  for (const pattern of [...manifest.host_permissions, ...manifest.optional_host_permissions]) assert.doesNotMatch(pattern, /<all_urls>|^\*:|^https?:\/\/\*\//, pattern);
+  assert.equal(manifest.content_scripts, undefined, 'scripts are injected on a popup click only');
+  assert.doesNotMatch(manifest.content_security_policy.extension_pages, /unsafe-eval|https?:/, 'no remote code');
+  const version = (await readFile(new URL('../VERSION', import.meta.url), 'utf8')).trim().split(/\s+/)[0];
+  assert.equal(manifest.version, version, 'the extension ships with the Plainhand version it belongs to');
 });
 
 test('the extension installs, its service worker starts and the popup renders', { timeout: 60000 }, async () => {

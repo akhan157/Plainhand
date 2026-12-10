@@ -35,6 +35,13 @@ function role(id, overrides = {}) {
 // approved: Acme (approved, current). draft: Beta Labs (packet written, not approved).
 export async function approvedWorkspace() {
   const workspace = new Workspace('memory', { storage: new MemoryStorage() });
+  const { approvedId, draftId } = await seedApprovedRoles(workspace);
+  const registry = createRegistry({ workspace });
+  return { workspace, registry, userId: 'user-1', approvedId, draftId };
+}
+
+// The same two roles in any workspace, including a local one on disk.
+export async function seedApprovedRoles(workspace) {
   const approved = role('job-acme');
   const draft = role('job-beta', { company: 'Beta Labs', title: 'Test Engineer', url: 'https://jobs.lever.co/beta/8f1e2d3c-1111-2222-3333-444455556666', stage: 'review' });
   await workspace.write(approved.pdf, RESUME_BYTES);
@@ -52,8 +59,7 @@ export async function approvedWorkspace() {
     approved.approvedHash = packetIdentity(approved);
     state.jobs = [approved, draft];
   });
-  const registry = createRegistry({ workspace });
-  return { workspace, registry, userId: 'user-1', approvedId: approved.id, draftId: draft.id };
+  return { approvedId: approved.id, draftId: draft.id };
 }
 
 // Calls the handler the way app.mjs will: a Node request stream and a response.

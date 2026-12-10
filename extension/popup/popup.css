@@ -17,6 +17,8 @@ button.danger { color: #b91c1c; }
 .ok { margin-top: 10px; padding: 8px 10px; border-radius: 8px; background: #f0fdf4; color: #166534; font-size: 12.5px; }
 label { display: block; margin: 10px 0 4px; font-weight: 600; font-size: 12.5px; }
 input { display: block; width: 100%; padding: 8px 10px; border: 1px solid #cbd5e1; border-radius: 8px; font: inherit; background: #fff; color: #0f172a; }
+details { margin: 12px 0 0; border-top: 1px solid #e2e8f0; padding-top: 8px; }
+summary { cursor: pointer; font-weight: 600; font-size: 12.5px; color: #334155; }
 ul.list { margin: 6px 0; padding-left: 18px; }
 ul.list li { margin: 3px 0; }
 .busy { opacity: 0.6; pointer-events: none; }
@@ -28,6 +30,8 @@ header .account { font-size: 12px; color: #64748b; border: 0; background: none; 
   input { background: #0f172a; border-color: #475569; color: #f1f5f9; }
   button.primary { background: #2563eb; border-color: #2563eb; color: #fff; }
   .muted, header .account { color: #94a3b8; }
+  details { border-top-color: #334155; }
+  summary { color: #cbd5e1; }
   .error { background: #450a0a; color: #fecaca; }
   .ok { background: #052e16; color: #bbf7d0; }
 }

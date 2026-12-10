@@ -7,6 +7,13 @@ export { html, useEffect, useRef, useState, useReducer };
 export { useMemo, useCallback, useLayoutEffect, render } from '../vendor/preact-htm.mjs';
 
 export const token = document.querySelector('meta[name="plainhand-session"]')?.content || '';
+export function extractSessionToken(markup) {
+  const text = String(markup || '');
+  const forward = /<meta\s+[^>]*name=["']plainhand-session["'][^>]*content=["']([^"']+)["']/i.exec(text);
+  if (forward) return forward[1];
+  const reverse = /<meta\s+[^>]*content=["']([^"']+)["'][^>]*name=["']plainhand-session["']/i.exec(text);
+  return reverse ? reverse[1] : null;
+}
 
 // ---------------------------------------------------------------------------
 // Store. A single mutable object plus subscribers. The root component
@@ -20,6 +27,7 @@ export const store = {
   demo: false,
   offline: false,
   offlineReason: '',
+  restarting: false,
   providers: null,
   view: 'home',
   focus: null,          // { type: 'job', id, tab } shown in the context panel
@@ -105,7 +113,7 @@ export function toast(text, error = false) {
 // API
 // ---------------------------------------------------------------------------
 export const DEMO_WRITE = 'This is a sample workspace. Leave the demo to connect your AI and use your own profile.';
-export async function api(path, data) {
+export async function api(path, data, extraHeaders = {}) {
   if (store.demo && data !== undefined) throw new Error(DEMO_WRITE);
   if (store.state?.cloud && data !== undefined && (path === 'tasks' || path === 'conversation')) {
     const { kind = 'interview', jobId = null, ...input } = data;
@@ -114,7 +122,7 @@ export async function api(path, data) {
   }
   const response = await fetch('/api/' + path, {
     method: data === undefined ? 'GET' : 'POST',
-    headers: { 'X-Plainhand-Token': token, ...(data === undefined ? {} : { 'Content-Type': 'application/json' }) },
+    headers: { 'X-Plainhand-Token': token, ...(data === undefined ? {} : { 'Content-Type': 'application/json' }), ...extraHeaders },
     ...(data === undefined ? {} : { body: JSON.stringify(data) }),
   });
   let result;
@@ -161,7 +169,7 @@ export const stoppedMessage = () => `Plainhand has stopped, so this page can’t
 // "session expired" on the first click.
 let watching = null;
 function watchForServer() {
-  if (watching || typeof fetch === 'undefined' || store.state?.cloud) return;
+  if (watching || store.restarting || typeof fetch === 'undefined' || store.state?.cloud) return;
   watching = setInterval(async () => {
     try {
       const response = await fetch('/', { cache: 'no-store' });
@@ -232,7 +240,7 @@ export async function refresh(force = false) {
     if (!store.offline) update({ offline: true, offlineReason: error.status === 403 ? 'expired' : 'offline' });
     // The server answered but does not know this page's key: it was restarted. Reload now.
     if (error.status === 403 && !store.state?.cloud) reloadOnce();
-    watchForServer();
+    if (!store.restarting) watchForServer();
   }
 }
 
@@ -247,7 +255,7 @@ export async function loadProviders() {
 // ---------------------------------------------------------------------------
 const eventHandlers = new Set();
 export function onServerEvent(handler) { eventHandlers.add(handler); return () => eventHandlers.delete(handler); }
-const AGENT_EVENTS = ['agent.turn', 'agent.delta', 'agent.message', 'agent.proposal', 'agent.task', 'agent.panel', 'agent.done', 'agent.error'];
+const SERVER_EVENTS = ['agent.turn', 'agent.delta', 'agent.message', 'agent.proposal', 'agent.task', 'agent.panel', 'agent.done', 'agent.error', 'update.status'];
 let source = null, retryDelay = 1000, retryTimer = null;
 export function connectEvents() {
   clearTimeout(retryTimer);
@@ -265,7 +273,7 @@ export function connectEvents() {
   source.addEventListener('open', () => { retryDelay = 1000; });
   source.addEventListener('state', () => refresh());
   source.addEventListener('tick', () => { if (document.visibilityState === 'visible') refresh(); });
-  for (const name of AGENT_EVENTS) {
+  for (const name of SERVER_EVENTS) {
     source.addEventListener(name, event => {
       let data = null;
       try { data = JSON.parse(event.data); } catch { return; }

@@ -6,8 +6,9 @@
 // (https://<extension-id>.chromiumapp.org/), which only this installed
 // extension can receive; the server issues it tokens for the extension API only.
 //
-// There is no built-in site: each person signs in to their own self-hosted Plainhand
-// (see docs/SELF-HOSTING.md), whose address they type once in the popup.
+// This is the self-hosted path: a person who runs their own Plainhand website (see
+// docs/SELF-HOSTING.md) types its address once in the popup. Plainhand on this computer
+// connects without OAuth: see local.js.
 const SCOPES = 'plainhand';
 const audience = site => `${site.replace(/\/+$/, '')}/api/extension`;
 
@@ -103,7 +104,9 @@ export async function launchSignIn(address) {
   // A 200 without an access token is not a sign-in; storing it would read as signed in.
   if (!usableToken(tokens?.access_token)) throw new Error('Plainhand could not finish the sign-in. Try again.');
   await chrome.storage.local.set({
+    connection: 'site',
     site,
+    hostedSite: site,
     token: tokens.access_token,
     refreshToken: tokens.refresh_token || null,
     tokenExpiresAt: Date.now() + (Number(tokens.expires_in) || 3600) * 1000,

@@ -671,6 +671,7 @@ async function startExtensionHost() {
     // The hosted OAuth endpoints answer cross-origin (the extension page is chrome-extension://).
     const json = (status, value) => { res.writeHead(status, { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' }); res.end(JSON.stringify(value)); };
     if (p.startsWith('/ext/')) return sendFile(res, inside(EXTENSION, p.slice('/ext/'.length)));
+    if (p === '/api/extension/health') return json(200, { ok: true, mode: 'local', version: '1.3.0' });
     calls.push({ method: req.method, path: p, body });
     const site = `http://${req.headers.host}`;
     if (p === '/.well-known/oauth-authorization-server') {
@@ -735,7 +736,7 @@ function installChromeFake(config) {
 
 async function openPopup(context, host, config = {}, hash = '') {
   const page = await context.newPage();
-  await page.addInitScript(installChromeFake, { ...config, storage: { site: host.base, ...(config.storage || {}) } });
+  await page.addInitScript(installChromeFake, { ...config, storage: { site: host.base, hostedSite: host.base, localSite: host.base, ...(config.storage || {}) } });
   await page.goto(`${host.base}/ext/popup/popup.html${hash}`);
   return page;
 }
@@ -754,7 +755,8 @@ test('extension popup (chrome.* fake): sign in, every action result, frame acces
     // Signed out → sign in through the fake OAuth server (PKCE, registration, token).
     let page = await openPopup(context, host);
     watchErrors(page, errors, 'signin: ');
-    await page.getByRole('button', { name: 'Sign in to Plainhand' }).click();
+    await page.locator('#hosted summary').click();
+    await page.getByRole('button', { name: 'Sign in to my website' }).click();
     await page.getByRole('button', { name: 'Save this job' }).waitFor();
     let fake = await popupState(page);
     assert.equal(fake.storage.token, 'access-popup-test');
@@ -840,14 +842,14 @@ test('extension popup (chrome.* fake): sign in, every action result, frame acces
     // Account: open the site, go back, sign out (revokes the refresh token).
     await page.getByRole('button', { name: 'Account' }).click();
     await page.getByRole('heading', { name: 'Plainhand account' }).waitFor();
-    assert.equal(await page.getByText(`Signed in to ${host.base}`).count(), 1);
+    assert.equal(await page.getByText(`Signed in to your website ${host.base}`).count(), 1);
     await page.getByRole('button', { name: 'Open Plainhand' }).click();
     assert.deepEqual((await popupState(page)).created, [host.base]);
     await page.getByRole('button', { name: 'Back' }).click();
     await page.getByRole('button', { name: 'Save this job' }).waitFor();
     await page.getByRole('button', { name: 'Account' }).click();
     await page.getByRole('button', { name: 'Sign out of the extension' }).click();
-    await page.getByRole('button', { name: 'Sign in to Plainhand' }).waitFor();
+    await page.getByRole('button', { name: 'Connect to local Plainhand' }).waitFor();
     assert.equal(await interactive(page), true, 'the signed-out view is usable after sign-out (no leftover busy state)');
     fake = await popupState(page);
     assert.equal(fake.storage.token, null);
@@ -860,9 +862,10 @@ test('extension popup (chrome.* fake): sign in, every action result, frame acces
     for (const [auth, message] of [['denied', 'You cancelled the sign-in.'], ['cancel', 'Sign-in was cancelled.'], ['forged', 'The sign-in answer did not come from Plainhand. Try again.']]) {
       page = await openPopup(context, host, { auth });
       watchErrors(page, errors, `${auth}: `);
-      await page.getByRole('button', { name: 'Sign in to Plainhand' }).click();
+      await page.locator('#hosted summary').click();
+      await page.getByRole('button', { name: 'Sign in to my website' }).click();
       await page.getByRole('alert').filter({ hasText: message }).waitFor();
-      assert.equal(await page.getByRole('button', { name: 'Sign in to Plainhand' }).isEnabled(), true);
+      assert.equal(await page.getByRole('button', { name: 'Sign in to my website' }).isEnabled(), true);
       assert.equal(await interactive(page), true);
       await page.close();
     }
@@ -877,7 +880,7 @@ test('extension popup (chrome.* fake): sign in, every action result, frame acces
     const revocations = host.calls.filter(c => c.path === '/oauth/revoke').length;
     await page.getByRole('button', { name: 'Account' }).click();
     await page.getByRole('button', { name: 'Sign out of the extension' }).click();
-    await page.getByRole('button', { name: 'Sign in to Plainhand' }).waitFor();
+    await page.getByRole('button', { name: 'Connect to local Plainhand' }).waitFor();
     assert.equal(host.calls.filter(c => c.path === '/oauth/revoke').length, revocations);
     await page.close();
 
@@ -1036,7 +1039,7 @@ test('real extension popup: signed-in view, account page, an action the backgrou
     worker ||= await context.waitForEvent('serviceworker', { timeout: 20000 });
     const id = new URL(worker.url()).host;
     // A signed-in extension whose hosted site is the local fake.
-    await worker.evaluate(site => chrome.storage.local.set({ site, token: 'access-real-test', refreshToken: 'refresh-real-test', tokenExpiresAt: Date.now() + 3600000, clients: { [site]: { clientId: 'client-real-test', redirect: chrome.identity.getRedirectURL('') } } }), host.base);
+    await worker.evaluate(site => chrome.storage.local.set({ site, hostedSite: site, localSite: site, token: 'access-real-test', refreshToken: 'refresh-real-test', tokenExpiresAt: Date.now() + 3600000, clients: { [site]: { clientId: 'client-real-test', redirect: chrome.identity.getRedirectURL('') } } }), host.base);
     const page = await context.newPage();
     watchErrors(page, errors);
     await page.goto(`chrome-extension://${id}/popup/popup.html`);
@@ -1054,9 +1057,9 @@ test('real extension popup: signed-in view, account page, an action the backgrou
     await page.goto('about:blank'); // a hash change alone would not load the page again
     await page.goto(`chrome-extension://${id}/popup/popup.html#account`);
     await page.getByRole('heading', { name: 'Plainhand account' }).waitFor();
-    assert.equal(await page.getByText(`Signed in to ${host.base}`).count(), 1);
+    assert.equal(await page.getByText(`Signed in to your website ${host.base}`).count(), 1);
     await page.getByRole('button', { name: 'Sign out of the extension' }).click();
-    await page.getByRole('button', { name: 'Sign in to Plainhand' }).waitFor();
+    await page.getByRole('button', { name: 'Connect to local Plainhand' }).waitFor();
     assert.equal(await worker.evaluate(() => chrome.storage.local.get(['token']).then(s => s.token)), null);
     assert.ok(host.calls.some(c => c.path === '/oauth/revoke' && /refresh-real-test/.test(c.body)), 'the refresh token was revoked');
     assert.deepEqual(external, []);
@@ -1077,7 +1080,7 @@ test('extension sign-in module: token refresh, re-sign-in and unavailable sign-i
     const page = await openPopup(context, host);
     const errors = [];
     watchErrors(page, errors);
-    await page.getByRole('button', { name: 'Sign in to Plainhand' }).waitFor();
+    await page.getByRole('button', { name: 'Connect to local Plainhand' }).waitFor();
     // Runs one oauth.js call against a fresh storage, returning its value or error message.
     const call = (method, storage = {}) => page.evaluate(async ([method, storage, site]) => {
       const oauth = await import('/ext/background/oauth.js');
