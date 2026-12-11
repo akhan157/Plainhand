@@ -762,3 +762,112 @@ test('u12-reachability writes the matrix and its CLI lists every action', async 
   assert.match(written.stdout, /Wrote /);
   assert.equal(await readFile(cliOut, 'utf8'), text);
 });
+
+test('real-sites-issue opens an issue only after 2 consecutive nightly failures, updates without duplicates, and closes on recovery', async () => {
+  const { runRealSitesIssue, ISSUE_MARKER, ISSUE_TITLE } = await import('../scripts/real-sites-issue.mjs');
+  const root = await dir('real-sites');
+  const summaryPath = path.join(root, 'qa-layer2-canaries.md');
+  await writeFile(summaryPath, '# Canary summary\n\n- Workday parser failed\n');
+
+  const mkFetch = ({ runs = [], issues = [] }) => {
+    const calls = [];
+    const fetchImpl = async (url, init = {}) => {
+      const method = init.method || 'GET';
+      const body = init.body ? JSON.parse(init.body) : null;
+      calls.push({ method, url, body });
+      if (method === 'GET' && url.includes('/actions/workflows/')) {
+        return new Response(JSON.stringify({ workflow_runs: runs }), { status: 200 });
+      }
+      if (method === 'GET' && url.includes('/issues?state=open')) {
+        return new Response(JSON.stringify(issues), { status: 200 });
+      }
+      if (method === 'POST' && /\/issues$/.test(url)) {
+        return new Response(JSON.stringify({ number: 42, html_url: 'https://github.com/o/r/issues/42' }), { status: 201 });
+      }
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    };
+    return { fetchImpl, calls };
+  };
+
+  // 1) First failure after a passing run → noop (no spam on 1-day blips).
+  {
+    const { fetchImpl, calls } = mkFetch({
+      runs: [
+        { id: 100, status: 'in_progress', conclusion: null, created_at: '2026-12-11T09:00:00Z' },
+        { id: 99, status: 'completed', conclusion: 'success', created_at: '2026-12-10T09:00:00Z' },
+      ],
+    });
+    const res = await runRealSitesIssue({
+      token: 't', repo: 'o/r', runId: 100, runUrl: 'https://github.com/o/r/actions/runs/100',
+      outcome: 'failure', summaryPath, fetchImpl,
+    });
+    assert.equal(res.action, 'noop');
+    assert.equal(res.reason, 'first-failure');
+    assert.equal(calls.filter(c => c.method !== 'GET').length, 0);
+  }
+
+  // 2) Two consecutive failures, no open issue → creates one issue with marker + summary.
+  {
+    const { fetchImpl, calls } = mkFetch({
+      runs: [
+        { id: 101, status: 'in_progress', conclusion: null, created_at: '2026-12-12T09:00:00Z' },
+        { id: 100, status: 'completed', conclusion: 'failure', created_at: '2026-12-11T09:00:00Z', html_url: 'https://github.com/o/r/actions/runs/100' },
+      ],
+    });
+    const res = await runRealSitesIssue({
+      token: 't', repo: 'o/r', runId: 101, runUrl: 'https://github.com/o/r/actions/runs/101',
+      outcome: 'failure', summaryPath, fetchImpl,
+    });
+    assert.equal(res.action, 'create');
+    assert.equal(res.issueNumber, 42);
+    const post = calls.find(c => c.method === 'POST');
+    assert.equal(post.body.title, ISSUE_TITLE);
+    assert.ok(post.body.body.includes(ISSUE_MARKER));
+    assert.ok(post.body.body.includes('Workday parser failed'));
+    assert.ok(post.body.body.includes('https://github.com/o/r/actions/runs/100'));
+  }
+
+  // 3) Third consecutive failure with existing open issue → comments instead of duplicating.
+  {
+    const { fetchImpl, calls } = mkFetch({
+      runs: [{ id: 101, status: 'completed', conclusion: 'failure', created_at: '2026-12-12T09:00:00Z' }],
+      issues: [{ number: 42, title: ISSUE_TITLE, body: `${ISSUE_MARKER}\nprev` }],
+    });
+    const res = await runRealSitesIssue({
+      token: 't', repo: 'o/r', runId: 102, runUrl: 'https://github.com/o/r/actions/runs/102',
+      outcome: 'failure', summaryPath, fetchImpl,
+    });
+    assert.equal(res.action, 'comment');
+    assert.equal(res.issueNumber, 42);
+    assert.ok(calls.some(c => c.method === 'POST' && c.url.endsWith('/issues/42/comments')));
+    assert.ok(!calls.some(c => c.method === 'POST' && c.url.endsWith('/issues')));
+  }
+
+  // 4) Recovery with open issue → posts recovery comment and closes it.
+  {
+    const { fetchImpl, calls } = mkFetch({
+      issues: [{ number: 42, title: ISSUE_TITLE, body: `${ISSUE_MARKER}\nprev` }],
+    });
+    const res = await runRealSitesIssue({
+      token: 't', repo: 'o/r', runId: 103, runUrl: 'https://github.com/o/r/actions/runs/103',
+      outcome: 'success', fetchImpl,
+    });
+    assert.equal(res.action, 'close');
+    assert.equal(res.issueNumber, 42);
+    assert.ok(calls.some(c => c.method === 'POST' && c.url.endsWith('/issues/42/comments')));
+    const patch = calls.find(c => c.method === 'PATCH' && c.url.endsWith('/issues/42'));
+    assert.equal(patch.body.state, 'closed');
+  }
+
+  // 5) Healthy run with no open issue → noop.
+  {
+    const { fetchImpl, calls } = mkFetch({ issues: [] });
+    const res = await runRealSitesIssue({
+      token: 't', repo: 'o/r', runId: 104, runUrl: 'https://github.com/o/r/actions/runs/104',
+      outcome: 'success', fetchImpl,
+    });
+    assert.equal(res.action, 'noop');
+    assert.equal(res.reason, 'healthy');
+    assert.equal(calls.filter(c => c.method !== 'GET').length, 0);
+  }
+});

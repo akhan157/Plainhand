@@ -15,6 +15,8 @@ on:
 
 permissions:
   contents: read
+  actions: read
+  issues: write
 
 jobs:
   real-sites:
@@ -42,3 +44,14 @@ jobs:
           path: |
             output/qa-layer2-canaries.*
             output/real-sites-*
+      - name: Open or close nightly canary issue
+        if: (success() || failure()) && github.event_name == 'schedule'
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          GITHUB_RUN_ID: ${{ github.run_id }}
+          GITHUB_SERVER_URL: ${{ github.server_url }}
+          CANARY_OUTCOME: ${{ job.status }}
+          CANARY_WORKFLOW_FILE: real-sites-check.yml
+          CANARY_SUMMARY_PATH: output/qa-layer2-canaries.md
+        run: node scripts/real-sites-issue.mjs
