@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { agentUsage } from './usage.mjs';
+import { DIRECT_API_PROVIDERS, configuredDirectProviders, executeDirectApi } from './direct-api.mjs';
 
 const APP_ROOT = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 
@@ -97,7 +98,7 @@ export async function installProvider(provider, { onOutput } = {}) {
   return providerCommand(provider);
 }
 export function providerById(id) {
-  const result = PROVIDERS.find(p => p.id === id);
+  const result = PROVIDERS.find(p => p.id === id) || DIRECT_API_PROVIDERS.find(p => p.id === id);
   if (!result) throw new Error('Choose ChatGPT, Claude, or Antigravity.');
   return result;
 }
@@ -232,8 +233,8 @@ export function runProcess(command, args, { input = '', cwd, signal, timeout = 1
   });
 }
 
-export async function inspectProviders() {
-  return Promise.all(PROVIDERS.map(async provider => {
+export async function inspectProviders(env = process.env) {
+  const cli = await Promise.all(PROVIDERS.map(async provider => {
     // Built in: nothing to install. The server fills in the real sign-in status.
     if (provider.builtIn) return { ...provider, installed: true, installable: false, auth: 'sign-in-needed' };
     const cmd = providerCommand(provider);
@@ -251,6 +252,7 @@ export async function inspectProviders() {
       return { ...provider, installed: false, installable: Boolean(provider.package), auth: 'not-installed' };
     }
   }));
+  return [...cli, ...configuredDirectProviders(env)];
 }
 
 export function parseAgentJson(text, name) {
@@ -440,12 +442,24 @@ export function claudeModelArgs(env = process.env) {
   const effort = String(env?.PLAINHAND_CLAUDE_EFFORT ?? '').trim().toLowerCase();
   return [...(/^[A-Za-z0-9._\[\]-]{1,80}$/.test(model) ? ['--model', model] : []), ...(CLAUDE_EFFORTS.has(effort) ? ['--effort', effort] : [])];
 }
-export async function executeAgent(id, instruction, data, { signal, runner = runProcess, onUsage, onText, chatgpt, timeout = 180000 } = {}) {
+export async function executeAgent(id, instruction, data, { signal, runner = runProcess, onUsage, onText, chatgpt, fetchImpl, env: envOverride, timeout = 180000 } = {}) {
   const p = providerById(id);
   // Sign in with ChatGPT runs in-process; the caller supplies the agent bound to its token store.
   if (p.id === 'chatgpt') {
     if (typeof chatgpt !== 'function') throw new Error('Sign in with ChatGPT on the Connections page first.');
     return chatgpt(id, instruction, data, { signal, onUsage, onText, timeout });
+  }
+  if (p.directApi) {
+    return executeDirectApi(p, {
+      system: CLI_INSTRUCTIONS,
+      prompt: agentPrompt(instruction, data),
+      env: envOverride || process.env,
+      signal,
+      timeout,
+      ...(fetchImpl ? { fetchImpl } : {}),
+      onUsage,
+      parseJson: parseAgentJson,
+    });
   }
   const cwd = await mkdtemp(path.join(tmpdir(), 'plainhand-agent-'));
   const prompt = agentPrompt(instruction, data);
