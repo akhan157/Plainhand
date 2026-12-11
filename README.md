@@ -7,13 +7,15 @@
 **Your job applications, in your own words.**
 A job-application assistant that runs on your computer with your own AI account. You review and submit every application.
 
+[![Website](https://img.shields.io/badge/website-akhan157.github.io%2FPlainhand-183d32)](https://akhan157.github.io/Plainhand/)
+[![Chrome Web Store](https://img.shields.io/badge/Chrome%20Web%20Store-extension-2f8a52)](https://chromewebstore.google.com/detail/plainhand/kafecnhjgmknlkcjebangjmbldhokpab)
 [![Release](https://img.shields.io/github/v/release/akhan157/plainhand?color=2f8a52)](https://github.com/akhan157/plainhand/releases/latest)
 [![Tests](https://img.shields.io/github/actions/workflow/status/akhan157/plainhand/test.yml?branch=main&label=tests)](https://github.com/akhan157/plainhand/actions/workflows/test.yml)
 [![Installers](https://img.shields.io/github/actions/workflow/status/akhan157/plainhand/installer-check.yml?branch=main&label=installers%20%28Windows%2C%20macOS%29)](https://github.com/akhan157/plainhand/actions/workflows/installer-check.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-2f8a52)](LICENSE)
 ![Runs locally](https://img.shields.io/badge/runs-locally-2f8a52)
 
-[Quick start](#quick-start) · [Browser extension](#chrome--edge-extension) · [Install](docs/INSTALL.md) · [Updating](docs/UPDATING.md) · [User guide](docs/USER-GUIDE.md) · [Mobile & PWA](docs/MOBILE.md) · [Deploy your own](docs/SELF-HOSTING.md) · [Privacy](PRIVACY.md) · [Security](SECURITY.md) · [Changelog](CHANGELOG.md)
+[Website](https://akhan157.github.io/Plainhand/) · [Quick start](#quick-start) · [Chrome Web Store](https://chromewebstore.google.com/detail/plainhand/kafecnhjgmknlkcjebangjmbldhokpab) · [Install](docs/INSTALL.md) · [Updating](docs/UPDATING.md) · [User guide](docs/USER-GUIDE.md) · [Mobile & PWA](docs/MOBILE.md) · [Deploy your own](docs/SELF-HOSTING.md) · [Privacy](PRIVACY.md) · [Security](SECURITY.md) · [Changelog](CHANGELOG.md)
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/home-dark.png">
@@ -33,7 +35,7 @@ couldn't answer. **You review and submit every application yourself.**
 
 Plainhand is an app you install on your own computer. It has every feature,
 costs nothing, and keeps your files on your computer. There is no shared
-Plainhand website to sign up for.
+Plainhand website to sign up for — visit the [Plainhand website](https://akhan157.github.io/Plainhand/) for an interactive walkthrough and one-click copy install commands.
 
 ### Install
 
@@ -91,7 +93,7 @@ the built-in sample workspace first.
 
 ### Chrome & Edge extension
 
-Plainhand has a companion browser extension on the Chrome Web Store (works in
+Plainhand has a companion browser extension on the [Chrome Web Store](https://chromewebstore.google.com/detail/plainhand/kafecnhjgmknlkcjebangjmbldhokpab) (works in
 Chrome and Microsoft Edge) that connects directly to Plainhand on your computer
 with one click — nothing to host and no account to create.
 
@@ -256,8 +258,8 @@ look first? **Take a look around** on the home screen opens a sample workspace.
 
 ## Help and docs
 
-- [Install guide](docs/INSTALL.md) · [Updating & rollback](docs/UPDATING.md) · [User guide](docs/USER-GUIDE.md)
-- [Chrome & Edge extension](docs/store/chrome-web-store.md) · [Privacy policy](PRIVACY.md) · [Security](SECURITY.md)
+- [Plainhand website](https://akhan157.github.io/Plainhand/) · [Install guide](docs/INSTALL.md) · [Updating & rollback](docs/UPDATING.md) · [User guide](docs/USER-GUIDE.md)
+- [Chrome Web Store extension](https://chromewebstore.google.com/detail/plainhand/kafecnhjgmknlkcjebangjmbldhokpab) ([store guide](docs/store/chrome-web-store.md)) · [Privacy policy](PRIVACY.md) · [Security](SECURITY.md)
 - [Mobile & PWA (iPhone & Android)](docs/MOBILE.md) · [Deploy your own website (optional)](docs/SELF-HOSTING.md)
 - [Browser app reference](docs/PLAINHAND-BROWSER-APP.md) (features, limits, data files, optional remote view)
 - [ATS compatibility](docs/ATS-COMPATIBILITY.md) · [Use Plainhand from your own agent (MCP)](docs/MCP.md)

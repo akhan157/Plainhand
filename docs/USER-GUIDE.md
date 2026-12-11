@@ -1,7 +1,7 @@
 # Using Plainhand
 
-A walkthrough from first start to a submitted application. Install first:
-[INSTALL.md](INSTALL.md). The one-line installer brings its own Node.js.
+A walkthrough from first start to a submitted application. Install first from
+the [Plainhand website](https://akhan157.github.io/Plainhand/) or [INSTALL.md](INSTALL.md). The one-line installer brings its own Node.js.
 
 This guide describes the local app, which has every feature. There is no shared
 Plainhand website. If you run your own ([SELF-HOSTING.md](SELF-HOSTING.md)), your
@@ -164,7 +164,7 @@ Plainhand's browser never opens or automates.
 
 **The browser extension.** The Chrome/Edge extension fills the application page
 open in your own browser from the same approved answers and lets you save jobs
-and log submissions in one click. Install it from the Chrome Web Store (works
+and log submissions in one click. Install it from the [Chrome Web Store](https://chromewebstore.google.com/detail/plainhand/kafecnhjgmknlkcjebangjmbldhokpab) (works
 in Chrome and Microsoft Edge; developers can also load `extension/` unpacked
 via `chrome://extensions` → **Developer mode** → **Load unpacked**). With
 Plainhand running, click the extension, click **Connect to local Plainhand**,

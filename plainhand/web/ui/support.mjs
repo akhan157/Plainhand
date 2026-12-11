@@ -28,6 +28,8 @@ export function helpTopics() {
       'Plainhand was closed while it was working. Press Try again. The task starts over from the beginning; nothing you saved is lost.'],
     ['Plainhand does not open, or the address is busy',
       'Plainhand may already be running: look for another browser tab or window with it. If you start it again, it opens the copy that is running, or picks the next free address by itself. Use the address that starts with http://127.0.0.1.'],
+    ['Google says "This browser or app may not be secure"',
+      'Google blocks Google sign-in inside automated Chromium windows (like Plainhand’s built-in Playwright browser). Your account and computer are fine: sign in with email and password instead, or open the page in your normal Chrome/Edge browser and use the Plainhand Chrome Web Store extension. For AI sign-in, open the sign-in link in your regular browser.'],
     ['Where is my work?',
       'On this computer, in the Plainhand folder. Nothing is stored online. Settings has Export, which saves a copy you can keep.'],
   ];
@@ -56,6 +58,7 @@ export function SupportPage() {
         <${ActionButton} class="primary" icon="copy" onClick=${copyReport}>Copy a problem report</${ActionButton}>
         <a class="button" href=${ISSUES_URL} target="_blank" rel="noreferrer">Report a problem on GitHub</a>
         <a class="button ghost" href="https://github.com/akhan157/Plainhand/issues" target="_blank" rel="noreferrer">See known problems</a>
+        <a class="button ghost" href="https://akhan157.github.io/Plainhand/" target="_blank" rel="noreferrer">Plainhand website</a>
       </div>
       ${report ? html`<div class="field"><label for="problem-report">${copied ? 'Copied. This is what was copied:' : 'Select all of this text and copy it:'}</label><textarea id="problem-report" class="report-text" readonly rows="14" value=${report} onFocus=${e => e.currentTarget.select()}></textarea></div>` : null}
       <${Notice} tone="info">Check the report before you post it. Never paste your resume or passwords into a problem report.</${Notice}>

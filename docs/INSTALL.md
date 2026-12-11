@@ -1,6 +1,6 @@
 # Installing Plainhand
 
-Plainhand runs on your computer. You need one paid AI plan (ChatGPT Plus or
+Plainhand runs on your computer (see the [Plainhand website](https://akhan157.github.io/Plainhand/) for an interactive overview). You need one paid AI plan (ChatGPT Plus or
 Pro, Claude Pro or Max) or a Google account with Antigravity. The installer
 brings everything else, and Plainhand sets up the AI from its own Connections
 screen.
@@ -80,7 +80,7 @@ released yet; the one-line command above is the supported install. There is no
 shared Plainhand website. If you want one, you can run your own on free Vercel
 and Supabase accounts ([SELF-HOSTING.md](SELF-HOSTING.md)). It has fewer
 features than the local app: it uses the manual apply kit instead of filling
-forms. The Chrome/Edge extension (available on the Chrome Web Store, or loaded
+forms. The Chrome/Edge extension (install from the [Chrome Web Store](https://chromewebstore.google.com/detail/plainhand/kafecnhjgmknlkcjebangjmbldhokpab), or load
 unpacked from `extension/` for development) works with the local app in one
 click (**Connect to local Plainhand**, then **Connect**) and also supports a
 self-hosted website.

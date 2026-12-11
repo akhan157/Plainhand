@@ -7,11 +7,14 @@
 <meta name="description" content="Plainhand runs on your computer with your own AI plan (ChatGPT, Claude, or Antigravity), tailors your resume and cover letter in your own words, fills forms with Playwright or the Chrome extension, and never presses Submit.">
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="Plainhand">
+<meta property="og:url" content="https://akhan157.github.io/Plainhand/">
 <meta property="og:title" content="Plainhand · Your job applications, in your own words">
 <meta property="og:description" content="Local-first job-application assistant ($0, MIT). Tailors resumes from your own evidence, fills forms in your browser or Playwright, updates in one click, and never presses Submit.">
-<meta name="twitter:card" content="summary">
+<meta property="og:image" content="https://akhan157.github.io/Plainhand/og-preview.png">
+<meta name="twitter:card" content="summary_large_image">
 <meta name="twitter:title" content="Plainhand · Your job applications, in your own words">
 <meta name="twitter:description" content="Local-first job-application assistant ($0, MIT). Tailors resumes from your own evidence, fills forms in your browser or Playwright, updates in one click, and never presses Submit.">
+<meta name="twitter:image" content="https://akhan157.github.io/Plainhand/og-preview.png">
 <meta name="theme-color" content="#f5f6f1" media="(prefers-color-scheme: light)">
 <meta name="theme-color" content="#0f0f10" media="(prefers-color-scheme: dark)">
 <meta name="apple-mobile-web-app-capable" content="yes">
@@ -116,7 +119,7 @@
         <a class="btn btn-primary btn-lg" href="#install" data-route-link="local">Install on your computer <svg class="arr" aria-hidden="true"><use href="#i-arrow"/></svg></a>
         <a class="btn btn-ghost btn-lg" href="#how">See how it works</a>
       </div>
-      <p class="fine reveal">$0 forever · No Node.js needed beforehand · No shared cloud or account to create · Chrome Web Store extension included.</p>
+      <p class="fine reveal">$0 forever · No Node.js needed beforehand · No shared cloud or account to create · <a href="https://chromewebstore.google.com/detail/plainhand/kafecnhjgmknlkcjebangjmbldhokpab">Chrome Web Store extension</a> included.</p>
     </div>
 
     <div class="hero-art reveal" id="hero-art">
@@ -461,15 +464,15 @@
           </div>
         </div>
         <div class="os-panel" id="os-unix" role="tabpanel" aria-labelledby="os-tab-unix">
-          <p class="os-hint">In Mac Terminal (Cmd+Space → Terminal) or your Linux shell:</p>
+          <p class="os-hint">In Mac Terminal (Cmd+Space → Terminal) or your Linux shell — paste once and wait ~1–2 minutes:</p>
           <div class="cmd"><code id="cmd-unix">curl -fsSL https://raw.githubusercontent.com/akhan157/Plainhand/main/install.sh | sh</code><button type="button" class="copy-btn" data-copy="cmd-unix"><svg aria-hidden="true"><use href="#i-copy"/></svg><span class="copy-t">Copy</span></button></div>
         </div>
         <div class="os-panel" id="os-win" role="tabpanel" aria-labelledby="os-tab-win">
-          <p class="os-hint">In Windows PowerShell (Windows key → PowerShell):</p>
+          <p class="os-hint">In Windows PowerShell (Windows key → PowerShell) — paste once and wait ~1–2 minutes:</p>
           <div class="cmd"><code id="cmd-win">irm https://raw.githubusercontent.com/akhan157/Plainhand/main/install.ps1 | iex</code><button type="button" class="copy-btn" data-copy="cmd-win"><svg aria-hidden="true"><use href="#i-copy"/></svg><span class="copy-t">Copy</span></button></div>
         </div>
         <p class="copy-status" id="copy-status" aria-live="polite"></p>
-        <p class="install-notes">No Node.js prerequisite—the installer downloads a private Node 22 if missing, sets up Chromium, and creates a Spotlight / Start Menu shortcut (packaged .dmg/.exe installers are not out yet). Update later in one click with <strong>Update &amp; restart</strong> inside Plainhand. Your files stay in <code>~/.plainhand/workspace</code>. <a href="https://github.com/akhan157/Plainhand">Read the source on GitHub</a>.</p>
+        <p class="install-notes">No Node.js prerequisite—the installer downloads a private Node 22 if missing, sets up Chromium, creates a Spotlight / Start Menu shortcut, and opens Plainhand in your browser (packaged .dmg/.exe installers are not out yet). Requires an existing paid ChatGPT, Claude, or Google Antigravity plan. Update later in one click with <strong>Update &amp; restart</strong> inside Plainhand, and pair the <a href="https://chromewebstore.google.com/detail/plainhand/kafecnhjgmknlkcjebangjmbldhokpab">Chrome &amp; Edge extension</a> if you want to fill forms in your everyday browser. Your files stay in <code>~/.plainhand/workspace</code>. <a href="https://github.com/akhan157/Plainhand/blob/main/docs/INSTALL.md">Install guide</a> · <a href="https://github.com/akhan157/Plainhand/blob/main/docs/USER-GUIDE.md">User guide</a> · <a href="https://github.com/akhan157/Plainhand">Source on GitHub</a>.</p>
       </div>
     </div>
   </div>
@@ -597,7 +600,7 @@ Read check: sections found, in order.</pre>
       <article class="cap reveal">
         <p class="mono cap-k">Chrome &amp; Edge extension</p>
         <h3>Fill forms in your everyday browser</h3>
-        <p>Available on the Chrome Web Store, the extension pairs with Plainhand on your computer in one click (fixed host access is limited to <code>127.0.0.1</code> only). It enters approved answers and PDFs, skips sensitive fields, pauses on CAPTCHAs, and never presses Submit.</p>
+        <p>Install from the <a href="https://chromewebstore.google.com/detail/plainhand/kafecnhjgmknlkcjebangjmbldhokpab">Chrome Web Store</a> and pair with Plainhand on your computer in one click (fixed host access is limited to <code>127.0.0.1</code> only). It enters approved answers and PDFs, skips sensitive fields, pauses on CAPTCHAs, and never presses Submit.</p>
         <div class="asks" aria-label="Extension actions"><span>Save this job</span><span>Fill this page</span><span>I submitted this</span></div>
       </article>
 
@@ -767,7 +770,7 @@ Read check: sections found, in order.</pre>
       </details>
       <details class="qa">
         <summary><span>How do updates and the Chrome extension work?</span><svg aria-hidden="true"><use href="#i-plus"/></svg></summary>
-        <div class="qa-a"><p>When a new release is out, click <strong>Update &amp; restart</strong> inside Plainhand—it backs up your workspace, installs the update, restarts cleanly, and rolls back automatically on error. The Chrome &amp; Edge extension on the Chrome Web Store connects directly to Plainhand on <code>127.0.0.1</code> in one click.</p></div>
+        <div class="qa-a"><p>When a new release is out, click <strong>Update &amp; restart</strong> inside Plainhand—it backs up your workspace, installs the update, restarts cleanly, and rolls back automatically on error. The <a href="https://chromewebstore.google.com/detail/plainhand/kafecnhjgmknlkcjebangjmbldhokpab">Chrome &amp; Edge extension on the Chrome Web Store</a> connects directly to Plainhand on <code>127.0.0.1</code> in one click.</p></div>
       </details>
       <details class="qa">
         <summary><span>Can it apply on LinkedIn or Indeed?</span><svg aria-hidden="true"><use href="#i-plus"/></svg></summary>
@@ -824,6 +827,8 @@ Read check: sections found, in order.</pre>
       </div>
     </div>
     <nav class="foot-nav" aria-label="Footer">
+      <a href="https://chromewebstore.google.com/detail/plainhand/kafecnhjgmknlkcjebangjmbldhokpab">Chrome extension</a>
+      <a href="https://github.com/akhan157/Plainhand/blob/main/docs/USER-GUIDE.md">User guide</a>
       <a href="https://github.com/akhan157/Plainhand/blob/main/PRIVACY.md">Privacy</a>
       <a href="https://github.com/akhan157/Plainhand/blob/main/SECURITY.md">Security</a>
       <a href="https://github.com/akhan157/Plainhand/blob/main/SUPPORT.md">Support</a>

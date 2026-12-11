@@ -12,6 +12,7 @@ on:
       - 'plainhand/web/fonts/**'
       - 'plainhand/web/favicon.svg'
       - 'plainhand/web/apple-touch-icon.png'
+      - 'docs/images/home-light.png'
       - '.github/workflows/pages.yml'
   workflow_dispatch:
 
@@ -44,6 +45,7 @@ jobs:
           cp plainhand/web/css/landing.css _site/css/landing.css
           cp plainhand/web/favicon.svg _site/favicon.svg
           cp plainhand/web/apple-touch-icon.png _site/apple-touch-icon.png
+          cp docs/images/home-light.png _site/og-preview.png
           cp -r plainhand/web/fonts _site/fonts
           touch _site/.nojekyll
       - uses: actions/configure-pages@v5
