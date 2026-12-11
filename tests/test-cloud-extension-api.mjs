@@ -529,3 +529,41 @@ test('benign ATS and embed parameters match the bare saved role; identity parame
     'https://acme.example/careers/apply?opportunityId=7',
   ]) assert.equal(matchJobResult(bare, url).reason, 'conflict', url);
 });
+
+test('POST /api/extension/questions saves non-sensitive portal questions, deduplicates, and filters sensitive labels', async () => {
+  const deps = await approvedWorkspace();
+  const first = await callApi(deps, 'POST', '/api/extension/questions', {
+    jobId: deps.approvedId,
+    questions: [
+      { label: 'Describe a hard reliability bug you fixed *', required: true },
+      { label: 'Expected salary', required: false },
+      { label: 'Are you authorized to work in the United States?', required: true },
+    ],
+  });
+  assert.equal(first.status, 200);
+  assert.equal(first.json.added, 1);
+  assert.equal(first.json.total, 1);
+
+  // Sending a punctuation-variant duplicate does not duplicate the stored question.
+  const second = await callApi(deps, 'POST', '/api/extension/questions', {
+    jobId: deps.approvedId,
+    questions: [
+      { label: 'Describe a hard reliability bug you fixed (Required)', required: true },
+      { label: 'What excites you about our robotics hardware?', required: false },
+    ],
+  });
+  assert.equal(second.status, 200);
+  assert.equal(second.json.added, 1);
+  assert.equal(second.json.total, 2);
+
+  const saved = (await deps.workspace.load()).jobs.find(j => j.id === deps.approvedId);
+  assert.equal(saved.portalQuestions.length, 2);
+  assert.ok(saved.approvedHash, 'saving portal questions leaves existing packet approval intact');
+
+  // Sensitive-only payloads are rejected cleanly.
+  const sensitiveOnly = await callApi(deps, 'POST', '/api/extension/questions', {
+    jobId: deps.approvedId,
+    questions: [{ label: 'Desired compensation', required: true }],
+  });
+  assert.equal(sensitiveOnly.status, 400);
+});

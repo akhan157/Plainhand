@@ -63,9 +63,10 @@ const SMALL = 4096;
 export const EXPIRED = `This browser's connection to Plainhand is more than ${TOKEN_DAYS} days old, so it stopped working to keep your workspace safe. Click Connect to local Plainhand in the extension to connect again.`;
 const UNKNOWN = 'Plainhand on this computer does not know this browser yet. Click Connect to local Plainhand in the extension.';
 
-// Published Plainhand extension IDs (Chrome Web Store, Firefox add-ons). Empty until
-// the store assigns one: every ID is then shown as unverified on the approval page.
-export function knownExtensionIds(value = process.env.PLAINHAND_KNOWN_EXTENSION_IDS) {
+// Published Plainhand extension IDs (Chrome Web Store, Firefox add-ons).
+// Override with PLAINHAND_KNOWN_EXTENSION_IDS (set to '' to trust none).
+export const PUBLISHED_EXTENSION_IDS = 'kafecnhjgmknlkcjebangjmbldhokpab';
+export function knownExtensionIds(value = process.env.PLAINHAND_KNOWN_EXTENSION_IDS ?? PUBLISHED_EXTENSION_IDS) {
   return new Set(String(value || '').split(/[\s,]+/).map(id => id.trim().toLowerCase()).filter(id => /^[a-z0-9-]{1,64}$/.test(id)));
 }
 
