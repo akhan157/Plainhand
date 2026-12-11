@@ -325,7 +325,7 @@ function ManualKit({ job, title }) {
     </ol>
     ${packet?.coverLetter ? html`<div class="qa"><h4>Cover letter text</h4><p class="muted-text">For sites that ask you to paste it.</p><${Button} class="small" icon="copy" onClick=${() => copyText(packet.coverLetter, 'Cover letter')}>Copy cover letter</${Button}></div>` : null}
     ${(packet?.answers || []).map((a, i) => html`<div class="qa" key=${i}><h4>${a.question}</h4><p>${a.answer}</p><${Button} class="small" icon="copy" onClick=${() => copyText(a.answer, 'Answer')}>Copy answer</${Button}></div>`)}
-    <p class="muted-text">Questions the packet doesn't cover, such as pay, work authorization or demographics, are yours to answer on the site.${store.state.cloud ? ' On the website, this kit is how you apply today. A Chrome and Edge extension that fills the page from these answers, including on LinkedIn and Indeed, is in developer preview and not yet in the Chrome Web Store. To try it, load the extension folder from the Plainhand repository as an unpacked extension.' : ''} You make the final submit click.</p>
+    <p class="muted-text">Questions the packet doesn't cover, such as pay, work authorization or demographics, are yours to answer on the site.${store.state.cloud ? html` On the website, this kit is how you apply today. You can also install the <a href="https://chromewebstore.google.com/detail/plainhand/kafecnhjgmknlkcjebangjmbldhokpab" target="_blank" rel="noreferrer">Plainhand Chrome &amp; Edge extension</a> from the Chrome Web Store to fill forms in your browser.` : ''} You make the final submit click.</p>
   </${Section}>`;
 }
 
