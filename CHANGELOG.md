@@ -1,5 +1,20 @@
 # Changelog
 
+## 1.4.2 (2026-12-11)
+
+Release notes: [docs/releases/v1.4.2.md](docs/releases/v1.4.2.md).
+
+### Smarter extension form-filling & custom-question bridge
+
+- **Normalized & fuzzy question matching, dropdowns, and Workday/Education sections.** Extracted `plainhand/form-matching.mjs`: strips trailing `*`, `(required)`/`(optional)`, and punctuation; matches lightly rephrased open-ended questions safely; maps `select-one`/`combobox` fields only to declared options; and fills repeated **Work Experience** and **Education** section blocks by index from approved structured resume rows while keeping candidate contact info, salary, and references strictly blocked.
+- **Unanswered custom-question loop & verified Chrome Web Store ID.** Added `POST /api/extension/questions`, a popup **Send unanswered questions to Plainhand** button, and an in-app **Draft answers for these questions** button in the role packet panel. Set the published Chrome Web Store ID (`kafecnhjgmknlkcjebangjmbldhokpab`) as verified by default on the local pairing page.
+
+### Faster onboarding, optional direct API keys, and workspace scaling
+
+- **3-minute "Try one job now" fast-track onboarding.** New local users can upload/paste a resume and paste one real job URL from Home's setup card to save both and jump straight into evaluation without blocking on full master-resume calibration first.
+- **Optional direct HTTPS API key providers.** Added zero-dependency `anthropic-api`, `openai-api`, and `gemini-api` providers (`plainhand/direct-api.mjs`) activated when `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, or `GEMINI_API_KEY` is set—headers-only, with token metering and no CLI subprocess required.
+- **Faster workspace loading & CI/monitoring polish.** Eliminated O(N) per-job checkpoint disk reads on `Workspace.load()` (1 directory listing + parallel reads + O(N) tracker sync), added live Chrome Web Store & website links and Google Chromium sign-in help in-app, published the upgraded landing page to GitHub Pages, path-scoped Postgres `cloud` CI, and added automatic GitHub Issue creation/recovery on 2+ consecutive nightly `Real-sites check` failures.
+
 ## 1.4.1 (2026-12-10)
 
 Release notes: [docs/releases/v1.4.1.md](docs/releases/v1.4.1.md).
