@@ -136,9 +136,18 @@ export class Workspace {
     await this.write(this.browserCheckpointFile(job.id), JSON.stringify(job.browserCheckpoint, null, 2) + '\n');
   }
   async restoreBrowserCheckpoints(state) {
-    for (const job of state.jobs) {
-      const raw = await this.read(this.browserCheckpointFile(job.id));
+    if (!state.jobs?.length) return state;
+    const files = new Set(await this.list('data/plainhand/checkpoints'));
+    if (!files.size) return state;
+    const targets = state.jobs
+      .map(job => ({ job, name: `${digest(String(job.id))}.json`, file: this.browserCheckpointFile(job.id) }))
+      .filter(({ name }) => files.has(name));
+    if (!targets.length) return state;
+    const raws = await Promise.all(targets.map(({ file }) => this.read(file)));
+    for (let i = 0; i < targets.length; i++) {
+      const raw = raws[i];
       if (!raw) continue;
+      const { job } = targets[i];
       const checkpoint = JSON.parse(raw);
       if (!job.approvedHash || checkpoint.packetHash !== job.approvedHash) continue;
       if (!checkpoint.at || !checkpoint.result || !Array.isArray(checkpoint.result.filled) || !Array.isArray(checkpoint.result.skipped)) continue;
@@ -146,31 +155,45 @@ export class Workspace {
     }
     return state;
   }
+  parseProfileYaml(raw) {
+    if (!raw) return null;
+    if (this._profileYamlRaw === raw) return this._profileYamlParsed;
+    const parsed = yaml.load(raw) || {};
+    this._profileYamlRaw = raw;
+    this._profileYamlParsed = parsed;
+    return parsed;
+  }
   async load() {
-    const raw = await this.read(this.file);
+    const [raw, configRaw, cv, tracker] = await Promise.all([
+      this.read(this.file),
+      this.read('config/profile.yml'),
+      this.read('cv.md'),
+      this.read('data/applications.md'),
+    ]);
     if (raw) {
       const state = JSON.parse(raw); // Corrupt state is an error, never silently reset.
-      const configRaw = await this.read('config/profile.yml');
-      if (configRaw) {
-        const config = yaml.load(configRaw) || {};
+      const config = this.parseProfileYaml(configRaw);
+      if (config) {
         const c = config.candidate || {}, p = state.profile;
         for (const [field, value] of Object.entries({ name: c.full_name, email: c.email, phone: c.phone, location: c.location, timezone: config.location?.timezone, eligibility: config.location?.visa_status, compensation: config.compensation?.target_range })) if (typeof value === 'string') p[field] = value;
         if (Array.isArray(config.target_roles?.primary)) p.roles = config.target_roles.primary.join(', ');
       }
-      const cv = await this.read('cv.md');
       if (cv) state.profile.resume = cv.trim();
-      const tracker = await this.read('data/applications.md');
-      for (const line of tracker.split('\n').filter(l => /^\|\s*\d+\s*\|/.test(l))) {
-        const c = line.split('|').map(s => s.trim());
-        const job = state.jobs.find(j => j.company.toLowerCase() === c[3]?.toLowerCase() && j.title.toLowerCase() === c[4]?.toLowerCase());
-        if (job) job.status = c[6];
+      if (tracker) {
+        const byCompanyRole = new Map(state.jobs.map(j => [`${j.company.toLowerCase()}\0${j.title.toLowerCase()}`, j]));
+        for (const line of tracker.split('\n')) {
+          if (!/^\|\s*\d+\s*\|/.test(line)) continue;
+          const c = line.split('|').map(s => s.trim());
+          const job = byCompanyRole.get(`${(c[3] || '').toLowerCase()}\0${(c[4] || '').toLowerCase()}`);
+          if (job) job.status = c[6];
+        }
       }
       return this.restoreBrowserCheckpoints(state);
     }
     const state = initialState();
-    const config = yaml.load(await this.read('config/profile.yml')) || {};
+    const config = this.parseProfileYaml(configRaw) || {};
     const p = state.profile;
-    Object.assign(p, { name: config.candidate?.full_name || '', email: config.candidate?.email || '', phone: config.candidate?.phone || '', location: config.candidate?.location || config.location?.city || '', timezone: config.location?.timezone || '', roles: (config.target_roles?.primary || []).join(', '), compensation: config.compensation?.target_range || '', eligibility: config.location?.visa_status || '', resume: await this.read('cv.md') });
+    Object.assign(p, { name: config.candidate?.full_name || '', email: config.candidate?.email || '', phone: config.candidate?.phone || '', location: config.candidate?.location || config.location?.city || '', timezone: config.location?.timezone || '', roles: (config.target_roles?.primary || []).join(', '), compensation: config.compensation?.target_range || '', eligibility: config.location?.visa_status || '', resume: cv });
     return state;
   }
   // Serialize compound writes, including mutations of files outside workspace.json.
