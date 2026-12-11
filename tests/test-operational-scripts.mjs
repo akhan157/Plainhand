@@ -824,7 +824,7 @@ test('real-sites-issue opens an issue only after 2 consecutive nightly failures,
     assert.equal(post.body.title, ISSUE_TITLE);
     assert.ok(post.body.body.includes(ISSUE_MARKER));
     assert.ok(post.body.body.includes('Workday parser failed'));
-    assert.ok(post.body.body.includes('https://github.com/o/r/actions/runs/100'));
+    assert.ok(post.body.body.split('\n').includes('- **Previous failing run:** https://github.com/o/r/actions/runs/100'));
   }
 
   // 3) Third consecutive failure with existing open issue → comments instead of duplicating.
