@@ -7,8 +7,10 @@
 (() => {
   const root = document.documentElement;
   root.classList.add('js');
-  const websiteSection = /^#(?:checked|how|features|sites|control|faq|start)$/.test(location.hash);
-  const websiteRequested = new URLSearchParams(location.search).get('view') === 'website' || websiteSection;
+  const websiteSection = /^#(?:checked|how|install|features|sites|control|faq|start)$/.test(location.hash);
+  const staticSite = root.dataset.staticSite === 'true' || root.dataset.landingView === 'website' || location.hostname.endsWith('.github.io');
+  if (location.hostname.endsWith('.github.io')) root.dataset.staticSite = 'true';
+  const websiteRequested = staticSite || new URLSearchParams(location.search).get('view') === 'website' || websiteSection;
   if (websiteRequested) root.dataset.landingView = 'website';
   else if (navigator.standalone || navigator.userAgent.includes('PlainhandAndroid/')
     || window.Capacitor?.isNativePlatform?.()) root.dataset.landingView = 'app';
@@ -86,7 +88,7 @@ document.addEventListener('DOMContentLoaded', () => {
   })();
 
   /* ---------- Progressive Web App shell registration ---------- */
-  if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === '127.0.0.1' || location.hostname === 'localhost')) {
+  if ('serviceWorker' in navigator && document.querySelector('link[rel="manifest"]') && !location.hostname.endsWith('.github.io') && (location.protocol === 'https:' || location.hostname === '127.0.0.1' || location.hostname === 'localhost')) {
     navigator.serviceWorker.register('/sw.js', { scope: '/' }).catch(() => {});
   }
 
@@ -468,6 +470,7 @@ document.addEventListener('DOMContentLoaded', () => {
       if (!reduced) { const s = steps[cur]; s.classList.remove('is-entering'); void s.offsetWidth; s.classList.add('is-entering'); }
       if (say) announce(value === 'local' ? 'Showing the steps for your own computer, with the install command below the steps.' : 'Showing the steps for the website.');
     }
+    setRoute(radios.find(r => r.checked)?.value || 'local', false);
     radios.forEach(r => r.addEventListener('change', () => { if (r.checked) setRoute(r.value); }));
     $$('[data-route-link]').forEach(a => a.addEventListener('click', () => {
       const r = radios.find(x => x.value === a.dataset.routeLink);

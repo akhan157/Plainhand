@@ -4,14 +4,14 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Plainhand · Your job applications, in your own words</title>
-<meta name="description" content="Plainhand writes and tailors your resume and cover letter from your own words, fills application forms and lists what it couldn't answer. It works with the Claude or ChatGPT plan you already pay for. You submit every application yourself.">
+<meta name="description" content="Plainhand runs on your computer with your own AI plan (ChatGPT, Claude, or Antigravity), tailors your resume and cover letter in your own words, fills forms with Playwright or the Chrome extension, and never presses Submit.">
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="Plainhand">
 <meta property="og:title" content="Plainhand · Your job applications, in your own words">
-<meta property="og:description" content="Plainhand writes and tailors your resume and cover letter from your own words, fills application forms and lists what it couldn't answer. It works with the Claude or ChatGPT plan you already pay for. You submit every application yourself.">
+<meta property="og:description" content="Local-first job-application assistant ($0, MIT). Tailors resumes from your own evidence, fills forms in your browser or Playwright, updates in one click, and never presses Submit.">
 <meta name="twitter:card" content="summary">
 <meta name="twitter:title" content="Plainhand · Your job applications, in your own words">
-<meta name="twitter:description" content="Plainhand writes and tailors your resume and cover letter from your own words, fills application forms and lists what it couldn't answer. You submit every application yourself.">
+<meta name="twitter:description" content="Local-first job-application assistant ($0, MIT). Tailors resumes from your own evidence, fills forms in your browser or Playwright, updates in one click, and never presses Submit.">
 <meta name="theme-color" content="#f5f6f1" media="(prefers-color-scheme: light)">
 <meta name="theme-color" content="#0f0f10" media="(prefers-color-scheme: dark)">
 <meta name="apple-mobile-web-app-capable" content="yes">
@@ -73,9 +73,10 @@
           <button type="button" class="theme-btn" data-theme-choice="system" aria-pressed="true" data-tip="System"><svg aria-hidden="true"><use href="#i-system"/></svg><span class="theme-label">System</span></button>
         </div>
         <a class="gh-link" href="https://github.com/akhan157/Plainhand"><svg aria-hidden="true"><use href="#i-github"/></svg><span>GitHub</span></a>
+        <a class="gh-link hosted-only" href="/signin"><svg aria-hidden="true"><use href="#i-signin"/></svg><span>Sign in</span></a>
       </div>
     </div>
-    <a class="btn btn-primary btn-sm head-cta" href="/signin">Get started</a>
+    <a class="btn btn-primary btn-sm head-cta" href="#install" data-route-link="local">Install free</a>
     <button class="menu-btn" type="button" aria-expanded="false" aria-controls="site-menu"><span class="menu-lines" aria-hidden="true"><i></i><i></i></span><span class="sr">Menu</span></button>
   </div>
 </header>
@@ -84,7 +85,7 @@
 <section class="app-welcome" aria-labelledby="app-welcome-title">
   <div class="app-welcome-content">
     <div class="app-welcome-brand">
-      <img src="/favicon.svg" alt="" width="48" height="48">
+      <img src="favicon.svg" alt="" width="48" height="48">
       <span>Plainhand</span>
     </div>
     <h1 id="app-welcome-title">Your job search in one place.</h1>
@@ -107,15 +108,15 @@
 <section class="hero" id="top" aria-labelledby="hero-title">
   <div class="wrap hero-grid">
     <div class="hero-copy">
-      <p class="eyebrow reveal"><span class="pulse" aria-hidden="true"></span>Job application assistant · Free and open source</p>
+      <p class="eyebrow reveal"><span class="pulse" aria-hidden="true"></span>v1.4.1 · Runs on your computer · Free and open source (MIT)</p>
       <h1 id="hero-title" class="reveal">Your job applications, <em>in your own <span class="swash">words.<svg viewBox="0 0 300 24" preserveAspectRatio="none" aria-hidden="true"><path d="M4 15c46-9 98-11 150-8 44 2 86 4 142-5"/></svg></span></em></h1>
-      <p class="lede reveal">Plainhand builds a profile from what you tell it, then writes and tailors your resume and cover letter, fills application forms, and lists what it couldn't answer. It works with the Claude or ChatGPT plan you already pay for.</p>
+      <p class="lede reveal">Plainhand runs locally on your computer with the AI plan you already pay for (ChatGPT, Claude, or Google Antigravity). It builds a profile from your own experience, tailors your resume and cover letter, fills application forms in Playwright or with the Chrome &amp; Edge extension, and lists what it left for you.</p>
       <p class="lede-strong reveal"><svg aria-hidden="true"><use href="#i-check"/></svg>You review, approve and submit every application yourself.</p>
       <div class="cta-row reveal">
-        <a class="btn btn-primary btn-lg" href="/signin">Get started <svg class="arr" aria-hidden="true"><use href="#i-arrow"/></svg></a>
-        <a class="btn btn-ghost btn-lg" href="#how" data-route-link="local">Run it on your computer</a>
+        <a class="btn btn-primary btn-lg" href="#install" data-route-link="local">Install on your computer <svg class="arr" aria-hidden="true"><use href="#i-arrow"/></svg></a>
+        <a class="btn btn-ghost btn-lg" href="#how">See how it works</a>
       </div>
-      <p class="fine reveal">Connect your plan without an API key. Plainhand doesn't store job-site passwords.</p>
+      <p class="fine reveal">$0 forever · No Node.js needed beforehand · No shared cloud or account to create · Chrome Web Store extension included.</p>
     </div>
 
     <div class="hero-art reveal" id="hero-art">
@@ -312,17 +313,17 @@
       <fieldset class="route" id="route">
         <legend class="mono">Pick your route</legend>
         <div class="route-opts">
-          <label class="route-opt"><input type="radio" name="route" value="web" checked><span class="route-face"><span class="route-t">On the website</span><span class="route-s">with Claude or ChatGPT</span></span></label>
-          <label class="route-opt"><input type="radio" name="route" value="local"><span class="route-face"><span class="route-t">On your computer</span><span class="route-s">open source, MIT</span></span></label>
+          <label class="route-opt"><input type="radio" name="route" value="local" checked><span class="route-face"><span class="route-t">On your computer</span><span class="route-s">default · $0, MIT</span></span></label>
+          <label class="route-opt"><input type="radio" name="route" value="web"><span class="route-face"><span class="route-t">Self-hosted website</span><span class="route-s">optional · Vercel + Supabase</span></span></label>
         </div>
       </fieldset>
     </div>
 
     <div class="stepper reveal" id="stepper">
       <ol class="step-rail" role="tablist" aria-label="Steps" aria-orientation="vertical">
-        <li role="presentation"><button type="button" role="tab" class="step-tab" id="step-tab-1" aria-controls="step-1" aria-selected="true"><span class="step-n">1</span><span class="step-t"><span class="only-web">Sign in and connect your AI</span><span class="only-local">Install and connect your AI</span></span></button></li>
+        <li role="presentation"><button type="button" role="tab" class="step-tab" id="step-tab-1" aria-controls="step-1" aria-selected="true"><span class="step-n">1</span><span class="step-t"><span class="only-local">Install and connect your AI</span><span class="only-web">Deploy and connect your AI</span></span></button></li>
         <li role="presentation"><button type="button" role="tab" class="step-tab" id="step-tab-2" aria-controls="step-2" aria-selected="false" tabindex="-1"><span class="step-n">2</span><span class="step-t">Build your profile</span></button></li>
-        <li role="presentation"><button type="button" role="tab" class="step-tab" id="step-tab-3" aria-controls="step-3" aria-selected="false" tabindex="-1"><span class="step-n">3</span><span class="step-t">Approve your standard application</span></button></li>
+        <li role="presentation"><button type="button" role="tab" class="step-tab" id="step-tab-3" aria-controls="step-3" aria-selected="false" tabindex="-1"><span class="step-n">3</span><span class="step-t">Approve your master resume</span></button></li>
         <li role="presentation"><button type="button" role="tab" class="step-tab" id="step-tab-4" aria-controls="step-4" aria-selected="false" tabindex="-1"><span class="step-n">4</span><span class="step-t">Tailor per role</span></button></li>
         <li role="presentation"><button type="button" role="tab" class="step-tab" id="step-tab-5" aria-controls="step-5" aria-selected="false" tabindex="-1"><span class="step-n">5</span><span class="step-t">Fill the form</span></button></li>
         <li role="presentation"><button type="button" role="tab" class="step-tab" id="step-tab-6" aria-controls="step-6" aria-selected="false" tabindex="-1"><span class="step-n">6</span><span class="step-t">You submit</span></button></li>
@@ -332,20 +333,20 @@
         <article class="step" id="step-1" role="tabpanel" aria-labelledby="step-tab-1">
           <div class="step-copy">
             <p class="mono step-k">Step 1 of 6</p>
-            <h3><span class="only-web">Sign in and connect your AI</span><span class="only-local">Install and connect your AI</span></h3>
-            <p class="only-web">Add your resume (a PDF or pasted text), say what roles you want, and connect the Claude or ChatGPT plan you already have. You don't need an API key or a terminal.</p>
-            <p class="only-local">Run one command on a Mac, Windows or Linux computer with Node.js 22 or later. Plainhand opens at http://127.0.0.1:3210 and works with Claude, ChatGPT or Google Antigravity (Gemini).</p>
+            <h3><span class="only-local">Install and connect your AI</span><span class="only-web">Deploy and connect your AI</span></h3>
+            <p class="only-local">Run one command on Mac, Windows, or Linux (no Node.js prerequisite—the installer fetches a private Node 22 if needed). Plainhand adds a shortcut, opens at http://127.0.0.1:3210, and connects your ChatGPT, Claude, or Google Antigravity account. Or click “Take a look around” first.</p>
+            <p class="only-web">Host your own Plainhand site on free Vercel and Supabase accounts, upload your resume, and connect your Claude or ChatGPT plan through a custom MCP connector.</p>
           </div>
           <div class="step-visual" aria-hidden="true">
             <ul class="v-list only-web">
+              <li><span class="v-ok"><svg><use href="#i-check"/></svg></span><span><span class="v-k">Deploy</span>Your own Vercel + Supabase</span></li>
               <li><span class="v-ok"><svg><use href="#i-check"/></svg></span><span><span class="v-k">Resume</span>Alex_Morgan_Resume.pdf</span></li>
-              <li><span class="v-ok"><svg><use href="#i-check"/></svg></span><span><span class="v-k">Roles</span>Mechanical engineer, design engineer</span></li>
-              <li><span class="v-ok"><svg><use href="#i-check"/></svg></span><span><span class="v-k">Your AI</span>ChatGPT plan connected</span></li>
+              <li><span class="v-ok"><svg><use href="#i-check"/></svg></span><span><span class="v-k">Your AI</span>Claude or ChatGPT connector</span></li>
             </ul>
             <ul class="v-list only-local">
-              <li><span class="v-ok"><svg><use href="#i-check"/></svg></span><span><span class="v-k">Install</span>One command, below</span></li>
+              <li><span class="v-ok"><svg><use href="#i-check"/></svg></span><span><span class="v-k">Install</span>One command, no Node needed</span></li>
               <li><span class="v-ok"><svg><use href="#i-check"/></svg></span><span><span class="v-k">Open</span>http://127.0.0.1:3210</span></li>
-              <li><span class="v-ok"><svg><use href="#i-check"/></svg></span><span><span class="v-k">Your AI</span>Claude, ChatGPT or Antigravity</span></li>
+              <li><span class="v-ok"><svg><use href="#i-check"/></svg></span><span><span class="v-k">Your AI</span>ChatGPT, Claude or Antigravity</span></li>
             </ul>
           </div>
         </article>
@@ -354,8 +355,8 @@
           <div class="step-copy">
             <p class="mono step-k">Step 2 of 6</p>
             <h3>Build your profile</h3>
-            <p>Talk through your work and add a few samples of your writing. Every claim in your profile traces back to something you said or provided.</p>
-            <p class="step-aside only-web">It's kept in your hosted workspace, encrypted at rest.</p>
+            <p>Upload a PDF, Word (.docx), photo, or pasted resume, then talk through your work and add a few writing samples. Every claim in your profile traces back to something you said or provided.</p>
+            <p class="step-aside only-web">It's kept in your own self-hosted Supabase project.</p>
             <p class="step-aside only-local">It's kept in ~/.plainhand/workspace on your computer.</p>
           </div>
           <div class="step-visual" aria-hidden="true">
@@ -370,12 +371,12 @@
         <article class="step" id="step-3" role="tabpanel" aria-labelledby="step-tab-3">
           <div class="step-copy">
             <p class="mono step-k">Step 3 of 6</p>
-            <h3>Approve your standard application</h3>
-            <p>Plainhand drafts one standard resume, cover letter and set of answers, set in the layout of your own resume. You approve it once. Only you can approve it.</p>
+            <h3>Approve your master resume</h3>
+            <p>Plainhand drafts one master resume of everything you've done, a base cover letter, and reusable answers, set in the layout of your own resume PDF. You approve it once. Only you can approve it.</p>
           </div>
           <div class="step-visual" aria-hidden="true">
             <div class="v-packet">
-              <span class="v-doc">Resume</span><span class="v-doc">Cover letter</span><span class="v-doc">Answers</span>
+              <span class="v-doc">Master resume</span><span class="v-doc">Cover letter</span><span class="v-doc">Answers</span>
               <span class="v-stamp">Approved by Alex</span>
             </div>
           </div>
@@ -385,8 +386,8 @@
           <div class="step-copy">
             <p class="mono step-k">Step 4 of 6</p>
             <h3>Tailor per role</h3>
-            <p class="only-web">Paste a job link into your chat and ask if it's a fit. You get a score out of 5 with the evidence and the gaps. Then ask for the application and revise it in plain words.</p>
-            <p class="only-local">Give Plainhand a job link. It checks the posting is live, scores the fit out of 5 with evidence and gaps, and tailors your standard application to the role.</p>
+            <p class="only-web">Paste a job link into your connected chat and ask if it's a fit. You get a score out of 5 with the evidence and gaps, then revise the tailored packet in plain words.</p>
+            <p class="only-local">Give Plainhand a job link—or click “Save this job” in the Chrome &amp; Edge extension. It checks the posting is live, scores fit out of 5 with evidence and gaps, and selects the strongest lines from your master resume.</p>
           </div>
           <div class="step-visual" aria-hidden="true">
             <div class="v-chat">
@@ -402,13 +403,14 @@
           <div class="step-copy">
             <p class="mono step-k">Step 5 of 6</p>
             <h3>Fill the form</h3>
-            <p>On Greenhouse, Lever, Ashby and employers' own careers sites, Plainhand fills what your approved application covers and uploads your files. Then it lists what's filled, what needs you and what to double-check.</p>
+            <p class="only-local">On Greenhouse, Lever, Ashby, Recruitee, Workable, and employers' own careers sites, Plainhand fills approved answers and uploads your tailored PDFs—either in its own browser (Playwright) or right inside your everyday tab via the Chrome Web Store extension.</p>
+            <p class="only-web">Your self-hosted site builds a copy-ready apply kit (approved PDFs and answers), or pairs with the Chrome &amp; Edge extension to fill forms in your browser.</p>
           </div>
           <div class="step-visual" aria-hidden="true">
             <ul class="v-list v-pre">
               <li class="ok"><span class="v-ok"><svg><use href="#i-check"/></svg></span><span><span class="v-k">Filled</span>Contact details, education, two answers</span></li>
               <li class="ok"><span class="v-ok"><svg><use href="#i-check"/></svg></span><span><span class="v-k">Uploaded</span>Resume and cover letter</span></li>
-              <li class="you"><span class="v-ok"><svg><use href="#i-alert"/></svg></span><span><span class="v-k">Needs you</span>Work authorization</span></li>
+              <li class="you"><span class="v-ok"><svg><use href="#i-alert"/></svg></span><span><span class="v-k">Needs you</span>Work authorization &amp; salary</span></li>
               <li class="dbl"><span class="v-ok"><svg><use href="#i-eye"/></svg></span><span><span class="v-k">Double-check</span>Earliest start date</span></li>
             </ul>
           </div>
@@ -418,7 +420,7 @@
           <div class="step-copy">
             <p class="mono step-k">Step 6 of 6</p>
             <h3>You submit</h3>
-            <p>Plainhand never presses Submit. You read the form, send it yourself, then mark "I submitted this" so it can track what's due next and draft your follow-ups.</p>
+            <p>Plainhand holds forms from accidental submission while filling and never presses Submit. You read the form, send it yourself, then click “I submitted this” so it tracks what's due next and drafts follow-ups.</p>
           </div>
           <div class="step-visual" aria-hidden="true">
             <div class="v-submit">
@@ -442,32 +444,32 @@
 
     <div class="route-card reveal">
       <div class="only-web route-web">
-        <p class="mono">On the website</p>
+        <p class="mono">Self-hosted website (optional)</p>
         <dl class="route-dl">
-          <div><dt>You need</dt><dd>A Claude or ChatGPT plan. Its usage limits apply.</dd></div>
-          <div><dt>Your data</dt><dd>A hosted Plainhand workspace, encrypted at rest. Export it or delete your account whenever you want.</dd></div>
-          <div><dt>Passwords</dt><dd>Plainhand doesn't store job-site passwords.</dd></div>
+          <div><dt>How it works</dt><dd>There is no shared Plainhand site. Deploy your own copy on free Vercel and Supabase accounts (<a href="https://github.com/akhan157/Plainhand/blob/main/docs/SELF-HOSTING.md">self-hosting guide</a>).</dd></div>
+          <div><dt>Your data</dt><dd>Lives in your own Supabase project. Export regular backups from Settings → Export workspace.</dd></div>
+          <div><dt>Already hosted?</dt><dd>Sign in to your own deployed Plainhand instance.</dd></div>
         </dl>
-        <a class="btn btn-primary" href="/signin">Get started <svg class="arr" aria-hidden="true"><use href="#i-arrow"/></svg></a>
+        <a class="btn btn-primary" href="/signin">Sign in to my site <svg class="arr" aria-hidden="true"><use href="#i-arrow"/></svg></a>
       </div>
       <div class="only-local route-local" id="install">
         <div class="install-head">
-          <p class="mono">Install on your computer</p>
+          <p class="mono">Install on your computer (v1.4.1)</p>
           <div class="os-tabs" role="tablist" aria-label="Operating system">
             <button type="button" role="tab" class="os-tab" id="os-tab-unix" aria-controls="os-unix" aria-selected="true">macOS / Linux</button>
             <button type="button" role="tab" class="os-tab" id="os-tab-win" aria-controls="os-win" aria-selected="false" tabindex="-1">Windows</button>
           </div>
         </div>
         <div class="os-panel" id="os-unix" role="tabpanel" aria-labelledby="os-tab-unix">
-          <p class="os-hint">In Terminal:</p>
+          <p class="os-hint">In Mac Terminal (Cmd+Space → Terminal) or your Linux shell:</p>
           <div class="cmd"><code id="cmd-unix">curl -fsSL https://raw.githubusercontent.com/akhan157/Plainhand/main/install.sh | sh</code><button type="button" class="copy-btn" data-copy="cmd-unix"><svg aria-hidden="true"><use href="#i-copy"/></svg><span class="copy-t">Copy</span></button></div>
         </div>
         <div class="os-panel" id="os-win" role="tabpanel" aria-labelledby="os-tab-win">
-          <p class="os-hint">In PowerShell:</p>
+          <p class="os-hint">In Windows PowerShell (Windows key → PowerShell):</p>
           <div class="cmd"><code id="cmd-win">irm https://raw.githubusercontent.com/akhan157/Plainhand/main/install.ps1 | iex</code><button type="button" class="copy-btn" data-copy="cmd-win"><svg aria-hidden="true"><use href="#i-copy"/></svg><span class="copy-t">Copy</span></button></div>
         </div>
         <p class="copy-status" id="copy-status" aria-live="polite"></p>
-        <p class="install-notes">Needs Node.js 22 or later. Run the command again later to upgrade; your workspace is kept. Everything stays in <code>~/.plainhand/workspace</code>. <a href="https://github.com/akhan157/Plainhand">Read the source on GitHub</a>.</p>
+        <p class="install-notes">No Node.js prerequisite—the installer downloads a private Node 22 if missing, sets up Chromium, and creates a Spotlight / Start Menu shortcut (packaged .dmg/.exe installers are not out yet). Update later in one click with <strong>Update &amp; restart</strong> inside Plainhand. Your files stay in <code>~/.plainhand/workspace</code>. <a href="https://github.com/akhan157/Plainhand">Read the source on GitHub</a>.</p>
       </div>
     </div>
   </div>
@@ -579,7 +581,7 @@ Read check: sections found, in order.</pre>
       <article class="cap reveal">
         <p class="mono cap-k">Less tedium</p>
         <h3>Approve once, then tailor</h3>
-        <p>You approve one standard application, and Plainhand tailors it per role. Plain requests revise it, and queues let you review and send several in a row.</p>
+        <p>You approve one master resume, and Plainhand selects and orders the best lines per role. Plain requests revise it, and queues let you review and send several in a row.</p>
         <div class="asks" aria-label="Example requests"><span>"Make it shorter."</span><span>"Lead with the chassis project."</span></div>
       </article>
 
@@ -589,6 +591,22 @@ Read check: sections found, in order.</pre>
         <p>Each application is tracked from packet to submitted. You see what's due next with follow-up drafts ready, and prep for scheduled interview rounds. Plainhand can read an email and propose a status change for you to confirm.</p>
         <ol class="track" aria-label="Sample application timeline">
           <li class="done">Packet</li><li class="done">Submitted</li><li class="now">Interview</li>
+        </ol>
+      </article>
+
+      <article class="cap reveal">
+        <p class="mono cap-k">Chrome &amp; Edge extension</p>
+        <h3>Fill forms in your everyday browser</h3>
+        <p>Available on the Chrome Web Store, the extension pairs with Plainhand on your computer in one click (fixed host access is limited to <code>127.0.0.1</code> only). It enters approved answers and PDFs, skips sensitive fields, pauses on CAPTCHAs, and never presses Submit.</p>
+        <div class="asks" aria-label="Extension actions"><span>Save this job</span><span>Fill this page</span><span>I submitted this</span></div>
+      </article>
+
+      <article class="cap reveal">
+        <p class="mono cap-k">One-click updates · v1.4.1</p>
+        <h3>Update &amp; restart inside the app</h3>
+        <p>When a new release ships, click <strong>Update &amp; restart</strong> right inside Plainhand. Writes pause cleanly, your workspace is backed up, and Plainhand migrates, restarts, and reloads your tab—with automatic rollback if anything fails.</p>
+        <ol class="track" aria-label="Update sequence">
+          <li class="done">Backup</li><li class="done">Install</li><li class="now">Restart</li>
         </ol>
       </article>
     </div>
@@ -616,12 +634,12 @@ Read check: sections found, in order.</pre>
         <button type="button" class="filter" data-filter="link" aria-pressed="false">Never opened</button>
       </div>
     </div>
-    <p class="sites-count mono" id="sites-count" aria-live="polite">Showing all 8</p>
+    <p class="sites-count mono" id="sites-count" aria-live="polite">Showing all 10</p>
 
     <ul class="sites" id="sites-list">
       <li class="site" data-kind="fill" data-keys="greenhouse ats">
         <div class="site-head"><span class="site-name">Greenhouse</span><span class="status" data-kind="fill"><svg aria-hidden="true"><use href="#i-check"/></svg>Fills the form</span></div>
-        <p>Fills what your approved application and profile cover, uploads your resume and cover letter, then lists what's filled, what needs you and what to double-check.</p>
+        <p>Fills what your approved application and profile cover, uploads your resume and cover letter (including S3 uploads), then lists what's filled, what needs you and what to double-check.</p>
       </li>
       <li class="site" data-kind="fill" data-keys="lever ats">
         <div class="site-head"><span class="site-name">Lever</span><span class="status" data-kind="fill"><svg aria-hidden="true"><use href="#i-check"/></svg>Fills the form</span></div>
@@ -629,15 +647,23 @@ Read check: sections found, in order.</pre>
       </li>
       <li class="site" data-kind="fill" data-keys="ashby ats">
         <div class="site-head"><span class="site-name">Ashby</span><span class="status" data-kind="fill"><svg aria-hidden="true"><use href="#i-check"/></svg>Fills the form</span></div>
-        <p>Filled and uploaded. Anything your application doesn't cover goes on the list for you.</p>
+        <p>Filled and uploaded (including GraphQL uploads). Anything your application doesn't cover goes on the list for you.</p>
+      </li>
+      <li class="site" data-kind="fill" data-keys="recruitee ats">
+        <div class="site-head"><span class="site-name">Recruitee</span><span class="status" data-kind="fill"><svg aria-hidden="true"><use href="#i-check"/></svg>Fills the form</span></div>
+        <p>Board tracking plus form filling, file uploads, and pre-submit checks.</p>
+      </li>
+      <li class="site" data-kind="fill" data-keys="workable ats">
+        <div class="site-head"><span class="site-name">Workable</span><span class="status" data-kind="fill"><svg aria-hidden="true"><use href="#i-check"/></svg>Fills the form</span></div>
+        <p>Follow boards to list open roles and fill applications with your approved answers and PDFs.</p>
       </li>
       <li class="site" data-kind="fill" data-keys="company careers site employer own page">
         <div class="site-head"><span class="site-name">Company careers sites</span><span class="status" data-kind="fill"><svg aria-hidden="true"><use href="#i-check"/></svg>Fills the form</span></div>
-        <p>An employer's own application page gets the same fill, upload and pre-submit list.</p>
+        <p>An employer's own application page (including embedded Greenhouse forms) gets the same fill, upload and pre-submit list.</p>
       </li>
-      <li class="site" data-kind="signin" data-keys="workday sign in login account">
+      <li class="site" data-kind="signin" data-keys="workday sign in login account myworkdayjobs">
         <div class="site-head"><span class="site-name">Workday</span><span class="status" data-kind="signin"><svg aria-hidden="true"><use href="#i-signin"/></svg>Stops at sign-in</span></div>
-        <p>Opens the application and stops at Workday's sign-in. You sign in, then it reads each step.</p>
+        <p>Follow any <code>*.myworkdayjobs.com</code> board to scan open roles. Applying stops at Workday's sign-in; after you sign in, steps are read on a best-effort basis for you to check.</p>
       </li>
       <li class="site" data-kind="link" data-keys="linkedin job board easy apply">
         <div class="site-head"><span class="site-name">LinkedIn</span><span class="status" data-kind="link"><svg aria-hidden="true"><use href="#i-ban"/></svg>Never opened</span></div>
@@ -710,10 +736,10 @@ Read check: sections found, in order.</pre>
     </div>
 
     <ul class="facts reveal">
-      <li><span class="mono">On the website</span>Your workspace is hosted and encrypted at rest. You can export it or delete your account.</li>
-      <li><span class="mono">On your computer</span>Everything stays in <code>~/.plainhand/workspace</code>.</li>
-      <li><span class="mono">Job sites</span>Plainhand doesn't store job-site passwords.</li>
-      <li><span class="mono">On forms</span>Sensitive questions are always left for you to answer.</li>
+      <li><span class="mono">On your computer</span>Everything stays in <code>~/.plainhand/workspace</code>. There is no shared Plainhand cloud server.</li>
+      <li><span class="mono">Browser extension</span>Fixed host access is limited to <code>127.0.0.1</code> only, with zero analytics or tracking.</li>
+      <li><span class="mono">Job sites</span>Plainhand doesn't store job-site passwords, and sensitive questions are always left for you.</li>
+      <li><span class="mono">Self-hosting (optional)</span>You can also deploy your own copy on Vercel + Supabase, or publish a password-protected read-only phone view.</li>
     </ul>
   </div>
 </section>
@@ -732,16 +758,20 @@ Read check: sections found, in order.</pre>
         <div class="qa-a"><p>No. It fills the form, shows a pre-submit list, and stops. You press Submit, then mark the application as sent.</p></div>
       </details>
       <details class="qa">
-        <summary><span>Do I need an API key?</span><svg aria-hidden="true"><use href="#i-plus"/></svg></summary>
-        <div class="qa-a"><p>Not on the website. You connect the Claude or ChatGPT plan you already have, and that plan's usage limits apply. On your own computer, it works with Claude, ChatGPT or Google Antigravity (Gemini).</p></div>
+        <summary><span>Do I need an API key or a paid Plainhand account?</span><svg aria-hidden="true"><use href="#i-plus"/></svg></summary>
+        <div class="qa-a"><p>No. Plainhand itself is free ($0, MIT) with no account to create. It runs on your computer using the paid AI plan you already have—ChatGPT Plus or Pro, Claude Pro or Max, or a Google account with Antigravity (free ChatGPT and Claude accounts are not enough).</p></div>
       </details>
       <details class="qa">
         <summary><span>Where does my data live?</span><svg aria-hidden="true"><use href="#i-plus"/></svg></summary>
-        <div class="qa-a"><p>On the website, in your hosted Plainhand workspace, encrypted at rest. You can export it or delete your account. On your computer, in <code>~/.plainhand/workspace</code>. Neither stores job-site passwords.</p></div>
+        <div class="qa-a"><p>On your own computer, in <code>~/.plainhand/workspace</code> (Windows: <code>%USERPROFILE%\.plainhand\workspace</code>). There is no shared Plainhand website or cloud database, and Plainhand never stores job-site passwords.</p></div>
+      </details>
+      <details class="qa">
+        <summary><span>How do updates and the Chrome extension work?</span><svg aria-hidden="true"><use href="#i-plus"/></svg></summary>
+        <div class="qa-a"><p>When a new release is out, click <strong>Update &amp; restart</strong> inside Plainhand—it backs up your workspace, installs the update, restarts cleanly, and rolls back automatically on error. The Chrome &amp; Edge extension on the Chrome Web Store connects directly to Plainhand on <code>127.0.0.1</code> in one click.</p></div>
       </details>
       <details class="qa">
         <summary><span>Can it apply on LinkedIn or Indeed?</span><svg aria-hidden="true"><use href="#i-plus"/></svg></summary>
-        <div class="qa-a"><p>No. Their terms prohibit automation, so Plainhand never opens them in its browser. Save the posting there and give Plainhand the employer's application link.</p></div>
+        <div class="qa-a"><p>No. Their terms prohibit automation, so Plainhand never opens them in its browser. Save the posting there and give Plainhand the employer's application link (or use the copy-ready manual apply kit).</p></div>
       </details>
       <details class="qa">
         <summary><span>Will my resume look like a template?</span><svg aria-hidden="true"><use href="#i-plus"/></svg></summary>
@@ -752,12 +782,12 @@ Read check: sections found, in order.</pre>
         <div class="qa-a"><p>Every line goes through a humanizer pass that removes AI writing patterns without changing a fact or number. Calibration then checks each line against your evidence.</p></div>
       </details>
       <details class="qa">
-        <summary><span>Can I use Plainhand on my iPhone or Android phone?</span><svg aria-hidden="true"><use href="#i-plus"/></svg></summary>
-        <div class="qa-a"><p>Yes. Plainhand works in your mobile browser and can be installed as a web app (PWA): on iPhone, open Plainhand in Safari and choose Share → Add to Home Screen; on Android, choose Install app in Chrome or Edge (you can also share job links directly to Plainhand from Android’s Share menu). Use your phone to review packets, approve drafts, track applications and follow up; initial connector setup and automatic form filling still happen on a computer. A native iPhone app (.ipa) is deferred for later.</p></div>
+        <summary><span>Can I check my applications on my iPhone or Android phone?</span><svg aria-hidden="true"><use href="#i-plus"/></svg></summary>
+        <div class="qa-a"><p>Yes. Turn on <strong>Settings → Remote view (Vercel)</strong> in local Plainhand to publish a password-protected, read-only copy of your applications, reports, and PDFs to your own free Vercel account—it installs to your Home Screen like an app. Or self-host your own Plainhand website as a full PWA. Automatic form filling stays on a computer.</p></div>
       </details>
       <details class="qa">
         <summary><span>Is it open source?</span><svg aria-hidden="true"><use href="#i-plus"/></svg></summary>
-        <div class="qa-a"><p>Yes, under the MIT license. The code is on <a href="https://github.com/akhan157/Plainhand">GitHub</a>, and you can run it on your own computer with one command.</p></div>
+        <div class="qa-a"><p>Yes, under the MIT license. The code is on <a href="https://github.com/akhan157/Plainhand">GitHub</a>, and you can install it on your own computer with one command.</p></div>
       </details>
     </div>
   </div>
@@ -768,11 +798,11 @@ Read check: sections found, in order.</pre>
   <div class="wrap">
     <div class="cta-card reveal" id="cta-card">
       <div class="cta-copy">
-        <p class="kicker kicker-light">Get started</p>
+        <p class="kicker kicker-light">Get started · v1.4.1</p>
         <h2 id="cta-title">Start with the resume <em>you already have.</em></h2>
-        <p>Sign in, add your resume, say what roles you want and connect your AI. You approve every application, and you press Submit.</p>
+        <p>One command installs Plainhand on your computer. Connect your AI, upload your resume—or click “Take a look around” to explore a sample workspace first. You approve every application, and you press Submit.</p>
         <div class="cta-row">
-          <a class="btn btn-accent btn-lg" href="/signin">Get started <svg class="arr" aria-hidden="true"><use href="#i-arrow"/></svg></a>
+          <a class="btn btn-accent btn-lg" href="#install" data-route-link="local">Install Plainhand <svg class="arr" aria-hidden="true"><use href="#i-arrow"/></svg></a>
           <a class="btn btn-line btn-lg" href="https://github.com/akhan157/Plainhand"><svg aria-hidden="true"><use href="#i-github"/></svg>Read the source</a>
         </div>
       </div>
@@ -790,13 +820,14 @@ Read check: sections found, in order.</pre>
       <svg class="mark" viewBox="0 0 48 48" aria-hidden="true"><rect width="48" height="48" rx="14" fill="#183d32"/><path d="M17 37V13h8a8 8 0 0 1 0 16h-8" fill="none" stroke="#d6f0bd" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/></svg>
       <div>
         <p class="foot-word">Plainhand</p>
-        <p class="foot-line">Your job applications, in your own words. Free and open source (MIT).</p>
+        <p class="foot-line">Your job applications, in your own words. Free and open source (MIT) · v1.4.1.</p>
       </div>
     </div>
     <nav class="foot-nav" aria-label="Footer">
-      <a href="/privacy">Privacy</a>
-      <a href="/terms">Terms</a>
-      <a href="/support">Support</a>
+      <a href="https://github.com/akhan157/Plainhand/blob/main/PRIVACY.md">Privacy</a>
+      <a href="https://github.com/akhan157/Plainhand/blob/main/SECURITY.md">Security</a>
+      <a href="https://github.com/akhan157/Plainhand/blob/main/SUPPORT.md">Support</a>
+      <a href="https://github.com/akhan157/Plainhand/releases/latest">Releases</a>
       <a href="https://github.com/akhan157/Plainhand">GitHub</a>
     </nav>
     <p class="foot-note">Alex Morgan and the employers in the demos are fictional.</p>
