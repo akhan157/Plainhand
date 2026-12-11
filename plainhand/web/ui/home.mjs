@@ -127,7 +127,11 @@ function SetupSteps({ state }) {
     job: { title: 'Add a role you like', text: 'Paste a job link, or follow a company’s job board.', action: () => openDialog({ type: 'add-job' }), label: 'Add a job' },
   };
   const steps = list.steps.map(step => ({ ...step, ...(own[step.key] || { title: PROFILE_STEP_HELP[step.key][0], text: PROFILE_STEP_HELP[step.key][1], label: PROFILE_STEP_HELP[step.key][2], action: () => navigate('profile') }) }));
-  return html`<${Card} title="Get set up" id="setup-title" icon="spark" subtitle=${`Your profile: ${list.profileDone} of ${list.profileTotal} done. ${list.aroundDone} of ${list.aroundTotal} for connecting and adding a role. Each step takes a few minutes.`} actions=${!store.demo && !state.profile.resume ? html`<${Button} class="small" icon="spark" onClick=${startDemo}>Take a look around</${Button}>` : null}>
+  const setupActions = !store.demo && !state.jobs.length ? html`<div class="action-row">
+    <${Button} class="primary small" icon="spark" onClick=${() => openDialog({ type: 'fast-track' })}>Try one job now</${Button}>
+    ${!state.profile.resume ? html`<${Button} class="small" icon="spark" onClick=${startDemo}>Take a look around</${Button}>` : null}
+  </div>` : null;
+  return html`<${Card} title="Get set up" id="setup-title" icon="spark" subtitle=${`Your profile: ${list.profileDone} of ${list.profileTotal} done. ${list.aroundDone} of ${list.aroundTotal} for connecting and adding a role. Each step takes a few minutes.`} actions=${setupActions}>
     <ol class="setup-steps">${steps.map((s, n) => html`<li key=${s.key} class=${s.done ? 'done' : ''}>
       <span class="step-no" aria-hidden="true">${s.done ? html`<${Icon} name="check" />` : n + 1}</span>
       <div><strong>${s.title}${s.optional ? ' (optional)' : ''}</strong><p>${s.done ? 'Done' : s.text}</p></div>

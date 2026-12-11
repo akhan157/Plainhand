@@ -5,6 +5,7 @@ import { Button, IconButton, Meter, trapTab } from './ui/components.mjs';
 import { GetStartedPage, ConnectPage, HelpPage, ChatRequestDialog } from './ui/onboarding.mjs';
 import { HomePage } from './ui/home.mjs';
 import { JobsPage, AddJobDialog, AddSourceDialog, ClearRolesDialog } from './ui/jobs.mjs';
+import { FastTrackDialog } from './ui/fast-track.mjs';
 import { ApplicationsPage } from './ui/applications.mjs';
 import { CampaignsPage } from './ui/campaigns.mjs';
 import { ProfilePage, brainChecks, RemoveStoryDialog } from './ui/profile.mjs';
@@ -156,6 +157,7 @@ function Dialogs() {
   if (!d) return null;
   if (d.type === 'chat-request') return html`<${ChatRequestDialog} text=${d.text} kind=${d.kind} jobId=${d.jobId} input=${d.input} />`;
   if (d.type === 'add-job') return html`<${AddJobDialog} prefill=${d.prefill} />`;
+  if (d.type === 'fast-track') return html`<${FastTrackDialog} />`;
   if (d.type === 'add-source') return html`<${AddSourceDialog} />`;
   if (d.type === 'clear-roles') return html`<${ClearRolesDialog} />`;
   if (d.type === 'confirm-submit') return html`<${ConfirmSubmissionDialog} id=${d.id} />`;
