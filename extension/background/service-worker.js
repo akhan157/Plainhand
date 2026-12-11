@@ -566,6 +566,16 @@ const accountActions = {
     return { waiting: true };
   },
   async 'local-claim'() { return { state: await waitForLocalApproval() }; },
+  async 'send-questions'(input) {
+    const response = await api('/api/extension/questions', {
+      method: 'POST',
+      body: JSON.stringify({ jobId: input.jobId, questions: input.questions }),
+    });
+    const saved = await response.json();
+    const { site } = await get(['site']);
+    if (site) chrome.tabs.create({ url: `${site}/#jobs` });
+    return saved;
+  },
 };
 
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {

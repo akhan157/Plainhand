@@ -141,6 +141,25 @@ function showResult(action, result) {
     const list = document.createElement('ul'); list.className = 'list muted';
     list.innerHTML = lines.map(line => `<li>${escape(line)}</li>`).join('');
     app.appendChild(list);
+    const draftable = (result.left || []).filter(item => item.reason === 'no-information' && item.label);
+    if (draftable.length && result.match?.jobId) {
+      const sendBtn = document.createElement('button');
+      sendBtn.textContent = `Send ${draftable.length} unanswered question${draftable.length === 1 ? '' : 's'} to Plainhand`;
+      sendBtn.onclick = async () => {
+        busy(true);
+        try {
+          const sent = await send({
+            type: 'send-questions',
+            input: { jobId: result.match.jobId, questions: draftable.map(q => ({ label: q.label, required: Boolean(q.required) })) },
+          });
+          if (!sent.ok) throw new Error(sent.error);
+          sendBtn.remove();
+          note('ok', `Sent ${sent.result.added || draftable.length} question${(sent.result.added || draftable.length) === 1 ? '' : 's'} to Plainhand. Draft & approve answers there, then click Fill this page again.`);
+        } catch (error) { note('error', error.message); }
+        finally { busy(false); }
+      };
+      app.appendChild(sendBtn);
+    }
   } else if (action === 'mark-submitted') {
     note('ok', 'Recorded as Applied. Well done.');
   }

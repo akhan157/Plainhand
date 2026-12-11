@@ -16,7 +16,7 @@
 // beyond what "Save this job" sends on purpose. Nothing here fills or submits a form:
 // the extension does the filling and the candidate submits.
 import { digest } from '../store.mjs';
-import { assertPacketFresh, packetIdentity, suggestFormAnswers } from '../workflow.mjs';
+import { assertPacketFresh, packetIdentity, suggestFormAnswers, normalizeFormQuestion } from '../workflow.mjs';
 import { AnswerBank } from '../answer-bank.mjs';
 import { employmentStatus, presubmitCheck } from '../presubmit.mjs';
 import { isSensitiveLabel } from '../field-policy.mjs';
@@ -24,7 +24,7 @@ import { jobUrl, isBoardUrl } from '../jobs.mjs';
 
 export const EXTENSION_PREFIX = '/api/extension/';
 const SMALL = 16 * 1024;
-const LIMITS = { match: SMALL, plan: 512 * 1024, 'save-job': 256 * 1024, submitted: SMALL };
+const LIMITS = { match: SMALL, plan: 512 * 1024, 'save-job': 256 * 1024, submitted: SMALL, questions: 64 * 1024 };
 const MAX_FIELDS = 300;
 const FIELD_TYPES = new Set(['text', 'textarea', 'email', 'tel', 'url', 'number', 'date', 'checkbox', 'file', 'select-one', 'combobox', 'radio']);
 const TEXT_TYPES = new Set(['text', 'textarea', 'email', 'tel', 'url']);
@@ -346,7 +346,8 @@ async function plan(workspace, input) {
   const state = await workspace.load();
   const job = await approvedJob(workspace, state, input.jobId);
   const fields = cleanFields(input.fields);
-  const suggested = suggestFormAnswers(fields, state.profile, job.packet, { bank: await new AnswerBank(workspace).load(), job });
+  const resumeRows = job.packet?.resume?.length ? job.packet.resume : state.standard?.draft?.resume;
+  const suggested = suggestFormAnswers(fields, state.profile, job.packet, { bank: await new AnswerBank(workspace).load(), job, resumeRows });
   const cover = coverFile(job);
   const answers = {}, identity = [];
   for (const field of fields) {
@@ -416,6 +417,45 @@ async function submitted(workspace, registry, input) {
   return { status: 'Applied', already: false };
 }
 
+async function saveQuestions(workspace, input) {
+  const jobId = str(input.jobId, 120, 'job ID');
+  const raw = Array.isArray(input.questions) ? input.questions : null;
+  if (!raw || !raw.length || raw.length > 50) throw new HttpError(400, 'Send between 1 and 50 unanswered questions.');
+  const cleaned = [];
+  const seen = new Set();
+  for (const item of raw) {
+    const label = typeof item?.label === 'string' ? item.label.replace(/\s+/g, ' ').trim().slice(0, 300) : '';
+    const norm = normalizeFormQuestion(label);
+    if (!label || !norm || seen.has(norm) || isSensitiveLabel(label)) continue;
+    seen.add(norm);
+    cleaned.push({
+      label,
+      required: item.required === true,
+      maxLength: Number.isInteger(item.maxLength) && item.maxLength > 0 ? item.maxLength : undefined,
+      addedAt: new Date().toISOString(),
+    });
+  }
+  if (!cleaned.length) throw new HttpError(400, 'No non-sensitive unanswered questions to save.');
+  let added = 0;
+  let total = 0;
+  await workspace.mutate(state => {
+    const job = findJob(state, jobId);
+    const existing = Array.isArray(job.portalQuestions) ? job.portalQuestions : [];
+    const existingNorms = new Set(existing.map(q => normalizeFormQuestion(q.label)));
+    const next = [...existing];
+    for (const q of cleaned) {
+      const norm = normalizeFormQuestion(q.label);
+      if (existingNorms.has(norm) || next.length >= 25) continue;
+      existingNorms.add(norm);
+      next.push(q);
+      added++;
+    }
+    job.portalQuestions = next;
+    total = next.length;
+  });
+  return { jobId, added, total };
+}
+
 async function refused(guard, route, req, res) {
   if (typeof guard !== 'function') return false;
   const refusal = await guard(route, req.method);
@@ -466,6 +506,7 @@ export async function handleExtensionApi(req, res, { userId, workspace, registry
     if (route === 'plan') { send(res, 200, await plan(workspace, input)); return true; }
     if (route === 'save-job') { const { status, body } = await saveJob(workspace, registry, input); send(res, status, body); return true; }
     if (route === 'submitted') { send(res, 200, await submitted(workspace, registry, input)); return true; }
+    if (route === 'questions') { send(res, 200, await saveQuestions(workspace, input)); return true; }
   } catch (error) {
     if (isUpdateInProgress(error)) { send(res, 409, { error: UPDATING, code: 'UPDATE_IN_PROGRESS' }); return true; }
     if (error instanceof HttpError) { send(res, error.status, { error: error.message }); return true; }
