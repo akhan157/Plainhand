@@ -278,6 +278,21 @@ async function installedForVersion(versionKey) {
     }
   }
 
+  // The path a first-time person is offered, on its own install so it starts from nothing.
+  if (want('firstVisit')) {
+    say(`RUN  installed:firstVisit@${versionKey}`);
+    const { user, run } = await installFresh(versionKey, 'firstvisit');
+    const visitOut = path.join(out, 'first-visit');
+    await mkdir(visitOut, { recursive: true });
+    await writeFile(path.join(visitOut, 'install.log'), run.output);
+    if (run.code !== 0) record('installed:firstVisit', versionKey, 'unverified', `not run: the install failed (${lastLine(run.output)})`, {});
+    else {
+      const visit = await journeyDriver(user, 'first-visit', visitOut, nextPort());
+      const ok = visit.run.code === 0 && visit.summary?.result === 'passed';
+      record('installed:firstVisit', versionKey, ok ? 'pass' : 'fail', ok ? `${visit.summary.steps.length} steps, ${visit.summary.checks.length} checks passed` : lastLine(visit.summary?.error || visit.run.output), { evidence: rel(visitOut), reproduce: visit.reproduce, ms: visit.run.ms });
+    }
+  }
+
   // The API scenarios share one fresh install; each starts from an empty workspace.
   const scenarioNames = Object.keys(SCENARIOS).filter(want);
   if (scenarioNames.length) {

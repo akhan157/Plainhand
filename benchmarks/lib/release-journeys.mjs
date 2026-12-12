@@ -32,9 +32,10 @@ export const BENCHMARKS = {
 export const INSTALLED = {
   install: 'README one-line installer (install.sh of that version) into an empty HOME: own Node.js, launcher, PATH line, app-menu shortcut, plainhand --version and --check.',
   journey: 'tests/clean-machine-journey.mjs journey: launcher (busy port, second start), Connections, PDF resume without Poppler, format, interview, master resume, add job, evaluate, packet PDF, approve, the app browser fills the fixture Greenhouse form and leaves it unsent.',
+  firstVisit: 'tests/clean-machine-journey.mjs first-visit, on its own fresh install: the bare address, "Try one job now" with a PDF resume and a job link, Connections, back to Home, evaluate, choose, "Complete profile" for the missing roles and location, reopen the role from Jobs, prepare, approve, the fixture Greenhouse form filled and left unsent. Only what the screen offers is clicked.',
   reinstall: 'The installer run again over the same workspace, then tests/clean-machine-journey.mjs after-reinstall: app replaced, workspace kept, day-two start by typing plainhand in a new shell, same profile, job and AI connection.',
   update: 'Install the public baseline release, complete the first-run journey on it, `plainhand update --version main` to the candidate (served as main), after-reinstall checks, then `plainhand rollback` and start again on the baseline with the same work.',
-  crashRecovery: 'Kill -9 Plainhand mid-evaluation, restart through the launcher: work kept, task marked interrupted with a plain message, retry finishes.',
+  crashRecovery: 'Kill -9 Plainhand mid-evaluation with a second evaluation queued behind it, restart through the launcher: work kept, both tasks marked interrupted with a plain message (the queued one not run by itself), each retry finishes.',
   providerFailures: 'Claude missing, signed out, usage limit, offline, overloaded and unreadable answers: each visible and plain, nothing half-saved, retry after recovery works, a finished task cannot be retried twice.',
   outOfOrder: 'Evaluate with no AI, approve before prepare, open the form before approval, Applied without confirmation, unknown task, duplicate queueing: each refused with a reason; nothing changed.',
   providerSetup: '"Set up Claude" with no Claude on the computer: Plainhand downloads the public Claude Code package from npm into the workspace (real network), then Connections reports ready and sign-in needed. No account is used.',
@@ -56,6 +57,7 @@ export const JOURNEYS = [
     id: 'J02', title: 'First run to a correct filled form, unaided', owner: 'backend',
     requirements: [
       { text: 'Installed app: Connections → profile → master resume → add job → evaluate → packet → approve → fixture Greenhouse form filled with the right data and left unsent; no page errors', checks: ['installed:journey'] },
+      { text: 'Installed app, first visit: the path the home screen offers ("Try one job now") reaches the same filled, unsent form by following only what the screen says', checks: ['installed:firstVisit'] },
       { text: 'Three-minute fast track and first fit check', checks: ['node:test-fast-track'] },
       { text: 'Novice failure screens say what to do next', checks: ['node:test-novice-failure-ui'] },
     ],

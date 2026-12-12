@@ -100,6 +100,19 @@ export async function crashRecovery(user, ctx) {
       assert.ok(t && ['queued', 'running'].includes(t.status), `task is ${t?.status}`);
       return t.status;
     });
+    // A queue, not one task: a second role waits behind the running one when the power goes.
+    let secondJobId, secondTaskId;
+    await check('a second evaluation is waiting in the queue behind it', async () => {
+      const added = await app.api('jobs', { company: 'Beta Motors', title: 'Test Engineer', url: 'https://jobs.lever.co/acme/9f8e7d6c-1234-4abc-8def-0123456789ab', description: POSTING.replace('Acme Robotics', 'Beta Motors') });
+      assert.equal(added.status, 201, JSON.stringify(added.body));
+      secondJobId = added.body.id;
+      const r = await app.api('tasks', { kind: 'evaluate', jobId: secondJobId });
+      assert.equal(r.status, 202, JSON.stringify(r.body));
+      secondTaskId = r.body.taskId;
+      const t = taskById(await app.state(), secondTaskId);
+      assert.equal(t?.status, 'queued', `the second task is ${t?.status}`);
+      return t.status;
+    });
     await app.crash();
     await claude.set({ mode: 'ok' });
     // The AI program that was answering runs in its own process group, so a hard kill of
@@ -125,6 +138,15 @@ export async function crashRecovery(user, ctx) {
       assert.ok(t.message && !JARGON.test(t.message), `message: ${t.message}`);
       return `${t.status}: ${t.message}`;
     });
+    await check('the queued evaluation is marked stopped too, not run behind the person\'s back or lost', async () => {
+      assert.ok(secondTaskId, 'no queued task was made');
+      const t = taskById(await app.state(), secondTaskId);
+      assert.ok(t, 'the queued task record is gone');
+      assert.equal(t.status, 'interrupted', `the queued task says ${t.status}`);
+      assert.ok(t.message && !JARGON.test(t.message), `message: ${t.message}`);
+      assert.ok(!jobById(await app.state(), secondJobId).evaluation, 'the queued role has a score it was never given');
+      return `${t.status}: ${t.message}`;
+    });
     await check('the interrupted evaluation can be retried and finishes with a score', async () => {
       const run = await runTask(app, { kind: 'evaluate', jobId, retryOf: taskId });
       assert.ok(run.started, `retry refused: ${JSON.stringify(run.response?.body)}`);
@@ -132,6 +154,12 @@ export async function crashRecovery(user, ctx) {
       const job = jobById(await app.state(), jobId);
       assert.ok(typeof job.evaluation?.score === 'number', 'no score after the retry');
       return `score ${job.evaluation.score}`;
+    });
+    await check('the stopped queued evaluation can be retried on its own and finishes', async () => {
+      const run = await runTask(app, { kind: 'evaluate', jobId: secondJobId, retryOf: secondTaskId });
+      assert.ok(run.started, `retry refused: ${JSON.stringify(run.response?.body)}`);
+      assert.ok(SUCCEEDED.includes(run.task.status), `${run.task.status}: ${run.task.message}`);
+      return `score ${jobById(await app.state(), secondJobId).evaluation?.score}`;
     });
   } finally { await app.stop(); }
   return { checks };

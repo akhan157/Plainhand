@@ -32,7 +32,7 @@ test('every journey requirement names checks that exist', () => {
         const [kind, name] = id.split(':');
         if (kind === 'node') assert.ok(existsSync(path.join(ROOT, 'tests', `${name}.mjs`)), `${id}: missing test file`);
         else if (kind === 'bench') assert.ok(BENCHMARKS[name] && existsSync(path.join(ROOT, 'benchmarks', BENCHMARKS[name].script)), `${id}: missing benchmark`);
-        else if (kind === 'installed') assert.ok(INSTALLED[name] && (SCENARIOS[name] || ['install', 'journey', 'reinstall', 'update'].includes(name)), `${id}: nothing runs it`);
+        else if (kind === 'installed') assert.ok(INSTALLED[name] && (SCENARIOS[name] || ['install', 'journey', 'firstVisit', 'reinstall', 'update'].includes(name)), `${id}: nothing runs it`);
         else if (kind === 'ci') assert.ok(CI_CHECKS[id] && existsSync(path.join(ROOT, CI_CHECKS[id].workflow)), `${id}: missing workflow`);
         else if (kind === 'live') assert.ok(LIVE_CHECKS[id], `${id}: undocumented live check`);
         else assert.fail(`${id}: unknown kind`);

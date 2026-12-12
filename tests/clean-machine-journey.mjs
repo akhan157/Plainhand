@@ -36,7 +36,8 @@ const WORKSPACE = path.join(HOME, 'workspace');
 const STATE_FILE = path.join(WORKSPACE, 'data', 'plainhand', 'workspace.json');
 const FAKE_BIN = path.join(OUT, 'fake-bin');
 const FAKE_LOG = path.join(OUT, 'fake-claude.log');
-const CDP_PORT = '9333';
+// JOURNEY_CDP_PORT moves the application browser's debugging port when two journeys run at once.
+const CDP_PORT = process.env.JOURNEY_CDP_PORT || '9333';
 // 3210 is the launcher's default. JOURNEY_PORT only moves it on a developer machine where it is taken.
 const PORT = Number(process.env.JOURNEY_PORT || 3210);
 const summary = { phase, platform: process.platform, steps: [], checks: [] };
@@ -190,6 +191,7 @@ async function main() {
   await installFakeClaude({ dir: FAKE_BIN, appRoot: path.join(HOME, 'app'), logFile: FAKE_LOG });
 
   if (phase === 'journey') await journey();
+  else if (phase === 'first-visit') await firstVisit();
   else if (phase === 'after-reinstall') await afterReinstall();
   else throw new Error(`Unknown phase ${phase}`);
 }
@@ -385,6 +387,121 @@ async function journey() {
   assert.match(status.output, /Chromium \S/, status.output);
   assert.ok(!/Chromium not installed/.test(status.output), status.output);
   record('checks', 'plainhand --check sees Node, the workspace and Chromium', status.output.trim().split('\n').join(' | '));
+}
+
+// ── Phase 1b: the path the home screen offers a first-time person ───────────
+// The journey above walks the Profile page first. A person opening Plainhand for the first
+// time is offered "Try one job now" instead. This phase starts at the bare address and only
+// ever clicks what the screen offers (the main buttons, the navigation and the buttons the
+// app shows after a refusal); it never types an address with a #view in it.
+async function firstVisit() {
+  const sites = await startSiteFixtures();
+  const browser = await chromium.launch({ headless: true });
+  const pdf = await resumePdf(browser);
+  const errors = [];
+  let run, page;
+  try {
+    run = startLauncher(['--no-open'], cleanEnv({
+      NODE_OPTIONS: `--import=${pathToFileURL(path.join(here, 'helpers', 'journey-preload.mjs')).href}`,
+      PLAINHAND_JOURNEY_HOST_RULES: sites.rules,
+      PLAINHAND_JOURNEY_CDP_PORT: CDP_PORT,
+    }));
+    const base = await ready(run);
+    const context = await browser.newContext({ viewport: { width: 1360, height: 960 } });
+    context.setDefaultTimeout(60000);
+    page = await context.newPage();
+    page.on('pageerror', error => errors.push(error.message));
+    page.on('console', message => { if (message.type() === 'error') errors.push(message.text()); });
+    const step = async (name, action) => {
+      try { await action(); } catch (error) { await shot(page, `stuck-${name.replace(/\W+/g, '-').toLowerCase()}`); throw new Error(`A first-time person gets stuck at: ${name}\n${error.message}`); }
+      record('steps', name);
+    };
+
+    await page.goto(base);
+    await step('1 First visit: the home screen offers "Try one job now"', async () => {
+      await page.getByRole('button', { name: 'Try one job now' }).click();
+    });
+    const dialog = page.getByRole('dialog', { name: 'Try one job now' });
+    await step('2 Resume PDF and a job link in the fast-track dialog', async () => {
+      await dialog.getByLabel('Upload a resume (PDF, DOCX, or TXT)').setInputFiles({ name: 'my-resume.pdf', mimeType: 'application/pdf', buffer: pdf });
+      await dialog.getByText(/Loaded my-resume\.pdf \(\d+ words\)/).waitFor();
+      assert.match(await dialog.getByLabel('Full name').inputValue(), /\S/, 'the name was not read from the resume');
+      await dialog.getByLabel('Job posting URL').fill(fixtureUrl('greenhouse', 'board'));
+      await dialog.getByLabel('Job posting URL').press('Tab');
+      await page.waitForFunction(() => !/Reading the posting/.test(document.querySelector('.posting-status')?.textContent || ''));
+      // The fixture board page is short: type what the link did not fill, as the dialog asks.
+      if (!(await dialog.getByLabel('Company').inputValue()).trim()) await dialog.getByLabel('Company').fill('Acme Robotics');
+      if (!(await dialog.getByLabel('Role', { exact: true }).inputValue()).trim()) await dialog.getByLabel('Role', { exact: true }).fill('Graduate Mechanical Engineer');
+      await dialog.getByText('Paste the job description (optional)').click();
+      await dialog.getByLabel('Job description').fill(POSTING_TEXT);
+      await shot(page, 'first-visit-fast-track');
+      await dialog.getByRole('button', { name: 'Save & connect AI' }).click();
+      await page.getByRole('heading', { name: 'Connections', exact: true }).waitFor();
+    });
+    await step('3 Connections: Claude checked and in use', async () => {
+      await page.getByRole('radio', { name: /Claude Pro or Max/ }).check();
+      const card = page.locator('section.provider').filter({ has: page.getByRole('heading', { name: 'Claude', exact: true }) });
+      await card.getByRole('button', { name: 'Check and use' }).click();
+      await toast(page, 'Claude works. Plainhand will use it.');
+    });
+    await step('4 Back on Home, the next step opens the saved role to evaluate', async () => {
+      await nav(page, 'Home').click();
+      await page.getByRole('button', { name: 'Open role to evaluate' }).click();
+      await page.getByRole('button', { name: 'Evaluate fit' }).click();
+      await page.getByRole('button', { name: 'Choose this role' }).waitFor({ timeout: 120000 });
+      await shot(page, 'first-visit-evaluated');
+      await page.getByRole('button', { name: 'Choose this role' }).click();
+    });
+    await step('5 The role asks for the missing profile facts and opens the profile', async () => {
+      await page.getByRole('button', { name: 'Complete profile', exact: true }).first().click();
+      await page.getByRole('heading', { name: 'Profile & brain', exact: true }).waitFor();
+      for (const name of ['roles', 'location']) {
+        const field = page.locator(`#profile-form [name=${name}]`);
+        if (!(await field.inputValue()).trim()) await field.fill(candidate[name]);
+      }
+      await page.getByRole('button', { name: 'Save my profile' }).click();
+      await toast(page, 'Profile saved.');
+    });
+    await step('6 Return to the selected role and refresh the fit with the full profile', async () => {
+      await page.getByRole('button', { name: /^Return to / }).click();
+      await page.getByText('Your profile changed since this fit check', { exact: true }).waitFor();
+      await page.getByRole('button', { name: 'Evaluate again', exact: true }).click();
+    });
+    await step('7 The packet is prepared and approved', async () => {
+      await page.getByRole('button', { name: 'Prepare application', exact: true }).first().click({ timeout: 120000 });
+      await page.getByRole('tab', { name: 'Packet', exact: true }).click();
+      await page.getByRole('heading', { name: 'Resume preview', exact: true }).waitFor({ timeout: 180000 });
+      await page.locator('#review-confirm').check();
+      await page.getByRole('button', { name: 'Approve this packet' }).click();
+      await page.getByText('You approved this exact packet.', { exact: true }).waitFor();
+      await shot(page, 'first-visit-approved');
+    });
+    await step('8 The fixture Greenhouse form is filled and left unsent', async () => {
+      await page.getByRole('button', { name: 'Continue to the application form' }).click();
+      await page.getByRole('button', { name: 'Open & inspect application', exact: true }).click();
+      await page.getByRole('button', { name: 'Autofill to final review', exact: true }).click();
+      await page.getByText(/form steps? processed in this run\./).waitFor();
+      await page.waitForFunction(() => !document.querySelector('[aria-busy="true"]'));
+      await shot(page, 'first-visit-filled');
+      const form = await readFilledForm();
+      await writeFile(path.join(OUT, 'first-visit-filled-form.json'), JSON.stringify(form, null, 2));
+      assert.equal(form.first_name, 'Test', 'the first name went into the fixture form');
+      assert.equal(form.last_name, 'Graduate');
+      assert.equal(form.email, candidate.email);
+      assert.equal(form.submissions, 0, 'the form was never submitted');
+      assert.deepEqual(sites.postsFor(FIXTURE_HOSTS.greenhouse), [], 'nothing was posted to the fixture portal');
+    });
+    assert.deepEqual(errors, [], 'the page reported no errors');
+    record('checks', 'the page logged no errors');
+    await verifyStandInArguments();
+  } catch (error) {
+    if (page) await shot(page, 'failure');
+    throw error;
+  } finally {
+    await stop(run);
+    await browser.close();
+    await sites.close();
+  }
 }
 
 // The fixture page lives in the app's own browser; read it through the debugging port.

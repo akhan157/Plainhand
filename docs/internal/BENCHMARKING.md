@@ -256,8 +256,14 @@ folder are shared to save downloads (recorded in the report). With `--baseline <
 installed check also runs on that public release (byte-identical to GitHub's tarball when
 the tag matches), and `installed:update` installs it, completes the first-run journey, runs
 `plainhand update --version main` to the candidate, checks the work survived, then
-`plainhand rollback` and checks again. The API scenarios
-(`benchmarks/lib/installed-scenarios.mjs`) kill Plainhand mid-task, switch the stand-in AI
+`plainhand rollback` and checks again. `installed:journey` walks the Profile page first;
+`installed:firstVisit` starts from the bare address on its own install and takes the path
+the home screen offers ("Try one job now"), clicking only what the screen shows, to the same
+filled, unsent form. The installed runs pin the version (`PLAINHAND_VERSION=main` or the
+tag) because the candidate is not a release; the unpinned README line's latest-release
+lookup is exercised only offline here. The API scenarios
+(`benchmarks/lib/installed-scenarios.mjs`) kill Plainhand mid-task with a second task
+queued behind it, switch the stand-in AI
 between working, missing, signed-out, limited, offline, overloaded and unreadable, take
 steps out of order, retry, and override a low score.
 

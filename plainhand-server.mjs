@@ -348,6 +348,9 @@ export async function createPlainhand({ root = APP_ROOT, workflowOptions = {}, b
         const state = await workspace.load();
         const context = await workspace.context(state);
         for (const job of state.jobs) job.stale = packetIsStale(job, context);
+        // A fit check made before the profile changed: preparing refuses it until the role is
+        // evaluated again, so the page offers that instead of a Prepare button that fails.
+        for (const job of state.jobs) job.fitStale = !!job.evaluation && !job.packet && job.contextHash !== context.hash;
         for (const job of state.jobs) markStalePrep(job);
         // Calibration as seen through the candidate's current line and choices.
         for (const job of state.jobs) if (job.calibration) job.calibration = currentCalibration(state, job);
