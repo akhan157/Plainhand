@@ -837,9 +837,8 @@ blockquote.sample { margin: 0; padding: var(--sp-3) var(--sp-4); border-left: 3p
   .dialog { border-radius: var(--r-lg); max-height: calc(100dvh - var(--header-h) - 24px - env(safe-area-inset-bottom)); overscroll-behavior: contain; }
   .dialog-head, .dialog-body { padding-left: var(--sp-4); padding-right: var(--sp-4); }
   .message { max-width: 94%; }
-  .suggestions { flex-wrap: nowrap; overflow-x: auto; margin-left: calc(-1 * var(--sp-2)); margin-right: calc(-1 * var(--sp-2)); padding: 0 var(--sp-2) 2px; scrollbar-width: none; }
-  .suggestions::-webkit-scrollbar { display: none; }
-  .suggestion { white-space: nowrap; flex-shrink: 0; }
+  .suggestions { flex-wrap: wrap; overflow-x: visible; margin-left: 0; margin-right: 0; padding: 0; }
+  .suggestion { white-space: normal; max-width: 100%; flex-shrink: 1; }
   .composer-bar small { display: none; }
   .composer-bar { justify-content: flex-end; }
   .composer textarea { min-height: 52px; }

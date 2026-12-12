@@ -138,11 +138,20 @@ function SetupSteps({ state }) {
   const starting = !state.jobs.length;
   const needsResume = !state.profile.name || !state.profile.resume;
   const firstRole = job && !job.packet && !job.submittedAt && !SUBMITTED.includes(job.status) && !state.tasks.some(t => t.jobId === job.id && ACTIVE.includes(t.status));
+  const basicsStep = list.steps.find(s => s.key === 'basics');
+  const missingPrefs = basicsStep?.missingPreferences || [];
+  const evalStale = Boolean(job?.fitStale) || Boolean(job?.evaluation && job.contextHash && state.contextHash && job.contextHash !== state.contextHash);
   const step = starting ? 0 : needsResume ? 0 : !connected ? 1 : 2;
   const next = starting
     ? { title: 'Check your fit for one job', text: state.profile.resume ? 'Your resume is saved. Add a job link to see how your experience matches.' : 'Bring your resume and a job link. See where your experience matches and what the employer may still want to know.', label: 'Try one job now', action: () => openDialog({ type: 'fast-track' }) }
     : needsResume ? { title: 'Add your resume', text: 'Your job is saved. Add your name and resume so Plainhand can compare your experience with the posting.', label: 'Open profile', action: () => navigate('profile') }
     : !connected ? { title: 'Connect your AI account', text: 'Your resume and job are saved. Connect an account, then return here to check your fit.', label: 'Connect an account', action: () => navigate('connections') }
+    : job?.evaluation && job.selected && missingPrefs.length
+      ? { title: 'Finish your profile to prepare', text: `${label(job)} is selected. Add your ${missingPrefs.join(' and ')} so Plainhand can prepare tailored documents.`, label: 'Complete profile', action: () => { update({ returnJobId: job.id }); navigate('profile'); } }
+    : job?.evaluation && job.selected && evalStale
+      ? { title: 'Refresh your fit check', text: `Your profile changed after ${label(job)} was evaluated. Run Evaluate again before preparing documents.`, label: 'Open role', action: () => openJob(job.id, 'fit') }
+    : job?.evaluation && job.selected
+      ? { title: 'Prepare your application', text: `${label(job)} is selected. Generate your tailored resume, cover letter and answers to review.`, label: 'Open role to prepare', action: () => openJob(job.id, 'fit') }
     : { title: job?.evaluation ? 'Review your fit' : 'Check your fit', text: job ? label(job) : '', label: job?.evaluation ? 'Review fit' : 'Open role to evaluate', action: () => openJob(job.id, 'fit') };
   return html`<section class="card setup-guide" aria-labelledby="setup-title">
     ${starting || firstRole ? html`<div class="setup-start">

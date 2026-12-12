@@ -2,7 +2,7 @@
 // evaluated role in ~3 minutes (upload/paste resume + paste one job URL) without
 // blocking on full master-resume calibration first. Full profile/story calibration
 // remains available right after on Home & Profile.
-import { html, useState, store, api, refresh, openJob, navigate, closeDialog, queueTask, aiConnected, toast, useDraft, Icon } from './core.mjs';
+import { html, useState, store, api, refresh, openJob, navigate, closeDialog, queueTask, aiConnected, toast, useDraft, recordStuckStep, Icon } from './core.mjs';
 import { Dialog, Field, Notice } from './components.mjs';
 import { fillEmptyContact } from './resume-contact.mjs';
 
@@ -51,13 +51,14 @@ export function FastTrackDialog() {
     const file = event.currentTarget.files[0];
     event.currentTarget.value = '';
     if (!file) return;
-    if (file.size > 5 * 1024 * 1024) { setError('Choose a resume under 5 MB.'); return; }
+    if (file.size > 5 * 1024 * 1024) { recordStuckStep('fast-track', 'file_too_large'); setError('Choose a resume under 5 MB.'); return; }
     setBusy(true);
     setUploadNote('');
     try {
       const content = await readFileBase64(file);
       const result = await api('resume/import', { name: file.name, content });
       if (result.scan) {
+        recordStuckStep('fast-track', 'resume_scan_needed');
         setError('This file looks like a scan or photo. Paste the text here or upload it from Profile so Plainhand can scan it.');
         return;
       }
@@ -78,13 +79,14 @@ export function FastTrackDialog() {
   async function submit(event) {
     event.preventDefault();
     if (busy) return;
-    if (!name.trim()) { setError('Enter your full name first.'); return; }
-    if (!resume.trim()) { setError('Upload or paste your resume first.'); return; }
+    if (!name.trim()) { recordStuckStep('fast-track', 'missing_required_field'); setError('Enter your full name first.'); return; }
+    if (!resume.trim()) { recordStuckStep('fast-track', 'missing_required_field'); setError('Upload or paste your resume first.'); return; }
     setBusy(true);
     try {
       const cur = await resolvePosting();
       if (!cur) return;
       if (description.trim() && descriptionUrl && descriptionUrl !== withScheme(cur.url)) {
+        recordStuckStep('fast-track', 'mismatched_description');
         setError('The job link changed. Review the pasted description and confirm it belongs to this role.');
         return;
       }

@@ -3,7 +3,7 @@ import { CopyRequest } from './onboarding.mjs';
 // assistance and the application record. Safety rules kept exactly:
 // approval UI only for a fresh packet with no open questions; Applied only
 // through the explicit confirmation dialog; browser actions only after approval.
-import { html, useEffect, useState, store, update, api, refresh, toast, token, setJobTab, navigate, closePanel, openDialog, closeDialog, runningTask, queueTask, Icon, ago, Day, safeLink, useDraft, SUBMITTED, STATUSES, ACTIVE, queues, openJob } from './core.mjs';
+import { html, useEffect, useState, store, update, api, refresh, toast, token, setJobTab, navigate, closePanel, openDialog, closeDialog, runningTask, queueTask, aiConnected, recordStuckStep, Icon, ago, Day, safeLink, useDraft, SUBMITTED, STATUSES, ACTIVE, queues, openJob } from './core.mjs';
 import { ActionButton, Button, IconButton, LinkButton, Notice, Empty, Field, Tabs, Disclosure, Pill, Score, StagePill, Dialog, clipWords } from './components.mjs';
 import { TaskCard, TaskFailureNotice } from './conversation.mjs';
 import { FollowUps } from './followups.mjs';
@@ -99,6 +99,7 @@ function FitTab({ job }) {
   const verification = job.verification;
   const lowFit = evaluation?.score < 4;
   const staleEval = isStaleEvaluation(job);
+  const needsAi = !store.demo && !store.state?.cloud && !aiConnected(store.state);
   const [saving, setSaving] = useState(false);
   const [decisionError, setDecisionError] = useState('');
   async function select() {
@@ -106,11 +107,13 @@ function FitTab({ job }) {
     const saveDecision = choosing && lowFit;
     const { changes, changesFit } = contextSave(job, draft);
     if (saveDecision && !draft.overrideReason.trim()) {
+      recordStuckStep('fit', 'low_fit_reason_required');
       focusReason(job);
       setDecisionError('Enter a specific reason before choosing this role.');
       return;
     }
     if (saveDecision && changesFit) {
+      recordStuckStep('fit', 'stale_posting_text');
       setDecisionError('The posting text changed. Save context and evaluate the updated posting before choosing this role.');
       focusReason(job);
       return;
@@ -150,10 +153,13 @@ function FitTab({ job }) {
     ${verification ? html`<${Notice} tone=${verification.state === 'active' ? 'success' : 'warn'} title=${`Posting ${verification.state} · checked ${ago(verification.checkedAt)}`}>${verification.reason}</${Notice}>`
       : html`<${Notice} tone="info">This posting has not been verified. Evaluation checks the live page on supported sites before comparing it with your profile.</${Notice}>`}
     ${job.integrity ? html`<${PostingCheck} integrity=${job.integrity} />` : null}
+    ${needsAi ? html`<${Notice} tone="info" title="Connect an AI account to evaluate or prepare this role">Your role is saved. Connect ChatGPT or Claude in Connections, then return here to continue.</${Notice}>` : null}
     <div class="action-row">
-      <${ActionButton} class=${!evaluation || staleEval ? 'primary' : 'ghost'} icon="spark" disabled=${!!evaluating || saving} onClick=${() => queueTask('evaluate', job.id)}>${evaluation ? 'Evaluate again' : 'Evaluate fit'}</${ActionButton}>
+      ${needsAi
+        ? html`<${Button} class="primary" icon="link" onClick=${() => { recordStuckStep('fit', 'ai_not_connected'); closePanel(); navigate('connections'); }}>Connect an account</${Button}>`
+        : html`<${ActionButton} class=${!evaluation || staleEval ? 'primary' : 'ghost'} icon="spark" disabled=${!!evaluating || saving} onClick=${() => queueTask('evaluate', job.id)}>${evaluation ? 'Evaluate again' : 'Evaluate fit'}</${ActionButton}>`}
       ${evaluation ? html`<${ActionButton} class=${!job.selected && !lowFit && !staleEval ? 'primary' : ''} icon=${job.selected ? 'check' : 'plus'} aria-pressed=${job.selected ? 'true' : 'false'} disabled=${saving} onClick=${select}>${job.selected ? 'Selected for application' : 'Choose this role'}</${ActionButton}>` : null}
-      ${job.selected && evaluation && !needsPreferences() && !staleEval ? html`<${ActionButton} class="primary" icon="file" disabled=${!!preparing} onClick=${() => queueTask('prepare', job.id)}>Prepare application</${ActionButton}>` : null}
+      ${!needsAi && job.selected && evaluation && !needsPreferences() && !staleEval ? html`<${ActionButton} class="primary" icon="file" disabled=${!!preparing} onClick=${() => queueTask('prepare', job.id)}>Prepare application</${ActionButton}>` : null}
       ${job.reportPath && !store.demo ? html`<${LinkButton} class="ghost" icon="download" href=${artifactHref(job.reportPath)}>Full report</${LinkButton}>` : null}
     </div>
     ${evaluation ? html`
