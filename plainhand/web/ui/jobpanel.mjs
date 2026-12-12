@@ -3,7 +3,7 @@ import { CopyRequest } from './onboarding.mjs';
 // assistance and the application record. Safety rules kept exactly:
 // approval UI only for a fresh packet with no open questions; Applied only
 // through the explicit confirmation dialog; browser actions only after approval.
-import { html, useEffect, useState, store, api, refresh, toast, token, setJobTab, navigate, closePanel, openDialog, closeDialog, runningTask, queueTask, Icon, ago, Day, safeLink, useDraft, SUBMITTED, STATUSES, ACTIVE, queues, openJob } from './core.mjs';
+import { html, useEffect, useState, store, update, api, refresh, toast, token, setJobTab, navigate, closePanel, openDialog, closeDialog, runningTask, queueTask, Icon, ago, Day, safeLink, useDraft, SUBMITTED, STATUSES, ACTIVE, queues, openJob } from './core.mjs';
 import { ActionButton, Button, IconButton, LinkButton, Notice, Empty, Field, Tabs, Disclosure, Pill, Score, StagePill, Dialog, clipWords } from './components.mjs';
 import { TaskCard, TaskFailureNotice } from './conversation.mjs';
 import { FollowUps } from './followups.mjs';
@@ -79,10 +79,14 @@ function needsPreferences() {
   return !cloud && (!profile.roles || !profile.location);
 }
 
-function ProfileNextStep() {
-  return html`<${Notice} tone="info">Before preparing documents, add your target roles and location. Then reopen this role in Jobs.
-    <${Button} class="small" onClick=${() => { closePanel(); navigate('profile'); }}>Complete profile</${Button}>
+function ProfileNextStep({ job }) {
+  return html`<${Notice} tone="info">Before preparing documents, add your target roles and location. Then return to this role to continue.
+    <${Button} class="small" onClick=${() => { update({ returnJobId: job?.id || null }); closePanel(); navigate('profile'); }}>Complete profile</${Button}>
   </${Notice}>`;
+}
+
+function isStaleEvaluation(job) {
+  return Boolean(job?.evaluation && job.contextHash && store.state?.contextHash && job.contextHash !== store.state.contextHash);
 }
 
 function FitTab({ job }) {
@@ -94,6 +98,7 @@ function FitTab({ job }) {
   const set = key => value => setDraft({ ...draft, [key]: value });
   const verification = job.verification;
   const lowFit = evaluation?.score < 4;
+  const staleEval = isStaleEvaluation(job);
   const [saving, setSaving] = useState(false);
   const [decisionError, setDecisionError] = useState('');
   async function select() {
@@ -146,13 +151,13 @@ function FitTab({ job }) {
       : html`<${Notice} tone="info">This posting has not been verified. Evaluation checks the live page on supported sites before comparing it with your profile.</${Notice}>`}
     ${job.integrity ? html`<${PostingCheck} integrity=${job.integrity} />` : null}
     <div class="action-row">
-      <${ActionButton} class=${evaluation ? 'ghost' : 'primary'} icon="spark" disabled=${!!evaluating || saving} onClick=${() => queueTask('evaluate', job.id)}>${evaluation ? 'Evaluate again' : 'Evaluate fit'}</${ActionButton}>
-      ${evaluation ? html`<${ActionButton} class=${!job.selected && !lowFit ? 'primary' : ''} icon=${job.selected ? 'check' : 'plus'} aria-pressed=${job.selected ? 'true' : 'false'} disabled=${saving} onClick=${select}>${job.selected ? 'Selected for application' : 'Choose this role'}</${ActionButton}>` : null}
-      ${job.selected && evaluation && !needsPreferences() ? html`<${ActionButton} class="primary" icon="file" disabled=${!!preparing} onClick=${() => queueTask('prepare', job.id)}>Prepare application</${ActionButton}>` : null}
+      <${ActionButton} class=${!evaluation || staleEval ? 'primary' : 'ghost'} icon="spark" disabled=${!!evaluating || saving} onClick=${() => queueTask('evaluate', job.id)}>${evaluation ? 'Evaluate again' : 'Evaluate fit'}</${ActionButton}>
+      ${evaluation ? html`<${ActionButton} class=${!job.selected && !lowFit && !staleEval ? 'primary' : ''} icon=${job.selected ? 'check' : 'plus'} aria-pressed=${job.selected ? 'true' : 'false'} disabled=${saving} onClick=${select}>${job.selected ? 'Selected for application' : 'Choose this role'}</${ActionButton}>` : null}
+      ${job.selected && evaluation && !needsPreferences() && !staleEval ? html`<${ActionButton} class="primary" icon="file" disabled=${!!preparing} onClick=${() => queueTask('prepare', job.id)}>Prepare application</${ActionButton}>` : null}
       ${job.reportPath && !store.demo ? html`<${LinkButton} class="ghost" icon="download" href=${artifactHref(job.reportPath)}>Full report</${LinkButton}>` : null}
     </div>
     ${evaluation ? html`
-      ${needsPreferences() ? html`<${ProfileNextStep} />` : null}
+      ${needsPreferences() ? html`<${ProfileNextStep} job=${job} />` : staleEval ? html`<${Notice} tone="warn" title="Your profile changed since this fit check">Run Evaluate again to refresh this fit check with your updated profile before preparing the application.</${Notice}>` : null}
       <section class="fit-summary" aria-labelledby="fit-title">
         <div class="fit-score"><${Score} value=${evaluation.score} size="lg" /><${Pill} tone=${evaluation.recommendation === 'Apply' ? 'success' : evaluation.recommendation === 'Skip' ? 'neutral' : 'warn'}>${evaluation.recommendation}</${Pill}></div>
         <div><h3 id="fit-title">How this role fits</h3><p>${evaluation.summary}</p></div>
@@ -291,7 +296,9 @@ function PacketTab({ job }) {
   const identity = `${job.id}|${job.pdfHash || ''}|${job.stale}|${job.approvedHash || ''}`;
   const [reviewed, setReviewed] = useState(false);
   useEffect(() => setReviewed(false), [identity]);
-  if (!packet && job.evaluation && needsPreferences()) return html`<${ProfileNextStep} />`;
+  const staleEval = isStaleEvaluation(job);
+  if (!packet && job.evaluation && needsPreferences()) return html`<${ProfileNextStep} job=${job} />`;
+  if (!packet && job.selected && job.evaluation && staleEval) return html`<${Notice} tone="warn" title="Your profile changed since this fit check">Run Evaluate again to refresh this fit check with your updated profile before preparing the application.<div class="action-row"><${ActionButton} class="primary small" icon="spark" disabled=${!!runningTask('evaluate', job.id)} onClick=${() => queueTask('evaluate', job.id)}>Evaluate again</${ActionButton}></div></${Notice}>`;
   if (!packet) return html`
     <${ReviewFailure} job=${job} preparing=${preparing} />
     <${Empty} icon="file" title="An application grounded in your story.">Evaluate this role and choose it. Plainhand then writes a tailored resume, cover letter and answers, each traced to your evidence.</${Empty}>

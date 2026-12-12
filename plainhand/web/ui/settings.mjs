@@ -52,7 +52,15 @@ function ChatgptCard({ p }) {
     } catch (error) { tab?.close(); throw error; }
   };
   const signOut = async () => { const result = await api('providers/chatgpt/signout', {}); setSignIn(result); toast(result.message); await loadProviders(); refresh(); };
-  const test = async () => { toast('Checking ChatGPT… this takes a few seconds.'); await api('provider/test', { id: p.id }); await loadProviders(); toast('ChatGPT works. Plainhand will use your ChatGPT plan. Next: build your profile.'); refresh(); };
+  const test = async () => {
+    toast('Checking ChatGPT… this takes a few seconds.');
+    await api('provider/test', { id: p.id });
+    await loadProviders();
+    await refresh();
+    const unevaluated = store.state?.profile?.resume?.trim() && store.state.jobs.find(j => !j.evaluation && !SUBMITTED.includes(j.status));
+    toast(unevaluated ? `ChatGPT works. Next: check your fit for ${unevaluated.company}.` : 'ChatGPT works. Plainhand will use your ChatGPT plan. Next: build your profile.');
+    window.scrollTo?.({ top: 0, behavior: 'smooth' });
+  };
   const step = (n, done, title, body) => html`<li class=${'conn-step' + (done ? ' done' : '')}><span class="step-number">${done ? html`<${Icon} name="check" />` : n}</span><div><strong>${title}</strong>${body}</div></li>`;
   return html`<section class=${'provider' + (selected ? ' selected' : '')} aria-labelledby=${'provider-' + p.id}>
     <header><span class="provider-logo" aria-hidden="true">${providerSymbol(p.id)}</span><div><h2 id=${'provider-' + p.id}>Sign in with ChatGPT</h2><small>Uses ${ACCOUNT[p.id]}</small></div>${selected ? html`<${Pill} tone="success" icon="check">Using ChatGPT plan</${Pill}>` : null}</header>
@@ -118,8 +126,10 @@ function ProviderCard({ p }) {
       toast(`Checking ${providerNames[p.id]}… this takes a few seconds.`);
       await api('provider/test', { id: p.id });
       await loadProviders();
-      toast(`${providerNames[p.id]} works. Plainhand will use it. Next: build your profile.`);
-      refresh();
+      await refresh();
+      const unevaluated = store.state?.profile?.resume?.trim() && store.state.jobs.find(j => !j.evaluation && !SUBMITTED.includes(j.status));
+      toast(unevaluated ? `${providerNames[p.id]} works. Next: check your fit for ${unevaluated.company}.` : `${providerNames[p.id]} works. Plainhand will use it. Next: build your profile.`);
+      window.scrollTo?.({ top: 0, behavior: 'smooth' });
     } catch (error) { setTestError(error.message); throw error; }
   };
   const step = (n, done, title, body) => html`<li class=${'conn-step' + (done ? ' done' : '')}><span class="step-number">${done ? html`<${Icon} name="check" />` : n}</span><div><strong>${title}</strong>${body}</div></li>`;

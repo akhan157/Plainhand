@@ -31,6 +31,7 @@ export const store = {
   providers: null,
   view: 'home',
   focus: null,          // { type: 'job', id, tab } shown in the context panel
+  returnJobId: null,    // job the candidate left to finish profile preferences
   dialog: null,         // { type, ... } modal dialogs
   navOpen: false,
   toast: null,
@@ -260,7 +261,8 @@ export async function refresh(force = false) {
         const search = query.toString();
         try { history.replaceState(history.state, '', location.pathname + (search ? '?' + search : '') + location.hash); } catch {}
       }
-      if (wanted && next.jobs?.some(job => job.id === wanted.id)) {
+      const docked = typeof window === 'undefined' || window.matchMedia?.('(min-width: 1280px)').matches;
+      if (wanted && (linked || docked) && next.jobs?.some(job => job.id === wanted.id)) {
         focus = { type: 'job', id: wanted.id, tab: JOB_TABS.includes(wanted.tab) ? wanted.tab : 'fit' };
       }
     }
@@ -337,8 +339,13 @@ export function viewFromHash(hash = location.hash) {
   return VIEWS[key] ? key : ALIASES[key] || 'home';
 }
 export function navigate(view) {
+  const docked = typeof window === 'undefined' || window.matchMedia?.('(min-width: 1280px)').matches;
   update({ navOpen: false });
-  if (location.hash.slice(1) === view) { update({ view }); window.scrollTo(0, 0); return; }
+  if (location.hash.slice(1) === view) {
+    update({ view, ...(!docked && store.focus ? { focus: null } : {}) });
+    window.scrollTo(0, 0);
+    return;
+  }
   location.hash = view;
 }
 export const JOB_TABS = ['fit', 'packet', 'apply', 'record'];
