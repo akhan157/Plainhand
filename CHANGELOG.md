@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.4.3 (2026-12-12)
+
+Release notes: [docs/releases/v1.4.3.md](docs/releases/v1.4.3.md).
+
+- Keep first-job drafts, show errors in the form and open the missing profile fields directly.
+- Save a low-fit reason and choose the job together. Return to the same job after editing a profile and refresh an outdated fit check before preparing documents.
+- Improve small-screen navigation, startup recovery and offline update guidance.
+- Check the first visit, recovery and reinstall on each release, including a clean install from the public download.
+
 ## 1.4.2 (2026-12-11)
 
 Release notes: [docs/releases/v1.4.2.md](docs/releases/v1.4.2.md).
