@@ -137,6 +137,7 @@ for last; do :; done
 case "$last" in
   *raw.githubusercontent.com*) [ -n "$FAKE_CURL_VERSION" ] && { printf '%s' "$FAKE_CURL_VERSION"; exit 0; } ;;
   *api.github.com*) [ -n "$FAKE_CURL_RELEASE" ] && { printf '%s' "$FAKE_CURL_RELEASE"; exit 0; } ;;
+  */releases/latest) [ -n "$FAKE_CURL_LATEST_TAG" ] && { printf 'https://github.com/akhan157/Plainhand/releases/tag/%s' "$FAKE_CURL_LATEST_TAG"; exit 0; } ;;
 esac
 exit 22`);
 // git: every call is the real git, except fetches from the canonical upstream URL,
@@ -1413,6 +1414,11 @@ printf '%s\\n' "$v" > "${app}/VERSION"
   assert.match(result.stderr, /could not reach GitHub to find the newest release\. Check your internet connection, then run plainhand update again\. Nothing was changed\./);
   assert.doesNotMatch(result.out, /PLAINHAND_VERSION|The installer did not finish/);
   assert.equal(read(path.join(app, 'VERSION')), '1.0.0\n');
+  // The API rate-limited (it fails) but GitHub answers: the release page's redirect names it.
+  result = update(['apply', '--json'], { FAKE_CURL_LATEST_TAG: 'v1.9.0' });
+  assert.equal(result.status, 0, result.out);
+  assert.equal(JSON.parse(result.stdout.trim().split('\n').pop()).version, '1.9.0');
+  write(path.join(app, 'VERSION'), '1.0.0\n');
   const release = { FAKE_CURL_RELEASE: JSON.stringify({ tag_name: 'v2.0.0' }) };
   result = update(['apply'], { ...release, FAKE_INSTALL_STATUS: '4' });
   assert.equal(result.status, 1);
