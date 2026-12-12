@@ -73,6 +73,9 @@ jobs:
       # One Chromium folder for the driver, the installer and the app, so it can be cached.
       PLAYWRIGHT_BROWSERS_PATH: ${{ github.workspace }}/.ms-playwright
       PUBLIC_TAG: ${{ inputs.public_tag }}
+      # A release must exercise the unpinned installer even if the "latest"
+      # endpoint is stale. The version check will catch an older download.
+      JOURNEY_REQUIRE_LATEST: ${{ github.ref_type == 'tag' && inputs.public_tag == github.ref_name }}
       SHELL: ${{ matrix.shell }}
     steps:
       # The commit a pull request proposes, not the merge with main: the installer below

@@ -3,8 +3,7 @@ name: Release readiness
 # this commit, and this commit installed by the README installer into isolated fake users
 # (from a local tarball, so it tests unpublished code), compared with the latest public
 # release and updated from it. The AI is a stand-in program and employer sites are local
-# fixtures; nothing is submitted or sent. CI-only (macOS/Windows) and live checks stay
-# unverified in this report; clean-machine-journey.yml covers macOS and Windows.
+# fixtures. The separate clean-machine workflow covers Linux, macOS and Windows.
 on:
   workflow_call:
     inputs:

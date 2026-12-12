@@ -63,8 +63,8 @@ elif printf '%s' "$REF" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$'; then
   # README line exactly as a person pastes it. An older tag is pinned, and the log says so.
   SCRIPT="https://raw.githubusercontent.com/$REPO/main/install.sh"
   LATEST=$(curl -fsSLI -o /dev/null -w '%{url_effective}' "https://github.com/$REPO/releases/latest" | sed -n 's#.*/releases/tag/##p')
-  if [ "$LATEST" = "$REF" ]; then
-    echo "Installing the public release with the README line as written ($REF is the newest release)."
+  if [ "${JOURNEY_REQUIRE_LATEST:-}" = true ] || [ "$LATEST" = "$REF" ]; then
+    echo "Installing the public release with the README line as written (expecting $REF)."
     run_installer "$SCRIPT"
   else
     echo "The newest release is ${LATEST:-unknown}, not $REF: installing $REF with PLAINHAND_VERSION=$REF."

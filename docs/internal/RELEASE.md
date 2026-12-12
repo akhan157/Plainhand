@@ -63,8 +63,13 @@ git tag -a vX.Y.Z -m "Plainhand vX.Y.Z"
 git push origin vX.Y.Z
 ```
 
-The tag triggers `.github/workflows/github-release.yml`, which checks that
-`docs/releases/vX.Y.Z.md` exists and publishes the release with those notes.
+The tag triggers `.github/workflows/github-release.yml`. It verifies the release
+metadata, runs the full automated readiness benchmark against the previous
+release and checks clean installs on Linux, macOS and Windows. After those jobs
+pass it publishes the release and repeats the clean-machine checks with the
+unpinned public installers. Verify that the public jobs report the expected
+version before sharing. The optional Chrome download comparison reports
+store lag independently in the run summary.
 Tag pushes and releases are the owner's authority; this document does not grant
 them.
 

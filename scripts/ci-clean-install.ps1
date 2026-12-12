@@ -24,9 +24,9 @@ if ($Ref -cmatch '^[0-9a-f]{40}$') {
   $script = "https://raw.githubusercontent.com/$Repo/main/install.ps1"
   $latest = $null
   try { $latest = (Invoke-RestMethod -Uri "https://api.github.com/repos/$Repo/releases/latest" -Headers @{ "User-Agent" = "plainhand-ci" }).tag_name } catch { }
-  if ($latest -ceq $Ref) {
+  if ($env:JOURNEY_REQUIRE_LATEST -eq "true" -or $latest -ceq $Ref) {
     Remove-Item Env:PLAINHAND_VERSION -ErrorAction SilentlyContinue
-    Write-Host "Installing the public release with the README line as written ($Ref is the newest release)."
+    Write-Host "Installing the public release with the README line as written (expecting $Ref)."
   } else {
     $env:PLAINHAND_VERSION = $Ref
     Write-Host "The newest release is $(if ($latest) { $latest } else { 'unknown' }), not ${Ref}: installing $Ref with PLAINHAND_VERSION=$Ref."
