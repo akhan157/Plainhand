@@ -91,6 +91,7 @@ export const JOURNEY_STEPS = new Set([
   'needs_ai',
   'needs_evaluation',
   'low_fit_decision',
+  'review_fit',
   'needs_profile_preferences',
   'needs_re_evaluation',
   'ready_to_prepare',
@@ -177,6 +178,7 @@ export function diagnosticContext(state = {}, { ai = null } = {}) {
   else if (activeJobs.some(j => j?.selected && j?.evaluation)) journeyStep = 'ready_to_prepare';
   else if (activeJobs.some(j => j?.evaluation && Number(j.evaluation.score) < 4 && !j?.selected)) journeyStep = 'low_fit_decision';
   else if (activeJobs.some(j => !j?.evaluation)) journeyStep = 'needs_evaluation';
+  else if (activeJobs.length) journeyStep = 'review_fit';
   else if (counts.submitted > 0) journeyStep = 'submitted_active';
 
   const latestFailed = tasks.find(t => FAILED.has(t?.status));

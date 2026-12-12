@@ -201,6 +201,7 @@ export const JOURNEYS = [
     requirements: [
       { text: 'Local screen navigation, profile and job decisions', checks: ['node:test-web-ui-full-coverage', 'node:test-plainhand-brain-ui', 'node:test-profile-ux-ui'] },
       { text: 'Desktop and phone layout, accessibility, draft recovery and next actions', checks: ['node:test-novice-audit-ux-regressions'] },
+      { text: 'Unconnected account, interrupted first visit, narrow phones and private Help diagnostics', checks: ['node:test-blind-trial-ux-and-support-report'] },
     ],
   },
   {

@@ -67,6 +67,7 @@ test('diagnosticContext emits strictly allowlisted journey steps, setup keys, co
     [{ profile: { name: 'Nadia Solberg', resume: RESUME_TEXT }, jobs: [{ id: 'j1' }] }, 'needs_ai', ['location', 'roles', 'ai_provider']],
     [{ provider: 'claude', profile: { name: 'Nadia Solberg', resume: RESUME_TEXT }, jobs: [{ id: 'j1' }] }, 'needs_evaluation', ['location', 'roles']],
     [{ provider: 'claude', profile: { name: 'Nadia Solberg', resume: RESUME_TEXT }, jobs: [{ id: 'j1', evaluation: { score: 2.6 } }] }, 'low_fit_decision', ['location', 'roles']],
+    [{ provider: 'claude', profile: { name: 'Nadia Solberg', resume: RESUME_TEXT }, jobs: [{ id: 'j1', evaluation: { score: 4.5 } }] }, 'review_fit', ['location', 'roles']],
     [{ provider: 'claude', profile: { name: 'Nadia Solberg', resume: RESUME_TEXT }, jobs: [{ id: 'j1', selected: true, evaluation: { score: 2.6 } }] }, 'needs_profile_preferences', ['location', 'roles']],
     [{ provider: 'claude', contextHash: 'h2', profile: { name: 'Nadia Solberg', resume: RESUME_TEXT, location: 'Tacoma, WA', roles: 'Lab Coordinator' }, jobs: [{ id: 'j1', selected: true, contextHash: 'h1', evaluation: { score: 4.4 } }] }, 'needs_re_evaluation', []],
     [{ provider: 'claude', profile: { name: 'Nadia Solberg', resume: RESUME_TEXT, location: 'Tacoma, WA', roles: 'Lab Coordinator' }, jobs: [{ id: 'j1', selected: true, evaluation: { score: 4.5 } }] }, 'ready_to_prepare', []],

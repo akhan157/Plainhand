@@ -393,6 +393,13 @@ export async function createPlainhand({ root = APP_ROOT, workflowOptions = {}, b
         // The problem report: versions, the connected AI, recent task outcomes and server
         // lines, with personal details removed (plainhand/support-report.mjs).
         const state = await workspace.load();
+        // A copied report should reflect the same profile changes as the Fit tab.
+        // Keep Help available even when a local profile source cannot be read.
+        const context = await workspace.context(state).catch(() => null);
+        if (context) {
+          state.contextHash = context.hash;
+          for (const job of state.jobs) job.stale = packetIsStale(job, context);
+        }
         const ai = state.provider ? providerById(state.provider) : null;
         let aiVersion = null;
         if (ai && !ai.builtIn) {
