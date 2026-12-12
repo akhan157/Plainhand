@@ -28,7 +28,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { parseTap, skipCountMatches } from './lib/suite-tools.mjs';
-import { archiveCommit, createFakeUser, installWithReadmeLine, runAs } from './lib/fake-user.mjs';
+import { archiveCommit, createFakeUser, installWithReadmeLine, runAs, showFile } from './lib/fake-user.mjs';
 import { SCENARIOS } from './lib/installed-scenarios.mjs';
 import { BENCHMARKS, CI_CHECKS, INSTALLED, JOURNEYS, LIVE_CHECKS, NOT_SHIPPED, OWNERS } from './lib/release-journeys.mjs';
 import { startSiteFixtures } from '../plainhand/test-site-fixtures.mjs';
@@ -201,10 +201,9 @@ function cleanPathEnv(user) {
   const PATH = user.env().PATH.split(path.delimiter).filter(dir => !nodeDirs.has(dir) && (SYSTEM.has(dir) || !existsSync(path.join(dir, 'node')))).join(path.delimiter);
   return { PATH, ...sharedCaches };
 }
-async function installerOf(versionKey) {
-  const file = path.join(tarballs, `install-${versionKey}.sh`);
-  if (!existsSync(file)) await writeFile(file, git('show', `${versions[versionKey].archived}:install.sh`) + '\n');
-  return file;
+function installerOf(versionKey) {
+  // The report directory can contain scripts from an earlier run.
+  return showFile(ROOT, versions[versionKey].archived, 'install.sh');
 }
 const versionArg = key => key === 'candidate' ? 'main' : versions[key].label;
 
@@ -215,7 +214,7 @@ function record(id, versionKey, status, detail, extra = {}) {
 
 async function installFresh(versionKey, name) {
   const user = await freshUser(`${name}-${versionKey.replace(/\W/g, '')}`, baseline || null);
-  const run = await installWithReadmeLine(user, { version: versionArg(versionKey), installer: await installerOf(versionKey), env: cleanPathEnv(user) });
+  const run = await installWithReadmeLine(user, { version: versionArg(versionKey), installer: installerOf(versionKey), env: cleanPathEnv(user) });
   return { user, run };
 }
 
@@ -274,7 +273,7 @@ async function installedForVersion(versionKey) {
         if (!ok) record('installed:reinstall', versionKey, 'unverified', 'not run: the first-run journey did not finish, so there was no work to keep', {});
         else {
           say(`RUN  installed:reinstall@${versionKey}`);
-          const again = await installWithReadmeLine(user, { version: versionArg(versionKey), installer: await installerOf(versionKey), env: cleanPathEnv(user) });
+          const again = await installWithReadmeLine(user, { version: versionArg(versionKey), installer: installerOf(versionKey), env: cleanPathEnv(user) });
           await writeFile(path.join(out, 'reinstall.log'), again.output);
           const after = again.code === 0 ? await journeyDriver(user, 'after-reinstall', journeyOut, port) : null;
           const passed = after && after.run.code === 0 && after.summary?.result === 'passed';

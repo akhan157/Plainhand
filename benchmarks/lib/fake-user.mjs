@@ -123,11 +123,17 @@ export async function createFakeUser({ name = 'user', tarballs, latest = null, b
 
 // Runs a command as the fake user and resolves { code, output, ms }. Never rejects on a
 // non-zero exit; the caller decides.
-export function runAs(user, command, args, { env = {}, timeout = 15 * 60_000, cwd } = {}) {
+export function runAs(user, command, args, { env = {}, timeout = 15 * 60_000, cwd, input } = {}) {
   return new Promise(resolve => {
     const started = Date.now();
-    const child = spawn(command, args, { cwd: cwd || user.home, env: user.env(env), stdio: ['ignore', 'pipe', 'pipe'], detached: process.platform !== 'win32' });
+    const child = spawn(command, args, { cwd: cwd || user.home, env: user.env(env), stdio: [input === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'], detached: process.platform !== 'win32' });
     let output = '';
+    if (child.stdin) {
+      child.stdin.on('error', error => {
+        if (error.code !== 'EPIPE') output += '\nstdin error: ' + error.message;
+      });
+      child.stdin.end(input);
+    }
     child.stdout.on('data', chunk => { output += chunk; });
     child.stderr.on('data', chunk => { output += chunk; });
     const timer = setTimeout(() => { try { process.kill(-child.pid, 'SIGKILL'); } catch { child.kill('SIGKILL'); } output += `\n[timed out after ${timeout} ms]`; }, timeout);
@@ -137,11 +143,13 @@ export function runAs(user, command, args, { env = {}, timeout = 15 * 60_000, cw
 }
 
 // The README line, run as the fake user with PLAINHAND_VERSION pinned to `version`
-// (latest, main, vX.Y.Z or a full commit). `installer` is the path of the install.sh to
-// pipe into sh, as `curl … install.sh | sh -s -- <args>` does.
+// (latest, main, vX.Y.Z or a full commit). Feed the installer text to sh on stdin.
 export function installWithReadmeLine(user, { version, installer, args = ['--no-start'], env = {} }) {
-  if (!installer || !existsSync(installer)) throw new Error(`No install.sh at ${installer}`);
-  return runAs(user, 'sh', ['-c', 'sh -s -- "$@" < "$0"', installer, ...args], { env: { PLAINHAND_VERSION: version, ...env } });
+  if (!installer?.trim()) throw new Error('Missing install.sh contents');
+  return runAs(user, 'sh', ['-s', '--', ...args], {
+    input: installer,
+    env: { PLAINHAND_VERSION: version, ...env },
+  });
 }
 
 // Reads one file from a commit without checking it out.

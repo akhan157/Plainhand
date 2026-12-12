@@ -13,7 +13,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { CI_CHECKS, INSTALLED, JOURNEYS, LIVE_CHECKS, BENCHMARKS } from '../benchmarks/lib/release-journeys.mjs';
 import { SCENARIOS } from '../benchmarks/lib/installed-scenarios.mjs';
-import { createFakeUser, runAs, tarballName } from '../benchmarks/lib/fake-user.mjs';
+import { createFakeUser, installWithReadmeLine, runAs, tarballName } from '../benchmarks/lib/fake-user.mjs';
 import { assertPacketFresh } from '../plainhand/workflow.mjs';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -101,6 +101,13 @@ test('a fake user is isolated: its own HOME, no developer Plainhand settings, Gi
     assert.equal(env.PLAINHAND_PORT, undefined);
     for (const key of ['ANTHROPIC_API_KEY', 'CLAUDE_CONFIG_DIR', 'OPENAI_API_KEY']) assert.equal(env[key], undefined, `${key} reached the fake user`);
     assert.ok(!env.PATH.split(path.delimiter).some(dir => dir.startsWith(path.join(os.homedir(), '.local', 'bin'))), 'the developer launcher folder is on the fake PATH');
+    const install = await installWithReadmeLine(user, {
+      version: 'main',
+      installer: 'echo "$PLAINHAND_VERSION:$1:$2"\n',
+      args: ['--no-start', '$HOME with spaces'],
+    });
+    assert.equal(install.code, 0, install.output);
+    assert.equal(install.output.trim(), 'main:--no-start:$HOME with spaces');
     const target = path.join(user.home, 'got $HOME "archive".tgz');
     const got = await runAs(user, 'curl', ['-fsSL', 'https://codeload.github.com/akhan157/Plainhand/tar.gz/refs/heads/main', '-o', target]);
     assert.equal(got.code, 0, got.output);
