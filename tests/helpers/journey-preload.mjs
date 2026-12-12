@@ -7,6 +7,8 @@
 //   PLAINHAND_JOURNEY_HOST_RULES  Chromium --host-resolver-rules value
 //   PLAINHAND_JOURNEY_CDP_PORT    optional: expose the application browser on this port,
 //                                 so the journey can read the form Plainhand filled
+//   PLAINHAND_JOURNEY_HEADLESS=1  optional: keep the application browser off the screen, for
+//                                 a run on a developer's desktop (CI shows it on a display)
 import { realpathSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
@@ -23,6 +25,6 @@ if (rules && entry === 'plainhand-server.mjs') {
     // Only the application browser (the one the app starts with --no-sandbox) is exposed.
     const port = process.env.PLAINHAND_JOURNEY_CDP_PORT;
     if (port && (options.args || []).includes('--no-sandbox')) args.push(`--remote-debugging-port=${port}`);
-    return launch({ ...options, args });
+    return launch({ ...options, args, ...(process.env.PLAINHAND_JOURNEY_HEADLESS === '1' ? { headless: true } : {}) });
   };
 }

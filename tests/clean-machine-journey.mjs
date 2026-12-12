@@ -2,7 +2,14 @@
 // Run after the one-line installer (see .github/workflows/clean-machine-journey.yml):
 //
 //   node tests/clean-machine-journey.mjs journey          the installed launcher, then the UI
-//   node tests/clean-machine-journey.mjs after-reinstall  the same workspace after a second install
+//   node tests/clean-machine-journey.mjs after-reinstall  the same workspace after a second install,
+//                                                        a power cut, then day two in a new window
+//   node tests/clean-machine-journey.mjs first-visit      a fresh install, only what the screen offers
+//
+// JOURNEY_EXPECT_VERSION (such as 1.4.2) makes every phase first check that the installed
+// launcher reports that version, so a public download is proven to be the release it claims.
+// PLAINHAND_HOME and PLAINHAND_BIN_DIR point at an install made elsewhere (first-visit uses
+// its own, so it starts with an empty workspace).
 //
 // The app is started only through the installed `plainhand` launcher, with a stand-in
 // `claude` command on PATH and Node.js hidden from PATH (the launcher brings its own).
@@ -34,6 +41,8 @@ const HOME = path.resolve(process.env.PLAINHAND_HOME || path.join(os.homedir(), 
 const LAUNCHER = process.env.JOURNEY_LAUNCHER || (win ? path.join(HOME, 'bin', 'plainhand.cmd') : path.join(process.env.PLAINHAND_BIN_DIR || path.join(os.homedir(), '.local', 'bin'), 'plainhand'));
 const WORKSPACE = path.join(HOME, 'workspace');
 const STATE_FILE = path.join(WORKSPACE, 'data', 'plainhand', 'workspace.json');
+const LOCAL_API = path.join(WORKSPACE, 'data', 'plainhand', 'local-api.json');
+const EXPECT_VERSION = String(process.env.JOURNEY_EXPECT_VERSION || '').trim().replace(/^v/, '');
 const FAKE_BIN = path.join(OUT, 'fake-bin');
 const FAKE_LOG = path.join(OUT, 'fake-claude.log');
 // JOURNEY_CDP_PORT moves the application browser's debugging port when two journeys run at once.
@@ -189,6 +198,12 @@ async function main() {
   const found = String(process.env[pathKey] || '').split(path.delimiter).filter(dir => dir && hasPoppler(dir));
   record('checks', 'PDF tools hidden from the app, as on a clean computer', found.length ? found.map(dir => !win && SYSTEM_DIRS.has(path.resolve(dir)) ? `masked in ${dir}` : `hid ${dir}`).join(', ') : 'none on this machine');
   await installFakeClaude({ dir: FAKE_BIN, appRoot: path.join(HOME, 'app'), logFile: FAKE_LOG });
+  if (EXPECT_VERSION) {
+    const reported = await launcherOnce(['--version'], cleanEnv());
+    assert.equal(reported.code, 0, reported.output);
+    assert.equal(reported.output.trim().split('\n').at(-1).trim(), EXPECT_VERSION, `plainhand --version is not the expected release:\n${reported.output}`);
+    record('checks', 'the installed launcher reports the expected version', EXPECT_VERSION);
+  }
 
   if (phase === 'journey') await journey();
   else if (phase === 'first-visit') await firstVisit();
@@ -569,6 +584,24 @@ function dayTwoCommand() {
   return { label: `${path.basename(shell)} ${flags} plainhand`, file: shell, args: [flags, 'plainhand --no-open'] };
 }
 
+// Recovery: Plainhand is running when the computer loses power. Its note of the running
+// copy (local-api.json) is left behind pointing at a process that no longer exists. The
+// next start must notice that and start afresh, not send the person to a dead address.
+async function powerCut() {
+  const run = startLauncher(['--no-open'], cleanEnv());
+  const url = await ready(run);
+  const note = JSON.parse(readFileSync(LOCAL_API, 'utf8'));
+  assert.ok(note.pid, `local-api.json names no process: ${JSON.stringify(note)}`);
+  if (win) spawnSync('taskkill', ['/pid', String(note.pid), '/T', '/F'], { stdio: 'ignore' });
+  else { try { process.kill(note.pid, 'SIGKILL'); } catch {} if (!run.background) { try { process.kill(-run.child.pid, 'SIGKILL'); } catch {} } }
+  if (!run.background) await run.done;
+  run.background = false;
+  for (let waited = 0; waited < 20000 && await answers(url); waited += 500) await sleep(500);
+  assert.ok(!(await answers(url)), `Plainhand still answers at ${url} after it was killed`);
+  assert.ok(existsSync(LOCAL_API), 'the power cut was not realistic: the running-copy note was cleaned up');
+  record('checks', 'recovery: Plainhand was killed hard while running, leaving its running-copy note behind', `pid ${note.pid}`);
+}
+
 // ── Phase 2: the installer ran again over the same workspace ───────────────
 async function afterReinstall() {
   const before = JSON.parse(await readFile(path.join(OUT, 'workspace-before.json'), 'utf8'));
@@ -582,13 +615,16 @@ async function afterReinstall() {
   assert.ok(existsSync(shortcut), `the installer made no shortcut at ${shortcut}`);
   if (!win) assert.ok(readFileSync(shortcut, 'utf8').includes(LAUNCHER), `the Mac app does not open ${LAUNCHER}`);
   record('checks', 'day two: the installer left a shortcut to open Plainhand', shortcut);
+  await powerCut();
   const browser = await chromium.launch({ headless: true });
   // Day two: a new window, the bare word plainhand. No absolute path, no PATH set by us.
   const run = startLauncher(['--no-open'], dayTwoEnv(), dayTwoCommand());
   let page;
   try {
     const base = await ready(run);
-    record('checks', 'day two: typing plainhand in a new window starts it', `${run.label} -> ${base}`);
+    assert.doesNotMatch(run.output, /already running/, `after the power cut plainhand pointed at the dead copy:\n${run.output}`);
+    assert.ok(await answers(base), `Plainhand does not answer at ${base}`);
+    record('checks', 'day two: typing plainhand in a new window after the power cut starts it afresh', `${run.label} -> ${base}`);
     const context = await browser.newContext({ viewport: { width: 1360, height: 960 } });
     context.setDefaultTimeout(60000);
     page = await context.newPage();

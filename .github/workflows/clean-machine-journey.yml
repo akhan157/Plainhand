@@ -1,9 +1,22 @@
 name: Clean machine journey
-# Proves a non-technical person's install and first run on machines that never had
-# Node.js: the README's one-line installer (for this very commit), the installed
-# `plainhand` launcher, and the browser journey from Connections to a filled, unsent
-# application form. A stand-in `claude` command and local employer pages stand in for
-# the AI account and the employer; everything else is the real product.
+# Proves a non-technical person's install and first run on Linux, macOS and Windows
+# machines with no Node.js: the README's one-line installer, the installed `plainhand`
+# launcher, the browser journey from Connections to a filled, unsent application form,
+# a second install, a power cut, day two in a new window, and a first visit on a fresh
+# install that only clicks what the screen offers. A fictional person, a stand-in `claude`
+# command and local fixture employer pages stand in for the person, the AI account and the
+# employer; nothing is submitted and no paid AI is called. Everything else is the product.
+#
+# Two sources (input public_tag):
+#   empty (default)  the candidate: this commit, installed by its own installer. The
+#                    mandatory pre-release test.
+#   vX.Y.Z           the public download: the README line as written (main's installer,
+#                    which installs the newest release; an older tag is pinned), and every
+#                    phase checks that the installed launcher reports that version.
+#
+# Reusable: jobs: { journey: { uses: ./.github/workflows/clean-machine-journey.yml,
+#                              with: { public_tag: v1.4.2 } } }
+# The journey driver always comes from the commit that runs this workflow.
 on:
   pull_request:
     paths:
@@ -17,6 +30,19 @@ on:
       - 'tests/helpers/journey-*.mjs'
       - '.github/workflows/clean-machine-journey.yml'
   workflow_dispatch:
+    inputs:
+      public_tag:
+        description: 'Public release tag to download and test (such as v1.4.2). Empty = this commit.'
+        required: false
+        default: ''
+        type: string
+  workflow_call:
+    inputs:
+      public_tag:
+        description: 'Public release tag to download and test (such as v1.4.2). Empty = the calling commit.'
+        required: false
+        default: ''
+        type: string
   schedule:
     - cron: '23 5 * * 1'
 
@@ -24,30 +50,51 @@ permissions:
   contents: read
 
 concurrency:
-  group: clean-machine-journey-${{ github.ref }}
-  cancel-in-progress: true
+  # A caller's run (a release) never cancels, or is cancelled by, a pull request's run.
+  group: clean-machine-journey-${{ github.workflow }}-${{ github.ref }}-${{ inputs.public_tag || 'candidate' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   journey:
-    name: journey (${{ matrix.name }})
+    name: journey (${{ matrix.name }}${{ inputs.public_tag && format(', public {0}', inputs.public_tag) || '' }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { name: macOS, os: macos-latest }
-          - { name: Windows, os: windows-latest }
+          # A Terminal on a Mac opens zsh (the runner's own login shell is bash); a Linux
+          # terminal opens bash. The installer and the day-two check use that shell's startup file.
+          - { name: Linux, os: ubuntu-latest, shell: /bin/bash }
+          - { name: macOS, os: macos-latest, shell: /bin/zsh }
+          - { name: Windows, os: windows-latest, shell: '' }
     env:
       JOURNEY_OUT: output/clean-machine-journey
       # One Chromium folder for the driver, the installer and the app, so it can be cached.
       PLAYWRIGHT_BROWSERS_PATH: ${{ github.workspace }}/.ms-playwright
+      PUBLIC_TAG: ${{ inputs.public_tag }}
+      SHELL: ${{ matrix.shell }}
     steps:
       # The commit a pull request proposes, not the merge with main: the installer below
       # downloads this same commit, so the test runs the code under review.
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      # What to install, and the version it must report.
+      - name: Choose the source
+        id: source
+        shell: bash
+        run: |
+          if [ -n "$PUBLIC_TAG" ]; then
+            if ! printf '%s' "$PUBLIC_TAG" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$'; then echo "::error::public_tag must look like v1.4.2, not '$PUBLIC_TAG'"; exit 1; fi
+            echo "ref=$PUBLIC_TAG" >> "$GITHUB_OUTPUT"
+            echo "version=${PUBLIC_TAG#v}" >> "$GITHUB_OUTPUT"
+            echo "Testing the public download of $PUBLIC_TAG."
+          else
+            echo "ref=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+            echo "version=$(head -n 1 VERSION | awk '{print $1}')" >> "$GITHUB_OUTPUT"
+            echo "Testing candidate commit $(git rev-parse HEAD)."
+          fi
       # Only the journey driver uses this Node.js. The installer and the app run with it hidden.
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
@@ -59,39 +106,72 @@ jobs:
         with:
           path: ${{ github.workspace }}/.ms-playwright
           key: playwright-chromium-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
+      # On Linux the system libraries Chromium needs, and a virtual display for the app's own
+      # (visible) application browser, which a Linux desktop already has.
       - name: Install Chromium for the journey driver
-        run: npx playwright install chromium
-      # A Mac's Terminal opens zsh (the runner's own login shell is bash), so the installer
-      # and the day-two check use zsh's startup file, as on a person's Mac.
-      - name: Install Plainhand with the one-line installer (macOS)
-        if: runner.os == 'macOS'
-        env:
-          SHELL: /bin/zsh
-        run: sh scripts/ci-clean-install.sh "${{ github.event.pull_request.head.sha || github.sha }}"
+        shell: bash
+        run: |
+          if [ "$RUNNER_OS" = Linux ]; then
+            sudo apt-get update -q && sudo apt-get install -y -q --no-install-recommends xvfb
+            npx playwright install --with-deps chromium
+          else
+            npx playwright install chromium
+          fi
+
+      - name: Install Plainhand with the one-line installer
+        if: runner.os != 'Windows'
+        run: sh scripts/ci-clean-install.sh "${{ steps.source.outputs.ref }}"
       - name: Install Plainhand with the one-line installer (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
-        run: ./scripts/ci-clean-install.ps1 "${{ github.event.pull_request.head.sha || github.sha }}"
+        run: ./scripts/ci-clean-install.ps1 "${{ steps.source.outputs.ref }}"
       - name: Journey through the installed launcher
-        run: node tests/clean-machine-journey.mjs journey
-      - name: Run the installer a second time (macOS)
-        if: runner.os == 'macOS'
         env:
-          SHELL: /bin/zsh
-        run: sh scripts/ci-clean-install.sh "${{ github.event.pull_request.head.sha || github.sha }}"
+          JOURNEY_EXPECT_VERSION: ${{ steps.source.outputs.version }}
+        run: ${{ runner.os == 'Linux' && 'xvfb-run -a ' || '' }}node tests/clean-machine-journey.mjs journey
+
+      - name: Run the installer a second time
+        if: runner.os != 'Windows'
+        run: sh scripts/ci-clean-install.sh "${{ steps.source.outputs.ref }}"
       - name: Run the installer a second time (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
-        run: ./scripts/ci-clean-install.ps1 "${{ github.event.pull_request.head.sha || github.sha }}"
-      - name: The workspace survived the second install
+        run: ./scripts/ci-clean-install.ps1 "${{ steps.source.outputs.ref }}"
+      - name: Workspace kept, power cut recovered, day two in a new window
         env:
-          SHELL: ${{ runner.os == 'macOS' && '/bin/zsh' || '' }}
-        run: node tests/clean-machine-journey.mjs after-reinstall
+          JOURNEY_EXPECT_VERSION: ${{ steps.source.outputs.version }}
+        run: ${{ runner.os == 'Linux' && 'xvfb-run -a ' || '' }}node tests/clean-machine-journey.mjs after-reinstall
+
+      # A first-time person on a fresh install, in its own folder so the workspace is empty.
+      # It runs last: on Windows the installer adds its folder to the user Path too.
+      - name: Install a fresh copy for the first visit
+        if: runner.os != 'Windows'
+        env:
+          PLAINHAND_HOME: ${{ runner.temp }}/first-visit/plainhand
+          PLAINHAND_BIN_DIR: ${{ runner.temp }}/first-visit/bin
+          PLAINHAND_NO_PATH: '1'
+          PLAINHAND_NO_SHORTCUT: '1'
+        run: sh scripts/ci-clean-install.sh "${{ steps.source.outputs.ref }}"
+      - name: Install a fresh copy for the first visit (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          PLAINHAND_HOME: ${{ runner.temp }}\first-visit\plainhand
+          PLAINHAND_NO_SHORTCUT: '1'
+        run: ./scripts/ci-clean-install.ps1 "${{ steps.source.outputs.ref }}"
+      - name: First visit, clicking only what the screen offers
+        env:
+          PLAINHAND_HOME: ${{ runner.temp }}/first-visit/plainhand
+          PLAINHAND_BIN_DIR: ${{ runner.temp }}/first-visit/bin
+          JOURNEY_OUT: output/clean-machine-journey/first-visit
+          JOURNEY_EXPECT_VERSION: ${{ steps.source.outputs.version }}
+        run: ${{ runner.os == 'Linux' && 'xvfb-run -a ' || '' }}node tests/clean-machine-journey.mjs first-visit
+
       - name: Upload screenshots and logs
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: clean-machine-journey-${{ runner.os }}
+          name: clean-machine-journey-${{ runner.os }}${{ inputs.public_tag && format('-{0}', inputs.public_tag) || '' }}
           path: output/clean-machine-journey
           if-no-files-found: warn
           retention-days: 14
