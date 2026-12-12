@@ -222,15 +222,22 @@ test('novice UX regressions: true novice journey, draft/error recovery, keyboard
     await page.getByRole('button', { name: 'Save and choose role' }).click();
     await page.getByRole('button', { name: 'Selected for application' }).waitFor();
 
-    // Missing profile preferences gate -> Complete profile -> Step 1 opens directly -> Return to same job
+    // Missing profile preferences gate -> Complete profile -> Step 1 opens directly even if an
+    // unapproved understanding awaits review, shows outstanding location/target roles, then Return to same job.
+    await app.workspace.mutate(s => { s.understanding = { summary: 'Draft summary awaiting review.', strengths: [], approved: false }; });
+    await page.waitForTimeout(200);
     await page.getByRole('button', { name: 'Complete profile' }).click();
     await page.waitForFunction(() => location.hash === '#profile');
     await page.locator('#profile-location').waitFor({ state: 'visible' });
+    const step1Text = await page.locator('.profile-step').first().innerText();
+    assert.match(step1Text, /still needed to prepare documents: location and target roles/i);
+    assert.doesNotMatch(step1Text, /\bDone\b/);
     await page.locator('#profile-location').fill(FICTION.location);
     await page.locator('#profile-roles').fill(FICTION.roles);
     await page.getByRole('button', { name: 'Save my profile' }).click();
     const returnBtn = page.getByRole('button', { name: 'Return to Cascade Botanicals' });
     await returnBtn.waitFor();
+    await app.workspace.mutate(s => { s.understanding = null; });
     await returnBtn.click();
     await page.waitForSelector('.job-panel');
 

@@ -412,7 +412,7 @@ test('G: the interview task repairs a repeated question once, and drops it if th
 test('H: Home counts the profile steps from the same list as the Profile page', () => {
   const story = text => ({ role: 'user', text });
   const state = {
-    provider: 'codex', profile: { name: 'Pat Example', resume: 'A resume' },
+    provider: 'codex', profile: { name: 'Pat Example', resume: 'A resume', location: 'Chicago, IL', roles: 'Account Manager' },
     conversation: [story('I built the renewal dashboard and cut churn by 12% in 2023.'), story('I trained six new hires on the renewal process and owned their handoffs.'), story('I wrote the escalation guide and ran the weekly customer review for two years.')],
     resumeFormat: { page: 'letter' }, understanding: { approved: true }, standardStatus: 'approved', jobs: [],
   };
@@ -424,6 +424,11 @@ test('H: Home counts the profile steps from the same list as the Profile page', 
   assert.deepEqual([home.aroundDone, home.aroundTotal], [1, 2], 'connecting and adding a role are counted on their own');
   assert.equal(home.needed, true, 'no role yet: the list stays');
   assert.equal(setupChecklist({ ...state, jobs: [{}] }).needed, false);
+  // Missing location/roles keeps local basics incomplete while hosted preserves name+resume.
+  const missingPrefs = { ...state, profile: { name: 'Pat Example', resume: 'A resume' }, jobs: [{}] };
+  assert.equal(setupChecklist(missingPrefs).profileDone, 4);
+  assert.equal(setupChecklist(missingPrefs).needed, true);
+  assert.equal(setupChecklist({ ...missingPrefs, cloud: true }).profileDone, 5);
   // The format step is optional: skipping it counts, and never holds the list open.
   const noFormat = { ...state, resumeFormat: null, jobs: [{}] };
   assert.equal(setupChecklist(noFormat).needed, false);

@@ -126,7 +126,13 @@ function SetupSteps({ state }) {
     connect: { title: 'Connect your AI account', text: 'ChatGPT, Claude or a Google account. No AI yet? Connections shows what to get.', action: () => navigate('connections'), label: 'Connect' },
     job: { title: 'Add a role you like', text: 'Paste a job link, or follow a company’s job board.', action: () => openDialog({ type: 'add-job' }), label: 'Add a job' },
   };
-  const steps = list.steps.map(step => ({ ...step, ...(own[step.key] || { title: PROFILE_STEP_HELP[step.key][0], text: PROFILE_STEP_HELP[step.key][1], label: PROFILE_STEP_HELP[step.key][2], action: () => navigate('profile') }) }));
+  const steps = list.steps.map(step => {
+    const base = own[step.key] || { title: PROFILE_STEP_HELP[step.key][0], text: PROFILE_STEP_HELP[step.key][1], label: PROFILE_STEP_HELP[step.key][2], action: () => navigate('profile') };
+    const text = step.key === 'basics' && step.hasResume && step.missingPreferences?.length
+      ? `Resume saved. Add your ${step.missingPreferences.join(' and ')} before preparing documents.`
+      : base.text;
+    return { ...step, ...base, text };
+  });
   const connected = aiConnected(state);
   const job = state.jobs.length === 1 ? state.jobs[0] : null;
   const starting = !state.jobs.length;

@@ -7,7 +7,7 @@ import { agentAvailable, agentClient } from './agent.mjs';
 import { fillEmptyContact, contactReport } from './resume-contact.mjs';
 import { omittedNote } from './resume-clean.mjs';
 import { HostedScanNotice, HOSTED_RESUME_PICKER } from './resume-scan.mjs';
-import { profileProgress, progressChecks, STORIES_NEEDED, skipFormatChoice, skipFormatNow, currentStory } from './profile-progress.mjs';
+import { profileProgress, progressChecks, missingProfilePreferences, STORIES_NEEDED, skipFormatChoice, skipFormatNow, currentStory } from './profile-progress.mjs';
 import { failedMasterTask } from './master-status.mjs';
 import { displayResume } from './resume-layout.mjs';
 import { FlaggedIssues, OverrideControl, OverrideBadge } from './fact-check.mjs';
@@ -602,29 +602,38 @@ function profileSteps(state, advance) {
   const progress = Object.fromEntries(profileProgress(state, { skipFormat: skipFormatChoice() }).map(step => [step.key, step]));
   const statements = progress.story.stories;
   const basics = progress.basics.done;
+  const hasResume = progress.basics.hasResume;
+  const missingPrefs = progress.basics.missingPreferences || [];
+  const basicsProgress = hasResume && missingPrefs.length
+    ? `Resume saved · still needed to prepare documents: ${missingPrefs.join(' and ')}.`
+    : '';
   return [
-    { key: 'basics', title: 'Your basics and resume', why: 'Name, contact details, the roles you want, and your resume. Everything else builds on this.', done: progress.basics.done, body: () => html`<${Foundation} />` },
-    { key: 'format', title: 'Your resume format', optional: true, why: 'Upload your own resume PDF so every resume and cover letter looks like yours. Optional.', done: progress.format.done, locked: !basics && 'Do step 1 first.',
+    { key: 'basics', title: 'Your basics and resume', why: 'Name, contact details, the roles you want, and your resume. Everything else builds on this.', done: basics, progress: basicsProgress, body: () => html`<${Foundation} />` },
+    { key: 'format', title: 'Your resume format', optional: true, why: 'Upload your own resume PDF so every resume and cover letter looks like yours. Optional.', done: progress.format.done, locked: !hasResume && 'Do step 1 first.',
       body: () => html`<${Format} onSaved=${advance} />${state.resumeFormat ? null : html`<div class="center-row"><${Button} class="ghost" onClick=${async () => { skipFormatNow(); await refresh(); advance?.(); }}>Use the default format for now</${Button}></div>`}` },
-    { key: 'story', title: 'Tell your story', why: 'Talk about projects and jobs you’re proud of, and paste a few things you’ve written. Plainhand keeps your words exactly.', done: progress.story.done, progress: statements ? `${statements} so far · ${STORIES_NEEDED} or more works well` : '', locked: !basics ? 'Do step 1 first.' : !state.provider && 'Connect your AI account first (Connections).',
+    { key: 'story', title: 'Tell your story', why: 'Talk about projects and jobs you’re proud of, and paste a few things you’ve written. Plainhand keeps your words exactly.', done: progress.story.done, progress: statements ? `${statements} so far · ${STORIES_NEEDED} or more works well` : '', locked: !hasResume ? 'Do step 1 first.' : !state.provider && 'Connect your AI account first (Connections).',
       body: () => html`<${Interview} /><${StoryCard} /><${Samples} />` },
     { key: 'understanding', title: 'Check how Plainhand sees you', why: 'Plainhand sums up your strengths and voice. Approve it only if it’s right.', done: progress.understanding.done, locked: statements < 1 && 'Tell your story first (step 3).', body: () => html`<${Understanding} />` },
     { key: 'standard', title: 'Approve your master resume', why: 'Everything you have done, in wording you approve. Each application picks what fits the job from it.', done: progress.standard.done, locked: !state.understanding?.approved && 'Approve how Plainhand sees you first (step 4).', body: () => html`<${Standard} />` },
   ];
 }
 function needsProfilePrefs(state) {
-  return !state.cloud && Boolean(state.profile?.resume?.trim()) && (!state.profile?.roles?.trim() || !state.profile?.location?.trim());
+  return missingProfilePreferences(state).length > 0;
 }
 
-function Steps() {
+function Steps({ returnJob }) {
   const state = store.state;
   // Saving or skipping the format drops a manual choice, so the next step opens.
   const [choice, setOpen] = useState(null);
   const steps = profileSteps(state, () => setOpen(null));
   const missingPrefs = needsProfilePrefs(state);
-  // A summary waiting for review comes first; missing location/roles keeps step 1 open;
-  // otherwise the first step still to do.
-  const current = state.understanding && !state.understanding.approved ? 'understanding' : missingPrefs ? 'basics' : steps.find(s => !s.done && !s.locked && !s.optional)?.key;
+  // Explicit "Complete profile" from a role prioritizes step 1 even if an understanding
+  // awaits review; otherwise an unapproved summary comes first, then the next open step.
+  const current = returnJob && missingPrefs
+    ? 'basics'
+    : state.understanding && !state.understanding.approved
+      ? 'understanding'
+      : steps.find(s => !s.done && !s.locked && !s.optional)?.key;
   // A manual choice holds until the next step changes, then the new step opens.
   const open = choice && choice.for === current ? choice.key : null;
   return html`<ol class="profile-steps">${steps.map((step, i) => {
@@ -656,7 +665,7 @@ export function ProfilePage() {
       <div class="brain-strip-head"><strong>Your setup</strong><span>${done} of ${steps.length}</span></div>
       <${Meter} value=${done} max=${steps.length} label="Setup progress" />
     </section>
-    <${Steps} />
+    <${Steps} returnJob=${returnJob} />
     ${started ? html`<h2 class="section-heading">Keep improving</h2><${Conflicts} /><${Strength} /><${Line} />` : null}
     ${store.demo ? null : html`<p class="footnote">Profile facts are saved to <code>config/profile.yml</code> and <code>cv.md</code>. <${Button} class="link-button inline" onClick=${() => navigate('workspace')}>See your files</${Button}></p>`}`;
 }
