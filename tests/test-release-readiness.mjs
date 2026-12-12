@@ -79,15 +79,19 @@ test('a fake user is isolated: its own HOME, no developer Plainhand settings, Gi
   const tarballs = path.join(base, 'tarballs');
   execFileSync('mkdir', ['-p', tarballs]);
   await writeFile(path.join(tarballs, tarballName('refs/heads/main')), 'candidate-bytes');
-  const saved = { PLAINHAND_HOME: process.env.PLAINHAND_HOME, PLAINHAND_PORT: process.env.PLAINHAND_PORT };
+  const saved = { PLAINHAND_HOME: process.env.PLAINHAND_HOME, PLAINHAND_PORT: process.env.PLAINHAND_PORT, ANTHROPIC_API_KEY: process.env.ANTHROPIC_API_KEY, CLAUDE_CONFIG_DIR: process.env.CLAUDE_CONFIG_DIR, OPENAI_API_KEY: process.env.OPENAI_API_KEY };
   process.env.PLAINHAND_HOME = '/should/not/leak';
   process.env.PLAINHAND_PORT = '9999';
+  process.env.ANTHROPIC_API_KEY = 'sk-should-not-leak';
+  process.env.CLAUDE_CONFIG_DIR = '/should/not/leak';
+  process.env.OPENAI_API_KEY = 'sk-should-not-leak';
   const user = await createFakeUser({ name: 't', tarballs, latest: 'v9.9.9', base });
   try {
     const env = user.env();
     assert.equal(env.HOME, user.home);
     assert.equal(env.PLAINHAND_HOME, undefined);
     assert.equal(env.PLAINHAND_PORT, undefined);
+    for (const key of ['ANTHROPIC_API_KEY', 'CLAUDE_CONFIG_DIR', 'OPENAI_API_KEY']) assert.equal(env[key], undefined, `${key} reached the fake user`);
     assert.ok(!env.PATH.split(path.delimiter).some(dir => dir.startsWith(path.join(os.homedir(), '.local', 'bin'))), 'the developer launcher folder is on the fake PATH');
     const target = path.join(user.home, 'got.tgz');
     const got = await runAs(user, 'sh', ['-c', `curl -fsSL https://codeload.github.com/akhan157/Plainhand/tar.gz/refs/heads/main -o "${target}"`]);

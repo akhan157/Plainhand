@@ -30,7 +30,7 @@ import { parseArgs } from 'node:util';
 import { parseTap } from './lib/suite-tools.mjs';
 import { archiveCommit, createFakeUser, installWithReadmeLine, runAs } from './lib/fake-user.mjs';
 import { SCENARIOS } from './lib/installed-scenarios.mjs';
-import { BENCHMARKS, CI_CHECKS, INSTALLED, JOURNEYS, LIVE_CHECKS, OWNERS } from './lib/release-journeys.mjs';
+import { BENCHMARKS, CI_CHECKS, INSTALLED, JOURNEYS, LIVE_CHECKS, NOT_SHIPPED, OWNERS } from './lib/release-journeys.mjs';
 import { startSiteFixtures } from '../plainhand/test-site-fixtures.mjs';
 
 const ROOT = fileURLToPath(new URL('../', import.meta.url));
@@ -388,7 +388,7 @@ function verdicts(versionKey) {
 const report = {
   benchmark: 'release-readiness', schema: 1, startedAt: startedAt.toISOString(), finishedAt: new Date().toISOString(),
   host: { platform: process.platform, arch: process.arch, release: os.release(), node: process.version },
-  versions, sharedCaches, owners: OWNERS,
+  versions, sharedCaches, owners: OWNERS, notShipped: NOT_SHIPPED,
   journeys: verdicts('candidate'),
   ...(baseline ? { baselineJourneys: verdicts('baseline') } : {}),
   extraFailures: Object.entries(results).filter(([id]) => id.startsWith('installed:fixture-posts')).map(([id, r]) => ({ id, ...r })),
@@ -421,6 +421,7 @@ for (const journey of report.journeys) {
   }
   lines.push('');
 }
+lines.push('## Not shipped, not judged', '', ...Object.entries(NOT_SHIPPED).map(([what, why]) => `- ${what}: ${why}`), '');
 if (report.extraFailures.length) lines.push('## Other failures', '', ...report.extraFailures.map(f => `- ${f.id}: ${cell(f.detail)}`), '');
 lines.push('## Reproduce this run', '', '```sh', `node benchmarks/release-readiness.mjs${baseline ? ` --baseline ${baseline}` : ''}${options.journeys ? ` --journeys ${options.journeys}` : ''}${options.only ? ` --only ${options.only}` : ''}`, '```', '');
 await writeFile(path.join(evidence, 'README.md'), lines.join('\n'));

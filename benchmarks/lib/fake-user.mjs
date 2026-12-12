@@ -20,6 +20,8 @@ import os from 'node:os';
 import path from 'node:path';
 
 const REPO_PREFIX = 'Plainhand';
+// AI provider accounts, cloud credentials and tokens a developer may have exported.
+export const CREDENTIAL_ENV = /^(ANTHROPIC_|CLAUDE_|OPENAI_|CODEX_|GEMINI_|GOOGLE_|GH_|GITHUB_|AWS_|AZURE_|VERCEL_|SUPABASE_|NPM_TOKEN$|NODE_AUTH_TOKEN$)|(_API_KEY|_TOKEN|_SECRET|_PASSWORD)$/i;
 
 // The file name a ref's tarball is kept under (refs/heads/main → refs_heads_main.tar.gz).
 export const tarballName = ref => `${String(ref).replace(/[^A-Za-z0-9._-]/g, '_')}.tar.gz`;
@@ -104,8 +106,12 @@ export async function createFakeUser({ name = 'user', tarballs, latest = null, b
         npm_config_update_notifier: 'false',
         ...extra,
       };
-      // Never inherit the developer's Plainhand settings into the fake user.
-      for (const key of Object.keys(env)) if (/^PLAINHAND_(HOME|BIN_DIR|PORT|VERSION|APP_ROOT|DATA_ROOT)$/.test(key)) delete env[key];
+      // Never inherit the developer's Plainhand settings, AI accounts or other credentials:
+      // a fake user has no account, so nothing it runs can spend anyone's quota or money.
+      for (const key of Object.keys(env)) {
+        if (/^PLAINHAND_(HOME|BIN_DIR|PORT|VERSION|APP_ROOT|DATA_ROOT|CONNECTORS)$/.test(key)) delete env[key];
+        else if (CREDENTIAL_ENV.test(key)) delete env[key];
+      }
       Object.assign(env, extra);
       return env;
     },

@@ -37,6 +37,7 @@ export const INSTALLED = {
   crashRecovery: 'Kill -9 Plainhand mid-evaluation, restart through the launcher: work kept, task marked interrupted with a plain message, retry finishes.',
   providerFailures: 'Claude missing, signed out, usage limit, offline, overloaded and unreadable answers: each visible and plain, nothing half-saved, retry after recovery works, a finished task cannot be retried twice.',
   outOfOrder: 'Evaluate with no AI, approve before prepare, open the form before approval, Applied without confirmation, unknown task, duplicate queueing: each refused with a reason; nothing changed.',
+  providerSetup: '"Set up Claude" with no Claude on the computer: Plainhand downloads the public Claude Code package from npm into the workspace (real network), then Connections reports ready and sign-in needed. No account is used.',
   lowScoreOverride: 'A 2.6/5 evaluation is saved; choosing it needs a recorded reason; with one, preparing works; an unchanged re-evaluation is stable.',
 };
 
@@ -84,6 +85,7 @@ export const JOURNEYS = [
     id: 'J06', title: 'AI provider setup and failures', owner: 'backend',
     requirements: [
       { text: 'Installed: missing, signed-out, limited, offline, overloaded and unreadable AI are each visible and plain; retry recovers', checks: ['installed:providerFailures'] },
+      { text: 'Installed: "Set up Claude" downloads the real Claude program with no Terminal step and then asks for sign-in', checks: ['installed:providerSetup'] },
       { text: 'Real Claude wording, sign-in code paste, direct API keys, ChatGPT sign-in', checks: ['node:test-novice-failure-paths', 'node:test-direct-api', 'node:test-chatgpt-agent'] },
       { text: 'A real AI account signs in and answers (Claude, ChatGPT, Gemini)', checks: ['live:provider-sign-in'] },
     ],
@@ -196,11 +198,25 @@ export const JOURNEYS = [
       { text: 'Visual and browser UX review by the web lane', checks: ['live:web-lane-ux-review'] },
     ],
   },
+  {
+    id: 'J22', title: 'Sample workspace ("Take a look around")', owner: 'backend',
+    requirements: [
+      { text: 'The built-in sample opens with fictional data, writes nothing and leaves cleanly', checks: ['node:test-entrypoints-and-api', 'node:test-onboarding'] },
+    ],
+  },
+  {
+    id: 'J23', title: 'Self-hosted website (optional)', owner: 'backend',
+    requirements: [
+      { text: 'Onboarding, workspace transfer, extension API and the hosted app on a self-hosted deployment', checks: ['node:test-cloud-onboarding', 'node:test-cloud-workspace-transfer', 'node:test-cloud-extension-api', 'node:test-cloud-app'] },
+      { text: 'Postgres-backed storage, the traced bundle and the render smoke', checks: ['ci:test:cloud'] },
+    ],
+  },
 ];
 
 export const CI_CHECKS = {
   'ci:clean-machine-journey:macOS': { workflow: '.github/workflows/clean-machine-journey.yml', note: 'macos-latest: one-line installer with Node.js hidden, the journey, a second install, day two in zsh.' },
   'ci:clean-machine-journey:Windows': { workflow: '.github/workflows/clean-machine-journey.yml', note: 'windows-latest: install.ps1, the journey, a second install, day two in cmd.' },
+  'ci:test:cloud': { workflow: '.github/workflows/test.yml', note: 'cloud job: Postgres-backed tests (PLAINHAND_TEST_DATABASE_URL), the @vercel/nft trace and the Docker render smoke.' },
   'ci:installer-check:windows': { workflow: '.github/workflows/installer-check.yml', note: 'install.ps1 from main and plainhand.cmd --check.' },
 };
 
@@ -211,4 +227,13 @@ export const LIVE_CHECKS = {
   'live:workday-after-sign-in': 'Needs a Workday candidate account on a real tenant; the user guide says this is unverified end to end.',
   'live:chrome-web-store': 'The store-published build and a real toolbar click (activeTab) cannot be automated here.',
   'live:web-lane-ux-review': 'Owned by the plainhand/web lane (Neon); this lane records UI findings only.',
+};
+
+// Distributions that exist in the repository but are not shipped to people yet, listed so
+// the inventory is complete and the report never implies they were judged.
+export const NOT_SHIPPED = {
+  'Desktop installers (.dmg, .exe)': 'README: not released yet; desktop-check.yml builds and smoke-tests them.',
+  'Android app': 'Build-from-source only (docs/MOBILE.md); android-check.yml runs the emulator check.',
+  'Native iOS (.ipa)': 'Deferred (docs/MOBILE.md).',
+  'Shared hosted Plainhand website': 'Retired; only self-hosting is supported (J23).',
 };

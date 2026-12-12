@@ -7,6 +7,7 @@
 // A scenario returns { checks: [{ name, ok, detail }] }. It never submits anything and
 // never opens an employer site: jobs carry pasted posting text and a fixture URL.
 import assert from 'node:assert/strict';
+import { existsSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -304,4 +305,37 @@ export async function lowScoreOverride(user, ctx) {
   return { checks };
 }
 
-export const SCENARIOS = { crashRecovery, providerFailures, outOfOrder, lowScoreOverride };
+// ── 5. "Set up Claude" for real: the public Claude Code package, no account ──────────
+// The one provider step that costs nothing and needs no account: Plainhand downloads the
+// Claude program into the person's workspace (npm, network). The stand-in is switched to
+// "not installed" so the real download runs. Nothing signs in, nothing is asked of Claude.
+export async function providerSetup(user, ctx) {
+  const { checks, check } = recorder();
+  const { claude, start } = await bootstrap(user, ctx);
+  await claude.set({ mode: 'ok', installed: false });
+  const app = await start();
+  try {
+    await check('before setup, Connections says Claude is not set up and offers to set it up', async () => {
+      const row = (await app.api('providers')).body.find?.(p => p.id === 'claude');
+      assert.equal(row?.installed, false, JSON.stringify(row));
+      assert.equal(row?.installable, true, JSON.stringify(row));
+      return 'not installed, installable';
+    });
+    await check('"Set up Claude" downloads Claude into the workspace with no Terminal step', async () => {
+      const r = await app.api('provider/setup', { id: 'claude' });
+      assert.equal(r.status, 200, JSON.stringify(r.body));
+      const bin = path.join(user.workspace, 'data', 'plainhand', 'connectors', 'claude', 'node_modules', '.bin', 'claude');
+      assert.ok(existsSync(bin), `no Claude program at ${bin}`);
+      return bin.replace(user.home, '~');
+    });
+    await check('after setup, Connections says ready on this computer and asks to sign in (no false "signed in")', async () => {
+      const row = (await app.api('providers')).body.find?.(p => p.id === 'claude');
+      assert.equal(row?.installed, true, JSON.stringify(row));
+      assert.equal(row?.auth, 'sign-in-needed', JSON.stringify(row));
+      return `installed, ${row.auth}`;
+    });
+  } finally { await app.stop(); }
+  return { checks };
+}
+
+export const SCENARIOS = { crashRecovery, providerFailures, outOfOrder, lowScoreOverride, providerSetup };
