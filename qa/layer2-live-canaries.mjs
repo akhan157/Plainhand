@@ -64,6 +64,15 @@ export const CHALLENGE_OBSERVATIONS = ['challenge', 'captcha', 'blocked', 'bot-c
 // challenge and extraction statuses.
 export function classifyFormRow(row) {
   const base = { id: `ats-form.${row.portal}`, group: 'ats-form', target: row.posting?.url || null, ms: Math.round((row.seconds || 0) * 1000), count: row.fields ?? null };
+  if (!row.opened && row.challenge) {
+    // The page in front of the form was a bot check (Cloudflare's cf-mitigated: challenge):
+    // the site answered, so this is neither a parser regression nor network luck. It is
+    // blocked, and --strict files it as P1 (strictFormChallengeFindings), as for any form
+    // a bot check kept us from verifying.
+    const c = row.challenge;
+    return { ...base, status: 'blocked', reachability: 'blocked', challenge: 'bot-check', extraction: 'not-verified', challengeEvidence: c,
+      detail: `${c.vendor || 'a'} bot check in front of the form (HTTP ${c.httpStatus ?? '?'}, cf-mitigated: ${c.mitigated || '?'}${c.ray ? `, ray ${c.ray}` : ''}); nothing was clicked or solved, so extraction is not verified` };
+  }
   if (!row.opened) {
     const transient = row.rateLimited || classifyError({ message: row.error }) === 'transient' || /No live posting found/.test(row.error || '');
     const status = row.rateLimited ? 'blocked' : transient ? 'transient' : 'regression';
@@ -91,7 +100,7 @@ export const BOARD_CANARIES = [
   { id: 'ashby', provider: 'ashby', candidates: [['Ramp', 'https://jobs.ashbyhq.com/ramp'], ['Linear', 'https://jobs.ashbyhq.com/linear'], ['Notion', 'https://jobs.ashbyhq.com/notion']] },
   { id: 'smartrecruiters', provider: 'smartrecruiters', candidates: [['Ubisoft', 'https://careers.smartrecruiters.com/Ubisoft2'], ['Bosch', 'https://careers.smartrecruiters.com/BoschGroup'], ['ServiceNow', 'https://careers.smartrecruiters.com/ServiceNow']] },
   { id: 'workable', provider: 'workable', candidates: [['Hugging Face', 'https://apply.workable.com/huggingface/'], ['Typeform', 'https://apply.workable.com/typeform/']] },
-  { id: 'workday', provider: 'workday', candidates: [['NVIDIA', 'https://nvidia.wd5.myworkdayjobs.com/en-US/NVIDIAExternalCareerSite'], ['Firefly', 'https://fireflyspace.wd1.myworkdayjobs.com/en-US/Firefly_Careers'], ['Mastercard', 'https://mastercard.wd1.myworkdayjobs.com/en-US/CorporateCareers']] },
+  { id: 'workday', provider: 'workday', candidates: [['NVIDIA', 'https://nvidia.wd5.myworkdayjobs.com/en-US/NVIDIAExternalCareerSite'], ['Intel', 'https://intel.wd1.myworkdayjobs.com/en-US/External'], ['Mastercard', 'https://mastercard.wd1.myworkdayjobs.com/en-US/CorporateCareers']] },
 ];
 
 export const CAREERS_CANARIES = [['GitLab', 'https://about.gitlab.com/jobs/all-jobs/'], ['Figma', 'https://www.figma.com/careers/'], ['Cloudflare', 'https://www.cloudflare.com/careers/jobs/']];
@@ -127,10 +136,50 @@ export function jobContractProblems(jobs) {
   return [...new Set(problems)].slice(0, 5);
 }
 
+// What proves a posting link is real. Workday's career-site pages are one app shell that
+// answers HTTP 200 for any /job/ path, a made-up one included, so for Workday the probe is
+// the same public job-detail read the site's own page makes (`/wday/cxs/<tenant>/<site>
+// /job/...`): 200 with the posting's title for a real posting, 404 for a wrong one. Every
+// other provider's posting page answers 404 for a wrong link, so the page itself is read.
+export function postingProbe(provider, postingUrl) {
+  if (provider !== 'workday') return { url: postingUrl, kind: 'page' };
+  try {
+    const parsed = new URL(postingUrl);
+    const match = /^([a-z0-9][a-z0-9-]{0,62})\.wd\d{1,3}\.myworkdayjobs\.com$/.exec(parsed.hostname);
+    const parts = parsed.pathname.split('/').filter(Boolean);
+    const jobAt = parts.indexOf('job');
+    if (!match || jobAt < 1) return { url: postingUrl, kind: 'page' };
+    const site = parts[jobAt - 1];
+    return { url: `https://${parsed.hostname}/wday/cxs/${match[1]}/${site}/${parts.slice(jobAt).join('/')}`, kind: 'workday-detail' };
+  } catch { return { url: postingUrl, kind: 'page' }; }
+}
+
+// One read-only GET of a posting link, with the app's own client header. A 429 is asked
+// again once, after the Retry-After the site gave (capped at 10s): waiting as told is
+// what a polite client does; nothing is disguised and a second 429 stays blocked.
+export async function reachPosting(provider, postingUrl, { fetchImpl = fetch, sleep = ms => new Promise(r => setTimeout(r, ms)), userAgent } = {}) {
+  const probe = postingProbe(provider, postingUrl);
+  const headers = { 'user-agent': userAgent || 'Mozilla/5.0 (compatible; plainhand-qa-canary)', ...(probe.kind === 'workday-detail' ? { accept: 'application/json' } : {}) };
+  let response, retried = false;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    response = await fetchImpl(probe.url, { redirect: 'follow', signal: AbortSignal.timeout(15000), headers });
+    if (response.status !== 429 || attempt) break;
+    const wait = Math.min(10, Math.max(1, Number(response.headers?.get?.('retry-after')) || 3));
+    await response.body?.cancel?.();
+    retried = true;
+    await sleep(wait * 1000);
+  }
+  let title = null;
+  if (probe.kind === 'workday-detail' && response.status === 200) {
+    try { title = (await response.json())?.jobPostingInfo?.title || null; } catch { title = null; }
+  } else await response.body?.cancel?.();
+  return { status: response.status, probe: probe.kind, probeUrl: probe.url, retried, title };
+}
+
 const timed = async fn => { const started = Date.now(); try { return { value: await fn(), ms: Date.now() - started }; } catch (error) { return { error, ms: Date.now() - started }; } };
 
 async function boardCanary(def) {
-  const { makeHttpCtx } = await import('../providers/_http.mjs');
+  const { makeHttpCtx, DEFAULT_USER_AGENT } = await import('../providers/_http.mjs');
   const provider = (await import(`../providers/${def.provider}.mjs`)).default;
   const ctx = makeHttpCtx();
   const attempts = [];
@@ -145,12 +194,19 @@ async function boardCanary(def) {
     if (!jobs.length) { attempts.push({ target: url, status: 'empty', extraction: 'empty', detail: 'the board answered with 0 postings', count: 0, ms: run.ms }); continue; }
     // One posting link must open (GET, read-only). A 404 here means the URL is built wrong.
     const posting = jobs[0].url;
-    const reach = await timed(async () => { const r = await fetch(posting, { redirect: 'follow', signal: AbortSignal.timeout(15000), headers: { 'user-agent': 'Mozilla/5.0 (compatible; plainhand-qa-canary)' } }); await r.body?.cancel(); return r.status; });
-    const { reachability, challenge } = classifyReach({ status: reach.value, error: reach.error });
+    // Workday's edge answers a client it does not know with HTTP 429, so its posting is read
+    // with the app's own client header, as the board itself just was.
+    const reach = await timed(() => reachPosting(def.provider, posting, def.provider === 'workday' ? { userAgent: DEFAULT_USER_AGENT } : {}));
+    const probed = reach.value;
+    if (probed) reach.value = probed.status;
+    let { reachability, challenge } = classifyReach({ status: reach.value, error: reach.error });
+    // A Workday detail read that answers 200 without the posting is not proof it exists.
+    if (reachability === 'pass' && probed?.probe === 'workday-detail' && !probed.title) reachability = 'regression';
     const status = boardStatus({ extraction: 'pass', reachability });
-    const why = reach.error ? `failed: ${reach.error.message}` : `returned HTTP ${reach.value}`;
-    attempts.push({ target: url, status, extraction: 'pass', reachability, challenge, count: jobs.length, sample: { title: jobs[0].title, url: posting, httpStatus: reach.value ?? null },
-      detail: status === 'pass' ? `${jobs.length} postings; first posting HTTP ${reach.value}` : `${jobs.length} postings parsed, but the first posting link ${why}${reachability === 'blocked' ? ` (${challenge}; reachability not verified)` : ''}`, ms: run.ms + reach.ms });
+    const why = reach.error ? `failed: ${reach.error.message}` : `returned HTTP ${reach.value}${probed?.probe === 'workday-detail' && reach.value === 200 && !probed.title ? ' without the posting' : ''}${probed?.retried ? ' (after one polite retry)' : ''}`;
+    const via = probed?.probe === 'workday-detail' ? ' (Workday job-detail read)' : '';
+    attempts.push({ target: url, status, extraction: 'pass', reachability, challenge, count: jobs.length, sample: { title: jobs[0].title, url: posting, httpStatus: reach.value ?? null, probe: probed?.probe || null, probeUrl: probed?.probeUrl || null, probeTitle: probed?.title || null, retried: probed?.retried || false },
+      detail: status === 'pass' ? `${jobs.length} postings; first posting HTTP ${reach.value}${via}` : `${jobs.length} postings parsed, but the first posting link ${why}${reachability === 'blocked' ? ` (${challenge}; reachability not verified)` : ''}`, ms: run.ms + reach.ms });
     if (status === 'pass') break;
   }
   if (def.euProbe && !attempts.some(a => a.status === 'pass')) {

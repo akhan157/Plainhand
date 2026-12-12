@@ -11,7 +11,7 @@ import { spawn } from 'node:child_process';
 import { chromium } from 'playwright';
 import { scanJargon, createRecorder, enforceMinChecks, LAYER_MIN_CHECKS } from '../qa/lib/common.mjs';
 import { importInvariants, contactInvariants, errorMessageInvariants, manifestInvariants, remoteCodeInvariants, contentScriptInvariants, workerInvariants, portalInvariants, postingReadProbe, postingReadInvariants, fillTrapProbe, fillTrapInvariants } from '../qa/layer1-corpus.mjs';
-import { classifyError, jobContractProblems, classifyReach, classifyFormRow, boardResult, recordCanary, summarize, postingFinderFindings, strictReachabilityFindings, strictFormChallengeFindings } from '../qa/layer2-live-canaries.mjs';
+import { classifyError, jobContractProblems, classifyReach, classifyFormRow, boardResult, recordCanary, summarize, postingFinderFindings, strictReachabilityFindings, strictFormChallengeFindings, postingProbe, reachPosting } from '../qa/layer2-live-canaries.mjs';
 import { personaAgent, PERSONAS, iframeProbeChecks } from '../qa/layer3-e2e-personas.mjs';
 import { measurePage, uxFindings, parseVision, readVision, vision, visionFloor, SCREENS, SCREEN_HEADINGS, EXPECTED_SCREENS } from '../qa/layer4-ux-critic.mjs';
 import { scorecard, parseLayers, layerMinChecks, validateRunArgs } from '../qa/run-qa.mjs';
@@ -429,6 +429,51 @@ test('Layer 2: a form seen behind a challenge is blocked, never an extraction pa
   const strict = strictFormChallengeFindings([challenged]);
   assert.deepEqual(strict.map(f => [f.id, f.severity]), [['ats-form.workday.strict-challenge', 'P1']]);
   assert.deepEqual(strictFormChallengeFindings([classifyFormRow({ ...row, observation: 'ready', fields: 9 })]), []);
+});
+
+// --- Nightly run 48917245249 (2026-12-12): Workday posting links and challenged forms ---
+
+test('Layer 2: a Workday posting is proven by its job-detail read, since every /job/ page answers 200', () => {
+  const posting = 'https://nvidia.wd5.myworkdayjobs.com/en-US/NVIDIAExternalCareerSite/job/US-CA-Santa-Clara/Senior-Engineer_JR2018162';
+  assert.deepEqual(postingProbe('workday', posting), { url: 'https://nvidia.wd5.myworkdayjobs.com/wday/cxs/nvidia/NVIDIAExternalCareerSite/job/US-CA-Santa-Clara/Senior-Engineer_JR2018162', kind: 'workday-detail' });
+  // No locale segment.
+  assert.equal(postingProbe('workday', 'https://acme.wd1.myworkdayjobs.com/External/job/X/Y_R1').url, 'https://acme.wd1.myworkdayjobs.com/wday/cxs/acme/External/job/X/Y_R1');
+  // Anything else is read as the page itself; a non-Workday host is never rewritten.
+  assert.deepEqual(postingProbe('greenhouse', 'https://job-boards.greenhouse.io/gitlab/jobs/1'), { url: 'https://job-boards.greenhouse.io/gitlab/jobs/1', kind: 'page' });
+  assert.equal(postingProbe('workday', 'https://evil.example/en-US/Site/job/X').kind, 'page');
+});
+
+test('Layer 2: a rate-limited posting read waits as told and asks once more; a second 429 stays blocked', async () => {
+  const answer = (status, body = null, headers = {}) => ({ status, headers: new Headers(headers), body: { cancel: async () => {} }, json: async () => body });
+  const waits = [];
+  const sleep = async ms => { waits.push(ms); };
+  let calls = [];
+  const once = async (url, init) => { calls.push({ url, init }); return calls.length === 1 ? answer(429, null, { 'retry-after': '4' }) : answer(200, { jobPostingInfo: { title: 'Senior Engineer' } }); };
+  const ok = await reachPosting('workday', 'https://acme.wd1.myworkdayjobs.com/en-US/External/job/X/Y_R1', { fetchImpl: once, sleep, userAgent: 'app-client' });
+  assert.deepEqual([ok.status, ok.retried, ok.title, ok.probe], [200, true, 'Senior Engineer', 'workday-detail']);
+  assert.deepEqual(waits, [4000]);
+  assert.ok(calls.every(c => !c.init.method || c.init.method === 'GET'));
+  assert.equal(calls[0].init.headers['user-agent'], 'app-client');
+  // Retry-After is capped at 10 seconds; a second 429 is returned as is (blocked, never a pass).
+  waits.length = 0; calls = [];
+  const twice = await reachPosting('greenhouse', 'https://job-boards.greenhouse.io/gitlab/jobs/1', { fetchImpl: async (url, init) => { calls.push({ url, init }); return answer(429, null, { 'retry-after': '120' }); }, sleep });
+  assert.deepEqual([twice.status, twice.retried, calls.length], [429, true, 2]);
+  assert.deepEqual(waits, [10000]);
+  assert.equal(classifyReach({ status: twice.status }).reachability, 'blocked');
+  // A Workday detail read that does not name the posting carries no title.
+  const empty = await reachPosting('workday', 'https://acme.wd1.myworkdayjobs.com/External/job/X/Y_R1', { fetchImpl: async () => answer(200, { other: 1 }), sleep });
+  assert.equal(empty.title, null);
+});
+
+test('Layer 2: a form behind a Cloudflare challenge is blocked with its evidence, not a regression', () => {
+  const challenge = { vendor: 'cloudflare', httpStatus: 429, mitigated: 'challenge', ray: 'a68ec7c6693f423a-EWR' };
+  const c = classifyFormRow({ portal: 'workday', posting: { url: 'https://x.wd5.myworkdayjobs.com/en-US/S/job/1/apply' }, opened: false, challenge, error: 'No supported form fields were found on this page.' });
+  assert.deepEqual([c.status, c.reachability, c.challenge, c.extraction], ['blocked', 'blocked', 'bot-check', 'not-verified']);
+  assert.match(c.detail, /HTTP 429, cf-mitigated: challenge, ray a68ec7c6693f423a-EWR/);
+  assert.deepEqual(c.challengeEvidence, challenge);
+  // Without the evidence the same message is still a regression (Plainhand read a real page wrong).
+  assert.equal(classifyFormRow({ portal: 'workday', opened: false, error: 'No supported form fields were found on this page.' }).status, 'regression');
+  assert.deepEqual(strictFormChallengeFindings([c]).map(f => f.id), ['ats-form.workday.strict-challenge']);
 });
 
 if (process.env.QA_SELFTEST_QUICK !== '1') {

@@ -267,15 +267,31 @@ test('real-site Workday discovery tries another tenant after a rate limit or emp
     if (calls.length === 2) return { jobPostings: [] };
     return { jobPostings: [{ title: 'Engineer', externalPath: '/job/Remote/Engineer_R1' }] };
   });
-  assert.deepEqual(calls.map(({ url }) => new URL(url).hostname.split('.')[0]), ['nvidia', 'mastercard', 'walmart']);
+  assert.deepEqual(calls.map(({ url }) => new URL(url).hostname.split('.')[0]), ['nvidia', 'mastercard', 'intel']);
   assert.ok(calls.every(({ init }) => init.method === 'POST'));
-  assert.deepEqual(posting, { company: 'walmart', title: 'Engineer', url: 'https://walmart.wd5.myworkdayjobs.com/en-US/WalmartExternal/job/Remote/Engineer_R1/apply' });
+  assert.deepEqual(posting, { company: 'intel', title: 'Engineer', url: 'https://intel.wd1.myworkdayjobs.com/en-US/External/job/Remote/Engineer_R1/apply' });
 
   const diagnostics = { errors: [] };
   const rateLimited = await findWorkdayPosting(async () => { throw new Error('https://example.myworkdayjobs.com → 429'); }, diagnostics);
   assert.equal(rateLimited, undefined);
   assert.equal(diagnostics.errors.length, 3);
   assert.ok(diagnostics.errors.every(message => /\b429\b/.test(message)));
+});
+
+test('real-site Workday discovery: the finder reads with the app client, and a stale tenant does not hide a rate limit', async () => {
+  const { getJson, documentChallenge, discoveryRateLimited } = await import('../benchmarks/benchmark-real-sites.mjs');
+  assert.equal(discoveryRateLimited(['https://nvidia… → 429', 'https://mastercard… → 429', 'https://walmart… → 422']), true);
+  assert.equal(discoveryRateLimited(['https://a → 422', 'https://b → 404']), false);
+  assert.equal(discoveryRateLimited(['https://a → 429', 'fetch failed']), false);
+  assert.equal(discoveryRateLimited([]), false);
+  const original = globalThis.fetch;
+  const seen = [];
+  globalThis.fetch = async (url, init) => { seen.push(init.headers); return new Response('{"jobPostings":[]}', { status: 200, headers: { 'content-type': 'application/json' } }); };
+  try { await getJson('https://acme.wd1.myworkdayjobs.com/wday/cxs/acme/External/jobs', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' }); }
+  finally { globalThis.fetch = original; }
+  assert.match(seen[0]['user-agent'], /^Mozilla\/5\.0 \(compatible; career-ops/);
+  assert.equal(documentChallenge([{ status: 200, mitigated: '' }]), null);
+  assert.deepEqual(documentChallenge([{ url: 'u', status: 403, mitigated: 'Block', ray: '' }]), { vendor: 'cloudflare', httpStatus: 403, mitigated: 'block', ray: null, url: 'u' });
 });
 
 test('real-sites strict evaluation fails broken public portals while tolerating Workday 429 or login walls', () => {
