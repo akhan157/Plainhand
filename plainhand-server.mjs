@@ -31,7 +31,7 @@ import { AgentEngine } from './plainhand/agent.mjs';
 import { FEATURES } from './plainhand/features/index.mjs';
 import { markStalePrep } from './plainhand/features/interview-prep.mjs';
 import { importWorkspace, preview as previewImport, exportWorkspace, recoverInterruptedImport } from './plainhand/workspace-import.mjs';
-import { migrateWorkspace } from './plainhand/migrations.mjs';
+import { migrateWorkspace, saveLastStartCopy } from './plainhand/migrations.mjs';
 import { applicationsCsv, calendarIcs } from './plainhand/exports.mjs';
 import { providerById, inspectProviders, installProvider, providerCommand, runProcess, executeAgent, FORM_INSTRUCTION } from './plainhand/agents.mjs';
 import { createLocalChatgpt } from './plainhand/chatgpt-local.mjs';
@@ -113,6 +113,9 @@ export async function createPlainhand({ root = APP_ROOT, workflowOptions = {}, b
   // An import that crashed before its state commit is rolled back (or finished) before
   // anything reads this workspace.
   await recoverInterruptedImport(workspace);
+  // The state file read cleanly: keep a copy the start-up message can point to if it is
+  // ever damaged. A failure to write the copy never stops Plainhand.
+  if (migration.status !== 'empty') await saveLastStartCopy(workspace).catch(error => console.error(`Plainhand could not save its start-up copy of the workspace: ${error.message}`));
   browser ||= new ApplicationBrowser({ storage: workspace, launch: configuredBrowserLaunch() });
   // Sign in with ChatGPT: tokens live encrypted in this workspace; executeAgent runs the
   // 'chatgpt' provider through this agent.
@@ -904,6 +907,13 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   // Downloaded AI programs live with the person's workspace, which updates never replace.
   process.env.PLAINHAND_CONNECTORS ||= path.join(dataRoot, 'data', 'plainhand', 'connectors');
   let app;
+  // A start that fails says why in one plain line first (the launcher shows that line to
+  // the person); the technical details follow for whoever helps them.
+  const startFailed = error => {
+    console.error(`Plainhand could not start: ${error?.message || error}`);
+    if (error?.name !== 'MigrationError' && error?.stack) console.error(`Details for whoever helps you:\n${error.stack}`);
+    process.exit(1);
+  };
   app = await createPlainhand({
     root: dataRoot,
     releaseNotices: true,
@@ -915,7 +925,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
         process.exit(0);
       },
     },
-  });
+  }).catch(startFailed);
   app.server.on('error', error => {
     console.error(error.code === 'EADDRINUSE'
       ? `Plainhand could not start because something is already using this address. Plainhand may already be running: open http://127.0.0.1:${port} in your browser. Otherwise start it on another address with --port ${port + 1}.`

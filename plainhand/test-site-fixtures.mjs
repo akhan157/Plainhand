@@ -30,7 +30,7 @@ export const FIXTURE_PATHS = {
   workday: { board: '/en-US/acme/job/Boston/Graduate-Engineer_R-123', apply: '/en-US/acme/apply/autofillWithResume', login: '/en-US/acme/login' },
   linkedin: { board: '/jobs/view/4401234567/' },
   indeed: { board: '/viewjob?jk=u08fixture' },
-  unknown: { board: '/jobs/graduate-engineer' },
+  unknown: { board: '/jobs/graduate-engineer', apply: '/jobs/graduate-engineer/apply' },
 };
 export const fixtureUrl = (kind, key = 'board') => `https://${FIXTURE_HOSTS[kind]}${FIXTURE_PATHS[kind][key]}`;
 
@@ -125,6 +125,18 @@ const indeedBoard = () => page(`${ROLE} - ${COMPANY} - Indeed.com`, `<div id="vi
 
 const unknownBoard = () => page(`${ROLE} — careers`, `<main><h1>${ROLE}</h1><p class="meta">${COMPANY} · Boston, MA</p><p>We are a small hardware team. This job lives on our own careers site.</p><a href="/jobs/graduate-engineer/apply">Apply now</a></main>`);
 
+// A small employer's own careers form: no ATS markup, plain labels, one sensitive field.
+const unknownApply = () => page(`Apply: ${ROLE} — ${COMPANY} careers`, `<main><h1>Apply: ${ROLE}</h1><p class="meta">${COMPANY} · Boston, MA</p>
+<form id="careers_form" action="/submit/careers" method="post" enctype="multipart/form-data">
+  <div class="field"><label for="cf-name">Your full name</label><input id="cf-name" name="name" type="text" required></div>
+  <div class="field"><label for="cf-email">Email address</label><input id="cf-email" name="email" type="email" required></div>
+  <div class="field"><label for="cf-phone">Phone</label><input id="cf-phone" name="phone" type="tel"></div>
+  <div class="field"><label for="cf-resume">Upload your resume</label><input id="cf-resume" name="resume" type="file" accept=".pdf" required></div>
+  <div class="field"><label for="cf-project">Describe a relevant project.</label><textarea id="cf-project" name="project"></textarea></div>
+  <div class="field"><label for="cf-dob">Date of birth</label><input id="cf-dob" name="dob" type="date"></div>
+  <button type="submit">Send application</button>
+</form></main>`, submitScript('careers_form'));
+
 const received = (host, kind) => page('Application received', `<h1>Application received</h1><p>Local fixture <strong>${escape(host)}</strong> recorded one submission for <strong>${escape(kind)}</strong>.</p><p>Nothing was sent to a real employer.</p>`);
 
 function route(host, pathname) {
@@ -148,6 +160,7 @@ function route(host, pathname) {
   if (host === FIXTURE_HOSTS.linkedin && pathname === li.board) return linkedinBoard();
   if (host === FIXTURE_HOSTS.indeed && pathname === '/viewjob') return indeedBoard();
   if (host === FIXTURE_HOSTS.unknown && pathname === un.board) return unknownBoard();
+  if (host === FIXTURE_HOSTS.unknown && pathname === un.apply) return unknownApply();
   return null;
 }
 

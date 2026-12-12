@@ -426,7 +426,10 @@ export const packetIsStale = (job, context) => !!job?.packet && (job.contextHash
   || (job.packetAnswersHash !== undefined && job.packetAnswersHash !== answersHash(job)));
 export function assertPacketFresh(job, context) {
   if (blockingFindings(job?.calibration).length) throw new Error('Resolve unsupported factual claims before using this packet.');
-  if (!job?.packet || packetIsStale(job, context)) throw new Error('This packet needs to be regenerated from the current profile and job.');
+  // Two different situations, two different next steps: a person who never prepared a
+  // packet is not told to "regenerate" one.
+  if (!job?.packet) throw new Error('This role has no application packet yet. Choose the role, then press Prepare application.');
+  if (packetIsStale(job, context)) throw new Error('This packet needs to be regenerated from the current profile and job.');
 }
 export function packetIdentity(job) { return digest({ contextHash: job.contextHash, packet: job.packet, pdfHash: job.pdfHash, coverPdfHash: job.coverPdfHash, job: [job.url, job.company, job.title, job.description] }); }
 // Both rendered documents still match the hashes recorded when they were written.

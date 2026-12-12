@@ -234,15 +234,17 @@ async function runPersona(rec, persona, { mode, provider, timeoutMs, shots, brow
       await page.getByRole('button', { name: 'Evaluate fit' }).click();
       await page.getByRole('button', { name: 'Choose this role' }).waitFor(T);
       await panel.getByText('Below 4/5').first().waitFor(T);
+      // Choosing it with no reason: the decision box under the score says what to type,
+      // and the role stays unselected.
       await page.getByRole('button', { name: 'Choose this role' }).click();
-      await page.locator('.toast-region').filter({ hasText: 'Why pursue this role despite the fit score?' }).first().waitFor(T);
+      await panel.getByRole('alert').filter({ hasText: 'Enter a specific reason before choosing this role.' }).waitFor(T);
       const job = (await app.workspace.load()).jobs.find(j => j.title === low.title);
       rec.check(`${P}.skip-guard.not-selected`, !job.selected, 'a low-fit role was selected without a reason', { severity: 'P0' });
       await page.getByLabel('Why pursue this role despite the fit score?').fill('I want the quantitative research experience and the team builds civic tools I care about.');
-      await page.getByRole('button', { name: 'Save context' }).click();
-      await page.locator('.toast-region').filter({ hasText: /saved/i }).first().waitFor(T);
-      await page.getByRole('button', { name: 'Choose this role' }).click();
+      await page.getByRole('button', { name: 'Save and choose role' }).click();
       await page.getByRole('button', { name: 'Selected for application' }).waitFor(T);
+      const chosen = (await app.workspace.load()).jobs.find(j => j.title === low.title);
+      rec.check(`${P}.skip-guard.reason-kept`, chosen.selected && /quantitative research/.test(chosen.overrideReason || ''), 'the reason was not saved with the choice', { severity: 'P0' });
       await shot('06-skip-guard');
       await copyGate('skip-guard');
       await page.getByRole('button', { name: 'Close panel' }).click();

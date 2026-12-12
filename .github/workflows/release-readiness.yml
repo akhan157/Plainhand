@@ -1,0 +1,53 @@
+name: Release readiness
+# Per-journey release verdicts (benchmarks/release-readiness.mjs): the journey suites on
+# this commit, and this commit installed by the README installer into isolated fake users
+# (from a local tarball, so it tests unpublished code), compared with the latest public
+# release and updated from it. The AI is a stand-in program and employer sites are local
+# fixtures; nothing is submitted or sent. CI-only (macOS/Windows) and live checks stay
+# unverified in this report; clean-machine-journey.yml covers macOS and Windows.
+on:
+  workflow_dispatch:
+    inputs:
+      baseline:
+        description: 'Public release tag to compare with and update from (latest = newest tag)'
+        required: false
+        default: 'latest'
+  schedule:
+    - cron: '41 6 * * 2'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-readiness-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  readiness:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    env:
+      PLAYWRIGHT_BROWSERS_PATH: ${{ github.workspace }}/.ms-playwright
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          # The baseline release is archived from its tag.
+          fetch-depth: 0
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci
+      - name: Install Chromium for the drivers and the installed apps
+        run: npx playwright install --with-deps chromium
+      - name: Release readiness
+        env:
+          BASELINE: ${{ github.event.inputs.baseline || 'latest' }}
+        run: npm run benchmark:release -- --baseline "$BASELINE" --out output/release-readiness
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: ${{ !cancelled() }}
+        with:
+          name: release-readiness
+          path: output/release-readiness
+          if-no-files-found: warn
+          retention-days: 30

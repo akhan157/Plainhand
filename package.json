@@ -114,7 +114,8 @@
     "qa:layer3": "node qa/layer3-e2e-personas.mjs",
     "qa:layer4": "node qa/layer4-ux-critic.mjs",
     "qa:live": "node qa/run-qa.mjs --live",
-    "test:qa-system": "node --test tests/test-qa-system.mjs"
+    "test:qa-system": "node --test tests/test-qa-system.mjs",
+    "benchmark:release": "node benchmarks/release-readiness.mjs"
   },
   "keywords": [
     "ai",

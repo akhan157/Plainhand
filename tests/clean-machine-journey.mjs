@@ -10,7 +10,7 @@
 // Screenshots and logs go to JOURNEY_OUT. Nothing here submits an application.
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, createWriteStream, readFileSync } from 'node:fs';
+import { existsSync, createWriteStream, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync } from 'node:fs';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import net from 'node:net';
 import os from 'node:os';
@@ -52,8 +52,29 @@ const save = () => writeFile(path.join(OUT, `summary-${phase}.json`), JSON.strin
 const pathKey = Object.keys(process.env).find(key => key.toLowerCase() === 'path') || 'PATH';
 const hasNode = dir => existsSync(path.join(dir, win ? 'node.exe' : 'node'));
 // Nor Poppler: a clean computer has no pdftotext, and the PDF steps must work on the built-in reader.
-const hasPoppler = dir => ['pdftotext', 'pdffonts', 'pdftohtml'].some(name => existsSync(path.join(dir, win ? `${name}.exe` : name)));
-const withoutNode = value => String(value || '').split(path.delimiter).filter(dir => dir && !hasNode(dir) && !hasPoppler(dir)).join(path.delimiter);
+const POPPLER = ['pdftotext', 'pdffonts', 'pdftohtml'];
+const hasPoppler = dir => POPPLER.some(name => existsSync(path.join(dir, win ? `${name}.exe` : name)));
+// On Linux, Node.js or Poppler often sit in /usr/bin beside sh, env and dirname. Dropping
+// that whole folder would also hide the basic tools every program (the stand-in claude
+// included) needs, which no clean computer lacks. So such a system folder is replaced by
+// a mirror of it without node, npm, npx and the Poppler tools. macOS and Windows keep
+// Node.js and Poppler in their own folders, which are simply left out as before.
+const MASKED = new Set(['node', 'nodejs', 'npm', 'npx', 'corepack', ...POPPLER]);
+const SYSTEM_DIRS = new Set(['/usr/bin', '/bin', '/usr/local/bin', '/usr/sbin', '/sbin']);
+const mirrors = new Map();
+function maskedMirror(dir) {
+  if (mirrors.has(dir)) return mirrors.get(dir);
+  const mirror = path.join(OUT, 'path-mirrors', dir.replace(/[^A-Za-z0-9]+/g, '_'));
+  rmSync(mirror, { recursive: true, force: true });
+  mkdirSync(mirror, { recursive: true });
+  for (const name of readdirSync(dir)) if (!MASKED.has(name)) { try { symlinkSync(path.join(dir, name), path.join(mirror, name)); } catch { /* unreadable entry: leave it out */ } }
+  mirrors.set(dir, mirror);
+  return mirror;
+}
+const withoutNode = value => String(value || '').split(path.delimiter).filter(Boolean).flatMap(dir => {
+  if (!hasNode(dir) && !hasPoppler(dir)) return [dir];
+  return !win && SYSTEM_DIRS.has(path.resolve(dir)) ? [maskedMirror(path.resolve(dir))] : [];
+}).join(path.delimiter);
 // JOURNEY_LOCAL=1 is for trying the driver on a developer machine that has its own Node.js.
 const local = process.env.JOURNEY_LOCAL === '1';
 const cleanEnv = (extra = {}) => ({ ...process.env, [pathKey]: [FAKE_BIN, local ? process.env[pathKey] : withoutNode(process.env[pathKey])].join(path.delimiter), ...(PORT === 3210 ? {} : { PLAINHAND_PORT: String(PORT) }), ...extra });
@@ -165,7 +186,7 @@ async function main() {
     record('checks', 'machine has no Node.js on PATH; the installer brought its own', nodeDir);
   }
   const found = String(process.env[pathKey] || '').split(path.delimiter).filter(dir => dir && hasPoppler(dir));
-  record('checks', 'PDF tools hidden from the app, as on a clean computer', found.length ? `hid ${found.join(', ')}` : 'none on this machine');
+  record('checks', 'PDF tools hidden from the app, as on a clean computer', found.length ? found.map(dir => !win && SYSTEM_DIRS.has(path.resolve(dir)) ? `masked in ${dir}` : `hid ${dir}`).join(', ') : 'none on this machine');
   await installFakeClaude({ dir: FAKE_BIN, appRoot: path.join(HOME, 'app'), logFile: FAKE_LOG });
 
   if (phase === 'journey') await journey();
