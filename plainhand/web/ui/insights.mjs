@@ -43,10 +43,10 @@ function ScoreBands({ summary }) {
   return html`<${Card} title="Score bands and interviews" icon="layers" id="insight-bands-title" subtitle="Do higher fit scores go with more interviews? Counted from your own applications.">
     <${Notice} tone=${tone} title=${summary.correlation.status === 'insufficient-data' ? 'Not enough outcomes yet' : 'What your outcomes show'}>${summary.correlation.statement}</${Notice}>
     <dl class="stat-grid">
-      <div><dt>Applied</dt><dd>${o.applied}</dd><small>${summary.sources.legacyTrackerRows ? `Includes ${plural(summary.sources.legacyTrackerRows, 'tracker row')} from before Plainhand` : 'From your Plainhand applications'}</small></div>
-      <div><dt>Observed outcomes</dt><dd>${o.observed}</dd><small>${o.insufficientData ? `${o.minimum} needed to compare bands` : 'Enough to compare bands'}</small></div>
-      <div><dt>Reached interview</dt><dd>${o.interviews}</dd><small>${o.rejectedAfterInterview ? `${o.rejectedAfterInterview} later rejected` : 'Interview, offer or a recorded round'}</small></div>
-      <div><dt>Silent (assumed)</dt><dd>${o.silent}</dd><small>No change for ${summary.silenceDays} days; not a rejection</small></div>
+      <div><dt>Applied</dt><dd>${o.applied}</dd><dd class="stat-note">${summary.sources.legacyTrackerRows ? `Includes ${plural(summary.sources.legacyTrackerRows, 'tracker row')} from before Plainhand` : 'From your Plainhand applications'}</dd></div>
+      <div><dt>Observed outcomes</dt><dd>${o.observed}</dd><dd class="stat-note">${o.insufficientData ? `${o.minimum} needed to compare bands` : 'Enough to compare bands'}</dd></div>
+      <div><dt>Reached interview</dt><dd>${o.interviews}</dd><dd class="stat-note">${o.rejectedAfterInterview ? `${o.rejectedAfterInterview} later rejected` : 'Interview, offer or a recorded round'}</dd></div>
+      <div><dt>Silent (assumed)</dt><dd>${o.silent}</dd><dd class="stat-note">No change for ${summary.silenceDays} days; not a rejection</dd></div>
     </dl>
     <${BandTable} summary=${summary} />
     <p class="detail">A band shows a rate once it has ${summary.minimums.band} observed outcomes (interview, offer or rejection). Rates stay provisional until ${summary.minimums.overall} outcomes overall. ${o.unscoredApplications ? `${plural(o.unscoredApplications, 'application')} without a score are not in any band.` : ''}</p>

@@ -339,6 +339,7 @@ input[type=file]:focus-visible + textarea, #resume-file:focus-visible { outline:
 
 /* ---------- Job list ---------- */
 .list-toolbar { display: flex; flex-direction: column-reverse; gap: var(--sp-3); margin-bottom: var(--sp-2); }
+.list-toolbar .tabs { flex-wrap: wrap; row-gap: 2px; overflow-x: visible; }
 .list-toolbar .search input { width: 100%; }
 .job-list { list-style: none; padding: 0; }
 .job-row { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: var(--sp-3); align-items: center; padding: var(--sp-3) var(--sp-2); margin: 0 calc(-1 * var(--sp-2)); border-radius: var(--r-md); border-bottom: 1px solid var(--border); cursor: pointer; transition: background var(--motion); }
@@ -431,7 +432,7 @@ tr.legacy td { color: var(--text-2); }
 .stat-grid div { padding: var(--sp-4); border-radius: var(--r-md); background: var(--surface-2); border: 1px solid var(--border); min-width: 0; }
 .stat-grid dt { color: var(--text-2); font-size: var(--fs-sm); }
 .stat-grid dd { margin: 4px 0; font-family: var(--font-serif); font-size: var(--fs-2xl); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
-.stat-grid small { color: var(--text-3); line-height: 1.4; display: block; }
+.stat-grid small, .stat-grid .stat-note { margin: 0; font-family: var(--font-sans); font-size: var(--fs-xs); color: var(--text-3); line-height: 1.4; display: block; }
 .detail { color: var(--text-2); font-size: var(--fs-sm); }
 .kv-list { list-style: none; padding: 0; display: grid; gap: var(--sp-2); }
 .kv-list li { display: grid; gap: 2px; padding: var(--sp-3); border-radius: var(--r-md); background: var(--surface-2); }

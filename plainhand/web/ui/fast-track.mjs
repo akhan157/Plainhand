@@ -2,7 +2,7 @@
 // evaluated role in ~3 minutes (upload/paste resume + paste one job URL) without
 // blocking on full master-resume calibration first. Full profile/story calibration
 // remains available right after on Home & Profile.
-import { html, useState, store, api, refresh, openJob, navigate, closeDialog, queueTask, aiConnected, toast, Icon } from './core.mjs';
+import { html, useState, store, api, refresh, openJob, navigate, closeDialog, queueTask, aiConnected, toast, useDraft, Icon } from './core.mjs';
 import { Dialog, Field, Notice } from './components.mjs';
 import { fillEmptyContact } from './resume-contact.mjs';
 
@@ -20,13 +20,29 @@ function readFileBase64(file) {
 export function FastTrackDialog() {
   const state = store.state;
   const hasResume = Boolean(state.profile?.resume?.trim());
-  const [name, setName] = useState(state.profile?.name || '');
-  const [resume, setResume] = useState(state.profile?.resume || '');
-  const [contact, setContact] = useState({ email: state.profile?.email || '', phone: state.profile?.phone || '', location: state.profile?.location || '', links: state.profile?.links || '' });
-  const [job, setJob] = useState({ url: '', company: '', title: '', location: '' });
+  const [draft, setDraft, clearDraft] = useDraft('fast-track', {
+    name: state.profile?.name || '',
+    resume: state.profile?.resume || '',
+    contact: { email: state.profile?.email || '', phone: state.profile?.phone || '', location: state.profile?.location || '', links: state.profile?.links || '' },
+    job: { url: '', company: '', title: '', location: '' },
+    descriptionUrl: '',
+    description: '',
+  });
+  const name = draft.name ?? '';
+  const resume = draft.resume ?? '';
+  const contact = draft.contact || { email: '', phone: '', location: '', links: '' };
+  const job = draft.job || { url: '', company: '', title: '', location: '' };
   const { url, company, title } = job;
-  const [descriptionUrl, setDescriptionUrl] = useState('');
-  const [description, setDescription] = useState('');
+  const descriptionUrl = draft.descriptionUrl || '';
+  const description = draft.description || '';
+  const patchDraft = patch => setDraft(prev => ({ ...prev, ...patch }));
+  const setName = v => patchDraft({ name: v });
+  const setResume = v => patchDraft({ resume: v });
+  const setContact = v => patchDraft({ contact: v });
+  const setJob = v => setDraft(prev => ({ ...prev, job: typeof v === 'function' ? v(prev.job || { url: '', company: '', title: '', location: '' }) : v }));
+  const setDescriptionUrl = v => patchDraft({ descriptionUrl: v });
+  const setDescription = v => patchDraft({ description: v });
+  const [uploadNote, setUploadNote] = useState('');
   const [lookupNote, setLookupNote] = useState('');
   const [reading, setReading] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -38,6 +54,7 @@ export function FastTrackDialog() {
     if (!file) return;
     if (file.size > 5 * 1024 * 1024) { setError('Choose a resume under 5 MB.'); return; }
     setBusy(true);
+    setUploadNote('');
     try {
       const content = await readFileBase64(file);
       const result = await api('resume/import', { name: file.name, content });
@@ -47,9 +64,13 @@ export function FastTrackDialog() {
       }
       const text = result.text || '';
       const merged = fillEmptyContact({ name, ...contact }, text);
-      setName(merged.name || name);
-      setContact({ email: merged.email || contact.email, phone: merged.phone || contact.phone, location: merged.location || contact.location, links: merged.links || contact.links });
-      setResume(text);
+      patchDraft({
+        name: merged.name || name,
+        contact: { email: merged.email || contact.email, phone: merged.phone || contact.phone, location: merged.location || contact.location, links: merged.links || contact.links },
+        resume: text,
+      });
+      const words = text.trim() ? text.trim().split(/\s+/).length : 0;
+      setUploadNote(words ? `Loaded ${file.name} (${words} words). Check your name and text below.` : `Loaded ${file.name}, but no text was found. Paste your resume text below.`);
       setError('');
     } catch (error) { setError(error.message); }
     finally { setBusy(false); }
@@ -89,6 +110,7 @@ export function FastTrackDialog() {
         location: cur.location.trim(),
         description: description.trim(),
       });
+      clearDraft();
       closeDialog();
       await refresh(true);
       if (aiConnected(store.state)) {
@@ -119,6 +141,7 @@ export function FastTrackDialog() {
         <div class="field full">
           <label for="ft-file">Upload a resume (PDF, DOCX, or TXT)</label>
           <input id="ft-file" type="file" accept=".pdf,.docx,.txt,.md,application/pdf,text/plain" disabled=${busy} onChange=${onUpload} />
+          ${uploadNote ? html`<small class="hint" role="status">${uploadNote}</small>` : null}
         </div>
         <${Field} form="ft" name="resume" label="Or paste your resume text" area full required value=${resume} onInput=${setResume} placeholder="Paste your resume text here…" />
       ` : html`<div class="full"><${Notice} tone="success">Your resume is already saved. Paste one job posting below to jump right in.</${Notice}></div>`}

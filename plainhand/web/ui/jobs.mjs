@@ -34,9 +34,11 @@ export function JobList({ jobs, filter, setFilter, query, setQuery, limit, searc
       <${Tabs} label="Role filter" idPrefix="role-filter" value=${filter} onChange=${setFilter} tabs=${[['all', 'All', counts.all], ['new', 'To evaluate', counts.new], ['selected', 'Selected', counts.selected], ['prepared', 'Prepared', counts.prepared], ['submitted', 'Submitted', counts.submitted]]} />
       ${setQuery ? html`<div class="search"><${Icon} name="search" /><label class="visually-hidden" for="job-search">${searchLabel}</label><input id="job-search" type="search" placeholder="Search roles, companies, locations" value=${query} onInput=${e => setQuery(e.currentTarget.value)} /></div>` : null}
     </div>
+    <div role="tabpanel" id="role-filter-panel" aria-labelledby=${'role-filter-' + filter}>
     ${list.length ? html`<ul class="job-list">${list.map((job, i) => html`<${JobRow} key=${job.id} job=${job} index=${i} focused=${store.focus?.id === job.id} onRemove=${onRemove} removable=${!!onRemove && !roleProtection(job, tasks)} />`)}</ul>` : jobs.length
       ? html`<${Empty} compact title=${query ? 'No matching roles' : 'Nothing here yet'}>${query ? 'Try another company, role or location.' : 'Roles move into this list as you work on them.'}</${Empty}>`
       : html`<${Empty} icon="briefcase" title="Start with a role that interests you.">Paste a job link to evaluate it, or follow a company’s careers page to discover openings.</${Empty}>`}
+    </div>
     ${limit && shown.length > limit ? html`<div class="list-more"><a href="#jobs" class="button ghost small">View all ${shown.length} roles<${Icon} name="arrow" /></a></div>` : null}
   </div>`;
 }
@@ -202,6 +204,7 @@ export function usePosting(job, setJob, setReading, setNote) {
 export function AddJobDialog({ prefill } = {}) {
   const [job, setJob, clear] = useDraft('new-job', { company: '', title: '', url: '', location: '', description: '' });
   const [reading, setReading] = useState(false);
+  const [busy, setBusy] = useState(false);
   const [note, setNote] = useState('');
   useEffect(() => {
     if (!prefill) return;
@@ -216,13 +219,16 @@ export function AddJobDialog({ prefill } = {}) {
   const { set, readPosting, resolvePosting, error, setError } = usePosting(job, setJob, setReading, setNote);
   async function submit(event) {
     event.preventDefault();
-    const current = await resolvePosting();
-    if (!current) return;
+    if (busy) return;
+    setBusy(true);
     try {
+      const current = await resolvePosting();
+      if (!current) return;
       const result = await api('jobs', { ...current, url: withScheme(current.url) });
       clear(); closeDialog(); await refresh(); openJob(result.id, 'fit');
       toast('Role saved. Evaluate it when you’re ready.');
     } catch (err) { setError(err.message); }
+    finally { setBusy(false); }
   }
   return html`<${Dialog} title="Add a job" description="Paste the posting link. For Greenhouse, Lever and Ashby postings Plainhand fills in the company and role." onClose=${closeDialog}>
     <form class="form-grid" onSubmit=${submit}>
@@ -232,24 +238,36 @@ export function AddJobDialog({ prefill } = {}) {
       <${Field} form="job" name="location" label="Location" placeholder="City, country or remote" full value=${job.location} onInput=${set('location')} />
       <${Field} form="job" name="description" label="Job description" area full placeholder="Paste the full description when the posting is behind a sign-in or a script-only page." value=${job.description} onInput=${set('description')} />
       ${error && html`<div class="full notice tone-danger" role="alert">${error}</div>`}
-      <div class="form-footer full"><small>Saving a role does not start an application.</small><button type="submit" class="button primary">${reading ? 'Reading the posting…' : 'Save role'}<${Icon} name="arrow" /></button></div>
+      <div class="form-footer full"><small>Saving a role does not start an application.</small><button type="submit" class="button primary" disabled=${busy}>${busy ? 'Saving…' : reading ? 'Reading the posting…' : 'Save role'}<${Icon} name="arrow" /></button></div>
     </form>
   </${Dialog}>`;
 }
 
 export function AddSourceDialog() {
   const [source, setSource, clear] = useDraft('new-source', { name: '', url: '' });
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
   async function submit(event) {
     event.preventDefault();
-    await api('sources', { ...source, url: withScheme(source.url) });
-    clear(); closeDialog(); refresh();
-    toast('Company added. Check sources to discover roles.');
+    if (busy) return;
+    setBusy(true);
+    setError('');
+    try {
+      await api('sources', { ...source, url: withScheme(source.url) });
+      clear(); closeDialog(); refresh();
+      toast('Company added. Check sources to discover roles.');
+    } catch (err) {
+      setError(err.message || 'Could not add this company board.');
+    } finally {
+      setBusy(false);
+    }
   }
   return html`<${Dialog} title="Follow a company’s jobs" description="Paste the company’s own careers page, such as company.com/careers, or its Greenhouse, Lever, Ashby, Workable, SmartRecruiters, Recruitee or Workday board (a link to one of its jobs works too). Job boards such as LinkedIn and Indeed are not supported." onClose=${closeDialog}>
-    <form class="form-grid" onSubmit=${e => submit(e).catch(error => toast(error.message, true))}>
-      <${Field} form="source" name="name" label="Company name" placeholder="A company you care about" required full value=${source.name} onInput=${v => setSource({ ...source, name: v })} />
-      <${Field} form="source" name="url" label="Careers page or board URL" autocomplete="url" placeholder="https://company.com/careers" hint="Plainhand reads the page and any board it links to. It never applies or signs in." required full value=${source.url} onInput=${v => setSource({ ...source, url: v })} />
-      <div class="form-footer full"><small>Sources are checked only when you ask.</small><button type="submit" class="button primary"><${Icon} name="plus" />Add source</button></div>
+    <form class="form-grid" onSubmit=${submit}>
+      <${Field} form="source" name="name" label="Company name" placeholder="A company you care about" required full value=${source.name} onInput=${v => { setError(''); setSource({ ...source, name: v }); }} />
+      <${Field} form="source" name="url" label="Careers page or board URL" autocomplete="url" placeholder="https://company.com/careers" hint="Plainhand reads the page and any board it links to. It never applies or signs in." required full value=${source.url} onInput=${v => { setError(''); setSource({ ...source, url: v }); }} />
+      ${error && html`<div class="full notice tone-danger" role="alert">${error}</div>`}
+      <div class="form-footer full"><small>Sources are checked only when you ask.</small><button type="submit" class="button primary" disabled=${busy}><${Icon} name="plus" />${busy ? 'Adding…' : 'Add source'}</button></div>
     </form>
   </${Dialog}>`;
 }

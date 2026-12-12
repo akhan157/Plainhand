@@ -1,6 +1,6 @@
 // Connections (AI providers, sample workspace) and Workspace settings
 // (appearance, files, boundaries, answer bank, corrections, audit, export).
-import { html, useEffect, useState, store, api, refresh, toast, loadProviders, navigate, openDialog, closeDialog, Icon, ago, safeLink, providerNames, providerSymbol, useTheme, aiConnected } from './core.mjs';
+import { html, useEffect, useState, store, api, refresh, toast, loadProviders, navigate, openJob, openDialog, closeDialog, Icon, ago, safeLink, providerNames, providerSymbol, useTheme, aiConnected, SUBMITTED } from './core.mjs';
 import { ActionButton, Button, IconButton, LinkButton, Card, PageHeading, Notice, HostedBetaNotice, Pill, Empty, Dialog, Spinner } from './components.mjs';
 import { startDemo } from './home.mjs';
 import { agentClient } from './agent.mjs';
@@ -200,8 +200,24 @@ export function ConnectionsPage() {
           <span class="provider-logo small" aria-hidden="true">${c.id === 'none' ? '?' : providerSymbol(c.id)}</span>
           <span><strong>${c.title}</strong><small>${c.text}</small></span></label>`)}
       </fieldset>
-      ${aiConnected(state, providers) ? html`<${Notice} tone="success" title="Next: build your profile">${providerNames[state.provider] || 'Your AI'} is connected. Add your resume and tell Plainhand about your work so it can write for you.<div class="action-row"><${Button} class="primary small" iconEnd="arrow" onClick=${() => navigate('profile')}>Go to Profile</${Button}></div></${Notice}>`
-        : state.provider ? html`<${Notice} tone="warn" title=${`${providerNames[state.provider] || 'Your AI'} needs to be set up again`}>${providerNames[state.provider] || 'Your AI'} is chosen, but it is not on this computer any more. Follow the steps below to set it up again. Your work is safe.</${Notice}>` : null}
+      ${(() => {
+        if (aiConnected(state, providers)) {
+          const providerLabel = providerNames[state.provider] || 'Your AI';
+          const hasResume = Boolean(state.profile?.resume?.trim());
+          const unevaluated = state.jobs.find(j => !j.evaluation && !SUBMITTED.includes(j.status));
+          if (hasResume && unevaluated) {
+            return html`<${Notice} tone="success" title=${`Next: check your fit for ${unevaluated.company}`}>${providerLabel} is connected and your resume and role are saved. Open ${unevaluated.title} to see how your experience matches.<div class="action-row"><${Button} class="primary small" iconEnd="arrow" onClick=${() => { navigate('jobs'); openJob(unevaluated.id, 'fit'); }}>Check fit for ${unevaluated.company}</${Button}><${Button} class="ghost small" onClick=${() => navigate('profile')}>Go to Profile</${Button}></div></${Notice}>`;
+          }
+          if (hasResume) {
+            return html`<${Notice} tone="success" title=${`${providerLabel} is connected`}>Your AI is ready. Return to Home to see what needs your attention, or keep building your profile.<div class="action-row"><${Button} class="primary small" iconEnd="arrow" onClick=${() => navigate('home')}>Back to Home</${Button}><${Button} class="ghost small" onClick=${() => navigate('profile')}>Go to Profile</${Button}></div></${Notice}>`;
+          }
+          return html`<${Notice} tone="success" title="Next: build your profile">${providerLabel} is connected. Add your resume and tell Plainhand about your work so it can write for you.<div class="action-row"><${Button} class="primary small" iconEnd="arrow" onClick=${() => navigate('profile')}>Go to Profile</${Button}></div></${Notice}>`;
+        }
+        if (state.provider) {
+          return html`<${Notice} tone="warn" title=${`${providerNames[state.provider] || 'Your AI'} needs to be set up again`}>${providerNames[state.provider] || 'Your AI'} is chosen, but it is not on this computer any more. Follow the steps below to set it up again. Your work is safe.</${Notice}>`;
+        }
+        return null;
+      })()}
       <div class="provider-grid single">
         ${current === 'none' ? html`<${NoAiYet} />` : current ? card(shown) : html`<p class="muted-text">Choose one above to see its steps. Not sure? Choose None of these yet.</p>`}
       </div>
