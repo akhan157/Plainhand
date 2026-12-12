@@ -137,6 +137,68 @@ export const withScheme = value => {
   return text && !/^[a-z][a-z0-9+.-]*:/i.test(text) && /^[\w-]+(\.[\w-]+)+(:\d+)?([/?#]|$)/.test(text) ? 'https://' + text : text;
 };
 
+// Both dialogs accept Enter before blur, and people can change the URL while a
+// lookup is running. Only the current request may supply fields for this link.
+export function usePosting(job, setJob, setReading, setNote) {
+  const latest = useRef(job);
+  latest.current = job;
+  const pending = useRef(null);
+  const automatic = useRef(new Set());
+  const [error, setError] = useState('');
+  function patch(fields) {
+    latest.current = { ...latest.current, ...fields };
+    setJob(latest.current);
+  }
+  const set = key => value => {
+    setError('');
+    const fields = { [key]: value };
+    if (key === 'url' && value.trim() !== latest.current.url.trim()) {
+      pending.current = null;
+      setReading(false);
+      setNote('');
+      for (const field of automatic.current) fields[field] = '';
+      automatic.current.clear();
+    }
+    automatic.current.delete(key);
+    patch(fields);
+  };
+  function readPosting() {
+    const { url, company, title } = latest.current;
+    if (!url.trim() || (company.trim() && title.trim())) return;
+    if (pending.current) return pending.current;
+    setReading(true);
+    const run = api('jobs/lookup', { url: withScheme(url) }).catch(() => null).then(found => {
+      if (pending.current !== run) return;
+      setReading(false);
+      const fields = {};
+      for (const key of ['company', 'title', 'location']) {
+        if (!latest.current[key].trim() && found?.[key]) {
+          fields[key] = found[key];
+          automatic.current.add(key);
+        }
+      }
+      patch(fields);
+      setNote(latest.current.company.trim() && latest.current.title.trim()
+        ? 'Check the company and role before you save.'
+        : 'Plainhand could not read the company and role from this link. Type them in.');
+    });
+    pending.current = run;
+    return run;
+  }
+  async function resolvePosting() {
+    const link = latest.current.url;
+    await readPosting();
+    if (latest.current.url !== link) return null;
+    const { company, title } = latest.current;
+    if (!company.trim() || !title.trim()) {
+      setError('Enter the missing company or role below the link, then save again.');
+      return null;
+    }
+    return latest.current;
+  }
+  return { set, readPosting, resolvePosting, error, setError };
+}
+
 export function AddJobDialog({ prefill } = {}) {
   const [job, setJob, clear] = useDraft('new-job', { company: '', title: '', url: '', location: '', description: '' });
   const [reading, setReading] = useState(false);
@@ -151,50 +213,25 @@ export function AddJobDialog({ prefill } = {}) {
       description: prefill.description || current.description,
     }));
   }, [prefill]);
-  // Always from the latest form: quick typing, autofill or a paste can change two fields
-  // before the page redraws, and a stale copy would wipe the one typed first.
-  const latest = useRef(job);
-  latest.current = job;
-  const set = key => value => setJob(current => ({ ...current, [key]: value }));
-  // With a Greenhouse, Lever or Ashby link, the company and role are read from the
-  // posting itself. What the person already typed is never replaced.
-  const pending = useRef(null);
-  function readPosting() {
-    const link = (latest.current.url || '').trim();
-    if (!link || (latest.current.company.trim() && latest.current.title.trim())) return pending.current;
-    setReading(true); setNote('');
-    const run = (async () => {
-      try {
-        const found = await api('jobs/lookup', { url: withScheme(link) });
-        if (found.found) {
-          const merge = current => ({ ...current, company: current.company.trim() || found.company, title: current.title.trim() || found.title, location: current.location.trim() || found.location });
-          latest.current = merge(latest.current);
-          setJob(merge);
-          setNote('Company and role filled in from the posting. Check them before you save.');
-        } else setNote('Plainhand could not read the company and role from this link. Type them in.');
-      } catch { setNote('Plainhand could not read the company and role from this link. Type them in.'); }
-      finally { setReading(false); if (pending.current === run) pending.current = null; }
-    })();
-    pending.current = run;
-    return run;
-  }
-  // Save stays pressable while the link is read (pressing it is what leaves the link field,
-  // so disabling it then would swallow the click); saving waits for the reading to finish.
+  const { set, readPosting, resolvePosting, error, setError } = usePosting(job, setJob, setReading, setNote);
   async function submit(event) {
     event.preventDefault();
-    if (pending.current) await pending.current;
-    const current = latest.current;
-    const result = await api('jobs', { ...current, url: withScheme(current.url) });
-    clear(); closeDialog(); await refresh(); openJob(result.id, 'fit');
-    toast('Role saved. Evaluate it when you’re ready.');
+    const current = await resolvePosting();
+    if (!current) return;
+    try {
+      const result = await api('jobs', { ...current, url: withScheme(current.url) });
+      clear(); closeDialog(); await refresh(); openJob(result.id, 'fit');
+      toast('Role saved. Evaluate it when you’re ready.');
+    } catch (err) { setError(err.message); }
   }
   return html`<${Dialog} title="Add a job" description="Paste the posting link. For Greenhouse, Lever and Ashby postings Plainhand fills in the company and role." onClose=${closeDialog}>
-    <form class="form-grid" onSubmit=${e => submit(e).catch(error => toast(error.message, true))}>
+    <form class="form-grid" onSubmit=${submit}>
       <${Field} form="job" name="url" label="Job posting URL" autocomplete="url" placeholder="https://… or jobs.lever.co/…" required full value=${job.url} onInput=${set('url')} onBlur=${readPosting} hint=${reading ? 'Reading the posting…' : note} />
       <${Field} form="job" name="company" label="Company" placeholder="Filled in from the link, or type it" value=${job.company} onInput=${set('company')} />
       <${Field} form="job" name="title" label="Role" placeholder="Filled in from the link, or type it" value=${job.title} onInput=${set('title')} />
       <${Field} form="job" name="location" label="Location" placeholder="City, country or remote" full value=${job.location} onInput=${set('location')} />
       <${Field} form="job" name="description" label="Job description" area full placeholder="Paste the full description when the posting is behind a sign-in or a script-only page." value=${job.description} onInput=${set('description')} />
+      ${error && html`<div class="full notice tone-danger" role="alert">${error}</div>`}
       <div class="form-footer full"><small>Saving a role does not start an application.</small><button type="submit" class="button primary">${reading ? 'Reading the posting…' : 'Save role'}<${Icon} name="arrow" /></button></div>
     </form>
   </${Dialog}>`;

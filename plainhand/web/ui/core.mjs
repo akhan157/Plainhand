@@ -112,6 +112,28 @@ export function toast(text, error = false) {
 // ---------------------------------------------------------------------------
 // API
 // ---------------------------------------------------------------------------
+// In-memory only. Never collect messages, arguments, URLs, hashes or user text.
+// Copying a problem report is the only way this leaves the current page.
+const recentFailures = [];
+const screens = new Set(['home', 'profile', 'connections', 'jobs', 'activity', 'applications', 'workspace', 'help', 'fast-track', 'add-job', 'fit', 'apply', 'packet', 'record']);
+const operations = new Set(['profile', 'resume/import', 'jobs', 'jobs/lookup', 'jobs/update', 'tasks', 'providers', 'provider/setup', 'provider', 'conversation', 'action', 'support/report']);
+function screenName() {
+  const screen = store.dialog?.type || store.focus?.tab || store.view;
+  return screens.has(screen) ? screen : 'other';
+}
+function recordFailure(screen, operation, outcome) {
+  if (store.demo || store.state?.cloud) return;
+  const label = operations.has(operation) ? operation : 'other';
+  recentFailures.push(`${new Date().toISOString()}  ${screen}  ${label}  ${outcome}`);
+  if (recentFailures.length > 10) recentFailures.shift();
+}
+addEventListener('error', () => recordFailure(screenName(), null, 'browser error'));
+addEventListener('unhandledrejection', () => recordFailure(screenName(), null, 'unhandled promise rejection'));
+export function browserReport() {
+  const browser = /(?:Edg|Firefox|Chrome|Version)\/\d+/.exec(navigator.userAgent)?.[0] || 'unknown';
+  return [`Browser: ${browser}`, 'Recent failures on this page (screen, operation, outcome):', ...recentFailures.length ? recentFailures : ['None recorded']].join('\n');
+}
+
 export const DEMO_WRITE = 'This is a sample workspace. Leave the demo to connect your AI and use your own profile.';
 export async function api(path, data, extraHeaders = {}) {
   if (store.demo && data !== undefined) throw new Error(DEMO_WRITE);
@@ -120,20 +142,27 @@ export async function api(path, data, extraHeaders = {}) {
     openDialog({ type: 'chat-request', kind, jobId, input, text: chatRequest(kind, store.state.jobs.find(j => j.id === jobId), data, store.state.onboarding?.provider || 'chatgpt') });
     return { chatRequired: true };
   }
+  const screen = screenName();
   const response = await fetch('/api/' + path, {
     method: data === undefined ? 'GET' : 'POST',
     headers: { 'X-Plainhand-Token': token, ...(data === undefined ? {} : { 'Content-Type': 'application/json' }), ...extraHeaders },
     ...(data === undefined ? {} : { body: JSON.stringify(data) }),
+  }).catch(error => {
+    recordFailure(screen, path, 'network error');
+    throw error;
   });
   let result;
   try { result = await response.json(); } catch {
+    recordFailure(screen, path, 'unreadable response');
     throw Object.assign(new Error('Plainhand returned an unreadable response. Check that the local server is running.'), { status: response.status });
   }
   if (!response.ok) {
+    recordFailure(screen, path, `HTTP ${response.status}`);
     throw Object.assign(new Error(result?.error || 'Something went wrong. Please try again.'), {
       code: result?.code, status: response.status, undoConsumed: result?.undoConsumed === true,
     });
   }
+  if (path === 'jobs/lookup' && !result?.found) recordFailure(screen, path, 'manual entry needed');
   return result;
 }
 

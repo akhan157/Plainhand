@@ -398,8 +398,14 @@ export const displayScore = raw => {
   return raw < 4 && rounded >= 4 ? 3.9 : rounded;
 };
 
-function ready(state, fallbackProvider = null) {
+function ready(state, fallbackProvider, kind) {
   if (!state.provider && !fallbackProvider) throw new Error('Connect an AI first: open Connections and follow its steps.');
+  // A first fit check compares one supplied role to the resume. Never infer
+  // the candidate's preferred roles or home location from the posting.
+  if (kind === 'evaluate') {
+    if (!state.profile.name || !state.profile.resume) throw new Error('Save your name and resume in My profile first.');
+    return;
+  }
   if (!state.profile.name || !state.profile.resume || !state.profile.roles || !state.profile.location) throw new Error('Save your name, resume, target roles, and location in My profile first.');
 }
 // The fields a task actually changed on its copy of a job. Committing only these keeps
@@ -545,7 +551,7 @@ export class Workflow {
       if (state.tasks.some(t => ['running', 'queued'].includes(t.status) && t.kind === kind && t.jobId === jobId)) throw new Error('This task is already queued or running.');
       if (state.tasks.filter(t => ['running', 'queued'].includes(t.status)).length >= 20) throw new Error('Let the current queue finish before adding more tasks.');
       if (!['interview', 'evaluate', 'prepare', 'discover', 'standard', 'revise'].includes(kind) && !this.handlers.has(kind)) throw new Error('Unknown task type.');
-      if (kind !== 'discover' && this.handlers.get(kind)?.needsProfile !== false) ready(state, this.defaultProvider);
+      if (kind !== 'discover' && this.handlers.get(kind)?.needsProfile !== false) ready(state, this.defaultProvider, kind);
       if (jobId && !state.jobs.some(j => j.id === jobId)) throw new Error('Job not found.');
       if (input.retryOf) {
         const old = state.tasks.find(t => t.id === input.retryOf);
@@ -722,7 +728,7 @@ export class Workflow {
         if (!cached) await cache.put(cacheKey, { provider, purpose: 'evaluate', result });
         job.evaluation = result; job.stage = 'evaluated'; job.status = job.status || 'Evaluated'; job.contextHash = context.hash;
         job.reportPath = `reports/hl-${job.id.slice(0, 8)}-${slug(job.company)}-${now().slice(0, 10)}.md`;
-        const report = `# ${job.company} — ${job.title}\n\n**Score:** ${result.score}/5\n**URL:** ${job.url}\n**PDF:** pending\n**Legitimacy:** ${job.verification.legitimacy}\n**Verification:** ${job.verification.state}\n\n## A. Role summary\n${result.summary}\n\n## B. Evidence and fit\n${result.matches.map(m => `- ${m.text}\n  Sources: ${m.evidence.map(e => `${e.sourceId}: “${e.quote}”`).join('; ')}`).join('\n')}\n\n## C. Level and gaps\n${result.gaps.map(s => '- ' + s).join('\n')}\n\n## D. Compensation\nCandidate preference: ${state.profile.compensation || 'Not provided; ask the candidate.'}\n\n## E. Personalization\n${state.profile.roles}\n\n## F. Questions and next action\n${result.recommendation}\n${result.questions.map(s => '- ' + s).join('\n')}\n\n## G. Posting legitimacy\n**Posting check:** ${job.integrity.summary}\n${job.integrity.findings.filter(f => f.severity === 'warn').map(f => `- ${f.detail}`).join('\n')}${job.integrity.findings.some(f => f.severity === 'warn') ? '\n' : ''}\n${job.verification.reason}\n${result.legitimacyNotes.map(s => '- ' + s).join('\n')}\n`;
+        const report = `# ${job.company} — ${job.title}\n\n**Score:** ${result.score}/5\n**URL:** ${job.url}\n**PDF:** pending\n**Legitimacy:** ${job.verification.legitimacy}\n**Verification:** ${job.verification.state}\n\n## A. Role summary\n${result.summary}\n\n## B. Evidence and fit\n${result.matches.map(m => `- ${m.text}\n  Sources: ${m.evidence.map(e => `${e.sourceId}: “${e.quote}”`).join('; ')}`).join('\n')}\n\n## C. Level and gaps\n${result.gaps.map(s => '- ' + s).join('\n')}\n\n## D. Compensation\nCandidate preference: ${state.profile.compensation || 'Not provided; ask the candidate.'}\n\n## E. Personalization\n${state.profile.roles || 'Target roles not provided.'}\n\n## F. Questions and next action\n${result.recommendation}\n${result.questions.map(s => '- ' + s).join('\n')}\n\n## G. Posting legitimacy\n**Posting check:** ${job.integrity.summary}\n${job.integrity.findings.filter(f => f.severity === 'warn').map(f => `- ${f.detail}`).join('\n')}${job.integrity.findings.some(f => f.severity === 'warn') ? '\n' : ''}\n${job.verification.reason}\n${result.legitimacyNotes.map(s => '- ' + s).join('\n')}\n`;
         await this.workspace.mutate(async latest => {
           await this.assertContext(latest, context);
           const current = latest.jobs.find(j => j.id === job.id);

@@ -127,17 +127,43 @@ function SetupSteps({ state }) {
     job: { title: 'Add a role you like', text: 'Paste a job link, or follow a company’s job board.', action: () => openDialog({ type: 'add-job' }), label: 'Add a job' },
   };
   const steps = list.steps.map(step => ({ ...step, ...(own[step.key] || { title: PROFILE_STEP_HELP[step.key][0], text: PROFILE_STEP_HELP[step.key][1], label: PROFILE_STEP_HELP[step.key][2], action: () => navigate('profile') }) }));
-  const setupActions = !store.demo && !state.jobs.length ? html`<div class="action-row">
-    <${Button} class="primary small" icon="spark" onClick=${() => openDialog({ type: 'fast-track' })}>Try one job now</${Button}>
-    ${!state.profile.resume ? html`<${Button} class="small" icon="spark" onClick=${startDemo}>Take a look around</${Button}>` : null}
-  </div>` : null;
-  return html`<${Card} title="Get set up" id="setup-title" icon="spark" subtitle=${`Your profile: ${list.profileDone} of ${list.profileTotal} done. ${list.aroundDone} of ${list.aroundTotal} for connecting and adding a role. Each step takes a few minutes.`} actions=${setupActions}>
+  const connected = aiConnected(state);
+  const job = state.jobs.length === 1 ? state.jobs[0] : null;
+  const starting = !state.jobs.length;
+  const needsResume = !state.profile.name || !state.profile.resume;
+  const firstRole = job && !job.packet && !job.submittedAt && !SUBMITTED.includes(job.status) && !state.tasks.some(t => t.jobId === job.id && ACTIVE.includes(t.status));
+  const step = starting ? 0 : needsResume ? 0 : !connected ? 1 : 2;
+  const next = starting
+    ? { title: 'Check your fit for one job', text: state.profile.resume ? 'Your resume is saved. Add a job link to see how your experience matches.' : 'Bring your resume and a job link. See where your experience matches and what the employer may still want to know.', label: 'Try one job now', action: () => openDialog({ type: 'fast-track' }) }
+    : needsResume ? { title: 'Add your resume', text: 'Your job is saved. Add your name and resume so Plainhand can compare your experience with the posting.', label: 'Open profile', action: () => navigate('profile') }
+    : !connected ? { title: 'Connect your AI account', text: 'Your resume and job are saved. Connect an account, then return here to check your fit.', label: 'Connect an account', action: () => navigate('connections') }
+    : { title: job?.evaluation ? 'Review your fit' : 'Check your fit', text: job ? label(job) : '', label: job?.evaluation ? 'Review fit' : 'Open role to evaluate', action: () => openJob(job.id, 'fit') };
+  return html`<section class="card setup-guide" aria-labelledby="setup-title">
+    ${starting || firstRole ? html`<div class="setup-start">
+      <div>
+        <h2 id="setup-title">${next.title}</h2>
+        <p>${next.text}</p>
+        <div class="action-row">
+          <${Button} class="primary" iconEnd="arrow" onClick=${next.action}>${next.label}</${Button}>
+          ${starting && !state.profile.resume ? html`<${Button} class="ghost" onClick=${startDemo}>Take a look around</${Button}>` : null}
+        </div>
+      </div>
+      <ol class="setup-path" aria-label="Your first fit check">
+        ${['Resume and job link', 'Connect an AI account', 'Review your fit'].map((text, i) => {
+          const done = i === 0 ? !starting && !needsResume : i === 1 ? connected : !!job?.evaluation;
+          return html`<li key=${text} aria-current=${i === step ? 'step' : undefined}><span aria-hidden="true">${done ? html`<${Icon} name="check" />` : i + 1}</span>${text}${done ? html`<span class="sr"> complete</span>` : null}</li>`;
+        })}
+      </ol>
+    </div>` : html`<h2 id="setup-title">Get set up</h2>`}
+    <details class="setup-more">
+      <summary>Full setup checklist <span>${`Your profile: ${list.profileDone} of ${list.profileTotal} done.`}</span></summary>
     <ol class="setup-steps">${steps.map((s, n) => html`<li key=${s.key} class=${s.done ? 'done' : ''}>
       <span class="step-no" aria-hidden="true">${s.done ? html`<${Icon} name="check" />` : n + 1}</span>
       <div><strong>${s.title}${s.optional ? ' (optional)' : ''}</strong><p>${s.done ? 'Done' : s.text}</p></div>
       ${!s.done ? html`<${Button} class="small" onClick=${s.action} aria-label=${s.label + ': ' + s.title}>${s.label}</${Button}>` : null}
     </li>`)}</ol>
-  </${Card}>`;
+    </details>
+  </section>`;
 }
 
 export function startDemo() {
@@ -154,6 +180,7 @@ export function HomePage() {
   const items = briefing(state);
   const running = state.tasks.filter(t => ACTIVE.includes(t.status));
   const setupNeeded = setupChecklist(state, { skipFormat: skipFormatChoice(), aiUsable: aiConnected(state) }).needed;
+  const firstVisit = !state.cloud && !store.demo && !state.jobs.length;
   const counts = {
     roles: state.jobs.length,
     selected: state.jobs.filter(j => j.selected && !SUBMITTED.includes(j.status)).length,
@@ -163,8 +190,8 @@ export function HomePage() {
   const date = new Date().toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric' });
   return html`
     <${PageHeading} eyebrow=${date} title=${first ? `Welcome back, ${first}.` : 'Your next chapter starts here.'}
-      subtitle=${items.length || running.length ? `${plural(items.length + running.length, 'thing')} ${items.length + running.length === 1 ? 'needs' : 'need'} your attention.` : first ? 'You’re all caught up. Nothing needs you right now.' : 'Set up Plainhand, then Plainhand keeps track of what needs you.'}
-      actions=${html`<${Button} class="primary" icon="plus" onClick=${() => openDialog({ type: 'add-job' })}>Add a job</${Button}>`} />
+      subtitle=${firstVisit ? 'Start with a job you’re curious about. You decide whether to apply.' : items.length || running.length ? `${plural(items.length + running.length, 'thing')} ${items.length + running.length === 1 ? 'needs' : 'need'} your attention.` : first ? 'You’re all caught up. Nothing needs you right now.' : 'Set up Plainhand, then Plainhand keeps track of what needs you.'}
+      actions=${html`<${Button} class=${firstVisit ? 'ghost' : 'primary'} icon="plus" onClick=${() => openDialog({ type: 'add-job' })}>Add a job</${Button}>`} />
     ${state.jobs.length ? html`<ul class="summary-strip" aria-label="Your summary">
       <li><strong>${counts.roles}</strong> ${counts.roles === 1 ? 'role' : 'roles'}</li><li><strong>${counts.selected}</strong> selected</li><li><strong>${counts.review}</strong> to review</li><li><strong>${counts.applied}</strong> submitted, confirmed by you</li></ul>` : null}
     ${state.cloud ? html`<${HostedBetaNotice} confirmed=${state.backupsConfirmed === true} /><${CloudProgress} />` : setupNeeded ? html`<${SetupSteps} state=${state} />` : null}
@@ -175,7 +202,7 @@ export function HomePage() {
         ${items.length > BRIEF_LIMIT ? html`<div class="list-more"><${Button} class="ghost small" icon=${allItems ? 'chevronDown' : 'plus'} aria-expanded=${allItems ? 'true' : 'false'} onClick=${() => setAllItems(!allItems)}>${allItems ? 'Show fewer' : `Show ${items.length - BRIEF_LIMIT} more`}</${Button}></div>` : null}`
         : !running.length ? html`<div class="brief-empty"><${Icon} name="checkCircle" /><div><strong>Nothing needs you right now.</strong><p>${state.jobs.length ? 'New follow-ups, reviews and interviews will show up here.' : 'Add a role to get started. Overdue follow-ups, finished tasks and packets to review will show up here.'}</p></div></div>` : null}
     </section>`}
-    ${state.cloud ? html`<${CloudChatCard} />` : store.demo ? null : agentAvailable() ? html`<${AssistantThread} />` : html`<${AssistantLocked} />`}
+    ${state.cloud ? html`<${CloudChatCard} />` : store.demo || (firstVisit && !agentAvailable()) ? null : agentAvailable() ? html`<${AssistantThread} />` : html`<${AssistantLocked} />`}
     ${state.jobs.length ? html`<${Card} title="Your roles" icon="briefcase" id="home-roles-title" actions=${html`<a class="button ghost small" href="#jobs">All jobs<${Icon} name="arrow" /></a>`}>
       <${JobList} jobs=${state.jobs} filter=${filter} setFilter=${setFilter} query="" limit=${6} />
     </${Card}>` : null}`;

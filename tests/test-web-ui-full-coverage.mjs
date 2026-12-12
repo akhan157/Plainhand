@@ -858,23 +858,27 @@ test('interview prep: build a pack (running, failed, ready, stale), practice ans
     await panel.getByText('Below 4/5').waitFor();
     await panel.getByText('Have you used a CNC mill?').waitFor();
     await panel.getByRole('button', { name: 'Choose this role' }).click();
-    await toastSays(page, 'Add your reason in the box called');
+    await panel.getByRole('alert').filter({ hasText: 'Enter a specific reason' }).waitFor();
     // The reason is its own field, apart from "Your answers or corrections": the cursor is taken there.
     await page.waitForFunction(() => document.activeElement?.getAttribute('name') === 'overrideReason');
-    await panel.getByRole('button', { name: 'Go to that box' }).click();
+    await panel.getByLabel('Why pursue this role despite the fit score?').fill('   ');
+    await panel.getByRole('button', { name: 'Save and choose role' }).click();
     await page.waitForFunction(() => document.activeElement?.getAttribute('name') === 'overrideReason');
     await panel.getByLabel('Your answers or corrections for this role').fill('I ran the CNC mill in the student machine shop.');
     await panel.getByLabel('Why pursue this role despite the fit score?').fill('The team builds the test rigs I want to work on.');
-    const contextRefresh = page.waitForResponse('**/api/state');
-    await panel.getByRole('button', { name: 'Save context' }).click();
-    await toastSays(page, 'Saved for this role only. It is used when you prepare the application');
-    // Save context toasts before refresh() updates job.overrideReason in client state.
-    await contextRefresh;
-    await page.waitForFunction(async id => Boolean((await import('/ui/core.mjs')).store.state.jobs.find(j => j.id === id)?.overrideReason), ws.ids.beta);
-    await panel.getByRole('button', { name: 'Choose this role' }).click();
+    // The first click must work without a separate context save or waiting for a refresh.
+    await panel.getByRole('button', { name: 'Save and choose role' }).click();
     await toastSays(page, 'Role selected. You can now prepare its application.');
     await panel.getByRole('button', { name: 'Selected for application' }).click();
     await toastSays(page, 'Role removed from your selected applications.');
+    assert.equal(await panel.getByLabel('Your answers or corrections for this role').inputValue(), 'I ran the CNC mill in the student machine shop.');
+    assert.equal(await panel.getByLabel('Why pursue this role despite the fit score?').inputValue(), 'The team builds the test rigs I want to work on.');
+    // The original top button should use the reason that is visible, too.
+    await panel.getByLabel('Why pursue this role despite the fit score?').fill('I can work directly with the test lab.');
+    await panel.getByRole('button', { name: 'Choose this role' }).click();
+    await panel.getByRole('button', { name: 'Selected for application' }).click();
+    await panel.getByRole('button', { name: 'Choose this role' }).waitFor();
+    assert.equal(await panel.getByLabel('Why pursue this role despite the fit score?').inputValue(), 'I can work directly with the test lab.');
     // Saving only the reason for pursuing a role does not change fit, so it never asks for a re-run.
     await panel.getByLabel('Why pursue this role despite the fit score?').fill('The team builds the test rigs I want to work on, and I can start in June.');
     await panel.getByRole('button', { name: 'Save context' }).click();
@@ -1513,5 +1517,41 @@ test('profile imports and reviews a resume, configures format and writing voice,
   } finally {
     await browser.close();
     await local.close();
+  }
+});
+
+test('phone: a failed low-fit decision keeps the reason and retries without another evaluation', { timeout: 30000 }, async () => {
+  const ws = await startWorkspace();
+  const browser = attachBrowserCoverage(await chromium.launch({ headless: true }), 'web-ui-full-app');
+  try {
+    const { page, errors, external } = await appPage(browser, ws.base, {
+      viewport: { width: 375, height: 812 }, contextOptions: { hasTouch: true, isMobile: true },
+    });
+    const before = await ws.job(ws.ids.beta);
+    await page.goto(ws.base + '/#jobs');
+    await page.locator('.job-title', { hasText: 'Test Engineer' }).first().tap();
+    const sheet = page.getByRole('dialog', { name: 'Test Engineer at Beta Labs' });
+    const reason = sheet.getByLabel('Why pursue this role despite the fit score?');
+    const save = sheet.getByRole('button', { name: 'Save and choose role' });
+    const text = 'I want to design the test rigs used in this lab.';
+    await reason.fill(text);
+    await page.route('**/api/jobs/update', route => route.fulfill({ status: 503, json: { error: 'Please retry this save.' } }), { times: 1 });
+    await save.tap();
+    await sheet.getByRole('alert').filter({ hasText: 'Please retry this save.' }).waitFor();
+    assert.equal(await reason.inputValue(), text);
+    assert.ok(!(await ws.job(ws.ids.beta)).selected);
+    assert.ok(await sheet.locator('.decision-box').evaluate(el => el.scrollWidth <= el.clientWidth));
+    await save.tap();
+    await sheet.getByRole('button', { name: 'Prepare application' }).waitFor();
+    const saved = await ws.job(ws.ids.beta);
+    assert.equal(saved.selected, true);
+    assert.equal(saved.overrideReason, text);
+    assert.deepEqual(saved.evaluation, before.evaluation);
+    assert.deepEqual(external, []);
+    // Chromium logs the intentionally rejected save once.
+    assert.deepEqual(errors.filter(line => !/^console: Failed to load resource: the server responded with a status of 503/.test(line)), []);
+  } finally {
+    await browser.close();
+    await ws.close();
   }
 });

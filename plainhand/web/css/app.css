@@ -1242,3 +1242,28 @@ tbody tr:last-child th[scope="row"] { border-bottom: 0; }
 .handoff-status { margin-top: var(--sp-4); display: grid; gap: var(--sp-3); }
 .notice ol { margin: var(--sp-2) 0; padding-left: 1.2em; }
 @media (max-width: 600px) { .link-box-text { font-size: var(--fs-md, 15px); } }
+
+/* One immediate task and a quieter route to the full profile. */
+.setup-guide { container-type: inline-size; padding-block: var(--sp-5); }
+.setup-start { display: grid; grid-template-columns: minmax(0, 1fr) minmax(220px, 34%); align-items: center; gap: var(--sp-6); }
+.setup-start h2 { font-size: var(--fs-2xl); letter-spacing: -.025em; line-height: var(--lh-tight); }
+.setup-start p { color: var(--text-2); max-width: 52ch; margin: var(--sp-2) 0 var(--sp-5); }
+.setup-path { list-style: none; padding: var(--sp-4); margin: 0; background: var(--surface-2); border-radius: var(--r-md); display: grid; gap: var(--sp-3); }
+.setup-path li { display: flex; align-items: center; gap: var(--sp-3); font-size: var(--fs-sm); color: var(--text-2); }
+.setup-path li > [aria-hidden] { width: 26px; height: 26px; flex-shrink: 0; border-radius: 50%; background: var(--surface); display: grid; place-items: center; font-weight: var(--fw-semibold); }
+.setup-path [aria-current] { font-weight: var(--fw-semibold); color: var(--text); }
+.setup-path [aria-current] > [aria-hidden] { background: var(--brand); color: var(--on-brand); }
+.setup-more { border-top: 1px solid var(--border); margin-top: var(--sp-5); }
+.setup-more summary { cursor: pointer; padding-top: var(--sp-4); font-weight: var(--fw-semibold); }
+.setup-more summary span { margin-inline-start: var(--sp-3); color: var(--text-2); font-size: var(--fs-sm); font-weight: normal; }
+.setup-more .setup-steps { margin: var(--sp-4) 0 0; }
+@container (max-width: 610px) {
+  .setup-start { grid-template-columns: minmax(0, 1fr); gap: var(--sp-4); }
+  .setup-start h2 { font-size: var(--fs-xl); }
+  .setup-more summary span { display: block; margin: var(--sp-1) 0 0 var(--sp-4); }
+}
+.decision-box { padding: var(--sp-4); background: var(--warn-bg); border: 1px solid var(--warn-border); border-radius: var(--r-md); }
+.decision-box p { margin: var(--sp-2) 0 var(--sp-3); color: var(--warn-text); font-size: var(--fs-sm); }
+.decision-box [role="alert"] { font-weight: var(--fw-semibold); }
+.decision-box .action-row { margin-top: var(--sp-3); }
+.posting-status { min-block-size: 2lh; }
