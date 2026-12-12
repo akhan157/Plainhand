@@ -27,7 +27,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
-import { parseTap } from './lib/suite-tools.mjs';
+import { parseTap, skipCountMatches } from './lib/suite-tools.mjs';
 import { archiveCommit, createFakeUser, installWithReadmeLine, runAs } from './lib/fake-user.mjs';
 import { SCENARIOS } from './lib/installed-scenarios.mjs';
 import { BENCHMARKS, CI_CHECKS, INSTALLED, JOURNEYS, LIVE_CHECKS, NOT_SHIPPED, OWNERS } from './lib/release-journeys.mjs';
@@ -152,6 +152,10 @@ if (runSuites) {
     let status = run.code === 0 && failed === 0 && passed > 0 ? 'pass' : 'fail';
     let detail = `${passed}/${counts.tests || 0} passed${failed ? `, ${failed} failed` : ''}${run.timedOut ? ', timed out' : ''}`;
     // A skipped test is coverage that did not run: never green.
+    if (!skipCountMatches(counts, skips)) {
+      status = 'fail';
+      detail += '; TAP summary and individual skips disagree';
+    }
     if (status === 'pass' && skips.length) { status = 'unverified'; detail += `; ${skips.length} skipped: ${skips.map(s => `${s.test} (${s.reason})`).join('; ').slice(0, 400)}`; }
     results[id] = { status, reality: NODE_REALITY, detail, evidence: rel(logFile), reproduce: `node ${args.join(' ')}`, ms: run.ms, version: 'candidate' };
     say(`${status.toUpperCase().padEnd(4)} ${id} (${detail}, ${(run.ms / 1000).toFixed(1)}s)`);
@@ -323,6 +327,9 @@ async function installedForVersion(versionKey) {
         await writeFile(path.join(scenarioDir, 'server.log'), logLines.join(''));
         await writeFile(path.join(scenarioDir, 'checks.json'), JSON.stringify(outcome.checks, null, 2));
         const failed = outcome.checks.filter(c => !c.ok);
+        if (!outcome.checks.some(c => !c.observation) && !outcome.unverified) {
+          failed.push({ name: 'Scenario coverage', detail: 'No assertions ran' });
+        }
         if (outcome.unverified && !failed.length) { record(id, versionKey, 'unverified', `not run here: ${outcome.unverified}`, { evidence: rel(path.join(scenarioDir, 'checks.json')) }); continue; }
         record(id, versionKey, failed.length ? 'fail' : 'pass', failed.length ? failed.map(c => `${c.name}: ${c.detail}`).join(' || ') : `${outcome.checks.filter(c => !c.observation).length} checks passed${outcome.checks.some(c => c.observation) ? `; ${outcome.checks.filter(c => c.observation).map(c => `${c.name.replace(/^observation: /, '')}: ${c.detail}`).join('; ')}` : ''}`,
           { evidence: rel(path.join(scenarioDir, 'checks.json')), reproduce: `node benchmarks/release-readiness.mjs --only installed --journeys <journey with ${id}>`, ms: Date.now() - started, checks: outcome.checks });

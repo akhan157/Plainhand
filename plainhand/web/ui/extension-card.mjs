@@ -18,6 +18,7 @@ export function ExtensionCard() {
   };
   return html`<${Card} title="Browser extension" icon="plug" id="extension-title" subtitle="The Plainhand extension for Chrome and Edge saves jobs, fills application pages with your approved answers, and records what you submitted. It never submits for you.">
     <p class="muted-text">Install from the <a href=${CHROME_WEB_STORE_URL} target="_blank" rel="noreferrer">Chrome Web Store</a>, then open the extension on any page and click <strong>Connect to local Plainhand</strong>, then click <strong>Connect</strong> on the page that opens. Plainhand must be running.</p>
+    <p>If the extension has no local connection button, use the built-in browser. Open your approved job, choose <strong>Apply</strong>, then <strong>Autofill to final review</strong>.</p>
     ${clients === null ? null : clients.length ? html`<ul class="record-list">${clients.map(client => html`<li key=${client.id}><div class="record-main"><strong>${client.browser}</strong><p>Extension ${client.extensionId}</p><small>Connected ${ago(client.createdAt)}${client.lastUsedAt ? ` · last used ${ago(client.lastUsedAt)}` : ''}</small></div>
         <div class="row-actions"><${ActionButton} class="ghost small" icon="trash" onClick=${() => revoke({ clientId: client.id })}>Disconnect</${ActionButton}></div></li>`)}</ul>
       ${clients.length > 1 ? html`<div class="action-row"><${ActionButton} class="ghost small" onClick=${() => revoke({ all: true })}>Disconnect all</${ActionButton}></div>` : null}`

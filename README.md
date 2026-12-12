@@ -93,6 +93,8 @@ the built-in sample workspace first.
 
 ### Chrome & Edge extension
 
+**Missing “Connect to local Plainhand”?** Older store versions only connect to a website. Open your approved job in Plainhand and choose **Apply → Autofill to final review** to use the built-in browser.
+
 Plainhand has a companion browser extension on the [Chrome Web Store](https://chromewebstore.google.com/detail/plainhand/kafecnhjgmknlkcjebangjmbldhokpab) (works in
 Chrome and Microsoft Edge) that connects directly to Plainhand on your computer
 with one click — nothing to host and no account to create.

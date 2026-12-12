@@ -162,6 +162,8 @@ then press **I submitted this application** so tracking and follow-ups carry
 on. The kit always works, including for LinkedIn and Indeed postings, which
 Plainhand's browser never opens or automates.
 
+**Missing “Connect to local Plainhand”?** Older store versions only connect to a website. Open your approved job in Plainhand and choose **Apply → Autofill to final review** to use the built-in browser.
+
 **The browser extension.** The Chrome/Edge extension fills the application page
 open in your own browser from the same approved answers and lets you save jobs
 and log submissions in one click. Install it from the [Chrome Web Store](https://chromewebstore.google.com/detail/plainhand/kafecnhjgmknlkcjebangjmbldhokpab) (works

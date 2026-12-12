@@ -18,6 +18,14 @@ import { assertPacketFresh } from '../plainhand/workflow.mjs';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 
+test('a release gate cannot succeed with only a selected subset or no update baseline', () => {
+  for (const args of [[], ['--baseline', 'latest', '--only', 'installed'], ['--baseline', 'latest', '--journeys', 'J02']]) {
+    const run = spawnSync(process.execPath, ['benchmarks/release-readiness.mjs', '--require-automated', ...args], { cwd: ROOT, encoding: 'utf8', timeout: 10000 });
+    assert.equal(run.status, 1);
+    assert.match(run.stderr, /needs a full run with --baseline/);
+  }
+});
+
 test('every journey requirement names checks that exist', () => {
   const ids = new Set();
   for (const journey of JOURNEYS) {

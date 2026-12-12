@@ -28,6 +28,18 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # Google reviews the optional extension separately. Report store lag without
+  # preventing a fix from reaching users of Plainhand's built-in browser.
+  store-download:
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+      - run: npm run package:extension
+      - run: python3 scripts/check-store-download.py dist/plainhand-extension-*.zip
   readiness:
     runs-on: ubuntu-latest
     timeout-minutes: 120
