@@ -19,7 +19,7 @@
 //   live:<what>            needs a real account, real money or real employer sites; never
 //                          run by this benchmark; always unverified
 
-export const OWNERS = { backend: 'backend/extension/CLI/installer (this lane)', web: 'plainhand/web visual/browser UX (Neon lane)' };
+export const OWNERS = { backend: 'backend/extension/CLI/installer', web: 'plainhand/web visual/browser UX' };
 
 export const BENCHMARKS = {
   simulation: { script: 'benchmark-simulation.mjs', reality: 'controlled simulation' },
@@ -119,7 +119,7 @@ export const JOURNEYS = [
     id: 'J10', title: 'Low-score override', owner: 'backend',
     requirements: [
       { text: 'Installed: below 4/5 needs a recorded reason before the role is chosen; with one it can be prepared', checks: ['installed:lowScoreOverride'] },
-      { text: 'Recoverable low-score decisions in the first fit check', checks: ['node:test-fast-track'] },
+      { text: 'Recoverable low-score decisions on desktop and phone', checks: ['node:test-web-ui-full-coverage'] },
     ],
   },
   {
@@ -196,8 +196,8 @@ export const JOURNEYS = [
   {
     id: 'J21', title: 'Screens, layout and visual UX', owner: 'web',
     requirements: [
-      { text: 'Local web UI screens (owned by the plainhand/web lane; listed so this report never claims them)', checks: ['node:test-web-ui-full-coverage', 'node:test-plainhand-brain-ui', 'node:test-profile-ux-ui'] },
-      { text: 'Visual and browser UX review by the web lane', checks: ['live:web-lane-ux-review'] },
+      { text: 'Local screen navigation, profile and job decisions', checks: ['node:test-web-ui-full-coverage', 'node:test-plainhand-brain-ui', 'node:test-profile-ux-ui'] },
+      { text: 'Desktop and phone layout, accessibility, draft recovery and next actions', checks: ['node:test-novice-audit-ux-regressions'] },
     ],
   },
   {
@@ -228,7 +228,6 @@ export const LIVE_CHECKS = {
   'live:real-sites': 'npm run benchmark:real-sites reads live employer postings over the network (opt-in, CI real-sites-check.yml).',
   'live:workday-after-sign-in': 'Needs a Workday candidate account on a real tenant; the user guide says this is unverified end to end.',
   'live:chrome-web-store': 'The store-published build and a real toolbar click (activeTab) cannot be automated here.',
-  'live:web-lane-ux-review': 'Owned by the plainhand/web lane (Neon); this lane records UI findings only.',
 };
 
 // Distributions that exist in the repository but are not shipped to people yet, listed so
