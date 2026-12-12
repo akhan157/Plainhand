@@ -42,10 +42,14 @@ const { values: options } = parseArgs({
     list: { type: 'boolean' },
     json: { type: 'boolean' },
     keep: { type: 'boolean' },
+    'require-automated': { type: 'boolean' },
     'port-base': { type: 'string', default: '3500' },
     out: { type: 'string' },
   },
 });
+if (options['require-automated'] && (options.only || options.journeys || options.list || !options.baseline)) {
+  throw new Error('--require-automated needs a full run with --baseline.');
+}
 if (options.only && !['suites', 'installed'].includes(options.only)) throw new Error('Use --only suites or --only installed.');
 const MINUTE = 60_000;
 const say = text => { if (!options.json) console.log(text); };
@@ -448,4 +452,12 @@ else {
   for (const journey of report.journeys) say(`${icon[journey.status].padEnd(10)} ${journey.id} ${journey.title}`);
   say(`\n${icon[report.status]}: ${JSON.stringify(report.summary)}\nEvidence: ${path.relative(ROOT, evidence)}/README.md`);
 }
-process.exit(report.status === 'fail' ? 1 : 0);
+if (options['require-automated']) {
+  const missing = [...nodeChecks, ...benchChecks, ...installedChecks]
+    .filter(id => checkResult(id, 'candidate').status === 'unverified');
+  if (missing.length) {
+    console.error('Automated checks without a verdict:', missing.join(', '));
+    process.exitCode = 1;
+  }
+}
+if (report.status === 'fail') process.exitCode = 1;

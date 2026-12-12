@@ -101,6 +101,8 @@ test('a fake user is isolated: its own HOME, no developer Plainhand settings, Gi
     assert.equal(missing.code, 22, 'an unknown ref is a 404, never a real download');
     const latest = await runAs(user, 'sh', ['-c', "curl -fsSLI -o /dev/null -w '%{url_effective}' https://github.com/akhan157/Plainhand/releases/latest"]);
     assert.equal(latest.output, 'https://github.com/akhan157/Plainhand/releases/tag/v9.9.9');
+    const offline = await runAs(user, 'curl', ['https://github.com/akhan157/Plainhand/releases/latest'], { env: { PLAINHAND_FAKE_OFFLINE: '1' } });
+    assert.equal(offline.code, 6);
     assert.match(await readFile(user.curlLog, 'utf8'), /codeload refs\/heads\/main/);
   } finally {
     for (const [key, value] of Object.entries(saved)) { if (value === undefined) delete process.env[key]; else process.env[key] = value; }

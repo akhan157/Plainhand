@@ -38,6 +38,10 @@ export function archiveCommit({ repo, commit, dir, ref }) {
 const curlShim = realCurl => `#!/bin/sh
 # Release-readiness benchmark stand-in for curl (benchmarks/lib/fake-user.mjs).
 log="\${PLAINHAND_FAKE_CURL_LOG:-/dev/null}"
+if [ "\${PLAINHAND_FAKE_OFFLINE:-}" = 1 ]; then
+  echo "curl: (6) Could not resolve host" >&2
+  exit 6
+fi
 url=""; out=""; want_effective=0; prev=""
 for arg in "$@"; do
   case "$prev" in -o) out="$arg" ;; -w) case "$arg" in *url_effective*) want_effective=1 ;; esac ;; esac

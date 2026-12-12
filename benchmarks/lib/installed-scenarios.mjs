@@ -369,14 +369,20 @@ export async function providerSetup(user, ctx) {
 
 // ── 6. Updating with no internet ─────────────────────────────────────────────────────
 // `plainhand update` and `update-check` inside a network namespace with no network
-// (Linux `unshare -rn`). Unverified where unprivileged namespaces are not available.
+// (Linux `unshare -rn`). On restricted runners, simulate DNS failure in the fake user's curl.
 export async function offlineUpdate(user) {
   const { checks, check } = recorder();
   const probe = spawnSync('unshare', ['-rn', 'true']);
-  if (probe.status !== 0) return { checks, unverified: 'this computer cannot make a network-less namespace (unshare -rn)' };
+  const isolated = probe.status === 0;
   const env = user.env();
   delete env.PLAINHAND_FAKE_LATEST;
-  const offline = args => spawnSync('unshare', ['-rn', user.launcher, ...args], { env, encoding: 'utf8', timeout: 180_000 });
+  if (!isolated) env.PLAINHAND_FAKE_OFFLINE = '1';
+  checks.push({ name: 'observation: network failure', observation: true, ok: true,
+    detail: isolated ? 'isolated Linux network namespace' : 'simulated curl DNS failure' });
+  const offline = args => {
+    const command = isolated ? ['unshare', '-rn', user.launcher] : [user.launcher];
+    return spawnSync(command[0], [...command.slice(1), ...args], { env, encoding: 'utf8', timeout: 180_000 });
+  };
   const before = spawnSync(user.launcher, ['--version'], { env, encoding: 'utf8' }).stdout.trim();
   await check('update-check offline says to check the connection and does not fail', async () => {
     const run = offline(['update-check']);

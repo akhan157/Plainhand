@@ -6,6 +6,11 @@ name: Release readiness
 # fixtures; nothing is submitted or sent. CI-only (macOS/Windows) and live checks stay
 # unverified in this report; clean-machine-journey.yml covers macOS and Windows.
 on:
+  workflow_call:
+    inputs:
+      baseline:
+        type: string
+        required: true
   workflow_dispatch:
     inputs:
       baseline:
@@ -26,7 +31,18 @@ jobs:
   readiness:
     runs-on: ubuntu-latest
     timeout-minutes: 120
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s --health-timeout 5s --health-retries 12
     env:
+      PLAINHAND_TEST_DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/postgres
       PLAYWRIGHT_BROWSERS_PATH: ${{ github.workspace }}/.ms-playwright
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -40,10 +56,15 @@ jobs:
       - run: npm ci
       - name: Install Chromium for the drivers and the installed apps
         run: npx playwright install --with-deps chromium
+      - run: sudo apt-get install -y --no-install-recommends poppler-utils xvfb
       - name: Release readiness
         env:
-          BASELINE: ${{ github.event.inputs.baseline || 'latest' }}
-        run: npm run benchmark:release -- --baseline "$BASELINE" --out output/release-readiness
+          BASELINE: ${{ inputs.baseline || 'latest' }}
+        run: xvfb-run -a npm run benchmark:release -- --baseline "$BASELINE" --require-automated --out output/release-readiness
+      - name: Hosted first visit on the disposable database
+        run: npm run test:hosted-journey
+        env:
+          HOSTED_JOURNEY_OUT: output/release-readiness/hosted
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: ${{ !cancelled() }}
         with:

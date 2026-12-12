@@ -273,7 +273,12 @@ real it was and the exact command to reproduce it), `results.json`, per-test TAP
 `suites/`, benchmark output under `benchmarks/`, installed logs, screenshots, scenario
 checks and the archived tarballs under `installed/` and `tarballs/`. The exit code is 1 when
 any journey fails; unverified journeys are reported, not hidden.
-`.github/workflows/release-readiness.yml` runs it on demand and weekly.
+`.github/workflows/release-readiness.yml` runs it on demand, weekly and before
+publishing a tagged release. It supplies disposable PostgreSQL and uses
+`--require-automated` to fail if an automated candidate check skips or lacks
+evidence. The release workflow separately requires the clean-machine jobs and
+repeats them against the public download after publication. Live account and
+employer checks still need their own evidence.
 
 ## CI
 
