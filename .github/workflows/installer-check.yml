@@ -12,15 +12,19 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
+# A macOS job that fails in about 15 minutes with no steps and "The job was not acquired by
+# Runner of type hosted" never ran: GitHub had no macOS runner for it (runs 48343427536,
+# 48431695307, 48514175115, 48604836463, 48846520127). Re-run it; it is not an installer bug.
 jobs:
   # The installer from this branch on machines with no Node.js at all: it must
   # download its own, verify the checksum and start the app.
   linux-no-node:
+    timeout-minutes: 20
     runs-on: ubuntu-latest
     container: debian:stable-slim
     steps:
       - run: apt-get update && apt-get install -y --no-install-recommends curl ca-certificates
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - name: Install with no Node.js on the machine
         run: |
           ! command -v node
@@ -33,9 +37,10 @@ jobs:
           cat out.txt
           curl -fsS -o /dev/null -w 'HTTP %{http_code}\n' http://127.0.0.1:3210
   windows-no-node:
+    timeout-minutes: 20
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - name: Install with Node.js hidden from PATH
         shell: pwsh
         env: { PLAINHAND_NO_START: "1", PLAINHAND_VERSION: main }
@@ -51,10 +56,11 @@ jobs:
           & "$env:USERPROFILE\.plainhand\bin\plainhand.cmd" --check
           if ($LASTEXITCODE -ne 0) { exit 1 }
   windows:
+    timeout-minutes: 20
     if: github.event_name != 'pull_request'
     runs-on: windows-latest
     steps:
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with: { node-version: 22 }
       - name: Run the published one-line installer
         shell: pwsh
@@ -75,10 +81,11 @@ jobs:
           Write-Host "HTTP $($r.StatusCode) from $url"
           if ($r.StatusCode -ne 200) { exit 1 }
   macos:
+    timeout-minutes: 20
     if: github.event_name != 'pull_request'
     runs-on: macos-latest
     steps:
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with: { node-version: 22 }
       - name: Run the published one-line installer
         run: curl -fsSL https://raw.githubusercontent.com/akhan157/Plainhand/main/install.sh | sh -s -- --no-start

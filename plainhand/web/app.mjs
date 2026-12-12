@@ -35,7 +35,7 @@ function Header() {
   return html`<header class="topbar" id="topbar">
     <div class="topbar-start">
       <button type="button" class="icon-button nav-toggle" aria-label="Toggle navigation" aria-expanded=${store.navOpen ? 'true' : 'false'} aria-controls="sidenav" onClick=${() => update({ navOpen: !store.navOpen })}><${Icon} name=${store.navOpen ? 'close' : 'menu'} /></button>
-      <a class="brand" href="#home" aria-label="Plainhand home"><span class="brand-mark" aria-hidden="true">p</span><span class="brand-word">plain<span>hand</span></span></a>
+      <a class="brand" href="#home" aria-label="Plainhand home" onClick=${e => { e.preventDefault(); navigate('home'); }}><span class="brand-mark" aria-hidden="true">p</span><span class="brand-word">plain<span>hand</span></span></a>
     </div>
     <div class=${'toast-region' + (t ? ' has-toast' : '') + (t?.error ? ' is-error' : '')} role="status" aria-live="polite">${t ? html`<span class="toast" key=${t.id}><${Icon} name=${t.error ? 'alert' : 'checkCircle'} /><span>${t.text}</span><button type="button" class="toast-close" aria-label="Dismiss message" onClick=${() => update({ toast: null })}><${Icon} name="close" /></button></span>` : null}</div>
     <div class="topbar-end">

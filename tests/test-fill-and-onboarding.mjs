@@ -147,7 +147,14 @@ test('story depth counts replies that describe an experience, not "No, nothing e
 });
 
 test('one profile count: the side card, Home and Profile read the same steps', () => {
-  const state = { profile: { name: 'Dana Whitfield', resume: 'Resume text', story: '', voice: '' }, conversation: [
+  const partialLocal = { profile: { name: 'Dana Whitfield', resume: 'Resume text', story: '', voice: '' }, conversation: [], resumeFormat: null, understanding: null, standardStatus: 'none' };
+  const partialSteps = profileProgress(partialLocal);
+  assert.equal(partialSteps.find(s => s.key === 'basics').done, false, 'local basics needs location and target roles before document preparation');
+  assert.equal(partialSteps.find(s => s.key === 'basics').hasResume, true);
+  assert.deepEqual(partialSteps.find(s => s.key === 'basics').missingPreferences, ['location', 'target roles']);
+  assert.equal(profileProgress({ ...partialLocal, cloud: true }).find(s => s.key === 'basics').done, true, 'hosted keeps name + resume requirement');
+
+  const state = { profile: { name: 'Dana Whitfield', resume: 'Resume text', location: 'Boston, MA', roles: 'Customer Success Manager', story: '', voice: '' }, conversation: [
     story('I led renewals for 88 payroll accounts and raised retention to 94 percent.'),
     story('No, nothing else to add on that one, thanks.'),
   ], resumeFormat: { source: 'derived' }, understanding: null, standardStatus: 'none' };

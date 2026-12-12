@@ -1,0 +1,85 @@
+name: Release readiness
+# Per-journey release verdicts (benchmarks/release-readiness.mjs): the journey suites on
+# this commit, and this commit installed by the README installer into isolated fake users
+# (from a local tarball, so it tests unpublished code), compared with the latest public
+# release and updated from it. The AI is a stand-in program and employer sites are local
+# fixtures. The separate clean-machine workflow covers Linux, macOS and Windows.
+on:
+  workflow_call:
+    inputs:
+      baseline:
+        type: string
+        required: true
+  workflow_dispatch:
+    inputs:
+      baseline:
+        description: 'Public release tag to compare with and update from (latest = newest tag)'
+        required: false
+        default: 'latest'
+  schedule:
+    - cron: '41 6 * * 2'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-readiness-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # Google reviews the optional extension separately. Report store lag without
+  # preventing a fix from reaching users of Plainhand's built-in browser.
+  store-download:
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+      - run: npm run package:extension
+      - run: python3 scripts/check-store-download.py dist/plainhand-extension-*.zip
+  readiness:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s --health-timeout 5s --health-retries 12
+    env:
+      PLAINHAND_TEST_DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/postgres
+      PLAYWRIGHT_BROWSERS_PATH: ${{ github.workspace }}/.ms-playwright
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          # The baseline release is archived from its tag.
+          fetch-depth: 0
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci
+      - name: Install Chromium for the drivers and the installed apps
+        run: npx playwright install --with-deps chromium
+      - run: sudo apt-get install -y --no-install-recommends poppler-utils xvfb
+      - name: Release readiness
+        env:
+          BASELINE: ${{ inputs.baseline || 'latest' }}
+        run: xvfb-run -a npm run benchmark:release -- --baseline "$BASELINE" --require-automated --out output/release-readiness
+      - name: Hosted first visit on the disposable database
+        run: npm run test:hosted-journey
+        env:
+          HOSTED_JOURNEY_OUT: output/release-readiness/hosted
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: ${{ !cancelled() }}
+        with:
+          name: release-readiness
+          path: output/release-readiness
+          if-no-files-found: warn
+          retention-days: 30

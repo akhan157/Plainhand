@@ -192,14 +192,29 @@ try {
   await page.getByText('I closed the window and Plainhand stopped').click();
   assert.match(await body(), /use the Plainhand shortcut the installer made/);
   assert.ok(await page.getByRole('link', { name: 'Report a problem on GitHub' }).getAttribute('href').then(href => href.startsWith('https://github.com/akhan157/Plainhand/issues')));
+  // A browser failure before a task exists should still explain where it happened.
+  await page.route('**/api/jobs/lookup', route => route.fulfill({ status: 503, json: { error: 'private-error-123' } }));
+  await page.evaluate(async () => {
+    const { api } = await import('/ui/core.mjs');
+    try { await api('jobs/lookup', { url: 'https://private.invalid/secret' }); } catch {}
+  });
   await page.getByRole('button', { name: 'Copy a problem report' }).click();
   const report = await page.locator('#problem-report').inputValue();
   assert.match(report, /^Plainhand problem report/);
   assert.match(report, /Connected AI: Claude/);
+  assert.match(report, /help  jobs\/lookup  HTTP 503/);
+  assert.doesNotMatch(report, /private-error-123|private\.invalid/);
   assert.match(report, /prepare failed/);
   for (const piece of [FICTION.name, 'Odalys', 'Verhoeven', FICTION.email, 'lanternmail', '555-0142', FICTION.company, 'Fennimore', 'glaze', 'Kiln Technician', 'fennimore-kiln']) assert.ok(!report.includes(piece), `report leaked "${piece}"`);
   assert.equal(await page.evaluate(() => navigator.clipboard.readText()), report, 'the same text is on the clipboard');
   await page.screenshot({ path: path.join(shots, '06-get-help.png') });
+
+  await page.route('**/api/support/report', route => route.abort());
+  await page.getByRole('button', { name: 'Copy a problem report' }).click();
+  await page.waitForFunction(() => document.querySelector('#problem-report').value.includes('browser only'));
+  const fallback = await page.locator('#problem-report').inputValue();
+  assert.match(fallback, /support\/report  network error/);
+  assert.doesNotMatch(fallback, /private-error-123|private\.invalid/);
 
   // Words a novice would not know, on the screens they must read.
   for (const [view, label] of [['home', 'Home'], ['connections', 'Connections'], ['profile', 'Profile & brain'], ['activity', 'Activity'], ['usage', 'AI usage'], ['help', 'Get help']]) {

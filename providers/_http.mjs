@@ -2,7 +2,7 @@
 // Files prefixed with _ are never loaded as providers by scan.mjs.
 
 const DEFAULT_TIMEOUT_MS = 10_000;
-const DEFAULT_USER_AGENT = 'Mozilla/5.0 (compatible; career-ops/1.3)';
+export const DEFAULT_USER_AGENT = 'Mozilla/5.0 (compatible; career-ops/1.3)';
 
 // The timeout bounds the whole request, body included: a server that sends headers
 // and then stalls the body must not hold a scan open past timeoutMs.

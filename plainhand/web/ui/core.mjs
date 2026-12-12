@@ -31,6 +31,7 @@ export const store = {
   providers: null,
   view: 'home',
   focus: null,          // { type: 'job', id, tab } shown in the context panel
+  returnJobId: null,    // job the candidate left to finish profile preferences
   dialog: null,         // { type, ... } modal dialogs
   navOpen: false,
   toast: null,
@@ -38,6 +39,7 @@ export const store = {
 let version = 0;
 export function update(patch) {
   Object.assign(store, typeof patch === 'function' ? patch(store) : patch);
+  recordScreenVisit();
   version++;
   saveSession();
   for (const listener of listeners) listener();
@@ -47,9 +49,10 @@ export function update(patch) {
 // tab's sessionStorage only: nothing is sent anywhere, and closing the tab clears it.
 const SESSION_KEY = 'plainhand:session';
 const session = (() => { try { return JSON.parse(sessionStorage.getItem(SESSION_KEY)) || {}; } catch { return {}; } })();
-// Only text the candidate typed into a role's panel. Open/closed flags, browser plans and
-// revision-checked forms (the profile) start fresh, as they did before.
-const KEPT_DRAFTS = /^(next|round|contact|apply-link|context|followup-form|ip-practice):/;
+// Text the candidate typed into a role's panel or into the onboarding / add-role /
+// add-source dialogs. Open/closed flags, browser plans and revision-checked forms
+// (the profile) start fresh, as they did before.
+const KEPT_DRAFTS = /^(?:(?:next|round|contact|apply-link|context|followup-form|ip-practice):|(?:fast-track|new-job|new-source)$)/;
 let restoreFocus = session.focus?.type === 'job' && typeof session.focus.id === 'string' ? session.focus : null;
 let saveTimer = null;
 function saveSession() {
@@ -112,6 +115,123 @@ export function toast(text, error = false) {
 // ---------------------------------------------------------------------------
 // API
 // ---------------------------------------------------------------------------
+// In-memory only. Never collect messages, arguments, URLs, hashes or user text.
+// Copying a problem report is the only way this leaves the current page.
+const recentFailures = [];
+const recentSteps = [];
+const recentStuck = [];
+let lastScreenBeforeHelp = null;
+const screens = new Set([
+  'home', 'profile', 'connections', 'jobs', 'campaigns', 'insights', 'activity',
+  'usage', 'applications', 'workspace', 'help',
+  'fast-track', 'add-job', 'add-source', 'delete-job', 'chat-request',
+  'fit', 'apply', 'packet', 'record',
+]);
+const operations = new Set(['profile', 'resume/import', 'jobs', 'jobs/lookup', 'jobs/update', 'sources', 'tasks', 'providers', 'provider/setup', 'provider', 'conversation', 'action', 'support/report']);
+const ERROR_CODES = new Set([
+  'ai_not_connected',
+  'invalid_job_url',
+  'invalid_source_url',
+  'duplicate_job',
+  'profile_incomplete',
+  'missing_required_field',
+  'mismatched_description',
+  'low_fit_reason_required',
+  'stale_posting_text',
+  'stale_evaluation',
+  'file_too_large',
+  'resume_scan_needed',
+  'lookup_manual_entry',
+  'session_expired',
+  'conflict_revision',
+  'rate_limited',
+  'service_unavailable',
+  'network_error',
+  'unreadable_response',
+  'browser_error',
+  'unhandled_rejection',
+  'http_400',
+  'http_401',
+  'http_403',
+  'http_404',
+  'http_409',
+  'http_429',
+  'http_5xx',
+  'unknown_error',
+]);
+function screenName() {
+  if (store.dialog?.type) return screens.has(store.dialog.type) ? store.dialog.type : 'other';
+  if (store.view === 'help') return 'help';
+  const screen = store.focus?.tab || store.view;
+  return screens.has(screen) ? screen : 'other';
+}
+function recordScreenVisit() {
+  if (store.demo || store.state?.cloud) return;
+  const screen = screenName();
+  if (screen !== 'help') lastScreenBeforeHelp = screen;
+  if (recentSteps[recentSteps.length - 1] !== screen) {
+    recentSteps.push(screen);
+    if (recentSteps.length > 8) recentSteps.shift();
+  }
+}
+function classifyApiErrorCode(status, code, message, operation) {
+  const rawCode = String(code || '').trim().toLowerCase().replace(/[^a-z0-9_]/g, '_');
+  if (ERROR_CODES.has(rawCode)) return rawCode;
+  const msg = String(message || '').toLowerCase();
+  if (/connect an ai|no ai|not connected/.test(msg)) return 'ai_not_connected';
+  if (/https.*url|valid.*url|url without credentials|complete https/.test(msg)) return operation === 'sources' ? 'invalid_source_url' : 'invalid_job_url';
+  if (/already saved|duplicate/.test(msg)) return 'duplicate_job';
+  if (/session expired/.test(msg)) return 'session_expired';
+  if (/stale|changed since|newer version|revision/.test(msg)) return 'conflict_revision';
+  if (/target roles|location|complete your profile|resume/.test(msg)) return 'profile_incomplete';
+  if (/reason/.test(msg)) return 'low_fit_reason_required';
+  if (status === 401) return 'http_401';
+  if (status === 403) return 'http_403';
+  if (status === 404) return 'http_404';
+  if (status === 409) return 'http_409';
+  if (status === 429) return 'rate_limited';
+  if (status === 503) return 'service_unavailable';
+  if (status >= 500) return 'http_5xx';
+  if (status === 400) return 'http_400';
+  return 'unknown_error';
+}
+function viewportClass() {
+  if (typeof window === 'undefined') return 'unknown';
+  const w = window.innerWidth || 0;
+  if (w <= 420) return 'narrow-phone';
+  if (w <= 760) return 'phone';
+  if (w <= 1024) return 'tablet';
+  return 'desktop';
+}
+export function recordStuckStep(stepCode, errorCode) {
+  if (store.demo || store.state?.cloud) return;
+  const screen = screens.has(stepCode) ? stepCode : screenName();
+  const code = ERROR_CODES.has(errorCode) ? errorCode : 'unknown_error';
+  recentStuck.push(`${new Date().toISOString()}  ${screen}  ${code}`);
+  if (recentStuck.length > 10) recentStuck.shift();
+}
+function recordFailure(screen, operation, outcome) {
+  if (store.demo || store.state?.cloud) return;
+  const label = operations.has(operation) ? operation : 'other';
+  recentFailures.push(`${new Date().toISOString()}  ${screen}  ${label}  ${outcome}`);
+  if (recentFailures.length > 10) recentFailures.shift();
+}
+addEventListener('error', () => recordFailure(screenName(), null, 'browser error (browser_error)'));
+addEventListener('unhandledrejection', () => recordFailure(screenName(), null, 'unhandled promise rejection (unhandled_rejection)'));
+export function browserReport() {
+  const browser = /(?:Edg|Firefox|Chrome|Version)\/\d+/.exec(navigator.userAgent)?.[0] || 'unknown';
+  return [
+    `Browser: ${browser}`,
+    `Viewport: ${viewportClass()}`,
+    `Last screen before Help: ${lastScreenBeforeHelp || 'none'}`,
+    `Recent steps: ${recentSteps.length ? recentSteps.join(' -> ') : 'none'}`,
+    'Recent stuck signals (screen, code):',
+    ...recentStuck.length ? recentStuck : ['None recorded'],
+    'Recent failures on this page (screen, operation, outcome):',
+    ...recentFailures.length ? recentFailures : ['None recorded'],
+  ].join('\n');
+}
+
 export const DEMO_WRITE = 'This is a sample workspace. Leave the demo to connect your AI and use your own profile.';
 export async function api(path, data, extraHeaders = {}) {
   if (store.demo && data !== undefined) throw new Error(DEMO_WRITE);
@@ -120,20 +240,28 @@ export async function api(path, data, extraHeaders = {}) {
     openDialog({ type: 'chat-request', kind, jobId, input, text: chatRequest(kind, store.state.jobs.find(j => j.id === jobId), data, store.state.onboarding?.provider || 'chatgpt') });
     return { chatRequired: true };
   }
+  const screen = screenName();
   const response = await fetch('/api/' + path, {
     method: data === undefined ? 'GET' : 'POST',
     headers: { 'X-Plainhand-Token': token, ...(data === undefined ? {} : { 'Content-Type': 'application/json' }), ...extraHeaders },
     ...(data === undefined ? {} : { body: JSON.stringify(data) }),
+  }).catch(error => {
+    recordFailure(screen, path, 'network error');
+    throw error;
   });
   let result;
   try { result = await response.json(); } catch {
+    recordFailure(screen, path, 'unreadable response');
     throw Object.assign(new Error('Plainhand returned an unreadable response. Check that the local server is running.'), { status: response.status });
   }
   if (!response.ok) {
+    const errCode = classifyApiErrorCode(response.status, result?.code, result?.error, path);
+    recordFailure(screen, path, `HTTP ${response.status} (${errCode})`);
     throw Object.assign(new Error(result?.error || 'Something went wrong. Please try again.'), {
       code: result?.code, status: response.status, undoConsumed: result?.undoConsumed === true,
     });
   }
+  if (path === 'jobs/lookup' && !result?.found) recordFailure(screen, path, 'manual entry needed (lookup_manual_entry)');
   return result;
 }
 
@@ -231,7 +359,8 @@ export async function refresh(force = false) {
         const search = query.toString();
         try { history.replaceState(history.state, '', location.pathname + (search ? '?' + search : '') + location.hash); } catch {}
       }
-      if (wanted && next.jobs?.some(job => job.id === wanted.id)) {
+      const docked = typeof window === 'undefined' || window.matchMedia?.('(min-width: 1280px)').matches;
+      if (wanted && (linked || docked) && next.jobs?.some(job => job.id === wanted.id)) {
         focus = { type: 'job', id: wanted.id, tab: JOB_TABS.includes(wanted.tab) ? wanted.tab : 'fit' };
       }
     }
@@ -308,8 +437,13 @@ export function viewFromHash(hash = location.hash) {
   return VIEWS[key] ? key : ALIASES[key] || 'home';
 }
 export function navigate(view) {
+  const docked = typeof window === 'undefined' || window.matchMedia?.('(min-width: 1280px)').matches;
   update({ navOpen: false });
-  if (location.hash.slice(1) === view) { update({ view }); window.scrollTo(0, 0); return; }
+  if (location.hash.slice(1) === view) {
+    update({ view, ...(!docked && store.focus ? { focus: null } : {}) });
+    window.scrollTo(0, 0);
+    return;
+  }
   location.hash = view;
 }
 export const JOB_TABS = ['fit', 'packet', 'apply', 'record'];

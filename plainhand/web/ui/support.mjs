@@ -2,7 +2,7 @@
 // project's issue page, and "Copy a problem report", which carries versions and recent
 // task outcomes but never resume text, names, emails, phone numbers, job details or links
 // (plainhand/support-report.mjs builds it on this computer; nothing is sent anywhere).
-import { html, useState, api, toast, howToStart } from './core.mjs';
+import { html, useState, api, toast, howToStart, browserReport } from './core.mjs';
 import { ActionButton, Card, PageHeading, Notice } from './components.mjs';
 
 export const ISSUES_URL = 'https://github.com/akhan157/Plainhand/issues/new?template=bug_report.yml';
@@ -39,9 +39,12 @@ export function SupportPage() {
   const [report, setReport] = useState('');
   const [copied, setCopied] = useState(false);
   const copyReport = async () => {
-    const result = await api('support/report');
-    setReport(result.report);
-    try { await navigator.clipboard.writeText(result.report); setCopied(true); toast('Problem report copied. Paste it into your message.'); }
+    let server;
+    try { server = (await api('support/report')).report; }
+    catch { server = 'Plainhand problem report (browser only)\nCould not retrieve the server report.'; }
+    const text = server + '\n\n' + browserReport();
+    setReport(text);
+    try { await navigator.clipboard.writeText(text); setCopied(true); toast('Problem report copied. Paste it into your message.'); }
     catch { setCopied(false); toast('Could not copy automatically. Select the text below and copy it.', true); }
   };
   return html`
@@ -49,10 +52,10 @@ export function SupportPage() {
     <${Card} title="Something went wrong?" icon="info" id="help-topics-title">
       <div class="help-topics">${helpTopics().map(([question, answer]) => html`<details key=${question}><summary>${question}</summary><p>${answer}</p></details>`)}</div>
     </${Card}>
-    <${Card} title="Still stuck? Tell us" icon="send" id="help-report-title" subtitle="The report lists your versions and what the last tasks did. It leaves out your resume, names, emails, phone numbers, job details and links.">
+    <${Card} title="Still stuck? Tell us" icon="send" id="help-report-title" subtitle="The report lists your versions, recent task results and failures on this page. It leaves out your resume, names, emails, phone numbers, job details and links.">
       <ol class="help-steps">
         <li>Press <strong>Copy a problem report</strong>.</li>
-        <li>Open the page for reporting a problem and paste the report into it, with a sentence about what you were doing.</li>
+        <li>Review the text, then share it privately with the person helping you or paste it into a GitHub issue. Include the last step you tried.</li>
       </ol>
       <div class="action-row">
         <${ActionButton} class="primary" icon="copy" onClick=${copyReport}>Copy a problem report</${ActionButton}>

@@ -13,8 +13,8 @@ permissions:
 jobs:
   test:
     runs-on: ubuntu-latest
-    # The core suite with coverage plus the controlled benchmarks take 25-35 minutes.
-    timeout-minutes: 60
+    # Allow 50 minutes for serial coverage plus setup, Go, benchmarks and artifact upload.
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v6
         with:

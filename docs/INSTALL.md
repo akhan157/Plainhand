@@ -85,6 +85,8 @@ unpacked from `extension/` for development) works with the local app in one
 click (**Connect to local Plainhand**, then **Connect**) and also supports a
 self-hosted website.
 
+**Missing “Connect to local Plainhand”?** Older store versions only connect to a website. Open your approved job in Plainhand and choose **Apply → Autofill to final review** to use the built-in browser.
+
 ## 1. Install Node.js 22 or newer (development checkout only)
 
 The one-command installer above does this for you.

@@ -3,7 +3,7 @@ import { CopyRequest } from './onboarding.mjs';
 // assistance and the application record. Safety rules kept exactly:
 // approval UI only for a fresh packet with no open questions; Applied only
 // through the explicit confirmation dialog; browser actions only after approval.
-import { html, useEffect, useState, store, api, refresh, toast, token, setJobTab, closePanel, openDialog, closeDialog, runningTask, queueTask, Icon, ago, Day, safeLink, useDraft, SUBMITTED, STATUSES, ACTIVE, queues, openJob } from './core.mjs';
+import { html, useEffect, useState, store, update, api, refresh, toast, token, setJobTab, navigate, closePanel, openDialog, closeDialog, runningTask, queueTask, aiConnected, recordStuckStep, Icon, ago, Day, safeLink, useDraft, SUBMITTED, STATUSES, ACTIVE, queues, openJob } from './core.mjs';
 import { ActionButton, Button, IconButton, LinkButton, Notice, Empty, Field, Tabs, Disclosure, Pill, Score, StagePill, Dialog, clipWords } from './components.mjs';
 import { TaskCard, TaskFailureNotice } from './conversation.mjs';
 import { FollowUps } from './followups.mjs';
@@ -74,6 +74,21 @@ function Section({ title, children, actions, id }) {
 }
 
 // ---------------------------------------------------------------------------
+function needsPreferences() {
+  const { profile, cloud } = store.state;
+  return !cloud && (!profile.roles || !profile.location);
+}
+
+function ProfileNextStep({ job }) {
+  return html`<${Notice} tone="info">Before preparing documents, add your target roles and location. Then return to this role to continue.
+    <${Button} class="small" onClick=${() => { update({ returnJobId: job?.id || null }); closePanel(); navigate('profile'); }}>Complete profile</${Button}>
+  </${Notice}>`;
+}
+
+function isStaleEvaluation(job) {
+  return Boolean(job?.fitStale) || Boolean(job?.evaluation && job.contextHash && store.state?.contextHash && job.contextHash !== store.state.contextHash);
+}
+
 function FitTab({ job }) {
   const evaluation = job.evaluation;
   const evaluating = runningTask('evaluate', job.id);
@@ -82,50 +97,97 @@ function FitTab({ job }) {
   const [draft, setDraft, clear, dirty] = useDraft('context:' + job.id, initial);
   const set = key => value => setDraft({ ...draft, [key]: value });
   const verification = job.verification;
+  const lowFit = evaluation?.score < 4;
+  const staleEval = isStaleEvaluation(job);
+  const needsAi = !store.demo && !store.state?.cloud && !aiConnected(store.state);
+  const [saving, setSaving] = useState(false);
+  const [decisionError, setDecisionError] = useState('');
   async function select() {
-    if (evaluation?.score < 4 && !job.overrideReason && !job.selected) {
-      // The reason has its own field, apart from "Your answers or corrections": take the
-      // person to it instead of leaving them to find it.
+    const choosing = !job.selected;
+    const saveDecision = choosing && lowFit;
+    const { changes, changesFit } = contextSave(job, draft);
+    if (saveDecision && !draft.overrideReason.trim()) {
+      recordStuckStep('fit', 'low_fit_reason_required');
       focusReason(job);
-      throw new Error('Add your reason in the box called “Why pursue this role despite the fit score?”, save it, then select the role. It is below, and the cursor is there now.');
+      setDecisionError('Enter a specific reason before choosing this role.');
+      return;
     }
-    await api('jobs/update', { id: job.id, selected: !job.selected });
-    toast(job.selected ? 'Role removed from your selected applications.' : 'Role selected. You can now prepare its application.');
-    refresh();
+    if (saveDecision && changesFit) {
+      recordStuckStep('fit', 'stale_posting_text');
+      setDecisionError('The posting text changed. Save context and evaluate the updated posting before choosing this role.');
+      focusReason(job);
+      return;
+    }
+    setSaving(true);
+    setDecisionError('');
+    try {
+      await api('jobs/update', { ...(saveDecision ? changes : { id: job.id }), selected: choosing });
+      await refresh();
+      if (saveDecision) clear();
+      toast(!choosing ? 'Role removed from your selected applications.' : needsPreferences() ? 'Role selected. Complete your profile to prepare documents.' : 'Role selected. You can now prepare its application.');
+      if (saveDecision) document.getElementById('fit-title')?.scrollIntoView({ block: 'center' });
+    } catch (error) {
+      if (saveDecision) setDecisionError(error.message);
+      throw error;
+    } finally { setSaving(false); }
   }
   async function saveContext(event) {
     event.preventDefault();
     const { changes, notice } = contextSave(job, draft);
-    await api('jobs/update', changes);
-    clear(); toast(notice); refresh();
+    if (saving) return;
+    if (lowFit && job.selected && !draft.overrideReason.trim()) {
+      setDecisionError('Keep a reason for this selected role, or remove it from your selection first.');
+      focusReason(job);
+      return;
+    }
+    setSaving(true);
+    setDecisionError('');
+    try {
+      await api('jobs/update', changes);
+      await refresh();
+      clear();
+      toast(notice);
+    } finally { setSaving(false); }
   }
   return html`
     ${verification ? html`<${Notice} tone=${verification.state === 'active' ? 'success' : 'warn'} title=${`Posting ${verification.state} · checked ${ago(verification.checkedAt)}`}>${verification.reason}</${Notice}>`
       : html`<${Notice} tone="info">This posting has not been verified. Evaluation checks the live page on supported sites before comparing it with your profile.</${Notice}>`}
     ${job.integrity ? html`<${PostingCheck} integrity=${job.integrity} />` : null}
+    ${needsAi ? html`<${Notice} tone="info" title="Connect an AI account to evaluate or prepare this role">Your role is saved. Connect ChatGPT or Claude in Connections, then return here to continue.</${Notice}>` : null}
     <div class="action-row">
-      <${ActionButton} class="primary" icon="spark" disabled=${!!evaluating} onClick=${() => queueTask('evaluate', job.id)}>${evaluation ? 'Evaluate again' : 'Evaluate fit'}</${ActionButton}>
-      ${evaluation ? html`<${ActionButton} icon=${job.selected ? 'check' : 'plus'} aria-pressed=${job.selected ? 'true' : 'false'} onClick=${select}>${job.selected ? 'Selected for application' : 'Choose this role'}</${ActionButton}>` : null}
-      ${job.selected && evaluation ? html`<${ActionButton} icon="file" disabled=${!!preparing} onClick=${() => queueTask('prepare', job.id)}>Prepare application</${ActionButton}>` : null}
+      ${needsAi
+        ? html`<${Button} class="primary" icon="link" onClick=${() => { recordStuckStep('fit', 'ai_not_connected'); closePanel(); navigate('connections'); }}>Connect an account</${Button}>`
+        : html`<${ActionButton} class=${!evaluation || staleEval ? 'primary' : 'ghost'} icon="spark" disabled=${!!evaluating || saving} onClick=${() => queueTask('evaluate', job.id)}>${evaluation ? 'Evaluate again' : 'Evaluate fit'}</${ActionButton}>`}
+      ${evaluation ? html`<${ActionButton} class=${!job.selected && !lowFit && !staleEval ? 'primary' : ''} icon=${job.selected ? 'check' : 'plus'} aria-pressed=${job.selected ? 'true' : 'false'} disabled=${saving} onClick=${select}>${job.selected ? 'Selected for application' : 'Choose this role'}</${ActionButton}>` : null}
+      ${!needsAi && job.selected && evaluation && !needsPreferences() && !staleEval ? html`<${ActionButton} class="primary" icon="file" disabled=${!!preparing} onClick=${() => queueTask('prepare', job.id)}>Prepare application</${ActionButton}>` : null}
       ${job.reportPath && !store.demo ? html`<${LinkButton} class="ghost" icon="download" href=${artifactHref(job.reportPath)}>Full report</${LinkButton}>` : null}
     </div>
     ${evaluation ? html`
+      ${needsPreferences() ? html`<${ProfileNextStep} job=${job} />` : staleEval ? html`<${Notice} tone="warn" title="Your profile changed since this fit check">Run Evaluate again to refresh this fit check with your updated profile before preparing the application.</${Notice}>` : null}
       <section class="fit-summary" aria-labelledby="fit-title">
         <div class="fit-score"><${Score} value=${evaluation.score} size="lg" /><${Pill} tone=${evaluation.recommendation === 'Apply' ? 'success' : evaluation.recommendation === 'Skip' ? 'neutral' : 'warn'}>${evaluation.recommendation}</${Pill}></div>
         <div><h3 id="fit-title">How this role fits</h3><p>${evaluation.summary}</p></div>
       </section>
-      ${evaluation.score < 4 && !job.overrideReason ? html`<${Notice} tone="warn" title="Below 4/5">We recommend prioritising stronger matches. If you choose to pursue it, record your reason in the box called “Why pursue this role despite the fit score?” (it is separate from “Your answers or corrections”). <${Button} class="small" iconEnd="arrow" onClick=${() => focusReason(job)}>Go to that box</${Button}></${Notice}>`
-        : evaluation.score < 4 ? html`<${Notice} tone="warn" title="Below 4/5">We recommend prioritising stronger matches. Your reason for pursuing it is saved below.</${Notice}>` : null}
+      ${lowFit ? html`<section class="decision-box" aria-labelledby="reason-title">
+        <h3 id="reason-title">Below 4/5</h3>
+        <p>We recommend stronger matches. If this role is still worth pursuing, record your reason here. Nothing is submitted.</p>
+        <${Field} form=${'ctx-' + job.id} name="overrideReason" label="Why pursue this role despite the fit score?" full disabled=${saving} placeholder="What makes this opportunity different?" value=${draft.overrideReason} onInput=${value => { setDecisionError(''); set('overrideReason')(value); }} />
+        ${decisionError ? html`<p role="alert">${decisionError}</p>` : null}
+        ${draft.roleAnswers !== (job.roleAnswers || '') ? html`<p>Your edited answers for this role will also be saved.</p>` : null}
+        <div class="action-row">
+          ${!job.selected ? html`<${ActionButton} class="primary" icon="check" disabled=${saving} onClick=${select}>Save and choose role</${ActionButton}>` : null}
+          ${draft.overrideReason !== (job.overrideReason || '') && draft.description === (job.description || '') ? html`<${ActionButton} disabled=${saving} onClick=${saveContext}>Save without changing selection</${ActionButton}>` : null}
+        </div>
+      </section>` : null}
       <${Section} title="Why it fits" id="fit-evidence">${evaluation.matches.map((m, i) => html`<${Evidence} key=${i} text=${m.text} evidence=${m.evidence} />`)}</${Section}>
       <${Section} title="Gaps & uncertainties" id="fit-gaps">${evaluation.gaps.length ? html`<ul class="plain-list">${evaluation.gaps.map((g, i) => html`<li key=${i}>${g}</li>`)}</ul>` : html`<p class="muted-text">No specific gaps recorded. The score is a recommendation, not a hiring prediction.</p>`}</${Section}>
       ${evaluation.questions.length ? html`<${Section} title="Questions for you" id="fit-questions"><ul class="plain-list">${evaluation.questions.map((q, i) => html`<li key=${i}>${q}</li>`)}</ul></${Section}>` : null}
     ` : html`<${Section} title="Let’s look beyond the job title." id="fit-intro"><p class="muted-text">Plainhand compares this role with your actual experience, projects and preferences. It shows supporting evidence and asks about meaningful gaps.</p></${Section}>`}
     <${Section} title="Job description & your context" id="fit-context">
       <form class="form-grid" onSubmit=${e => saveContext(e).catch(error => toast(error.message, true))}>
-        <${Field} form=${'ctx-' + job.id} name="description" label="Posting text" area large full placeholder="Paste the full job description if the live page cannot be read." value=${draft.description} onInput=${set('description')} />
-        <${Field} form=${'ctx-' + job.id} name="roleAnswers" label="Your answers or corrections for this role" area full placeholder="Add only facts you want Plainhand to use." hint="Saved answers are evidence for this role only. Prepare the application again to use them." value=${draft.roleAnswers} onInput=${set('roleAnswers')} />
-        ${evaluation?.score < 4 ? html`<${Field} form=${'ctx-' + job.id} name="overrideReason" label="Why pursue this role despite the fit score?" full placeholder="A specific reason for your decision" value=${draft.overrideReason} onInput=${set('overrideReason')} />` : null}
-        <div class="form-footer full"><small>${dirty ? 'Unsaved changes · ' : ''}New posting text needs a fresh evaluation; new answers need a fresh packet.</small><button type="submit" class="button">Save context</button></div>
+        <${Field} form=${'ctx-' + job.id} name="description" disabled=${saving} label="Posting text" area large full placeholder="Paste the full job description if the live page cannot be read." value=${draft.description} onInput=${set('description')} />
+        <${Field} form=${'ctx-' + job.id} name="roleAnswers" disabled=${saving} label="Your answers or corrections for this role" area full placeholder="Add only facts you want Plainhand to use." hint="Saved answers are evidence for this role only. Prepare the application again to use them." value=${draft.roleAnswers} onInput=${set('roleAnswers')} />
+        <div class="form-footer full"><small>${dirty ? 'Unsaved changes · ' : ''}New posting text needs a fresh evaluation; new answers need a fresh packet.</small><button type="submit" disabled=${saving} class="button">Save context</button></div>
       </form>
     </${Section}>`;
 }
@@ -240,6 +302,9 @@ function PacketTab({ job }) {
   const identity = `${job.id}|${job.pdfHash || ''}|${job.stale}|${job.approvedHash || ''}`;
   const [reviewed, setReviewed] = useState(false);
   useEffect(() => setReviewed(false), [identity]);
+  const staleEval = isStaleEvaluation(job);
+  if (!packet && job.evaluation && needsPreferences()) return html`<${ProfileNextStep} job=${job} />`;
+  if (!packet && job.selected && job.evaluation && staleEval) return html`<${Notice} tone="warn" title="Your profile changed since this fit check">Run Evaluate again to refresh this fit check with your updated profile before preparing the application.<div class="action-row"><${ActionButton} class="primary small" icon="spark" disabled=${!!runningTask('evaluate', job.id)} onClick=${() => queueTask('evaluate', job.id)}>Evaluate again</${ActionButton}></div></${Notice}>`;
   if (!packet) return html`
     <${ReviewFailure} job=${job} preparing=${preparing} />
     <${Empty} icon="file" title="An application grounded in your story.">Evaluate this role and choose it. Plainhand then writes a tailored resume, cover letter and answers, each traced to your evidence.</${Empty}>
@@ -481,9 +546,9 @@ function ApplyTab({ job }) {
         <${ActionButton} disabled=${blocked('resume')} onClick=${act('resume', async () => { setPlan(await api('browser/resume', { id: job.id })); refresh(); })}>Check the page again</${ActionButton}>
         <${ActionButton} disabled=${blocked('hold')} onClick=${act('hold', async () => { setPlan(await api('browser/hold', { id: job.id })); toast('Plainhand is holding the form again. Press “Take over the browser” before you submit.'); refresh(); })}>Let Plainhand hold the form again</${ActionButton}>
       </div>` : html`<div class="action-row">
-      <${ActionButton} class="primary" icon="external" disabled=${blocked('open')} onClick=${act('open', async () => { toast('Opening a separate application browser on this computer…'); setPlan(await api('browser/open', { id: job.id })); refresh(); })}>${plan ? 'Inspect form again' : 'Open & inspect application'}</${ActionButton}>
       <${ActionButton} class="primary" disabled=${blocked('autofill')} onClick=${act('autofill', async () => { toast('Filling supported form steps from your approved packet…'); setPlan(await api('browser/autofill', { id: job.id })); refresh(); })}>Autofill to final review</${ActionButton}>
-      <${ActionButton} disabled=${blocked('resume')} onClick=${act('resume', async () => { setPlan(await api('browser/resume', { id: job.id })); refresh(); })}>Resume inspection</${ActionButton}>
+      <${ActionButton} icon="external" disabled=${blocked('open')} onClick=${act('open', async () => { toast('Opening a separate application browser on this computer…'); setPlan(await api('browser/open', { id: job.id })); refresh(); })}>${plan ? 'Inspect form again' : 'Open & inspect application'}</${ActionButton}>
+      <${ActionButton} class="ghost" disabled=${blocked('resume')} onClick=${act('resume', async () => { setPlan(await api('browser/resume', { id: job.id })); refresh(); })}>Resume inspection</${ActionButton}>
     </div>`}`}
     ${holdsClick ? html`<${Notice} tone="warn" title="Plainhand is holding this form">You pressed Submit on the employer’s site, and nothing was sent. Plainhand holds the form so it can’t be sent by accident. Press “Take over the browser” in Plainhand, then submit there.</${Notice}>` : null}
     ${sendErrors ? html`<${Notice} tone="danger" title="The form wasn’t sent">It shows an error: ${sendErrors.join('; ')}. Fix it in the application window, then press Submit there again.</${Notice}>` : null}

@@ -35,14 +35,27 @@ export function skipFormatNow() {
 // The same steps as [done, label] pairs, for the side card.
 export const progressChecks = (state, options) => profileProgress(state, options).map(step => [step.done, step.label]);
 
+// Local document preparation requires location and target roles in addition to name and resume.
+// Hosted workspaces keep the lighter name + resume requirement.
+export function missingProfilePreferences(state) {
+  if (state?.cloud) return [];
+  const profile = state?.profile || {};
+  const missing = [];
+  if (!String(profile.location || '').trim()) missing.push('location');
+  if (!String(profile.roles || '').trim()) missing.push('target roles');
+  return missing;
+}
+
 // The five profile steps, in order, as one list. `skipFormat` is the candidate's
 // "use the default format for now" choice, which lives in their browser.
 export function profileProgress(state, { skipFormat = false } = {}) {
   const profile = state?.profile || {};
-  const basics = Boolean(profile.name && profile.resume);
+  const hasResume = Boolean(String(profile.name || '').trim() && String(profile.resume || '').trim());
+  const missingPreferences = missingProfilePreferences(state);
+  const basics = hasResume && !missingPreferences.length;
   const stories = storyReplies(state?.conversation).length;
   return [
-    { key: 'basics', label: 'Your basics and resume', done: basics },
+    { key: 'basics', label: 'Your basics and resume', done: basics, hasResume, missingPreferences },
     { key: 'format', label: 'Your resume format', done: Boolean(state?.resumeFormat) || skipFormat, optional: true },
     { key: 'story', label: 'Your story', done: stories >= STORIES_NEEDED, stories },
     { key: 'understanding', label: 'How Plainhand sees you', done: Boolean(state?.understanding?.approved) },

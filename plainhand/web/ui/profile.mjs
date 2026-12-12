@@ -1,13 +1,13 @@
 // Profile & brain: the foundation form, resume import, the profile interview
 // conversation and the reviewed understanding.
-import { html, useState, store, api, refresh, toast, navigate, queueTask, runningTask, Icon, useDraft, openDialog, closeDialog, ago } from './core.mjs';
+import { html, useState, store, update, api, refresh, toast, navigate, openJob, queueTask, runningTask, Icon, useDraft, openDialog, closeDialog, ago } from './core.mjs';
 import { ActionButton, Button, Card, PageHeading, Field, Notice, Pill, Meter, Dialog } from './components.mjs';
 import { MessageList, Composer, TaskFailureNotice } from './conversation.mjs';
 import { agentAvailable, agentClient } from './agent.mjs';
 import { fillEmptyContact, contactReport } from './resume-contact.mjs';
 import { omittedNote } from './resume-clean.mjs';
 import { HostedScanNotice, HOSTED_RESUME_PICKER } from './resume-scan.mjs';
-import { profileProgress, progressChecks, STORIES_NEEDED, skipFormatChoice, skipFormatNow, currentStory } from './profile-progress.mjs';
+import { profileProgress, progressChecks, missingProfilePreferences, STORIES_NEEDED, skipFormatChoice, skipFormatNow, currentStory } from './profile-progress.mjs';
 import { failedMasterTask } from './master-status.mjs';
 import { displayResume } from './resume-layout.mjs';
 import { FlaggedIssues, OverrideControl, OverrideBadge } from './fact-check.mjs';
@@ -49,7 +49,9 @@ function Foundation() {
     event.preventDefault();
     try {
       await api('profile', { profile: values, revision: draft?.revision ?? state.revision });
-      clear(); toast('Profile saved. Plainhand has more to work with.'); refresh();
+      clear(); toast('Profile saved. Plainhand has more to work with.');
+      await refresh();
+      if (store.returnJobId) window.scrollTo?.({ top: 0, behavior: 'smooth' });
     } catch (error) {
       if (/workspace changed/i.test(error.message)) { await refresh(); setDraft({ revision: store.state.revision, values }); }
       toast(error.message, true);
@@ -600,23 +602,38 @@ function profileSteps(state, advance) {
   const progress = Object.fromEntries(profileProgress(state, { skipFormat: skipFormatChoice() }).map(step => [step.key, step]));
   const statements = progress.story.stories;
   const basics = progress.basics.done;
+  const hasResume = progress.basics.hasResume;
+  const missingPrefs = progress.basics.missingPreferences || [];
+  const basicsProgress = hasResume && missingPrefs.length
+    ? `Resume saved · still needed to prepare documents: ${missingPrefs.join(' and ')}.`
+    : '';
   return [
-    { key: 'basics', title: 'Your basics and resume', why: 'Name, contact details, the roles you want, and your resume. Everything else builds on this.', done: progress.basics.done, body: () => html`<${Foundation} />` },
-    { key: 'format', title: 'Your resume format', optional: true, why: 'Upload your own resume PDF so every resume and cover letter looks like yours. Optional.', done: progress.format.done, locked: !basics && 'Do step 1 first.',
+    { key: 'basics', title: 'Your basics and resume', why: 'Name, contact details, the roles you want, and your resume. Everything else builds on this.', done: basics, progress: basicsProgress, body: () => html`<${Foundation} />` },
+    { key: 'format', title: 'Your resume format', optional: true, why: 'Upload your own resume PDF so every resume and cover letter looks like yours. Optional.', done: progress.format.done, locked: !hasResume && 'Do step 1 first.',
       body: () => html`<${Format} onSaved=${advance} />${state.resumeFormat ? null : html`<div class="center-row"><${Button} class="ghost" onClick=${async () => { skipFormatNow(); await refresh(); advance?.(); }}>Use the default format for now</${Button}></div>`}` },
-    { key: 'story', title: 'Tell your story', why: 'Talk about projects and jobs you’re proud of, and paste a few things you’ve written. Plainhand keeps your words exactly.', done: progress.story.done, progress: statements ? `${statements} so far · ${STORIES_NEEDED} or more works well` : '', locked: !basics ? 'Do step 1 first.' : !state.provider && 'Connect your AI account first (Connections).',
+    { key: 'story', title: 'Tell your story', why: 'Talk about projects and jobs you’re proud of, and paste a few things you’ve written. Plainhand keeps your words exactly.', done: progress.story.done, progress: statements ? `${statements} so far · ${STORIES_NEEDED} or more works well` : '', locked: !hasResume ? 'Do step 1 first.' : !state.provider && 'Connect your AI account first (Connections).',
       body: () => html`<${Interview} /><${StoryCard} /><${Samples} />` },
     { key: 'understanding', title: 'Check how Plainhand sees you', why: 'Plainhand sums up your strengths and voice. Approve it only if it’s right.', done: progress.understanding.done, locked: statements < 1 && 'Tell your story first (step 3).', body: () => html`<${Understanding} />` },
     { key: 'standard', title: 'Approve your master resume', why: 'Everything you have done, in wording you approve. Each application picks what fits the job from it.', done: progress.standard.done, locked: !state.understanding?.approved && 'Approve how Plainhand sees you first (step 4).', body: () => html`<${Standard} />` },
   ];
 }
-function Steps() {
+function needsProfilePrefs(state) {
+  return missingProfilePreferences(state).length > 0;
+}
+
+function Steps({ returnJob }) {
   const state = store.state;
   // Saving or skipping the format drops a manual choice, so the next step opens.
   const [choice, setOpen] = useState(null);
   const steps = profileSteps(state, () => setOpen(null));
-  // A summary waiting for review comes first; otherwise the first step still to do.
-  const current = state.understanding && !state.understanding.approved ? 'understanding' : steps.find(s => !s.done && !s.locked && !s.optional)?.key;
+  const missingPrefs = needsProfilePrefs(state);
+  // Explicit "Complete profile" from a role prioritizes step 1 even if an understanding
+  // awaits review; otherwise an unapproved summary comes first, then the next open step.
+  const current = returnJob && missingPrefs
+    ? 'basics'
+    : state.understanding && !state.understanding.approved
+      ? 'understanding'
+      : steps.find(s => !s.done && !s.locked && !s.optional)?.key;
   // A manual choice holds until the next step changes, then the new step opens.
   const open = choice && choice.for === current ? choice.key : null;
   return html`<ol class="profile-steps">${steps.map((step, i) => {
@@ -637,13 +654,18 @@ export function ProfilePage() {
   if (state.cloud) return html`<${PageHeading} title="Profile & brain" subtitle="Save only your real facts. Use your connected chat to build drafts; review them here." /><${Foundation} /><${Interview} /><${StoryCard} /><${Samples} /><${Understanding} /><${Standard} />`;
   const steps = profileSteps(state), done = steps.filter(s => s.done).length;
   const started = (state.conversation || []).some(m => m.role === 'user');
+  const missingPrefs = needsProfilePrefs(state);
+  const returnJob = store.returnJobId ? state.jobs.find(j => j.id === store.returnJobId) : null;
   return html`
     <${PageHeading} title="Profile & brain" subtitle="Five short steps so Plainhand can represent you well. Everything it writes traces back to what you give it here." />
+    ${returnJob ? (missingPrefs
+      ? html`<${Notice} tone="info" title=${`Finish your basics for ${returnJob.company}`}>Add your location and the roles you’re looking for in step 1 below, then press Save my profile.</${Notice}>`
+      : html`<${Notice} tone="success" title=${`Ready to return to ${returnJob.company}`}>Your target roles and location are saved. Return to ${returnJob.title} to continue your application.<div class="action-row"><${Button} class="primary small" iconEnd="arrow" onClick=${() => { update({ returnJobId: null }); navigate('jobs'); openJob(returnJob.id, 'fit'); }}>Return to ${returnJob.company}</${Button}></div></${Notice}>`) : null}
     <section class="brain-strip" aria-label="Setup progress">
       <div class="brain-strip-head"><strong>Your setup</strong><span>${done} of ${steps.length}</span></div>
       <${Meter} value=${done} max=${steps.length} label="Setup progress" />
     </section>
-    <${Steps} />
+    <${Steps} returnJob=${returnJob} />
     ${started ? html`<h2 class="section-heading">Keep improving</h2><${Conflicts} /><${Strength} /><${Line} />` : null}
     ${store.demo ? null : html`<p class="footnote">Profile facts are saved to <code>config/profile.yml</code> and <code>cv.md</code>. <${Button} class="link-button inline" onClick=${() => navigate('workspace')}>See your files</${Button}></p>`}`;
 }

@@ -8,6 +8,7 @@ import path from 'node:path';
 import { ApplicationBrowser, defaultFieldAnswers, verifyJob, browserObservation, fieldsOn, titleMatches, canonicalChoice, plannedAnswer, redirectedPosting } from '../plainhand/jobs.mjs';
 import { pickCountryOption, pickNamedOption, schoolName } from '../plainhand/option-names.mjs';
 import { presubmitCheck } from '../plainhand/presubmit.mjs';
+import { Workspace } from '../plainhand/store.mjs';
 
 const fixture = name => readFile(new URL(`./fixtures/${name}`, import.meta.url), 'utf8');
 // The fictional audit candidate (output/ux-audit/persona.md): no LinkedIn.
@@ -636,5 +637,148 @@ test('Lever: identity fields fill before the resume, and the blocked parseResume
   } finally {
     await runtime.closeAll();
     await rm(dir, { recursive: true, force: true });
+  }
+});
+
+// --- Workday, as the nightly real-sites check met it (run 48917245249, 2026-12-12) ---
+// Workday's career sites now answer a headless browser with Cloudflare's challenge page
+// (HTTP 429, cf-mitigated: challenge), and the guarded browser read that as "No supported
+// form fields". The live form can't be verified from CI, so these synthetic pages, served
+// at a real Workday hostname, cover what the live canary can't: the challenge is recorded as
+// a bot check (and its POSTs never leave), and a saved session that expired recovers through
+// the person's own sign-in to Workday's signed-in "My Information" step. Nothing is typed,
+// clicked, uploaded or submitted.
+const WORKDAY_APPLY = 'https://acme.wd1.myworkdayjobs.com/en-US/External/job/Remote-USA/Senior-Engineer_R12345/apply';
+const WORKDAY_SIGN_IN = `<!doctype html><title>Create Account/Sign In</title>
+  <header data-automation-id="header"><span data-automation-id="headerTitle">Acme Careers</span></header>
+  <main data-automation-id="authContent"><h1 data-automation-id="authViewTitle">Create Account/Sign In</h1>
+  <button type="button" data-automation-id="SignInWithGoogleButton">Sign in with Google</button>
+  <button type="button" data-automation-id="SignInWithEmailButton">Sign in with email</button>
+  <label for="wd-email">Email Address</label><input id="wd-email" type="email" data-automation-id="email">
+  <label for="wd-password">Password</label><input id="wd-password" type="password" data-automation-id="password">
+  <button type="button" data-automation-id="signInSubmitButton">Sign In</button></main>`;
+const WORKDAY_MY_INFORMATION = `<!doctype html><title>Senior Engineer</title>
+  <header data-automation-id="header"><span data-automation-id="headerTitle">Acme Careers</span><button type="button" data-automation-id="utilityButtonSignOut">Sign Out</button></header>
+  <main><h1 data-automation-id="jobPostingHeader">Senior Engineer</h1>
+  <ol data-automation-id="progressBar"><li data-automation-id="progressBarActiveStep">My Information</li><li>My Experience</li><li>Application Questions</li><li>Review</li></ol>
+  <div data-automation-id="applyFlowMyInfoPage">
+    <label for="wd-country">Country<abbr title="required">*</abbr></label>
+    <select id="wd-country" data-automation-id="countryDropdown" required aria-required="true"><option value="">Select One</option><option>United States of America</option><option>Canada</option></select>
+    <label for="wd-first">Given Name(s)<abbr title="required">*</abbr></label><input id="wd-first" data-automation-id="legalNameSection_firstName" required aria-required="true">
+    <label for="wd-last">Family Name<abbr title="required">*</abbr></label><input id="wd-last" data-automation-id="legalNameSection_lastName" required aria-required="true">
+    <label for="wd-mail">Email Address</label><input id="wd-mail" type="email" data-automation-id="email">
+    <label for="wd-phone">Phone Number<abbr title="required">*</abbr></label><input id="wd-phone" type="tel" data-automation-id="phone-number" required aria-required="true">
+  </div>
+  <button type="button" data-automation-id="bottom-navigation-next-button">Save and Continue</button></main>`;
+const CLOUDFLARE_CHALLENGE = `<!doctype html><title>Just a moment...</title><div class="wdayLogo"></div><div id="loading">Loading</div>
+  <script>fetch('/cdn-cgi/challenge-platform/h/b/fo/synthetic', { method: 'POST', body: 'x' }).catch(() => {});</script>`;
+const SIGNED_IN = 'wd-session=synthetic-signed-in';
+
+// A synthetic Workday host. Without its session cookie it shows the sign-in wall, with it
+// the signed-in form; `challenge: true` serves Cloudflare's page instead. Every request the
+// page lets out is recorded, so a test can show nothing but reads left the browser.
+async function workdayRuntime({ storage = null, challenge = false, watch = null } = {}) {
+  const requests = [];
+  const launch = async options => {
+    const browser = await chromium.launch({ ...options, headless: true });
+    const newContext = browser.newContext.bind(browser);
+    browser.newContext = async contextOptions => {
+      const context = await newContext(contextOptions);
+      // Context routes, registered before open() adds the guard: the guard runs first and
+      // only what it lets out reaches these handlers (and the record).
+      await context.route('**/*', route => route.abort());
+      await context.route('https://acme.wd1.myworkdayjobs.com/**', route => {
+        const request = route.request();
+        requests.push({ method: request.method(), url: request.url() });
+        if (request.method() !== 'GET') return route.abort();
+        if (request.resourceType() !== 'document') return route.abort();
+        if (challenge) return route.fulfill({ status: 429, headers: { 'content-type': 'text/html; charset=UTF-8', 'cf-mitigated': 'challenge', 'cf-ray': 'synthetic-EWR' }, body: CLOUDFLARE_CHALLENGE });
+        const signedIn = String(request.headers().cookie || '').includes(SIGNED_IN);
+        return route.fulfill({ contentType: 'text/html; charset=utf-8', body: signedIn ? WORKDAY_MY_INFORMATION : WORKDAY_SIGN_IN });
+      });
+      return context;
+    };
+    return browser;
+  };
+  const runtime = new ApplicationBrowser({ storage, solver: null, launch: watch ? watch(launch).launch : launch });
+  return { runtime, requests };
+}
+
+test('Workday behind Cloudflare: the challenge is recorded as a bot check and its POSTs never leave the browser (run 48917245249)', async () => {
+  const { watchDocuments, documentChallenge, evaluateRealSiteResults } = await import('../benchmarks/benchmark-real-sites.mjs');
+  const { classifyFormRow, strictFormChallengeFindings } = await import('../qa/layer2-live-canaries.mjs');
+  let watched;
+  const { runtime, requests } = await workdayRuntime({ challenge: true, watch: launch => (watched = watchDocuments(launch)) });
+  const job = { id: 'wd-challenge', url: WORKDAY_APPLY };
+  try {
+    await runtime.open(job, true);
+    const status = await runtime.status(job.id);
+    assert.equal(status.state, 'challenge');
+    assert.match(status.message, /usual browser/);
+    const { page } = runtime.sessions.get(job.id);
+    await page.route(WORKDAY_APPLY, route => route.fulfill({ contentType: 'text/html', body: WORKDAY_SIGN_IN }));
+    await page.reload();
+    assert.equal((await runtime.status(job.id)).state, 'login');
+  } finally { await runtime.closeAll(); }
+  const challenge = documentChallenge(watched.documents);
+  assert.deepEqual({ ...challenge, url: undefined }, { vendor: 'cloudflare', httpStatus: 429, mitigated: 'challenge', ray: 'synthetic-EWR', url: undefined });
+  // The challenge script's POST was stopped by the guard: only the page read went out.
+  assert.ok(requests.every(r => r.method === 'GET'), JSON.stringify(requests));
+  const row = { portal: 'workday', posting: { url: WORKDAY_APPLY }, opened: false, challenge, error: 'No supported form fields were found on this page.' };
+  const canary = classifyFormRow(row);
+  assert.deepEqual([canary.status, canary.challenge, canary.extraction, canary.reachability], ['blocked', 'bot-check', 'not-verified', 'blocked']);
+  assert.match(canary.detail, /cf-mitigated: challenge/);
+  assert.deepEqual(strictFormChallengeFindings([canary]).map(f => f.severity), ['P1']);
+  const report = evaluateRealSiteResults([{ portal: 'greenhouse', opened: true, observation: 'ready', fields: 9 }, row]);
+  assert.equal(report.passed, true);
+  assert.match(report.warnings.join(' '), /cloudflare bot check \(HTTP 429, cf-mitigated: challenge\)/);
+  // The same wall in front of a public form is a failure, not a warning.
+  assert.equal(evaluateRealSiteResults([{ ...row, portal: 'greenhouse' }]).passed, false);
+});
+
+test('Workday signed-in recovery: an expired saved session stops at sign-in untouched, and the person\'s own sign-in resumes on My Information and is saved', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'plainhand-workday-recovery-'));
+  const storage = new Workspace(root);
+  const job = { id: 'wd-recovery', url: WORKDAY_APPLY };
+  const first = await workdayRuntime({ storage });
+  try {
+    // A session saved earlier whose cookie Workday no longer accepts.
+    await storage.write(first.runtime.stateFile(job), JSON.stringify({ cookies: [], origins: [] }));
+    await first.runtime.open(job, true);
+    const expired = await first.runtime.status(job.id);
+    assert.equal(expired.state, 'login');
+    assert.equal(expired.expiredSession, true);
+    assert.match(expired.message, /saved session for acme\.wd1\.myworkdayjobs\.com has expired/);
+    const session = first.runtime.sessions.get(job.id);
+    // Plainhand typed nothing into the sign-in form.
+    assert.deepEqual(await session.page.locator('input').evaluateAll(inputs => inputs.map(input => input.value)), ['', '']);
+    // The person signs in themselves (here: Workday sets its session cookie), and the page reloads.
+    await session.context.addCookies([{ name: 'wd-session', value: 'synthetic-signed-in', domain: 'acme.wd1.myworkdayjobs.com', path: '/', secure: true }]);
+    await session.page.reload({ waitUntil: 'domcontentloaded' });
+    const fields = await first.runtime.inspect(job);
+    const ready = await first.runtime.status(job.id);
+    assert.equal(ready.state, 'ready', ready.message);
+    assert.ok(!ready.expiredSession);
+    const labels = fields.map(field => field.label).join(' | ');
+    for (const label of [/Country/, /Given Name/, /Family Name/, /Phone Number/]) assert.match(labels, label);
+    assert.ok(fields.filter(field => field.required).length >= 4, labels);
+    // The refreshed session is saved for this portal, and its index does not expose the cookie.
+    const saved = JSON.parse(await storage.read(first.runtime.stateFile(job)));
+    assert.ok(saved.cookies.some(cookie => cookie.name === 'wd-session'));
+    assert.deepEqual((await first.runtime.portalSessions()).map(s => s.origin), ['https://acme.wd1.myworkdayjobs.com']);
+    assert.doesNotMatch(await storage.read('data/plainhand/browser/index.json'), /synthetic-signed-in/);
+    assert.ok(first.requests.every(r => r.method === 'GET'), JSON.stringify(first.requests));
+  } finally { await first.runtime.closeAll(); }
+  // Plainhand restarts: the saved session opens the signed-in step directly, with no sign-in.
+  const second = await workdayRuntime({ storage });
+  try {
+    const fields = await second.runtime.open(job, true);
+    const status = await second.runtime.status(job.id);
+    assert.equal(status.state, 'ready', status.message);
+    assert.ok(fields.length >= 5);
+    assert.ok(second.requests.every(r => r.method === 'GET'));
+  } finally {
+    await second.runtime.closeAll();
+    await rm(root, { recursive: true, force: true });
   }
 });

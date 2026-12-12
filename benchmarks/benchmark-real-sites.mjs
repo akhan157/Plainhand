@@ -15,12 +15,20 @@
 import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { chromium } from 'playwright';
 import { ApplicationBrowser, ATS_HOSTS } from '../plainhand/jobs.mjs';
 import { suggestFormAnswers } from '../plainhand/workflow.mjs';
 import { presubmitCheck } from '../plainhand/presubmit.mjs';
 import { candidate, fixtureAgent } from '../plainhand/test-fixtures.mjs';
+import { fetchJson } from '../providers/_http.mjs';
 
-const getJson = async (url, init) => { const r = await fetch(url, { ...init, signal: AbortSignal.timeout(20000) }); if (!r.ok) throw new Error(`${url} → ${r.status}`); return r.json(); };
+// The same client the app's board scan uses. Workday's edge answers Node's bare default
+// client with HTTP 429 on every request, which made the finder report a rate limit that
+// the app itself never meets (run 48697144377).
+export const getJson = async (url, init = {}) => {
+  try { return await fetchJson(url, { ...init, timeoutMs: 20000 }); }
+  catch (error) { throw Object.assign(new Error(`${url} → ${error.status ?? error.message}`), { status: error.status }); }
+};
 const finders = {
   greenhouse: async () => {
     for (const board of ['gitlab', 'figma', 'discord', 'cloudflare']) {
@@ -48,7 +56,8 @@ export async function findWorkdayPosting(fetchJson = getJson, diagnostics = null
   const tenants = [
     ['nvidia', 'wd5', 'NVIDIAExternalCareerSite'],
     ['mastercard', 'wd1', 'CorporateCareers'],
-    ['walmart', 'wd5', 'WalmartExternal'],
+    // Walmart's site answers its job search with HTTP 422 since 2026-12 (a stale tenant).
+    ['intel', 'wd1', 'External'],
   ];
   const query = { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ appliedFacets: {}, limit: 1, offset: 0, searchText: 'engineer' }) };
   for (const [company, region, site] of tenants) {
@@ -63,6 +72,44 @@ export async function findWorkdayPosting(fetchJson = getJson, diagnostics = null
   }
 }
 
+// The guarded browser's main-frame documents, recorded as they arrive (read-only: a response
+// listener changes nothing). Cloudflare marks the page it puts in front of a site with
+// `cf-mitigated: challenge` (HTTP 403 or 429); Workday's career sites answer headless
+// browsers that way since 2026-12-09. The guard never lets the challenge's own POSTs out
+// and nothing here tries to pass it: the row only says the form was behind it.
+export function watchDocuments(launch = options => chromium.launch(options)) {
+  const documents = [];
+  const wrapped = async options => {
+    const browser = await launch(options);
+    const newContext = browser.newContext.bind(browser);
+    browser.newContext = async contextOptions => {
+      const context = await newContext(contextOptions);
+      context.on('response', response => {
+        try {
+          const request = response.request();
+          if (!request.isNavigationRequest() || request.frame() !== request.frame().page().mainFrame()) return;
+          const headers = response.headers();
+          documents.push({ url: response.url(), status: response.status(), mitigated: headers['cf-mitigated'] || '', ray: headers['cf-ray'] || '' });
+        } catch {}
+      });
+      return context;
+    };
+    return browser;
+  };
+  return { launch: wrapped, documents };
+}
+
+// The bot check a run of main-frame documents met, or null.
+export function documentChallenge(documents = []) {
+  const hit = [...documents].reverse().find(doc => /^(?:challenge|block)$/i.test(doc.mitigated || ''));
+  if (!hit) return null;
+  return { vendor: 'cloudflare', httpStatus: hit.status, mitigated: hit.mitigated.toLowerCase(), ray: hit.ray || null, url: hit.url };
+}
+
+// The finder's errors were a rate limit: at least one tenant answered 429 and the others
+// only refused (a stale tenant answers 404 or 422), so the finder itself is not broken.
+export const discoveryRateLimited = (errors = []) => errors.some(message => /\b429\b/.test(message)) && errors.every(message => /\b4\d\d\b/.test(message));
+
 export function evaluateRealSiteResults(results) {
   const failures = [];
   const warnings = [];
@@ -74,6 +121,10 @@ export function evaluateRealSiteResults(results) {
     if (!row.opened) {
       if (row.portal === 'workday' && row.rateLimited) {
         warnings.push(`workday: public discovery API rate-limited (HTTP 429); not treated as an extraction failure.`);
+      } else if (row.portal === 'workday' && row.challenge) {
+        warnings.push(`workday: a ${row.challenge.vendor} bot check (HTTP ${row.challenge.httpStatus}, cf-mitigated: ${row.challenge.mitigated}) stood in front of the form; extraction not verified.`);
+      } else if (row.challenge) {
+        failures.push(`${row.portal}: a ${row.challenge.vendor} bot check (HTTP ${row.challenge.httpStatus}) stood in front of the form; extraction not verified`);
       } else {
         failures.push(`${row.portal}: failed to open (${row.error || 'unknown error'})`);
       }
@@ -108,11 +159,12 @@ async function main() {
     const started = Date.now();
     let posting = null;
     const diagnostics = { errors: [] };
-    const browser = new ApplicationBrowser({});
+    const watched = watchDocuments();
+    const browser = new ApplicationBrowser({ launch: watched.launch });
     try {
       posting = portal === 'workday' ? await find(getJson, diagnostics) : await find();
       if (!posting) {
-        const rateLimited = diagnostics.errors.length > 0 && diagnostics.errors.every(message => /\b429\b/.test(message));
+        const rateLimited = discoveryRateLimited(diagnostics.errors);
         const err = new Error(rateLimited ? 'Public API rate-limited (HTTP 429).' : 'No live posting found through the public API.');
         err.rateLimited = rateLimited;
         throw err;
@@ -120,6 +172,12 @@ async function main() {
       const job = { id: `dry-${portal}`, ...posting };
       const fields = await browser.open(job, true);
       const observation = await browser.status(job.id);
+      const challenge = observation.state === 'challenge' && documentChallenge(watched.documents);
+      if (challenge) {
+        results.push({ portal, posting, opened: false, challenge, error: observation.message, seconds: (Date.now() - started) / 1000 });
+        console.log(`${portal}: verification required (HTTP ${challenge.httpStatus})`);
+        continue;
+      }
       const answers = suggestFormAnswers(fields, profile, packet, { bank: [] });
       const check = presubmitCheck({ fields, answers, profile });
       const reasons = {};
@@ -128,10 +186,11 @@ async function main() {
         filled: check.summary.filled, planned: check.items.filter(i => i.status === 'planned').length, flagged: check.summary.flagged, requiredFlagged: check.summary.requiredFlagged, flaggedReasons: reasons,
         sample: check.items.slice(0, 40).map(i => `${i.status}${i.reason ? '/' + i.reason : ''}${i.required ? '*' : ''}: ${i.label.slice(0, 70)}`), seconds: Math.round((Date.now() - started) / 100) / 10 });
     } catch (error) {
-      results.push({ portal, posting, opened: false, ...(error.rateLimited ? { rateLimited: true } : {}), error: error.message.slice(0, 300), seconds: Math.round((Date.now() - started) / 100) / 10 });
+      const challenge = documentChallenge(watched.documents);
+      results.push({ portal, posting, opened: false, ...(error.rateLimited ? { rateLimited: true } : {}), ...(challenge ? { challenge } : {}), error: error.message.slice(0, 300), seconds: Math.round((Date.now() - started) / 100) / 10 });
     } finally { await browser.close(`dry-${portal}`).catch(() => {}); }
     const r = results.at(-1);
-    console.log(r.opened ? `${portal}: ${r.observation} · ${r.fields} fields (${r.required} required) · ${r.planned} proposed answers · ${r.flagged} flagged (${JSON.stringify(r.flaggedReasons)}) · ${r.seconds}s` : `${portal}: not opened: ${r.error}`);
+    console.log(r.opened ? `${portal}: ${r.observation} · ${r.fields} fields (${r.required} required) · ${r.planned} proposed answers · ${r.flagged} flagged (${JSON.stringify(r.flaggedReasons)}) · ${r.seconds}s` : `${portal}: not opened${r.challenge ? ` (${r.challenge.vendor} ${r.challenge.mitigated}, HTTP ${r.challenge.httpStatus})` : ''}: ${r.error}`);
   }
   const strictReport = strict ? evaluateRealSiteResults(results) : null;
   const directory = path.join('output', `real-sites-${new Date().toISOString().replace(/[:.]/g, '-')}`);

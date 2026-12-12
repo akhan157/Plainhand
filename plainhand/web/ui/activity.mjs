@@ -36,10 +36,10 @@ export function UsagePage() {
     <${Notice} tone="info">The counts below (tokens are the small pieces of text an AI reads and writes) are not a share of your plan’s allowance. How much of your plan is left, and what you use in other apps, is not shown here. The dollar figure comes from your AI and is only a reference, not a charge.</${Notice}>
     <${Card} title="Recorded usage" icon="gauge" id="usage-title">
       <dl class="stat-grid">
-        <div><dt>AI requests</dt><dd>${number(t.calls)}</dd><small>${number(t.succeeded)} succeeded · ${number(t.failed)} failed · ${number(t.retriedCalls)} on retried tasks</small></div>
-        <div><dt>Input tokens</dt><dd>${metric(t.inputTokens)}</dd><small>Including reported cache tokens</small></div>
-        <div><dt>Output tokens</dt><dd>${metric(t.outputTokens)}</dd><small>Reported for ${t.outputTokens.reportedCalls}/${t.calls} calls</small></div>
-        <div><dt>Call time</dt><dd>${duration(t.durationMs.value)}</dd><small>Recorded duration</small></div>
+        <div><dt>AI requests</dt><dd>${number(t.calls)}</dd><dd class="stat-note">${number(t.succeeded)} succeeded · ${number(t.failed)} failed · ${number(t.retriedCalls)} on retried tasks</dd></div>
+        <div><dt>Input tokens</dt><dd>${metric(t.inputTokens)}</dd><dd class="stat-note">Including reported cache tokens</dd></div>
+        <div><dt>Output tokens</dt><dd>${metric(t.outputTokens)}</dd><dd class="stat-note">Reported for ${t.outputTokens.reportedCalls}/${t.calls} calls</dd></div>
+        <div><dt>Call time</dt><dd>${duration(t.durationMs.value)}</dd><dd class="stat-note">Recorded duration</dd></div>
       </dl>
       <p class="detail">Token totals include reported values only. Input reported for ${t.inputTokens.reportedCalls}/${t.calls} calls; output for ${t.outputTokens.reportedCalls}/${t.calls}. Uncached input: ${metric(t.uncachedInputTokens)} · cache reads: ${metric(t.cacheReadTokens)} · cache writes: ${metric(t.cacheWriteTokens)}. Missing values are unavailable, never assumed zero.</p>
       <p class="detail">Dollar figure from your AI (a reference, not a charge): ${t.reportedUsd.value === null ? 'Unavailable' : '$' + t.reportedUsd.value.toFixed(4)} (${t.reportedUsd.reportedCalls}/${t.calls} calls).</p>

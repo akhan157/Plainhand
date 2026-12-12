@@ -2,7 +2,14 @@
 // Run after the one-line installer (see .github/workflows/clean-machine-journey.yml):
 //
 //   node tests/clean-machine-journey.mjs journey          the installed launcher, then the UI
-//   node tests/clean-machine-journey.mjs after-reinstall  the same workspace after a second install
+//   node tests/clean-machine-journey.mjs after-reinstall  the same workspace after a second install,
+//                                                        a power cut, then day two in a new window
+//   node tests/clean-machine-journey.mjs first-visit      a fresh install, only what the screen offers
+//
+// JOURNEY_EXPECT_VERSION (such as 1.4.2) makes every phase first check that the installed
+// launcher reports that version, so a public download is proven to be the release it claims.
+// PLAINHAND_HOME and PLAINHAND_BIN_DIR point at an install made elsewhere (first-visit uses
+// its own, so it starts with an empty workspace).
 //
 // The app is started only through the installed `plainhand` launcher, with a stand-in
 // `claude` command on PATH and Node.js hidden from PATH (the launcher brings its own).
@@ -10,7 +17,7 @@
 // Screenshots and logs go to JOURNEY_OUT. Nothing here submits an application.
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, createWriteStream, readFileSync } from 'node:fs';
+import { existsSync, createWriteStream, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync } from 'node:fs';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import net from 'node:net';
 import os from 'node:os';
@@ -34,9 +41,12 @@ const HOME = path.resolve(process.env.PLAINHAND_HOME || path.join(os.homedir(), 
 const LAUNCHER = process.env.JOURNEY_LAUNCHER || (win ? path.join(HOME, 'bin', 'plainhand.cmd') : path.join(process.env.PLAINHAND_BIN_DIR || path.join(os.homedir(), '.local', 'bin'), 'plainhand'));
 const WORKSPACE = path.join(HOME, 'workspace');
 const STATE_FILE = path.join(WORKSPACE, 'data', 'plainhand', 'workspace.json');
+const LOCAL_API = path.join(WORKSPACE, 'data', 'plainhand', 'local-api.json');
+const EXPECT_VERSION = String(process.env.JOURNEY_EXPECT_VERSION || '').trim().replace(/^v/, '');
 const FAKE_BIN = path.join(OUT, 'fake-bin');
 const FAKE_LOG = path.join(OUT, 'fake-claude.log');
-const CDP_PORT = '9333';
+// JOURNEY_CDP_PORT moves the application browser's debugging port when two journeys run at once.
+const CDP_PORT = process.env.JOURNEY_CDP_PORT || '9333';
 // 3210 is the launcher's default. JOURNEY_PORT only moves it on a developer machine where it is taken.
 const PORT = Number(process.env.JOURNEY_PORT || 3210);
 const summary = { phase, platform: process.platform, steps: [], checks: [] };
@@ -52,8 +62,29 @@ const save = () => writeFile(path.join(OUT, `summary-${phase}.json`), JSON.strin
 const pathKey = Object.keys(process.env).find(key => key.toLowerCase() === 'path') || 'PATH';
 const hasNode = dir => existsSync(path.join(dir, win ? 'node.exe' : 'node'));
 // Nor Poppler: a clean computer has no pdftotext, and the PDF steps must work on the built-in reader.
-const hasPoppler = dir => ['pdftotext', 'pdffonts', 'pdftohtml'].some(name => existsSync(path.join(dir, win ? `${name}.exe` : name)));
-const withoutNode = value => String(value || '').split(path.delimiter).filter(dir => dir && !hasNode(dir) && !hasPoppler(dir)).join(path.delimiter);
+const POPPLER = ['pdftotext', 'pdffonts', 'pdftohtml'];
+const hasPoppler = dir => POPPLER.some(name => existsSync(path.join(dir, win ? `${name}.exe` : name)));
+// On Linux, Node.js or Poppler often sit in /usr/bin beside sh, env and dirname. Dropping
+// that whole folder would also hide the basic tools every program (the stand-in claude
+// included) needs, which no clean computer lacks. So such a system folder is replaced by
+// a mirror of it without node, npm, npx and the Poppler tools. macOS and Windows keep
+// Node.js and Poppler in their own folders, which are simply left out as before.
+const MASKED = new Set(['node', 'nodejs', 'npm', 'npx', 'corepack', ...POPPLER]);
+const SYSTEM_DIRS = new Set(['/usr/bin', '/bin', '/usr/local/bin', '/usr/sbin', '/sbin']);
+const mirrors = new Map();
+function maskedMirror(dir) {
+  if (mirrors.has(dir)) return mirrors.get(dir);
+  const mirror = path.join(OUT, 'path-mirrors', dir.replace(/[^A-Za-z0-9]+/g, '_'));
+  rmSync(mirror, { recursive: true, force: true });
+  mkdirSync(mirror, { recursive: true });
+  for (const name of readdirSync(dir)) if (!MASKED.has(name)) { try { symlinkSync(path.join(dir, name), path.join(mirror, name)); } catch { /* unreadable entry: leave it out */ } }
+  mirrors.set(dir, mirror);
+  return mirror;
+}
+const withoutNode = value => String(value || '').split(path.delimiter).filter(Boolean).flatMap(dir => {
+  if (!hasNode(dir) && !hasPoppler(dir)) return [dir];
+  return !win && SYSTEM_DIRS.has(path.resolve(dir)) ? [maskedMirror(path.resolve(dir))] : [];
+}).join(path.delimiter);
 // JOURNEY_LOCAL=1 is for trying the driver on a developer machine that has its own Node.js.
 const local = process.env.JOURNEY_LOCAL === '1';
 const cleanEnv = (extra = {}) => ({ ...process.env, [pathKey]: [FAKE_BIN, local ? process.env[pathKey] : withoutNode(process.env[pathKey])].join(path.delimiter), ...(PORT === 3210 ? {} : { PLAINHAND_PORT: String(PORT) }), ...extra });
@@ -165,10 +196,17 @@ async function main() {
     record('checks', 'machine has no Node.js on PATH; the installer brought its own', nodeDir);
   }
   const found = String(process.env[pathKey] || '').split(path.delimiter).filter(dir => dir && hasPoppler(dir));
-  record('checks', 'PDF tools hidden from the app, as on a clean computer', found.length ? `hid ${found.join(', ')}` : 'none on this machine');
+  record('checks', 'PDF tools hidden from the app, as on a clean computer', found.length ? found.map(dir => !win && SYSTEM_DIRS.has(path.resolve(dir)) ? `masked in ${dir}` : `hid ${dir}`).join(', ') : 'none on this machine');
   await installFakeClaude({ dir: FAKE_BIN, appRoot: path.join(HOME, 'app'), logFile: FAKE_LOG });
+  if (EXPECT_VERSION) {
+    const reported = await launcherOnce(['--version'], cleanEnv());
+    assert.equal(reported.code, 0, reported.output);
+    assert.equal(reported.output.trim().split('\n').at(-1).trim(), EXPECT_VERSION, `plainhand --version is not the expected release:\n${reported.output}`);
+    record('checks', 'the installed launcher reports the expected version', EXPECT_VERSION);
+  }
 
   if (phase === 'journey') await journey();
+  else if (phase === 'first-visit') await firstVisit();
   else if (phase === 'after-reinstall') await afterReinstall();
   else throw new Error(`Unknown phase ${phase}`);
 }
@@ -366,6 +404,130 @@ async function journey() {
   record('checks', 'plainhand --check sees Node, the workspace and Chromium', status.output.trim().split('\n').join(' | '));
 }
 
+// ── Phase 1b: the path the home screen offers a first-time person ───────────
+// The journey above walks the Profile page first. A person opening Plainhand for the first
+// time is offered "Try one job now" instead. This phase starts at the bare address and only
+// ever clicks what the screen offers (the main buttons, the navigation and the buttons the
+// app shows after a refusal); it never types an address with a #view in it.
+async function firstVisit() {
+  const sites = await startSiteFixtures();
+  const browser = await chromium.launch({ headless: true });
+  const pdf = await resumePdf(browser);
+  const errors = [];
+  let run, page;
+  try {
+    run = startLauncher(['--no-open'], cleanEnv({
+      NODE_OPTIONS: `--import=${pathToFileURL(path.join(here, 'helpers', 'journey-preload.mjs')).href}`,
+      PLAINHAND_JOURNEY_HOST_RULES: sites.rules,
+      PLAINHAND_JOURNEY_CDP_PORT: CDP_PORT,
+    }));
+    const base = await ready(run);
+    const context = await browser.newContext({ viewport: { width: 1360, height: 960 } });
+    context.setDefaultTimeout(60000);
+    page = await context.newPage();
+    page.on('pageerror', error => errors.push(error.message));
+    page.on('console', message => { if (message.type() === 'error') errors.push(message.text()); });
+    const step = async (name, action) => {
+      try { await action(); } catch (error) { await shot(page, `stuck-${name.replace(/\W+/g, '-').toLowerCase()}`); throw new Error(`A first-time person gets stuck at: ${name}\n${error.message}`); }
+      record('steps', name);
+    };
+
+    await page.goto(base);
+    await step('1 First visit: the home screen offers "Try one job now"', async () => {
+      await page.getByRole('button', { name: 'Try one job now' }).click();
+    });
+    const dialog = page.getByRole('dialog', { name: 'Try one job now' });
+    await step('2 Resume PDF and a job link in the fast-track dialog', async () => {
+      await dialog.getByLabel('Upload a resume (PDF, DOCX, or TXT)').setInputFiles({ name: 'my-resume.pdf', mimeType: 'application/pdf', buffer: pdf });
+      await dialog.getByText(/Loaded my-resume\.pdf \(\d+ words\)/).waitFor();
+      assert.match(await dialog.getByLabel('Full name').inputValue(), /\S/, 'the name was not read from the resume');
+      await dialog.getByLabel('Job posting URL').fill(fixtureUrl('greenhouse', 'board'));
+      await dialog.getByLabel('Job posting URL').press('Tab');
+      await page.waitForFunction(() => !/Reading the posting/.test(document.querySelector('.posting-status')?.textContent || ''));
+      // The fixture board page is short: type what the link did not fill, as the dialog asks.
+      if (!(await dialog.getByLabel('Company').inputValue()).trim()) await dialog.getByLabel('Company').fill('Acme Robotics');
+      if (!(await dialog.getByLabel('Role', { exact: true }).inputValue()).trim()) await dialog.getByLabel('Role', { exact: true }).fill('Graduate Mechanical Engineer');
+      await dialog.getByText('Paste the job description (optional)').click();
+      await dialog.getByLabel('Job description').fill(POSTING_TEXT);
+      await shot(page, 'first-visit-fast-track');
+      await dialog.getByRole('button', { name: 'Save & connect AI' }).click();
+      await page.getByRole('heading', { name: 'Connections', exact: true }).waitFor();
+    });
+    await step('3 Connections: Claude checked and in use', async () => {
+      await page.getByRole('radio', { name: /Claude Pro or Max/ }).check();
+      const card = page.locator('section.provider').filter({ has: page.getByRole('heading', { name: 'Claude', exact: true }) });
+      await card.getByRole('button', { name: 'Check and use' }).click();
+      // With a saved role waiting, the toast and the page both point at checking its fit.
+      await toast(page, 'Claude works. Next: check your fit for Acme Robotics.');
+    });
+    await step('4 Connections offers "Check fit" for the saved role, which is evaluated and chosen', async () => {
+      await page.getByRole('button', { name: 'Check fit for Acme Robotics', exact: true }).click();
+      await page.locator('.job-panel .panel-title', { hasText: 'Graduate Mechanical Engineer' }).waitFor();
+      await page.getByRole('button', { name: 'Evaluate fit' }).click();
+      await page.getByRole('button', { name: 'Choose this role' }).waitFor({ timeout: 120000 });
+      await shot(page, 'first-visit-evaluated');
+      await page.getByRole('button', { name: 'Choose this role' }).click();
+    });
+    await step('5 The role asks for the missing profile facts and opens the profile', async () => {
+      await page.getByRole('button', { name: 'Complete profile', exact: true }).first().click();
+      await page.getByRole('heading', { name: 'Profile & brain', exact: true }).waitFor();
+      for (const name of ['roles', 'location']) {
+        const field = page.locator(`#profile-form [name=${name}]`);
+        if (!(await field.inputValue()).trim()) await field.fill(candidate[name]);
+      }
+      await page.getByRole('button', { name: 'Save my profile' }).click();
+      await toast(page, 'Profile saved.');
+    });
+    await step('6 Return to the selected role and refresh the fit with the full profile', async () => {
+      // The role chosen in step 4, by its saved company and title, not whatever panel opens.
+      const chosen = state().jobs.find(job => job.selected);
+      assert.ok(chosen, 'no role was saved as chosen');
+      await page.getByRole('button', { name: `Return to ${chosen.company}`, exact: true }).click();
+      await page.locator('.job-panel .panel-title').waitFor();
+      assert.equal(await page.locator('.job-panel .panel-title').textContent(), chosen.title, 'Return to opened a different role');
+      assert.equal(await page.locator('.job-panel .eyebrow').first().textContent(), chosen.company, 'Return to opened a different company');
+      await page.getByText('Your profile changed since this fit check', { exact: true }).waitFor();
+      await page.getByRole('button', { name: 'Evaluate again', exact: true }).click();
+    });
+    await step('7 The packet is prepared and approved', async () => {
+      await page.getByRole('button', { name: 'Prepare application', exact: true }).first().click({ timeout: 120000 });
+      await page.getByRole('tab', { name: 'Packet', exact: true }).click();
+      await page.getByRole('heading', { name: 'Resume preview', exact: true }).waitFor({ timeout: 180000 });
+      await page.locator('#review-confirm').check();
+      await page.getByRole('button', { name: 'Approve this packet' }).click();
+      await page.getByText('You approved this exact packet.', { exact: true }).waitFor();
+      await shot(page, 'first-visit-approved');
+    });
+    await step('8 The fixture Greenhouse form is filled and left unsent', async () => {
+      await page.getByRole('button', { name: 'Continue to the application form' }).click();
+      await page.getByRole('button', { name: 'Open & inspect application', exact: true }).click();
+      await page.getByRole('button', { name: 'Autofill to final review', exact: true }).click();
+      await page.getByText(/form steps? processed in this run\./).waitFor();
+      await page.waitForFunction(() => !document.querySelector('[aria-busy="true"]'));
+      await shot(page, 'first-visit-filled');
+      const form = await readFilledForm();
+      await writeFile(path.join(OUT, 'first-visit-filled-form.json'), JSON.stringify(form, null, 2));
+      assert.match(form.url, /\/acme\/jobs\/\d+\/apply/, 'the form is the chosen role\'s application page');
+      assert.match(form.resume || '', /acme-robotics.*\.pdf$/, 'the approved tailored resume PDF is attached');
+      assert.equal(form.first_name, 'Test', 'the first name went into the fixture form');
+      assert.equal(form.last_name, 'Graduate');
+      assert.equal(form.email, candidate.email);
+      assert.equal(form.submissions, 0, 'the form was never submitted');
+      assert.deepEqual(sites.postsFor(FIXTURE_HOSTS.greenhouse), [], 'nothing was posted to the fixture portal');
+    });
+    assert.deepEqual(errors, [], 'the page reported no errors');
+    record('checks', 'the page logged no errors');
+    await verifyStandInArguments();
+  } catch (error) {
+    if (page) await shot(page, 'failure');
+    throw error;
+  } finally {
+    await stop(run);
+    await browser.close();
+    await sites.close();
+  }
+}
+
 // The fixture page lives in the app's own browser; read it through the debugging port.
 async function readFilledForm() {
   const attached = await chromium.connectOverCDP(`http://127.0.0.1:${CDP_PORT}`);
@@ -422,6 +584,24 @@ function dayTwoCommand() {
   return { label: `${path.basename(shell)} ${flags} plainhand`, file: shell, args: [flags, 'plainhand --no-open'] };
 }
 
+// Recovery: Plainhand is running when the computer loses power. Its note of the running
+// copy (local-api.json) is left behind pointing at a process that no longer exists. The
+// next start must notice that and start afresh, not send the person to a dead address.
+async function powerCut() {
+  const run = startLauncher(['--no-open'], cleanEnv());
+  const url = await ready(run);
+  const note = JSON.parse(readFileSync(LOCAL_API, 'utf8'));
+  assert.ok(note.pid, `local-api.json names no process: ${JSON.stringify(note)}`);
+  if (win) spawnSync('taskkill', ['/pid', String(note.pid), '/T', '/F'], { stdio: 'ignore' });
+  else { try { process.kill(note.pid, 'SIGKILL'); } catch {} if (!run.background) { try { process.kill(-run.child.pid, 'SIGKILL'); } catch {} } }
+  if (!run.background) await run.done;
+  run.background = false;
+  for (let waited = 0; waited < 20000 && await answers(url); waited += 500) await sleep(500);
+  assert.ok(!(await answers(url)), `Plainhand still answers at ${url} after it was killed`);
+  assert.ok(existsSync(LOCAL_API), 'the power cut was not realistic: the running-copy note was cleaned up');
+  record('checks', 'recovery: Plainhand was killed hard while running, leaving its running-copy note behind', `pid ${note.pid}`);
+}
+
 // ── Phase 2: the installer ran again over the same workspace ───────────────
 async function afterReinstall() {
   const before = JSON.parse(await readFile(path.join(OUT, 'workspace-before.json'), 'utf8'));
@@ -435,13 +615,16 @@ async function afterReinstall() {
   assert.ok(existsSync(shortcut), `the installer made no shortcut at ${shortcut}`);
   if (!win) assert.ok(readFileSync(shortcut, 'utf8').includes(LAUNCHER), `the Mac app does not open ${LAUNCHER}`);
   record('checks', 'day two: the installer left a shortcut to open Plainhand', shortcut);
+  await powerCut();
   const browser = await chromium.launch({ headless: true });
   // Day two: a new window, the bare word plainhand. No absolute path, no PATH set by us.
   const run = startLauncher(['--no-open'], dayTwoEnv(), dayTwoCommand());
   let page;
   try {
     const base = await ready(run);
-    record('checks', 'day two: typing plainhand in a new window starts it', `${run.label} -> ${base}`);
+    assert.doesNotMatch(run.output, /already running/, `after the power cut plainhand pointed at the dead copy:\n${run.output}`);
+    assert.ok(await answers(base), `Plainhand does not answer at ${base}`);
+    record('checks', 'day two: typing plainhand in a new window after the power cut starts it afresh', `${run.label} -> ${base}`);
     const context = await browser.newContext({ viewport: { width: 1360, height: 960 } });
     context.setDefaultTimeout(60000);
     page = await context.newPage();
