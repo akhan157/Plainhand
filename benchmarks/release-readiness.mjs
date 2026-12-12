@@ -304,6 +304,7 @@ async function installedForVersion(versionKey) {
         await writeFile(path.join(scenarioDir, 'server.log'), logLines.join(''));
         await writeFile(path.join(scenarioDir, 'checks.json'), JSON.stringify(outcome.checks, null, 2));
         const failed = outcome.checks.filter(c => !c.ok);
+        if (outcome.unverified && !failed.length) { record(id, versionKey, 'unverified', `not run here: ${outcome.unverified}`, { evidence: rel(path.join(scenarioDir, 'checks.json')) }); continue; }
         record(id, versionKey, failed.length ? 'fail' : 'pass', failed.length ? failed.map(c => `${c.name}: ${c.detail}`).join(' || ') : `${outcome.checks.filter(c => !c.observation).length} checks passed${outcome.checks.some(c => c.observation) ? `; ${outcome.checks.filter(c => c.observation).map(c => `${c.name.replace(/^observation: /, '')}: ${c.detail}`).join('; ')}` : ''}`,
           { evidence: rel(path.join(scenarioDir, 'checks.json')), reproduce: `node benchmarks/release-readiness.mjs --only installed --journeys <journey with ${id}>`, ms: Date.now() - started, checks: outcome.checks });
       }

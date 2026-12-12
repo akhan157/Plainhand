@@ -38,6 +38,7 @@ export const INSTALLED = {
   providerFailures: 'Claude missing, signed out, usage limit, offline, overloaded and unreadable answers: each visible and plain, nothing half-saved, retry after recovery works, a finished task cannot be retried twice.',
   outOfOrder: 'Evaluate with no AI, approve before prepare, open the form before approval, Applied without confirmation, unknown task, duplicate queueing: each refused with a reason; nothing changed.',
   providerSetup: '"Set up Claude" with no Claude on the computer: Plainhand downloads the public Claude Code package from npm into the workspace (real network), then Connections reports ready and sign-in needed. No account is used.',
+  offlineUpdate: '`plainhand update-check` and `plainhand update` with no network (Linux network namespace): a plain sentence, no developer advice, no repetition, nothing changed.',
   lowScoreOverride: 'A 2.6/5 evaluation is saved; choosing it needs a recorded reason; with one, preparing works; an unchanged re-evaluation is stable.',
 };
 
@@ -70,6 +71,7 @@ export const JOURNEYS = [
     id: 'J04', title: 'Update from the public release, restart, roll back', owner: 'backend',
     requirements: [
       { text: 'Installed: public release → candidate with the documented update command; work, AI connection and day-two start kept; rollback returns to the release with the same work', checks: ['installed:update'] },
+      { text: 'Installed: updating with no internet says so plainly and changes nothing', checks: ['installed:offlineUpdate'] },
       { text: 'Migrations, backups, rollback and the in-app Update & Restart', checks: ['node:test-u15-update', 'node:test-local-update', 'node:test-update-lock-and-freeze'] },
       { text: 'In-app update screens', checks: ['node:test-local-update-ui'] },
     ],

@@ -7,6 +7,7 @@
 // A scenario returns { checks: [{ name, ok, detail }] }. It never submits anything and
 // never opens an employer site: jobs carry pasted posting text and a fixture URL.
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
@@ -338,4 +339,36 @@ export async function providerSetup(user, ctx) {
   return { checks };
 }
 
-export const SCENARIOS = { crashRecovery, providerFailures, outOfOrder, lowScoreOverride, providerSetup };
+// ── 6. Updating with no internet ─────────────────────────────────────────────────────
+// `plainhand update` and `update-check` inside a network namespace with no network
+// (Linux `unshare -rn`). Unverified where unprivileged namespaces are not available.
+export async function offlineUpdate(user) {
+  const { checks, check } = recorder();
+  const probe = spawnSync('unshare', ['-rn', 'true']);
+  if (probe.status !== 0) return { checks, unverified: 'this computer cannot make a network-less namespace (unshare -rn)' };
+  const env = user.env();
+  delete env.PLAINHAND_FAKE_LATEST;
+  const offline = args => spawnSync('unshare', ['-rn', user.launcher, ...args], { env, encoding: 'utf8', timeout: 180_000 });
+  const before = spawnSync(user.launcher, ['--version'], { env, encoding: 'utf8' }).stdout.trim();
+  await check('update-check offline says to check the connection and does not fail', async () => {
+    const run = offline(['update-check']);
+    assert.equal(run.status, 0, run.stdout + run.stderr);
+    assert.match(run.stdout + run.stderr, /connection/i);
+    return (run.stdout + run.stderr).trim().split('\n').at(-1);
+  });
+  await check('update offline stops with one plain sentence, no developer advice, nothing changed', async () => {
+    const run = offline(['update']);
+    const text = (run.stdout + run.stderr).trim();
+    assert.notEqual(run.status, 0, text);
+    assert.match(text, /internet/i, text);
+    assert.doesNotMatch(text, /PLAINHAND_VERSION/, `tells a person to set an environment variable:\n${text}`);
+    const lines = text.split('\n').filter(Boolean);
+    assert.equal(new Set(lines).size, lines.length, `repeats itself:\n${text}`);
+    const after = spawnSync(user.launcher, ['--version'], { env, encoding: 'utf8' }).stdout.trim();
+    assert.equal(after, before, 'the installed version changed');
+    return lines.at(-1);
+  });
+  return { checks };
+}
+
+export const SCENARIOS = { crashRecovery, providerFailures, outOfOrder, lowScoreOverride, providerSetup, offlineUpdate };
