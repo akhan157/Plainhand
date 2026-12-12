@@ -17,6 +17,14 @@
 //      then across the migration, and starts v1.1.2 again against its original data;
 //   7. checks the fake ~/.codex and ~/.claude credential directories were never touched.
 //
+// When --from is a release that already ships the updater and reads the same workspace
+// state version as --to (for example --from v1.4.2 --to v1.4.3), there is no migration to
+// prove. The proof then uses the real tags, not synthetic releases: it populates the
+// workspace with the --from code (its own migrate command brings the fixture to its
+// schema), updates with that release's one-command updater, checks every record and the
+// state file byte for byte, writes through the new release, rolls the code back with the
+// rollback command and checks the previous release reads everything, including the write.
+//
 // Usage: node scripts/update-proof.mjs [--from v1.1.2] [--to HEAD] [--work DIR] [--out DIR] [--keep]
 // Exit code 0 means every check passed. Output is printed and can be recorded with tee.
 import { spawn, spawnSync } from 'node:child_process';
@@ -71,6 +79,18 @@ function run(command, args, { cwd = ROOT, env = {}, timeout = 900000, allowFailu
   return { status: result.status, stdout: result.stdout || '', stderr: result.stderr || '' };
 }
 const git = (cwd, args, options = {}) => run('git', ['-C', cwd, ...args], options).stdout.trim();
+const versionAt = ref => git(ROOT, ['show', `${ref}:VERSION`]).split(/\s+/)[0];
+// The workspace state version a release reads, from its source; null before the
+// migration runner existed (those releases read state version 1 and have no updater).
+function stateVersionAt(ref) {
+  for (const file of ['plainhand/state-defaults.mjs', 'plainhand/store.mjs']) {
+    const source = git(ROOT, ['show', `${ref}:${file}`], { allowFailure: true });
+    const found = source.match(/export const STATE_VERSION = (\d+);/);
+    if (found) return Number(found[1]);
+  }
+  return null;
+}
+const hasUpdater = ref => run('git', ['-C', ROOT, 'cat-file', '-e', `${ref}:lib/plainhand-update.mjs`], { allowFailure: true }).status === 0;
 
 const sha256 = value => createHash('sha256').update(value).digest('hex');
 async function hashFile(file) { return sha256(await readFile(file)); }
@@ -301,6 +321,39 @@ console.log(JSON.stringify({
 }));
 `;
 
+// The same approvals, given by a release that already reads state version 2: the fixture
+// was migrated by that release's own migrate command, which asks for a fresh packet
+// approval (profile-privacy); the candidate gives it again here, through the release code.
+const SEED_CURRENT = `
+import { Workspace, digest } from './plainhand/store.mjs';
+import { approveStandard, standardStatus } from './plainhand/standard.mjs';
+import { answersHash, packetIdentity, packetIsStale } from './plainhand/workflow.mjs';
+const workspace = new Workspace(process.cwd());
+const state = await workspace.load();
+const draft = ${JSON.stringify(MASTER_DRAFT)};
+state.standard = { ...(state.standard || {}), kind: 'master', draft, review: { passed: true, issues: [] }, createdAt: '2026-10-03T00:00:00.000Z', approvedHash: null, approvedAt: null, contextHash: null };
+approveStandard(state, '2026-10-04T12:00:00.000Z');
+const context = await workspace.context(state);
+state.standard.contextHash = context.hash;
+for (const job of state.jobs) {
+  job.contextHash = context.hash;
+  if (job.approvalReset?.from === 'approved') { job.stage = 'approved'; delete job.approvalReset; delete job.stale; }
+  // What this release records when it writes a packet, so the packet is current.
+  if (job.packet) { job.packetJobHash = digest([job.url, job.company, job.title, job.description]); job.packetAnswersHash = answersHash(job); }
+  if (job.stage === 'approved') job.approvedHash = packetIdentity(job);
+}
+await workspace.write('data/plainhand/workspace.json', JSON.stringify(state, null, 2) + '\\n');
+const after = await workspace.load();
+console.log(JSON.stringify({
+  version: after.version,
+  contextHash: context.hash,
+  stalePackets: after.jobs.filter(item => packetIsStale(item, context)).map(item => item.id),
+  standardStatus: standardStatus(after, context.hash),
+  standardApprovedHash: after.standard.approvedHash,
+  packetHashes: Object.fromEntries(after.jobs.map(item => [item.id, item.approvedHash || null])),
+}));
+`;
+
 // ── assertions shared by the "after" stops ──────────────────────
 
 async function expectRecords(server, { label, packetHash, storyKeys }) {
@@ -346,6 +399,103 @@ function expectNewRelease(view, { label }) {
   check(view.events.some(event => /master resume is still approved/.test(event.text)), `${label}: the candidate is told the master resume was kept`);
 }
 
+// ── same-schema releases: the real tags, one-command update and rollback ──
+
+// A same-schema update keeps every approval current: nothing about the candidate's
+// records changed, so nothing may ask for a fresh approval.
+function expectApprovedPacket(view, label) {
+  check(view.standardStatus === 'approved', `${label}: master resume approved`);
+  const pumps = view.jobs.find(item => item.id === 'job-pumps');
+  check(pumps.stage === 'approved' && !pumps.approvalReset && !pumps.stale, `${label}: packet approval current`, JSON.stringify({ stage: pumps.stage, approvalReset: pumps.approvalReset, stale: pumps.stale }));
+  check(view.answerBank[0].sourceKind === 'factual' && view.answerBank[0].verifiedAt === '2026-10-01', `${label}: reusable answer keeps its provenance`);
+}
+
+async function sameSchemaProof({ stateFile, fromSha, toSha, target, toVersion, fromVersion, seed, fileHashes, credentialsBefore, stateBytesBeforeUpdate, storyKeys }) {
+  const backupsRoot = path.join(candidate, 'data/plainhand/backups');
+  const migrationBackups = async () => (await readdir(backupsRoot).catch(() => [])).filter(name => name.startsWith('migrate-')).sort();
+  const migrationBackupsBefore = await migrationBackups();
+
+  phase(`One-command update ${FROM} → ${TO}`);
+  const updateRun = await candidateStep(`npm run update -- --version ${target} --offline`, () => run('npm', ['run', 'update', '--', '--version', target, '--offline'], { cwd: candidate, env: envFor() }));
+  check(new RegExp(`Plainhand ${toVersion.replace(/\./g, '\\.')} installed`).test(updateRun.stdout), 'the updater reports the new version', updateRun.stdout);
+  check(git(candidate, ['rev-parse', 'HEAD']) === toSha, `the code is the exact ${TO} commit`);
+  check(git(candidate, ['show', 'HEAD:VERSION']).split(/\s+/)[0] === toVersion, `the checkout reports ${toVersion}`);
+  const updateDir = (await readdir(backupsRoot)).filter(name => name.startsWith('update-')).sort().pop();
+  const updateRecord = JSON.parse(await readFile(path.join(backupsRoot, updateDir, 'UPDATE.json'), 'utf8'));
+  check(updateRecord.status === 'complete' && updateRecord.previousRef === fromSha && updateRecord.version === toVersion, 'the update record names both releases', JSON.stringify(updateRecord));
+  check(updateRecord.migration === null, 'a same-schema release records no state migration');
+  check(JSON.stringify(await migrationBackups()) === JSON.stringify(migrationBackupsBefore), 'the update made no migration backup');
+  check((await readFile(stateFile)).equals(stateBytesBeforeUpdate), 'the update left the workspace state file byte-identical');
+  for (const [file, hash] of Object.entries(fileHashes)) check(await hashFile(path.join(candidate, file)) === hash, `user file unchanged by the update: ${file}`);
+
+  phase(`Start ${TO} on the same workspace`);
+  let server = await startServer();
+  try {
+    check(!/Workspace state migrated/.test(server.log()), 'the new release starts without migrating', server.log().slice(0, 2000));
+    const afterNew = await expectRecords(server, { label: 'after update', packetHash: seed.packetHashes['job-pumps'], storyKeys });
+    expectApprovedPacket(afterNew, 'after update');
+    check(afterNew.settings?.roleOrder === 'recent', 'after update: role order setting kept');
+    // A change written by the new release must survive the rollback.
+    const autonomy = await call(server, 'settings/autonomy', { enabled: true, perDay: 3, minScore: 4 });
+    check(autonomy.status === 200 && autonomy.data?.perDay === 3, 'the new release saves a setting change');
+    const exported = await call(server, 'export');
+    check(exported.status === 200 && exported.data?.profile?.name === PROFILE.name && exported.data.jobs.some(item => item.id === 'job-pumps'), 'the workspace exports with its profile and applications');
+  } finally { await server.stop(); }
+  check(JSON.parse(await readFile(stateFile, 'utf8')).version === seed.version, `the state file stays at version ${seed.version}`);
+
+  phase(`Roll back ${TO} → ${FROM}`);
+  const rollback = await candidateStep('npm run rollback -- --offline', () => run('npm', ['run', 'rollback', '--', '--offline'], { cwd: candidate, env: envFor() }));
+  check(new RegExp(`Rolled back to Plainhand ${fromVersion.replace(/\./g, '\\.')}`).test(rollback.stdout), `the rollback reports ${fromVersion}`, rollback.stdout);
+  check(/workspace state\s+workspace state \d+ is already what/.test(rollback.stdout), 'the rollback leaves the same-schema state alone', rollback.stdout);
+  check(git(candidate, ['rev-parse', 'HEAD']) === fromSha, 'the code is the exact previous release commit');
+  check(JSON.parse(await readFile(stateFile, 'utf8')).version === seed.version, 'the rollback kept the state version');
+  check(JSON.stringify(await migrationBackups()) === JSON.stringify(migrationBackupsBefore), 'the rollback made no migration backup');
+
+  server = await startServer();
+  let restored;
+  try {
+    const autonomy = (await call(server, 'state')).data.settings?.autonomy;
+    check(autonomy?.perDay === 3, 'the previous release reads the change the new release wrote', JSON.stringify(autonomy));
+    const reverted = await call(server, 'settings/autonomy', { enabled: true, perDay: 2, minScore: 4 });
+    check(reverted.status === 200 && reverted.data?.perDay === 2, 'the previous release can still change the setting');
+    restored = await expectRecords(server, { label: 'after rollback', packetHash: seed.packetHashes['job-pumps'], storyKeys });
+    expectApprovedPacket(restored, 'after rollback');
+  } finally { await server.stop(); }
+  for (const [file, hash] of Object.entries(fileHashes)) check(await hashFile(path.join(candidate, file)) === hash, `user file unchanged after rollback: ${file}`);
+  const credentialsFinal = { codex: await hashTree(path.join(home, '.codex')), claude: await hashTree(path.join(home, '.claude')) };
+  check(JSON.stringify(credentialsFinal) === JSON.stringify(credentialsBefore), 'provider credential directories were untouched by the update and rollback');
+  return restored;
+}
+
+async function finish(restored, mode) {
+  const summary = {
+    from: FROM, to: TO, mode, work,
+    candidateSteps: candidateSteps.map(item => ({ step: item.label, ms: item.ms })),
+    candidateStepsTotalMs: candidateSteps.reduce((sum, item) => sum + item.ms, 0),
+    phases,
+    checks: checks.length,
+    counts: {
+      jobs: restored.jobs.length, contacts: restored.jobs.find(item => item.id === 'job-pumps').record.contacts.length,
+      stories: restored.conversation.length, writingSamples: restored.writingSamples.length, answers: restored.answerBank.length,
+      trackerRows: String(restored.tracker).split('\n').filter(line => /^\|\s*\d+\s*\|/.test(line)).length,
+      settings: { autonomy: restored.settings.autonomy },
+    },
+    totalMs: Date.now() - startedAll,
+  };
+  log('\n=== Candidate-side steps ===');
+  for (const item of candidateSteps) log(`  ${(item.ms / 1000).toFixed(1).padStart(6)} s  ${item.label}`);
+  log(`  ${(summary.candidateStepsTotalMs / 1000).toFixed(1).padStart(6)} s  total, including ${mode === 'same-schema' ? 'one install' : 'two installs'} and three starts`);
+  log(`\n${checks.length} checks passed in ${(summary.totalMs / 1000).toFixed(1)} s.`);
+  if (flags.json) log(JSON.stringify(summary));
+  const outDir = typeof flags.out === 'string' ? path.resolve(flags.out) : path.join(ROOT, 'output', 'u15-update');
+  await mkdir(outDir, { recursive: true });
+  await writeFile(path.join(outDir, 'proof.json'), JSON.stringify(summary, null, 2) + '\n');
+  log(`Summary written to ${path.relative(ROOT, path.join(outDir, 'proof.json'))}`);
+  if (!flags.keep) await rm(work, { recursive: true, force: true });
+  else log(`Kept ${work}`);
+  process.exit(0);
+}
+
 // ── main ────────────────────────────────────────────────────────
 
 try {
@@ -358,10 +508,16 @@ try {
   npmCache = process.env.npm_config_cache || path.join(os.homedir(), '.npm');
   const release = path.join(work, 'release.git'), releaseWork = path.join(work, 'release-work');
   const stateFile = path.join(candidate, 'data/plainhand/workspace.json');
-  const toSha = git(ROOT, ['rev-parse', TO]);
+  const toSha = git(ROOT, ['rev-parse', `${TO}^{commit}`]);
   const fromSha = git(ROOT, ['rev-parse', `${FROM}^{commit}`]);
   log(`U15 update proof — ${FROM} (${fromSha.slice(0, 12)}) → ${TO} (${toSha.slice(0, 12)})`);
   log(`Work directory: ${work}`);
+  const fromState = stateVersionAt(fromSha), toState = stateVersionAt(toSha);
+  const sameSchema = hasUpdater(fromSha) && fromState !== null && fromState === toState;
+  if (hasUpdater(fromSha) && !sameSchema) throw new Error(`${FROM} reads workspace state ${fromState} and ${TO} reads ${toState}. This proof covers the historical pre-updater migration (from a release before 1.2.0) and same-schema updates; a new state migration needs its own proof.`);
+  const toTag = git(ROOT, ['tag', '--list', TO]) === TO;
+  const target = toTag ? TO : toSha;
+  log(sameSchema ? `Same workspace state (version ${fromState}): real releases, one-command update and rollback, no migration.` : 'Previous release predates the updater: migration proof with synthetic releases.');
 
   // The release remote, with two synthetic releases on top of this branch. Only VERSION
   // differs, so the code under test is this branch. A branch already at 1.2.0 (the 1.2.0
@@ -372,15 +528,20 @@ try {
   git(release, ['config', 'gc.auto', '0']);
   git(release, ['config', 'receive.autogc', 'false']);
   git(work, ['clone', '--quiet', '--no-hardlinks', release, releaseWork]);
-  for (const tag of RELEASES) {
+  for (const tag of sameSchema ? [] : RELEASES) {
     await writeFile(path.join(releaseWork, 'VERSION'), `${tag.slice(1, -6)} # x-release-please-version\n`);
     git(releaseWork, ['add', 'VERSION']);
     git(releaseWork, ['-c', 'user.name=U15 Proof', '-c', 'user.email=proof@example.invalid', 'commit', '--quiet', '--allow-empty', '-m', `Release ${tag}`]);
     git(releaseWork, ['tag', tag]);
   }
-  git(releaseWork, ['push', '--quiet', 'origin', ...RELEASES]);
-  check(git(release, ['rev-parse', RELEASES[0]]) !== fromSha, 'the first synthetic release is a new commit');
-  check(git(release, ['show', `${RELEASES[0]}:VERSION`]).split(/\s+/)[0] === '1.2.0', 'the first release reports 1.2.0');
+  if (sameSchema) {
+    check(fromSha !== toSha, `${FROM} and ${TO} are different commits`);
+    check(git(release, ['rev-parse', `${target}^{commit}`]) === toSha, `the release remote carries ${TO}`);
+  } else {
+    git(releaseWork, ['push', '--quiet', 'origin', ...RELEASES]);
+    check(git(release, ['rev-parse', RELEASES[0]]) !== fromSha, 'the first synthetic release is a new commit');
+    check(git(release, ['show', `${RELEASES[0]}:VERSION`]).split(/\s+/)[0] === '1.2.0', 'the first release reports 1.2.0');
+  }
 
   // A candidate install already at the previous release.
   phase('Candidate install at the previous release');
@@ -404,7 +565,13 @@ try {
   }
   await mkdir(path.dirname(stateFile), { recursive: true });
   await writeFile(stateFile, JSON.stringify(STATE, null, 2) + '\n');
-  await writeFile(path.join(candidate, 'u15-seed.mjs'), SEED);
+  if (sameSchema) {
+    // The fixture is written in the historical shape and brought to this release's state
+    // version by the release's own migrate command, as a real install would have been.
+    const migrated = await candidateStep(`bring the fixture to ${FROM}'s state (npm run migrate)`, () => run('npm', ['run', 'migrate'], { cwd: candidate, env: envFor() }));
+    check(new RegExp(`Workspace state migrated 1 → ${fromState}`).test(migrated.stdout), `the fixture is at ${FROM}'s state version`, migrated.stdout);
+  }
+  await writeFile(path.join(candidate, 'u15-seed.mjs'), sameSchema ? SEED_CURRENT : SEED);
   const seed = JSON.parse(run(process.execPath, ['u15-seed.mjs'], { cwd: candidate, env: envFor() }).stdout.trim().split('\n').pop());
   await rm(path.join(candidate, 'u15-seed.mjs'));
   check(seed.standardStatus === 'approved', 'the seeded master resume is approved by the previous release');
@@ -424,6 +591,16 @@ try {
   // What the candidate's install holds immediately before the update. Starting Plainhand
   // writes a state revision of its own, so this is the file the migration must back up.
   const stateBytesBeforeUpdate = await readFile(stateFile);
+
+  if (sameSchema) {
+    check(seed.version === fromState, `the seeded state is at version ${fromState}`);
+    check(seed.stalePackets.length === 0, 'the seeded packet is current for the previous release', JSON.stringify(seed.stalePackets));
+    expectApprovedPacket(before.data, 'before update');
+    await finish(await sameSchemaProof({
+      stateFile, fromSha, toSha, target, toVersion: versionAt(toSha), fromVersion: versionAt(fromSha), seed, fileHashes, credentialsBefore, stateBytesBeforeUpdate,
+      storyKeys: before.data.conversation.map(message => message.key),
+    }), 'same-schema');
+  }
 
   // ── the update a v1.1.2 install documents: fetch the release, switch, install ──
   phase(`Update ${FROM} → ${RELEASES[0]} with the documented commands`);
@@ -531,32 +708,7 @@ try {
   const credentialsFinal = { codex: await hashTree(path.join(home, '.codex')), claude: await hashTree(path.join(home, '.claude')) };
   check(JSON.stringify(credentialsFinal) === JSON.stringify(credentialsBefore), 'provider credential directories were still untouched after rollback');
 
-  const summary = {
-    from: FROM, to: TO, work,
-    candidateSteps: candidateSteps.map(item => ({ step: item.label, ms: item.ms })),
-    candidateStepsTotalMs: candidateSteps.reduce((sum, item) => sum + item.ms, 0),
-    phases,
-    checks: checks.length,
-    counts: {
-      jobs: restored.jobs.length, contacts: restored.jobs.find(item => item.id === 'job-pumps').record.contacts.length,
-      stories: restored.conversation.length, writingSamples: restored.writingSamples.length, answers: restored.answerBank.length,
-      trackerRows: String(restored.tracker).split('\n').filter(line => /^\|\s*\d+\s*\|/.test(line)).length,
-      settings: { autonomy: restored.settings.autonomy },
-    },
-    totalMs: Date.now() - startedAll,
-  };
-  log('\n=== Candidate-side steps ===');
-  for (const item of candidateSteps) log(`  ${(item.ms / 1000).toFixed(1).padStart(6)} s  ${item.label}`);
-  log(`  ${(summary.candidateStepsTotalMs / 1000).toFixed(1).padStart(6)} s  total, including two installs and three starts`);
-  log(`\n${checks.length} checks passed in ${(summary.totalMs / 1000).toFixed(1)} s.`);
-  if (flags.json) log(JSON.stringify(summary));
-  const outDir = typeof flags.out === 'string' ? path.resolve(flags.out) : path.join(ROOT, 'output', 'u15-update');
-  await mkdir(outDir, { recursive: true });
-  await writeFile(path.join(outDir, 'proof.json'), JSON.stringify(summary, null, 2) + '\n');
-  log(`Summary written to ${path.relative(ROOT, path.join(outDir, 'proof.json'))}`);
-  if (!flags.keep) await rm(work, { recursive: true, force: true });
-  else log(`Kept ${work}`);
-  process.exit(0);
+  await finish(restored, 'migration');
 } catch (error) {
   console.error(`\n${error.message}`);
   if (work) console.error(`\nThe work directory was kept for inspection: ${work}`);

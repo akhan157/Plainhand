@@ -717,8 +717,36 @@ test('update-proof updates a populated install, migrates, and rolls back across 
   const summary = JSON.parse(await readFile(path.join(out, 'proof.json'), 'utf8'));
   assert.equal(summary.from, 'v1.1.2');
   assert.equal(summary.to, 'HEAD');
+  assert.equal(summary.mode, 'migration');
   assert.ok(summary.checks > 100);
   assert.equal(summary.counts.jobs, 2);
+  assert.ok(!existsSync(work), 'the work directory is removed after a pass');
+});
+
+const hasTags = (...tags) => tags.every(tag => { try { execFileSync('git', ['-C', ROOT, 'rev-parse', '--verify', '--quiet', `${tag}^{commit}`], { stdio: 'ignore' }); return true; } catch { return false; } });
+
+test('update-proof updates and rolls back a populated install between real same-schema releases', { skip: !hasTags('v1.4.2', 'v1.4.3') && 'release tags v1.4.2 and v1.4.3 are not in this clone' }, async () => {
+  const work = path.join(await dir('u15-same'), 'work');
+  const out = await dir('u15-same-out');
+  const proof = await runNode([script('update-proof.mjs'), '--from', 'v1.4.2', '--to', 'v1.4.3', '--work', work, '--out', out], { timeout: 600_000 });
+  assert.equal(proof.code, 0, proof.stdout.slice(-3000) + proof.stderr);
+  assert.match(proof.stdout, /Same workspace state \(version 2\)/);
+  assert.doesNotMatch(proof.stdout, /-proof/, 'no synthetic releases');
+  const summary = JSON.parse(await readFile(path.join(out, 'proof.json'), 'utf8'));
+  assert.equal(summary.mode, 'same-schema');
+  assert.deepEqual([summary.from, summary.to], ['v1.4.2', 'v1.4.3']);
+  assert.ok(summary.checks > 100);
+  assert.deepEqual(summary.candidateSteps.map(item => item.step), [
+    'install v1.4.2 dependencies (npm ci --offline)',
+    "bring the fixture to v1.4.2's state (npm run migrate)",
+    'npm run update -- --version v1.4.3 --offline',
+    'npm run rollback -- --offline',
+  ]);
+  assert.equal(summary.counts.jobs, 2);
+  assert.equal(summary.counts.contacts, 1);
+  assert.equal(summary.counts.stories, 4);
+  assert.equal(summary.counts.trackerRows, 2);
+  assert.deepEqual(summary.counts.settings.autonomy, { enabled: true, perDay: 2, minScore: 4 });
   assert.ok(!existsSync(work), 'the work directory is removed after a pass');
 });
 
