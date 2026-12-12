@@ -172,6 +172,12 @@ async function main() {
       const job = { id: `dry-${portal}`, ...posting };
       const fields = await browser.open(job, true);
       const observation = await browser.status(job.id);
+      const challenge = observation.state === 'challenge' && documentChallenge(watched.documents);
+      if (challenge) {
+        results.push({ portal, posting, opened: false, challenge, error: observation.message, seconds: (Date.now() - started) / 1000 });
+        console.log(`${portal}: verification required (HTTP ${challenge.httpStatus})`);
+        continue;
+      }
       const answers = suggestFormAnswers(fields, profile, packet, { bank: [] });
       const check = presubmitCheck({ fields, answers, profile });
       const reasons = {};

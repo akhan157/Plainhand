@@ -711,7 +711,14 @@ test('Workday behind Cloudflare: the challenge is recorded as a bot check and it
   const { runtime, requests } = await workdayRuntime({ challenge: true, watch: launch => (watched = watchDocuments(launch)) });
   const job = { id: 'wd-challenge', url: WORKDAY_APPLY };
   try {
-    await assert.rejects(runtime.open(job, true), /No supported form fields/);
+    await runtime.open(job, true);
+    const status = await runtime.status(job.id);
+    assert.equal(status.state, 'challenge');
+    assert.match(status.message, /usual browser/);
+    const { page } = runtime.sessions.get(job.id);
+    await page.route(WORKDAY_APPLY, route => route.fulfill({ contentType: 'text/html', body: WORKDAY_SIGN_IN }));
+    await page.reload();
+    assert.equal((await runtime.status(job.id)).state, 'login');
   } finally { await runtime.closeAll(); }
   const challenge = documentChallenge(watched.documents);
   assert.deepEqual({ ...challenge, url: undefined }, { vendor: 'cloudflare', httpStatus: 429, mitigated: 'challenge', ray: 'synthetic-EWR', url: undefined });

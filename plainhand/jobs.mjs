@@ -657,7 +657,14 @@ export async function sentObservation(page, root, read = null, { attempted = fal
     evidence: { lines: found.evidence, applicationId: found.applicationId, url: where },
   };
 }
+// A portal can serve a verification page with no visible text or form controls.
+// Track only the current top-level document so a normal reload clears the notice.
+const verificationPages = new WeakSet();
+
 export async function browserObservation(page, fields = [], jobRoot = null, linkUrl = null, { detectSent = false, attempted = false } = {}) {
+  if (verificationPages.has(page)) {
+    return { state: 'challenge', message: 'The employer needs to verify your browser. Open the original posting in your usual browser and continue there. You can copy your answers from Plainhand.' };
+  }
   let root = jobRoot || (() => { try { return portalRoot(page.url()); } catch { return null; } })();
   if (detectSent && !fields.length) { const sent = await sentObservation(page, root, null, { attempted }); if (sent) return sent; }
   const left = { state: 'unsupported', message: 'The application left the supported hiring portal.' };
@@ -973,7 +980,7 @@ export class ApplicationBrowser {
     const session = this.sessions.get(job.id);
     if (!session || session.handedOff) throw new Error(HANDED_OVER);
     const current = await this.status(job.id);
-    if (current.state !== 'challenge') return current;
+    if (current.state !== 'challenge' || verificationPages.has(session.page)) return current;
     const hasTurnstile = session.page.frames().some(f => isTurnstileFrameUrl(f.url()));
     if (hasTurnstile) {
       const turnstileOutcome = await solveTurnstile(session.page);
@@ -1137,6 +1144,11 @@ export class ApplicationBrowser {
       });
       await guardBrowser(context, root);
       const page = await context.newPage();
+      page.on('response', response => {
+        if (!response.request().isNavigationRequest() || response.frame() !== page.mainFrame()) return;
+        if (response.headers()['cf-mitigated'] === 'challenge') verificationPages.add(page);
+        else verificationPages.delete(page);
+      });
       await page.goto(job.url, { waitUntil: 'domcontentloaded', timeout: 30000 });
       await page.locator('h1').first().waitFor({ timeout: 5000 }).catch(() => {});
       // A Greenhouse board link the employer redirects to its own careers page for the
@@ -1155,7 +1167,7 @@ export class ApplicationBrowser {
         await new Promise(resolve => setTimeout(resolve, 750));
         fields = await fieldsOn(page);
       }
-      if (!fields.length) {
+      if (!fields.length && !verificationPages.has(page)) {
         const applyLinks = await page.locator('a[href]').evaluateAll(nodes => nodes.filter(n => /apply/i.test(n.innerText) && /\/apply(?:[/?#]|$)/.test(n.href)).map(n => n.href));
         const next = applyLinks.find(url => portalFrame(url, root));
         if (next) { await page.goto(next, { waitUntil: 'domcontentloaded', timeout: 30000 }); fields = await fieldsOn(page); }
@@ -1176,7 +1188,7 @@ export class ApplicationBrowser {
         observation = await browserObservation(page, fields, root);
         if (fields.length) break;
       }
-      if (!fields.length && observation.state !== 'navigating') {
+      if (!fields.length && !['navigating', 'challenge', 'login'].includes(observation.state)) {
         const navigation = await navigationSnapshot(page, url => portalFrame(url, root));
         if (navigation.controls.length) observation = { state: 'navigating', message: 'Application controls found. Autofill can navigate to the form.' };
       }
