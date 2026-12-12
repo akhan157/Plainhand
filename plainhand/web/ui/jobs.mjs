@@ -145,10 +145,11 @@ export function usePosting(job, setJob, setReading, setNote) {
   const latest = useRef(job);
   latest.current = job;
   const pending = useRef(null);
-  const automatic = useRef(new Set());
+  const automatic = useRef(new Set(job.lookupFields || []));
+  useEffect(() => () => { pending.current = null; }, []);
   const [error, setError] = useState('');
   function patch(fields) {
-    latest.current = { ...latest.current, ...fields };
+    latest.current = { ...latest.current, ...fields, lookupFields: [...automatic.current] };
     setJob(latest.current);
   }
   const set = key => value => {
@@ -196,7 +197,8 @@ export function usePosting(job, setJob, setReading, setNote) {
       setError('Enter the missing company or role below the link, then save again.');
       return null;
     }
-    return latest.current;
+    const { lookupFields, ...posting } = latest.current;
+    return posting;
   }
   return { set, readPosting, resolvePosting, error, setError };
 }

@@ -35,7 +35,7 @@ async function assertCleanA11yAndLayout(page, label) {
     layout.scrollW <= layout.clientW + 1,
     `${label}: horizontal overflow detected (${layout.scrollW} > ${layout.clientW})`,
   );
-  const axe = await new AxeBuilder({ page }).withTags(['wcag2a', 'wcag2aa']).analyze();
+  const axe = await new AxeBuilder({ page }).withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa']).analyze();
   const severe = axe.violations.filter(v => ['critical', 'serious'].includes(v.impact));
   assert.deepEqual(
     severe.map(v => `${v.id}: ${v.help}`),

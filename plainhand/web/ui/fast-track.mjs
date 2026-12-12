@@ -28,9 +28,9 @@ export function FastTrackDialog() {
     descriptionUrl: '',
     description: '',
   });
-  const name = draft.name ?? '';
-  const resume = draft.resume ?? '';
-  const contact = draft.contact || { email: '', phone: '', location: '', links: '' };
+  const name = hasResume && state.profile.name?.trim() ? state.profile.name : draft.name ?? '';
+  const resume = hasResume ? state.profile.resume : draft.resume ?? '';
+  const contact = hasResume ? state.profile : draft.contact;
   const job = draft.job || { url: '', company: '', title: '', location: '' };
   const { url, company, title } = job;
   const descriptionUrl = draft.descriptionUrl || '';
@@ -38,7 +38,6 @@ export function FastTrackDialog() {
   const patchDraft = patch => setDraft(prev => ({ ...prev, ...patch }));
   const setName = v => patchDraft({ name: v });
   const setResume = v => patchDraft({ resume: v });
-  const setContact = v => patchDraft({ contact: v });
   const setJob = v => setDraft(prev => ({ ...prev, job: typeof v === 'function' ? v(prev.job || { url: '', company: '', title: '', location: '' }) : v }));
   const setDescriptionUrl = v => patchDraft({ descriptionUrl: v });
   const setDescription = v => patchDraft({ description: v });

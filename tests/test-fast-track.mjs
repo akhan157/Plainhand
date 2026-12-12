@@ -86,6 +86,9 @@ test('unreadable link stays editable, then a changed URL discards the previous p
     await url.fill('https://example.org/one');
     await url.press('Tab');
     await page.waitForFunction(() => document.querySelector('#ft-company').value === 'Northstar Robotics');
+    await page.keyboard.press('Escape');
+    await page.getByRole('button', { name: 'Try one job now' }).click();
+    assert.equal(await dialog.locator('#ft-company').inputValue(), posting.company);
     await url.fill('https://example.org/two');
     await url.press('Enter');
     await dialog.getByRole('alert').waitFor({ timeout: 3000 });
