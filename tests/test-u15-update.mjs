@@ -218,7 +218,7 @@ test('a migration backs up the exact state file first, journals it, and rollback
 test('an unreadable or newer state is refused, and nothing is written', async () => {
   const corrupt = memoryWorkspace();
   await corrupt.write('data/plainhand/workspace.json', '{ not json');
-  await assert.rejects(migrateWorkspace(corrupt), error => error instanceof MigrationError && /not readable JSON/.test(error.message));
+  await assert.rejects(migrateWorkspace(corrupt), error => error instanceof MigrationError && /workspace file could not be read, so nothing was changed/.test(error.message));
   assert.equal(await corrupt.read('data/plainhand/workspace.json'), '{ not json');
 
   const newer = memoryWorkspace({ ...legacyState(), version: STATE_VERSION + 1 });

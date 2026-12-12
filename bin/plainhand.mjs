@@ -4,7 +4,7 @@
 // a git checkout), installs Chromium once when needed, starts the local server
 // and opens the browser. No clone, no npm setup, no terminal beyond this.
 import { spawn, spawnSync } from 'node:child_process';
-import { closeSync, existsSync, linkSync, readFileSync, renameSync, unlinkSync } from 'node:fs';
+import { closeSync, existsSync, linkSync, readFileSync, renameSync, statSync, unlinkSync } from 'node:fs';
 import { mkdir } from 'node:fs/promises';
 import net from 'node:net';
 import os from 'node:os';
@@ -274,6 +274,9 @@ if ((flags.has('--background') || process.env.PLAINHAND_DEFAULT_BACKGROUND === '
   let log;
   try { log = openPrivateLog(LOG_FILE, { root: dataRoot }); }
   catch (error) { console.error(`Plainhand could not open its log: ${error.message}`); process.exit(1); }
+  // Where this start's notes begin in the log, so a failure can quote its own reason.
+  let logStart = 0;
+  try { logStart = statSync(LOG_FILE).size; } catch { /* a new log */ }
   const background = spawn(process.execPath, serverArgs, { cwd: serverCwd, stdio: ['ignore', log, log], detached: true, windowsHide: true, env: childEnv });
   closeSync(log);
   let exited = null;
@@ -284,6 +287,13 @@ if ((flags.has('--background') || process.env.PLAINHAND_DEFAULT_BACKGROUND === '
     await new Promise(resolve => setTimeout(resolve, 250));
   }
   if (exited !== null || !(await isPlainhand(chosenPort))) {
+    // The server's own one-line reason ("Plainhand could not start: ..."), when it wrote one.
+    let reason = null;
+    try {
+      const notes = readFileSync(LOG_FILE).subarray(logStart).toString('utf8');
+      reason = notes.split(/\r?\n/).filter(line => /^Plainhand could not start\b/.test(line)).at(-1) || null;
+    } catch { /* no log to read */ }
+    if (reason) console.error(reason);
     console.error('Plainhand did not start. Its notes are in this file, which you can send when asking for help:');
     console.error(`  ${LOG_FILE}`);
     process.exit(1);

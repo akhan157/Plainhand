@@ -94,6 +94,7 @@ const benchmarkOptIn = {
   'benchmark-judge.mjs': 'Needs --judge <provider> and an evaluation evidence directory; makes real model calls.',
   'benchmark-status.mjs': 'Read-only report over output/; it runs nothing.',
   'benchmark-suite.mjs': 'This runner.',
+  'release-readiness.mjs': 'Per-journey release verdicts: installs Plainhand into isolated fake users with the real installer (downloads Node.js and npm packages) and reruns journey suites; run on demand (npm run benchmark:release).',
 };
 const benchmarkFiles = (await readdir(path.join(root, 'benchmarks'))).filter(name => name.endsWith('.mjs')).sort();
 const unregistered = benchmarkFiles.filter(name => !Object.values(benchmarkRuns).includes(name) && !benchmarkOptIn[name]);

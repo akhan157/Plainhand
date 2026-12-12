@@ -301,7 +301,7 @@ test('canceling a running prepare during its final check leaves no packet that c
     assert.equal(job.approvedHash, null);
     assert.notEqual(job.stage, 'packet-ready');
     assert.equal(await app.workspace.read(`output/packet-${preparing}.json`), '', 'no packet file is written after cancellation');
-    await assert.rejects(ui(app, 'packet.approve', { jobId: preparing }), /regenerated/);
+    await assert.rejects(ui(app, 'packet.approve', { jobId: preparing }), /no application packet yet\. Choose the role, then press Prepare application/);
     assert.equal(taskOf(state, queued).status, 'complete', 'the queued item still runs after the cancel');
     assert.ok(jobOf(state, other).evaluation);
   } finally {

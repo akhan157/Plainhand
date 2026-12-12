@@ -256,6 +256,33 @@ async function backupBeforeMigration(workspace, raw, { from, to, steps, at, appV
   return directory;
 }
 
+// A copy of the state file as it was when Plainhand last started cleanly. Plainhand writes
+// its state atomically, so it is rarely needed; when the file is damaged anyway (a disk
+// problem, a sync tool, a hand edit) this copy is what the start-up message points to,
+// instead of a backups folder that may hold no copy of the state at all.
+export const LAST_START_COPY = `${MIGRATION_BACKUP_ROOT}/workspace-last-start.json`;
+const shown = (workspace, relative) => (workspace.root ? path.join(workspace.root, ...relative.split('/')) : relative);
+
+async function unreadableStateMessage(workspace) {
+  const file = shown(workspace, STATE_FILE);
+  const copy = await readRaw(workspace, LAST_START_COPY).catch(() => null);
+  let usable = false;
+  try { usable = copy !== null && Boolean(JSON.parse(copy)); } catch { usable = false; }
+  if (usable) {
+    return `your workspace file could not be read, so nothing was changed: ${file}. A copy from the last time Plainhand started is in ${shown(workspace, LAST_START_COPY)}. Replace the damaged file with that copy, then start Plainhand again. Anything you did after that start is not in the copy.`;
+  }
+  return `your workspace file could not be read, so nothing was changed: ${file}. If ${shown(workspace, MIGRATION_BACKUP_ROOT)} holds a backup of it, put that in its place and start Plainhand again; otherwise ask for help and include this message.`;
+}
+
+// Called once Plainhand has read the state file at start. Keeps the copy above current.
+export async function saveLastStartCopy(workspace) {
+  const raw = await readRaw(workspace, STATE_FILE);
+  if (raw === null) return false;
+  try { JSON.parse(raw); } catch { return false; }
+  await workspace.write(LAST_START_COPY, raw);
+  return true;
+}
+
 // Called on start. Returns { status }: 'empty' (no workspace yet), 'current', or 'migrated'.
 // Throws MigrationError, and writes nothing, when the state is unreadable, newer than this
 // code, or has no migration path.
@@ -264,7 +291,7 @@ export async function migrateWorkspace(workspace, { at = new Date().toISOString(
   if (raw === null) return { status: 'empty', version: null, from: null, to: STATE_VERSION, steps: [], backup: null };
   let state;
   try { state = JSON.parse(raw); }
-  catch { throw new MigrationError('Your workspace state file is not readable JSON. Plainhand will not touch it; restore data/plainhand/workspace.json from a backup in data/plainhand/backups.'); }
+  catch { throw new MigrationError(await unreadableStateMessage(workspace)); }
   const from = stateVersionOf(state);
   if (from === STATE_VERSION) return { status: 'current', version: from, from, to: from, steps: [], backup: null };
   if (from > STATE_VERSION) throw new MigrationError(`This workspace was written by Plainhand state version ${from}, but this copy understands ${STATE_VERSION}. Update Plainhand instead of starting an older copy against it.`);

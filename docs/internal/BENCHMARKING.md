@@ -110,7 +110,7 @@ Opt-in tests are `tests/test-*-live.mjs` and `tests/test-plainhand-ats-observe.m
 the installed Whisper/ONNX model checks. Those need `npm run setup:captcha`, a local
 grid classifier and `PLAINHAND_TEST_AUDIO`. A missing prerequisite makes them fail;
 they never skip.
-Opt-in benchmarks are `benchmark-real-sites.mjs` (network), `benchmark-review-quality.mjs`
+Opt-in benchmarks are `release-readiness.mjs` (installs into fake users; see **Release readiness**), `benchmark-real-sites.mjs` (network), `benchmark-review-quality.mjs`
 and `benchmark-judge.mjs` (real model calls) and `benchmark-status.mjs` (read-only report).
 The Docker variants of the hosted render smoke (in `node:22-bookworm-slim`) and the
 encrypted backup smoke run only in the CI cloud job; the cloud lane runs the same trace
@@ -209,6 +209,65 @@ CI locks floors a few points below the CI numbers: `--min-line-coverage 88` on t
 job (91.26% on `d98c930`) and `--min-line-coverage 52` on the cloud job, which requires
 Postgres (55.32% on `d98c930`, 55.28% on `bf7b1f1`). Raise a
 floor when coverage rises for good; don't lower one to pass a regression.
+
+## Release readiness (per journey)
+
+`npm run benchmark:release` (`benchmarks/release-readiness.mjs`) answers a different
+question from the suite: can a first-time, non-technical person reach a correct filled
+form for review unaided, and recover and come back without losing work? It reports one
+verdict per shipped journey (install, first run, reinstall, update and rollback, crash
+recovery, AI failures, resume variants, discovery, evaluation, low-score override,
+tailoring, approval, apply in the app browser, the packaged extension, tracking,
+interrupted work, out-of-order steps and retries, workspace transfer, never submitting,
+the manual kit, and the web lane's screens). Journeys, requirements and checks are in
+`benchmarks/lib/release-journeys.mjs`.
+
+```sh
+npm run benchmark:release -- --baseline latest        # everything, compared with the newest release tag
+node benchmarks/release-readiness.mjs --list           # journeys → requirements → checks, runs nothing
+node benchmarks/release-readiness.mjs --only suites    # just the journey suites on this checkout
+node benchmarks/release-readiness.mjs --only installed --baseline v1.4.2 --journeys J04
+```
+
+Verdicts. A requirement passes only when every check behind it ran here and passed. It is
+**unverified** when a check could not run here (CI-only macOS/Windows jobs, live accounts or
+sites, the web lane's UX review), when it was not selected, or when a test file skipped
+tests. A journey is the worst of its requirements (fail > unverified > pass), and a
+registry entry pointing at a missing test file stops the run. Nothing is green by default.
+
+Check kinds and how real they are (each check in the report says which):
+
+| Kind | What runs | Real | Stand-in |
+| --- | --- | --- | --- |
+| `node:<file>` | `tests/<file>.mjs` alone under `node --test` | product code in-process | AI fixture function; local fixture sites |
+| `bench:<name>` | an offline benchmark with `--out` | controlled benchmark | fictional candidate, local forms |
+| `installed:<name>` | the README installer into a fake HOME, then the launcher, API and page | installer, launcher, server, Chromium, Node.js and npm downloads | a stand-in `claude` program; employer pages are local fixtures on their real hostnames |
+| `ci:<workflow>:<job>` | listed only | — | runs in GitHub Actions on macOS/Windows |
+| `live:<what>` | listed only | — | needs real accounts, real money or real employer sites |
+
+Installed checks. The candidate is archived from this checkout (tracked files, with
+uncommitted edits, via `git stash create`, which touches no branch, index or stash entry)
+and served to the unchanged `install.sh` by a `curl` stand-in
+(`benchmarks/lib/fake-user.mjs`) that answers only GitHub's tarball and latest-release
+URLs; every other URL goes to the real `curl`. Each fake user has its own HOME under the OS
+temp folder, never sees the developer's `~/.local/bin`, `~/.plainhand` or `PLAINHAND_*`
+settings, and is deleted afterwards unless `--keep`. The npm cache and Playwright's browser
+folder are shared to save downloads (recorded in the report). With `--baseline <tag>` every
+installed check also runs on that public release (byte-identical to GitHub's tarball when
+the tag matches), and `installed:update` installs it, completes the first-run journey, runs
+`plainhand update --version main` to the candidate, checks the work survived, then
+`plainhand rollback` and checks again. The API scenarios
+(`benchmarks/lib/installed-scenarios.mjs`) kill Plainhand mid-task, switch the stand-in AI
+between working, missing, signed-out, limited, offline, overloaded and unreadable, take
+steps out of order, retry, and override a low score.
+
+Evidence goes to `output/release-readiness-<date>-<id>/`: `README.md` (versions, a journey
+table with the baseline column, every requirement and check with its evidence link, how
+real it was and the exact command to reproduce it), `results.json`, per-test TAP under
+`suites/`, benchmark output under `benchmarks/`, installed logs, screenshots, scenario
+checks and the archived tarballs under `installed/` and `tarballs/`. The exit code is 1 when
+any journey fails; unverified journeys are reported, not hidden.
+`.github/workflows/release-readiness.yml` runs it on demand and weekly.
 
 ## CI
 
