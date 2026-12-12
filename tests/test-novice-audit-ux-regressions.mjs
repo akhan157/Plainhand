@@ -201,9 +201,13 @@ test('novice UX regressions: hierarchy, draft recovery, inline errors, routing, 
     await assertCleanA11yAndLayout(page, 'jobs-apply-desktop');
 
     // 7. A11y across Applications, Insights, Usage, Profile, Workspace, Help, Extension Connect
-    for (const view of ['applications', 'insights', 'usage', 'profile', 'workspace', 'help']) {
+    await page.getByRole('button', { name: 'Close panel' }).click();
+    await page.locator('.job-panel').waitFor({ state: 'hidden' });
+    const views = ['home', 'jobs', 'campaigns', 'applications', 'insights', 'usage', 'activity', 'profile', 'connections', 'workspace', 'help'];
+    for (const view of views) {
       await page.goto(base + '/#' + view);
-      await page.waitForSelector('h1');
+      await page.locator('a[aria-current="page"][href="#' + view + '"]').first().waitFor({ state: 'attached' });
+      await page.locator('main h1').waitFor();
       await assertCleanA11yAndLayout(page, `${view}-desktop`);
     }
 
@@ -215,9 +219,10 @@ test('novice UX regressions: hierarchy, draft recovery, inline errors, routing, 
 
     // 8. Phone viewport (390x844): zero overflow and zero critical/serious axe violations
     await page.setViewportSize({ width: 390, height: 844 });
-    for (const view of ['home', 'jobs', 'applications', 'connections', 'help']) {
+    for (const view of views) {
       await page.goto(base + '/#' + view);
-      await page.waitForSelector('h1');
+      await page.locator('a[aria-current="page"][href="#' + view + '"]').first().waitFor({ state: 'attached' });
+      await page.locator('main h1').waitFor();
       if (await page.locator('.context.sheet').isVisible().catch(() => false)) {
         await page.keyboard.press('Escape');
       }

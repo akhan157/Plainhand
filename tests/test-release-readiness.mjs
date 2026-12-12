@@ -59,7 +59,7 @@ test('a journey whose checks did not run is reported unverified, never pass', as
 test('CI-only and live requirements keep a journey unverified', async () => {
   const out = await mkdtemp(path.join(os.tmpdir(), 'plainhand-rr-'));
   try {
-    const run = spawnSync(process.execPath, ['benchmarks/release-readiness.mjs', '--journeys', 'J21', '--only', 'installed', '--out', out, '--json'], { cwd: ROOT, encoding: 'utf8', timeout: 60000 });
+    const run = spawnSync(process.execPath, ['benchmarks/release-readiness.mjs', '--journeys', 'J14', '--only', 'installed', '--out', out, '--json'], { cwd: ROOT, encoding: 'utf8', timeout: 60000 });
     assert.equal(run.status, 0, run.stderr);
     const report = JSON.parse(await readFile(path.join(out, 'results.json'), 'utf8'));
     const live = report.journeys[0].requirements.flatMap(r => r.checks).find(c => c.id.startsWith('live:'));

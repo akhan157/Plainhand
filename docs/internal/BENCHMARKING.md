@@ -219,7 +219,7 @@ verdict per shipped journey (install, first run, reinstall, update and rollback,
 recovery, AI failures, resume variants, discovery, evaluation, low-score override,
 tailoring, approval, apply in the app browser, the packaged extension, tracking,
 interrupted work, out-of-order steps and retries, workspace transfer, never submitting,
-the manual kit, and the web lane's screens). Journeys, requirements and checks are in
+the manual kit, and desktop and phone screens). Journeys, requirements and checks are in
 `benchmarks/lib/release-journeys.mjs`.
 
 ```sh
@@ -231,7 +231,7 @@ node benchmarks/release-readiness.mjs --only installed --baseline v1.4.2 --journ
 
 Verdicts. A requirement passes only when every check behind it ran here and passed. It is
 **unverified** when a check could not run here (CI-only macOS/Windows jobs, live accounts or
-sites, the web lane's UX review), when it was not selected, or when a test file skipped
+sites), when it was not selected, or when a test file skipped
 tests. A journey is the worst of its requirements (fail > unverified > pass), and a
 registry entry pointing at a missing test file stops the run. Nothing is green by default.
 
