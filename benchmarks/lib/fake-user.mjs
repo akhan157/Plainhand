@@ -35,7 +35,7 @@ export function archiveCommit({ repo, commit, dir, ref }) {
   return { ref, sha, file };
 }
 
-const curlShim = realCurl => `#!/bin/sh
+const curlShim = `#!/bin/sh
 # Release-readiness benchmark stand-in for curl (benchmarks/lib/fake-user.mjs).
 log="\${PLAINHAND_FAKE_CURL_LOG:-/dev/null}"
 if [ "\${PLAINHAND_FAKE_OFFLINE:-}" = 1 ]; then
@@ -64,22 +64,18 @@ case "$url" in
     exit 0 ;;
 esac
 echo "passthrough $url" >> "$log"
-exec ${JSON.stringify(realCurl)} "$@"
+exec "$PLAINHAND_REAL_CURL" "$@"
 `;
-
-function which(command) {
-  try { return execFileSync('sh', ['-c', `command -v ${command}`], { encoding: 'utf8' }).trim() || null; } catch { return null; }
-}
 
 // Creates a fake user. `tarballs` is the shared folder of archived refs; `latest` is the
 // tag the shim reports as the newest GitHub release.
 export async function createFakeUser({ name = 'user', tarballs, latest = null, base = os.tmpdir(), shell = '/bin/bash' } = {}) {
-  const realCurl = which('curl');
-  if (!realCurl) throw new Error('curl is not installed; install.sh needs it.');
+  const realCurl = execFileSync('sh', ['-c', 'command -v curl || true'], { encoding: 'utf8' }).trim();
+  if (!path.isAbsolute(realCurl)) throw new Error('curl is not installed on an absolute PATH; install.sh needs it.');
   const home = await mkdtemp(path.join(base, `plainhand-fake-${name}-`));
   const shimDir = path.join(home, '.fake-bin');
   await mkdir(shimDir, { recursive: true });
-  await writeFile(path.join(shimDir, 'curl'), curlShim(realCurl));
+  await writeFile(path.join(shimDir, 'curl'), curlShim);
   await chmod(path.join(shimDir, 'curl'), 0o755);
   const curlLog = path.join(home, 'fake-curl.log');
   await writeFile(curlLog, '');
@@ -106,6 +102,7 @@ export async function createFakeUser({ name = 'user', tarballs, latest = null, b
         PATH: [shimDir, ...kept].join(path.delimiter),
         PLAINHAND_FAKE_TARBALLS: tarballs,
         PLAINHAND_FAKE_CURL_LOG: curlLog,
+        PLAINHAND_REAL_CURL: realCurl,
         ...(this.latest ? { PLAINHAND_FAKE_LATEST: this.latest } : {}),
         npm_config_update_notifier: 'false',
         ...extra,

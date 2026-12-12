@@ -427,7 +427,7 @@ await writeFile(path.join(evidence, 'results.json'), JSON.stringify(report, null
 
 // ── README ───────────────────────────────────────────────────────────────────
 const icon = { pass: 'PASS', fail: 'FAIL', unverified: 'UNVERIFIED' };
-const cell = text => String(text ?? '').replace(/\|/g, '\\|').replace(/\n/g, ' ');
+const cell = text => String(text ?? '').replace(/[\\|]/g, '\\$&').replace(/[\r\n]+/g, ' ');
 const lines = [
   '# Release readiness', '',
   `Status: **${icon[report.status]}** (${report.summary.candidate.pass} pass, ${report.summary.candidate.unverified} unverified, ${report.summary.candidate.fail} fail of ${report.journeys.length} journeys)`, '',
