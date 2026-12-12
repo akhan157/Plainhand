@@ -31,6 +31,7 @@ import { parseTap, skipCountMatches } from './lib/suite-tools.mjs';
 import { archiveCommit, createFakeUser, installWithReadmeLine, runAs, showFile } from './lib/fake-user.mjs';
 import { SCENARIOS } from './lib/installed-scenarios.mjs';
 import { BENCHMARKS, CI_CHECKS, INSTALLED, JOURNEYS, LIVE_CHECKS, NOT_SHIPPED, OWNERS } from './lib/release-journeys.mjs';
+import { cleanMachinePath } from '../tests/helpers/clean-machine-path.mjs';
 import { startSiteFixtures } from '../plainhand/test-site-fixtures.mjs';
 
 const ROOT = fileURLToPath(new URL('../', import.meta.url));
@@ -191,15 +192,10 @@ async function freshUser(name, latest) {
   fakeUsers.push(user);
   return user;
 }
-// Every fake user's PATH: the shim first, then the system without the developer's Node.js
-// (so the installer downloads its own, as on a person's computer).
-// A system folder (/usr/bin) is kept even when it holds a Node.js: a Linux person may
-// have one, and the installer then uses it when it is new enough.
-const nodeDirs = new Set([path.dirname(process.execPath)]);
-const SYSTEM = new Set(['/usr/bin', '/bin', '/usr/local/bin']);
+// Hide system Node.js before installing as well as when launching the app.
+let withoutNode;
 function cleanPathEnv(user) {
-  const PATH = user.env().PATH.split(path.delimiter).filter(dir => !nodeDirs.has(dir) && (SYSTEM.has(dir) || !existsSync(path.join(dir, 'node')))).join(path.delimiter);
-  return { PATH, ...sharedCaches };
+  return { PATH: withoutNode(user.env().PATH), ...sharedCaches };
 }
 function installerOf(versionKey) {
   // The report directory can contain scripts from an earlier run.
@@ -382,6 +378,7 @@ if (runInstalled && installedChecks.length) {
   await mkdir(tarballs, { recursive: true });
   workBase = await mkdtemp(path.join(os.tmpdir(), 'plainhand-release-readiness-'));
   try {
+    withoutNode = cleanMachinePath(workBase);
     if (baseline) await installedForVersion('baseline');
     await installedForVersion('candidate');
     await updateCheck();
