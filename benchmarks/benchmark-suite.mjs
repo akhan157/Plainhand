@@ -179,7 +179,8 @@ if (selected('core')) {
   // A stale extension/vendor bundle fails this job and so the suite result (and CI);
   // the remaining jobs still run.
   nodeJob('extension-vendor', ['scripts/build-extension.mjs', '--check'], { timeout: 2 * MINUTE });
-  nodeTests('core', coreFiles.map(name => 'tests/' + name));
+  // Instrumented browser tests share a serial runner and can exceed 30 minutes on CI.
+  nodeTests('core', coreFiles.map(name => 'tests/' + name), { timeout: (options.coverage ? 50 : 30) * MINUTE });
   const goCover = options.coverage ? ['-coverprofile=' + path.join(evidence, 'go.cover')] : [];
   jobs.push({ id: 'go', lane: jobLane, command: 'go', args: ['test', ...goCover, './...'], cwd: path.join(root, 'dashboard') });
 }
