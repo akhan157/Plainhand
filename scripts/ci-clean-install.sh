@@ -31,15 +31,19 @@ mirror_of() {
   done
   printf '%s\n' "$m"
 }
-CLEAN=$(printf '%s' "$PATH" | tr ':' '\n' | while IFS= read -r dir; do
-  [ -n "$dir" ] || continue
-  [ "$dir" = "$BIN" ] || [ "$dir" = "$BIN/" ] && continue
-  if [ -x "$dir/node" ] || [ -x "$dir/nodejs" ]; then
-    case "$dir" in /usr/bin|/bin|/usr/local/bin|/usr/sbin|/sbin) mirror_of "$dir" ;; esac
-    continue
-  fi
-  printf '%s\n' "$dir"
-done | paste -sd: -)
+# macOS /bin/sh can parse the case pattern's ')' as the end of $(...).
+clean_dirs() {
+  while IFS= read -r dir; do
+    [ -n "$dir" ] || continue
+    if [ "$dir" = "$BIN" ] || [ "$dir" = "$BIN/" ]; then continue; fi
+    if [ -x "$dir/node" ] || [ -x "$dir/nodejs" ]; then
+      case "$dir" in /usr/bin|/bin|/usr/local/bin|/usr/sbin|/sbin) mirror_of "$dir" ;; esac
+      continue
+    fi
+    printf '%s\n' "$dir"
+  done
+}
+CLEAN=$(printf '%s\n' "$PATH" | tr ':' '\n' | clean_dirs | paste -sd: -)
 if env PATH="$CLEAN" sh -c 'command -v node >/dev/null 2>&1'; then
   echo "Node.js is still on PATH; the machine is not clean." >&2
   exit 1
