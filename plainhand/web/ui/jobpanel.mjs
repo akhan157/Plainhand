@@ -86,7 +86,7 @@ function ProfileNextStep({ job }) {
 }
 
 function isStaleEvaluation(job) {
-  return job.fitStale || Boolean(job?.evaluation && job.contextHash && store.state?.contextHash && job.contextHash !== store.state.contextHash);
+  return Boolean(job?.fitStale) || Boolean(job?.evaluation && job.contextHash && store.state?.contextHash && job.contextHash !== store.state.contextHash);
 }
 
 function FitTab({ job }) {

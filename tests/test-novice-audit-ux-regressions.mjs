@@ -222,10 +222,9 @@ test('novice UX regressions: true novice journey, draft/error recovery, keyboard
     await page.getByRole('button', { name: 'Save and choose role' }).click();
     await page.getByRole('button', { name: 'Selected for application' }).waitFor();
 
-    // Missing profile preferences gate -> Complete profile -> Step 1 opens directly even if an
-    // unapproved understanding awaits review, shows outstanding location/target roles, then Return to same job.
-    await app.workspace.mutate(s => { s.understanding = { summary: 'Draft summary awaiting review.', strengths: [], approved: false }; });
-    await page.waitForTimeout(200);
+    // Missing profile preferences gate -> Complete profile -> Step 1 opens with the outstanding
+    // location/target roles, then Return to the same job. Nothing is seeded behind the UI here; the
+    // pending-understanding variant lives in test-profile-return-pending-understanding.mjs.
     await page.getByRole('button', { name: 'Complete profile' }).click();
     await page.waitForFunction(() => location.hash === '#profile');
     await page.locator('#profile-location').waitFor({ state: 'visible' });
@@ -236,10 +235,10 @@ test('novice UX regressions: true novice journey, draft/error recovery, keyboard
     await page.locator('#profile-roles').fill(FICTION.roles);
     await page.getByRole('button', { name: 'Save my profile' }).click();
     const returnBtn = page.getByRole('button', { name: 'Return to Cascade Botanicals' });
-    await returnBtn.waitFor();
-    await app.workspace.mutate(s => { s.understanding = null; });
     await returnBtn.click();
     await page.waitForSelector('.job-panel');
+    assert.equal(await page.locator('.job-panel .panel-title').innerText(), 'Operations Coordinator', 'Return reopens the role that sent the person to Profile');
+    assert.equal(await page.locator('.job-panel .eyebrow').first().textContent(), 'Cascade Botanicals');
 
     // Profile changed -> UI guides to Evaluate again before Prepare (no guaranteed-fail Prepare CTA)
     await page.getByText('Your profile changed since this fit check').waitFor();

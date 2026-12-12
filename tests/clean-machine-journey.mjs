@@ -442,11 +442,12 @@ async function firstVisit() {
       await page.getByRole('radio', { name: /Claude Pro or Max/ }).check();
       const card = page.locator('section.provider').filter({ has: page.getByRole('heading', { name: 'Claude', exact: true }) });
       await card.getByRole('button', { name: 'Check and use' }).click();
-      await toast(page, 'Claude works. Plainhand will use it.');
+      // With a saved role waiting, the toast and the page both point at checking its fit.
+      await toast(page, 'Claude works. Next: check your fit for Acme Robotics.');
     });
-    await step('4 Back on Home, the next step opens the saved role to evaluate', async () => {
-      await nav(page, 'Home').click();
-      await page.getByRole('button', { name: 'Open role to evaluate' }).click();
+    await step('4 Connections offers "Check fit" for the saved role, which is evaluated and chosen', async () => {
+      await page.getByRole('button', { name: 'Check fit for Acme Robotics', exact: true }).click();
+      await page.locator('.job-panel .panel-title', { hasText: 'Graduate Mechanical Engineer' }).waitFor();
       await page.getByRole('button', { name: 'Evaluate fit' }).click();
       await page.getByRole('button', { name: 'Choose this role' }).waitFor({ timeout: 120000 });
       await shot(page, 'first-visit-evaluated');
@@ -463,7 +464,13 @@ async function firstVisit() {
       await toast(page, 'Profile saved.');
     });
     await step('6 Return to the selected role and refresh the fit with the full profile', async () => {
-      await page.getByRole('button', { name: /^Return to / }).click();
+      // The role chosen in step 4, by its saved company and title, not whatever panel opens.
+      const chosen = state().jobs.find(job => job.selected);
+      assert.ok(chosen, 'no role was saved as chosen');
+      await page.getByRole('button', { name: `Return to ${chosen.company}`, exact: true }).click();
+      await page.locator('.job-panel .panel-title').waitFor();
+      assert.equal(await page.locator('.job-panel .panel-title').textContent(), chosen.title, 'Return to opened a different role');
+      assert.equal(await page.locator('.job-panel .eyebrow').first().textContent(), chosen.company, 'Return to opened a different company');
       await page.getByText('Your profile changed since this fit check', { exact: true }).waitFor();
       await page.getByRole('button', { name: 'Evaluate again', exact: true }).click();
     });
@@ -485,6 +492,8 @@ async function firstVisit() {
       await shot(page, 'first-visit-filled');
       const form = await readFilledForm();
       await writeFile(path.join(OUT, 'first-visit-filled-form.json'), JSON.stringify(form, null, 2));
+      assert.match(form.url, /\/acme\/jobs\/\d+\/apply/, 'the form is the chosen role\'s application page');
+      assert.match(form.resume || '', /acme-robotics.*\.pdf$/, 'the approved tailored resume PDF is attached');
       assert.equal(form.first_name, 'Test', 'the first name went into the fixture form');
       assert.equal(form.last_name, 'Graduate');
       assert.equal(form.email, candidate.email);
