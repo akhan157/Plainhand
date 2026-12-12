@@ -213,11 +213,11 @@ test('Playwright mobile & PWA workflows: iPhone, Android, Share Target, install 
     await page.getByRole('heading', { name: 'Your next chapter starts here.' }).waitFor();
 
     // Service worker registers and activates cleanly.
-    const swState = await page.evaluate(async () => {
-      const reg = await navigator.serviceWorker.ready;
-      return { scope: reg.scope, state: reg.active?.state || null };
-    });
-    assert.equal(swState.state, 'activated', 'service worker activates cleanly');
+    // An active worker can still be running its activate event when ready resolves.
+    await page.waitForFunction(async () => {
+      const registration = await navigator.serviceWorker.getRegistration();
+      return registration?.active?.state === 'activated';
+    }, undefined, { timeout: 15_000 });
 
     // Bottom quick navigation is visible on phone and works smoothly.
     const tabbar = page.getByRole('navigation', { name: 'Mobile quick navigation' });
