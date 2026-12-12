@@ -417,7 +417,7 @@ async function sameSchemaProof({ stateFile, fromSha, toSha, target, toVersion, f
 
   phase(`One-command update ${FROM} → ${TO}`);
   const updateRun = await candidateStep(`npm run update -- --version ${target} --offline`, () => run('npm', ['run', 'update', '--', '--version', target, '--offline'], { cwd: candidate, env: envFor() }));
-  check(new RegExp(`Plainhand ${toVersion.replace(/\./g, '\\.')} installed`).test(updateRun.stdout), 'the updater reports the new version', updateRun.stdout);
+  check(updateRun.stdout.includes(`Plainhand ${toVersion} installed`), 'the updater reports the new version', updateRun.stdout);
   check(git(candidate, ['rev-parse', 'HEAD']) === toSha, `the code is the exact ${TO} commit`);
   check(git(candidate, ['show', 'HEAD:VERSION']).split(/\s+/)[0] === toVersion, `the checkout reports ${toVersion}`);
   const updateDir = (await readdir(backupsRoot)).filter(name => name.startsWith('update-')).sort().pop();
@@ -445,7 +445,7 @@ async function sameSchemaProof({ stateFile, fromSha, toSha, target, toVersion, f
 
   phase(`Roll back ${TO} → ${FROM}`);
   const rollback = await candidateStep('npm run rollback -- --offline', () => run('npm', ['run', 'rollback', '--', '--offline'], { cwd: candidate, env: envFor() }));
-  check(new RegExp(`Rolled back to Plainhand ${fromVersion.replace(/\./g, '\\.')}`).test(rollback.stdout), `the rollback reports ${fromVersion}`, rollback.stdout);
+  check(rollback.stdout.includes(`Rolled back to Plainhand ${fromVersion}`), `the rollback reports ${fromVersion}`, rollback.stdout);
   check(/workspace state\s+workspace state \d+ is already what/.test(rollback.stdout), 'the rollback leaves the same-schema state alone', rollback.stdout);
   check(git(candidate, ['rev-parse', 'HEAD']) === fromSha, 'the code is the exact previous release commit');
   check(JSON.parse(await readFile(stateFile, 'utf8')).version === seed.version, 'the rollback kept the state version');
