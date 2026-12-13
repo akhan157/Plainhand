@@ -1,5 +1,15 @@
 name: Extension preview
 on:
+  pull_request:
+    paths:
+      - 'extension/**'
+      - 'scripts/*extension*.mjs'
+      - 'scripts/verify-firefox-preview.mjs'
+      - 'tests/extension-baseline.json'
+      - 'tests/test-extension-packaged-portals.mjs'
+      - 'docs/store/**'
+      - '.github/workflows/extension-preview.yml'
+  workflow_call:
   workflow_dispatch:
 permissions:
   contents: read
@@ -38,3 +48,15 @@ jobs:
           path: dist/preview/
           retention-days: 14
           if-no-files-found: error
+      - name: Prepare separate Chrome store review files
+        run: |
+          npm run package:extension -- --out dist/store
+          npm run store:extension-assets
+          cp docs/store/chrome-web-store.md extension/icons/icon-128.png dist/store/
+          cd dist/store && sha256sum *.zip *.png > SHA256SUMS
+      - uses: actions/upload-artifact@v6
+        with:
+          name: chrome-store-review-${{ github.sha }}
+          path: dist/store/
+          if-no-files-found: error
+          retention-days: 14

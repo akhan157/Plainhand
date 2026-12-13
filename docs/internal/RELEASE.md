@@ -4,7 +4,38 @@ Internal procedure. The candidate-facing side is [docs/UPDATING.md](../UPDATING.
 A release is one commit, tagged, whose notes are the release page, and whose
 gates passed on that commit.
 
-## 1. Decide the version
+## 1. Review the candidate and decide the version
+
+**Release review and publication** runs every Tuesday at 06:41 UTC and on
+manual dispatch. Both modes only produce test builds and reports. Open
+the GitHub Actions summary or the `release-decision` artifact. The
+`release-plan` artifact includes proposed files, the commit list and changed
+paths. Desktop and Android test artifacts, browser previews and Chrome store
+review files are separate. Keep unsigned test builds out of public downloads.
+
+| Decision | What to do |
+| --- | --- |
+| BLOCKED | Fix the failed or missing checks. Never override a mismatched commit. |
+| HOLD | No release was authorized. Review the notes, unresolved live checks and applicable human trials. If the app has no changes, do nothing. |
+| GO | The owner pushed a stable tag and automated checks passed for that commit. Wait for public download verification before sharing. |
+
+Use a full checkout. Replace vX.Y.Z below with the latest published stable
+release, even if other tags exist locally.
+
+```sh
+npm run release:prepare -- --baseline vX.Y.Z
+npm run release:prepare -- --baseline vX.Y.Z --write
+```
+
+The first command previews changes. The second updates VERSION, root and
+desktop npm versions and lockfiles, changelog and release notes in a clean
+checkout. A breaking commit recommends major, a feat commit minor and other
+changes patch. Override with `--bump minor`, `--bump patch` or `--bump major`.
+Review the generated wording, support limits and rollback advice. Commit
+the edits through normal review. Rerun the workflow on the merged commit.
+Keep the browser manifest version independent.
+
+
 
 - A release that changes the workspace state shape bumps `STATE_VERSION` in
   `plainhand/migrations.mjs` and adds a migration step. See §2.
@@ -93,6 +124,7 @@ git tag -a vX.Y.Z -m "Plainhand vX.Y.Z"
 git push origin vX.Y.Z
 ```
 
+Only the repository owner pushes an approved stable tag on a commit in main.
 The tag triggers `.github/workflows/github-release.yml`. It verifies the release
 metadata, runs the reusable product test workflow, runs the full automated
 readiness benchmark against the previous
@@ -101,8 +133,20 @@ pass it publishes the release and repeats the clean-machine checks with the
 unpinned public installers. Verify that the public jobs report the expected
 version before sharing. The optional Chrome download comparison reports
 store lag independently in the run summary.
-Tag pushes and releases are the owner's authority; this document does not grant
-them.
+The release also includes an SPDX software inventory. Use repository
+variables `PUBLISH_DESKTOP=true` and `PUBLISH_ANDROID=true` to opt into
+attaching those assets after the public installer checks pass. Otherwise
+use the individual asset workflows. Configure Android signing secrets first
+(`ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`,
+`ANDROID_KEY_PASSWORD`). Windows requires [SignPath approval](DESKTOP.md).
+Existing asset names are never overwritten. A failure after publishing
+does not unpublish a release. Check the distribution summary and pause
+sharing until resolved.
+
+For a hotfix, prepare a patch and run the same gates immediately by manual
+dispatch. The owner approves by tagging. Never wait for the weekly schedule
+to address a data-loss, privacy or incorrect-fill incident.
+
 
 ## 5. How candidates receive it
 

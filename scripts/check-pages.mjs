@@ -30,6 +30,15 @@ try {
     await page.locator('#install').waitFor({ timeout: 5000 });
     assert.match(await page.locator('#cmd-unix').textContent(), /Plainhand\/main\/install\.sh/);
     assert.match(await page.locator('#cmd-win').textContent(), /Plainhand\/main\/install\.ps1/);
+    assert.doesNotMatch(await page.locator('body').textContent(), /\bv\d+\.\d+\.\d+\b/, 'Do not hardcode a release number on Pages');
+    const stable = page.locator('#install').getByRole('link', { name: 'latest stable release' });
+    assert.equal(await stable.getAttribute('href'), 'https://github.com/akhan157/Plainhand/releases/latest');
+    const extension = page.locator('article.cap', { hasText: 'Chrome & Edge extension' });
+    assert.equal(await extension.getByRole('link', { name: 'Chrome Web Store' }).getAttribute('href'), 'https://chromewebstore.google.com/detail/plainhand/kafecnhjgmknlkcjebangjmbldhokpab');
+    assert.match(await extension.innerText(), /Firefox or Safari.*Apply → Autofill to final review/);
+    await page.locator('summary', { hasText: 'How do updates and the Chrome extension work?' }).click();
+    const preview = page.getByRole('link', { name: 'browser preview guide' });
+    assert.equal(await preview.getAttribute('href'), 'https://github.com/akhan157/Plainhand/blob/main/docs/store/browser-previews.md');
     assert.deepEqual(errors, []);
     await page.close();
     console.log('Pages install path passed at ' + width + 'px');

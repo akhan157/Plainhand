@@ -62,6 +62,7 @@
     "update:status": "node lib/plainhand-update.mjs status",
     "migrate": "node lib/plainhand-update.mjs migrate",
     "update:upstream": "node lib/update-system.mjs apply",
+    "release:prepare": "node scripts/prepare-release.mjs",
     "release:check": "node scripts/release-check.mjs",
     "test:u15-update": "node --test tests/test-u15-update.mjs tests/test-resume-tailor-cli.mjs",
     "liveness": "node lib/check-liveness.mjs",

@@ -1,5 +1,6 @@
 name: Android checks
 on:
+  workflow_call:
   pull_request:
     paths: ['mobile/**', 'extension/content/**', 'extension/vendor/**', 'plainhand/web/ui/native-fill*.mjs', 'plainhand/web/ui/pwa.mjs', 'plainhand/cloud/app.mjs', '.github/workflows/android-release.yml', 'scripts/build-extension.mjs', '.github/workflows/android-check.yml']
   workflow_dispatch:

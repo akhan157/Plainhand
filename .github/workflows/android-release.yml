@@ -1,13 +1,26 @@
 name: Android release assets
-# Manual, to an EXISTING release (like Desktop release assets). Builds the signed
-# Android APK for the tag, checks its signature against the published certificate
-# fingerprint, runs the emulator check on the debug build of the same commit, and
-# uploads Plainhand-<version>.apk and its SHA-256 to the release.
-#
-# Repository secrets: ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD,
-# ANDROID_KEY_ALIAS, ANDROID_KEY_PASSWORD. The expected signing certificate
-# matches the fingerprint used for Android App Links.
+# Both direct and reusable runs build the same reviewed tag. Publication is
+# opt-in and attaches assets only to an existing release.
 on:
+  workflow_call:
+    inputs:
+      tag:
+        description: Existing version tag and GitHub Release (e.g. v1.2.0)
+        required: true
+        type: string
+      publish:
+        description: Upload the APK and checksum to the existing release
+        default: false
+        type: boolean
+    secrets:
+      ANDROID_KEYSTORE_BASE64:
+        required: true
+      ANDROID_KEYSTORE_PASSWORD:
+        required: true
+      ANDROID_KEY_ALIAS:
+        required: true
+      ANDROID_KEY_PASSWORD:
+        required: true
   workflow_dispatch:
     inputs:
       tag:
@@ -21,13 +34,46 @@ on:
 permissions:
   contents: read
 jobs:
+  source:
+    runs-on: ubuntu-latest
+    outputs:
+      commit: ${{ steps.verify.outputs.commit }}
+    steps:
+      - name: Check version tag format
+        env:
+          TAG: ${{ inputs.tag }}
+        run: '[[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]'
+      - uses: actions/checkout@v6
+        with:
+          ref: refs/tags/${{ inputs.tag }}
+          fetch-depth: 0
+          persist-credentials: false
+      - id: verify
+        name: Verify release source before running build scripts
+        env:
+          TAG: ${{ inputs.tag }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          set -euo pipefail
+          commit=$(git rev-parse HEAD)
+          test "$commit" = "$(git rev-parse "refs/tags/$TAG^{commit}")"
+          git merge-base --is-ancestor "$commit" "refs/remotes/origin/$DEFAULT_BRANCH"
+          test "v$(awk 'NR == 1 { print $1 }' VERSION)" = "$TAG"
+          # github.event_name can also be workflow_dispatch for reusable calls.
+          # Only a direct dispatch of this file can select an earlier stable tag.
+          if [[ "$GITHUB_EVENT_NAME" != workflow_dispatch || "$GITHUB_WORKFLOW_REF" != "$GITHUB_REPOSITORY/.github/workflows/android-release.yml@$GITHUB_REF" ]]; then
+            test "$commit" = "$GITHUB_SHA"
+          fi
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
   build:
+    needs: source
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v6
         with:
-          ref: ${{ inputs.tag }}
+          ref: ${{ needs.source.outputs.commit }}
+          persist-credentials: false
       - uses: actions/setup-node@v6
         with:
           node-version: '24'
@@ -56,6 +102,7 @@ jobs:
           disable-animations: true
           emulator-options: -no-window -no-audio -no-snapshot -gpu swiftshader_indirect -no-boot-anim
           script: node mobile/tests/e2e-emulator.mjs
+      - run: npm --prefix mobile run sync
       - name: Build the signed release APK
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
@@ -64,13 +111,18 @@ jobs:
           PLAINHAND_ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
           RELEASE_TAG: ${{ inputs.tag }}
         run: |
-          test -n "$ANDROID_KEYSTORE_BASE64" || { echo "Set the ANDROID_KEYSTORE_BASE64 secret first."; exit 1; }
+          set -euo pipefail
+          : "${ANDROID_KEYSTORE_BASE64:?Android keystore missing}"
+          : "${PLAINHAND_ANDROID_KEYSTORE_PASSWORD:?Keystore password missing}"
+          : "${PLAINHAND_ANDROID_KEY_ALIAS:?Key alias missing}"
+          : "${PLAINHAND_ANDROID_KEY_PASSWORD:?Key password missing}"
+          umask 077
           export PLAINHAND_ANDROID_KEYSTORE="$RUNNER_TEMP/plainhand-release.jks"
-          echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$PLAINHAND_ANDROID_KEYSTORE"
+          trap 'rm -f "$PLAINHAND_ANDROID_KEYSTORE"' EXIT
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$PLAINHAND_ANDROID_KEYSTORE"
+          unset ANDROID_KEYSTORE_BASE64
           VERSION_ARGS=$(node mobile/scripts/release-version.mjs "$RELEASE_TAG")
-          npm --prefix mobile run sync
           (cd mobile/android && ./gradlew assembleRelease --no-daemon $VERSION_ARGS)
-          rm -f "$PLAINHAND_ANDROID_KEYSTORE"
       - name: Verify the signature, certificate and version
         env:
           RELEASE_TAG: ${{ inputs.tag }}
@@ -98,7 +150,7 @@ jobs:
           if-no-files-found: error
   publish:
     if: inputs.publish
-    needs: build
+    needs: [source, build]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -112,6 +164,15 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ inputs.tag }}
           GH_REPO: ${{ github.repository }}
+          BUILT_COMMIT: ${{ needs.source.outputs.commit }}
         run: |
-          gh release view "$RELEASE_TAG"
-          gh release upload "$RELEASE_TAG" assets/* --clobber
+          set -euo pipefail
+          test "$(gh api "repos/$GH_REPO/commits/refs/tags/$RELEASE_TAG" --jq '.sha')" = "$BUILT_COMMIT"
+          existing=$(gh release view "$RELEASE_TAG" --json assets --jq '.assets[].name')
+          for file in assets/*; do
+            if grep -Fxq -- "${file##*/}" <<< "$existing"; then
+              echo "::error::Asset already present, refusing to overwrite ${file##*/}."
+              exit 1
+            fi
+          done
+          gh release upload "$RELEASE_TAG" assets/*

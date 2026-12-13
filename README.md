@@ -39,7 +39,7 @@ Plainhand website to sign up for — visit the [Plainhand website](https://akhan
 
 ### Install
 
-One command downloads the latest release, sets it up, starts Plainhand and opens
+One command downloads the [latest stable release](https://github.com/akhan157/Plainhand/releases/latest), sets it up, starts Plainhand and opens
 it in your browser. You don't need to install Node.js first: if your computer
 doesn't have Node.js 22 or newer, the installer downloads a private copy for
 Plainhand. The local app is the full-capability path: your AI account connects
@@ -86,14 +86,15 @@ another folder, or `plainhand --check` to see what is installed without
 starting. Add `--verbose` to the install command to see every step's output.
 Step-by-step help is in [docs/INSTALL.md](docs/INSTALL.md).
 
-Packaged desktop installers (`.dmg`, `.exe`) are not released yet; the one-line
-installer above is the supported way to install. Plan on about 15 minutes for
+The commands above install the stable app. See [downloads and release notes](https://github.com/akhan157/Plainhand/releases/latest)
+for any additional installers available for your platform. Builds marked **Pre-release**
+are for testing with a separate workspace. Plan on about 15 minutes for
 your first-time profile setup, or click **Take a look around** on Home to try
 the built-in sample workspace first.
 
 ### Chrome & Edge extension
 
-App updates work independently of the store extension. For optional development builds, see the [browser preview guide](docs/store/browser-previews.md).
+Keep the store extension installed when updating Plainhand. Your browser updates it separately. Testers can follow the [browser preview guide](docs/store/browser-previews.md) for Chromium and Firefox. Preview files require manual updates.
 
 **Using Firefox, Safari or an older extension?** You can use Plainhand without installing an add-on. Open your approved job in Plainhand and choose **Apply → Autofill to final review** to use the built-in browser.
 

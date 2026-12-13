@@ -37,6 +37,12 @@ It does not imply that users must upgrade to keep using the app.
 
 ## Build the upload
 
+The **Extension preview** workflow and weekly release review produce a
+`chrome-store-review-<commit>` artifact with the Chromium package, listing
+copy, icon, screenshot, promotional image and checksums. Check the version
+against the store first. Never upload a preview ZIP. A listing-only edit
+does not require another package. Publication remains a separate decision.
+
 1. For a new browser build, increase `extension/manifest.json` above the
    published extension version. Leave the app's `VERSION` alone.
 2. Run the checks:

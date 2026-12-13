@@ -97,12 +97,13 @@ test artifacts are labelled **UNSIGNED-test-only** and must not be distributed a
 trusted installers. An unsigned installer can show Windows warnings. Signing also
 does not guarantee the absence of SmartScreen/reputation warnings.
 
-`desktop-release.yml` is manually dispatched against an **existing version tag and
+`desktop-release.yml` runs manually or from the release workflow against an **existing version tag and
 GitHub Release**. It validates the tag against the desktop version. `publish=false`
 is the default. `publish=true` uploads assets and updater metadata only after the
 protected `desktop-release` environment is approved; it creates no tag or release.
-This manual step is needed because releases created by another workflow's
-`GITHUB_TOKEN` do not trigger release workflows. No release was run during implementation.
+Set the repository variable `PUBLISH_DESKTOP=true` to call this workflow with
+publication enabled after public installer checks pass. The direct call works
+when GitHub suppresses release events created by its automation token.
 
 Windows publication is skipped unless repository variable `SIGNPATH_APPROVED` is
 `true`. Keep it unset until Foundation approval, maintainer two-factor sign-in,

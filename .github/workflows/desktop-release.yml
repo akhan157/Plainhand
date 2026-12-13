@@ -1,8 +1,20 @@
 name: Desktop release assets
-# Manual, to an EXISTING release. Does not create tags or releases. The existing
-# root release workflow stays authoritative; GITHUB_TOKEN-created release events
-# do not trigger other workflows, so use workflow_dispatch after it completes.
+# Both direct and reusable runs build the same reviewed tag. Publication is
+# opt-in and attaches assets only to an existing release.
 on:
+  workflow_call:
+    inputs:
+      tag:
+        description: Existing version tag and GitHub Release (e.g. v1.1.1)
+        required: true
+        type: string
+      publish:
+        description: Upload installers and updater metadata to the existing release
+        default: false
+        type: boolean
+    secrets:
+      SIGNPATH_API_TOKEN:
+        required: false
   workflow_dispatch:
     inputs:
       tag:
@@ -17,12 +29,45 @@ permissions:
   contents: read
   actions: read
 jobs:
+  source:
+    runs-on: ubuntu-latest
+    outputs:
+      commit: ${{ steps.verify.outputs.commit }}
+    steps:
+      - name: Check version tag format
+        env:
+          TAG: ${{ inputs.tag }}
+        run: '[[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]'
+      - uses: actions/checkout@v6
+        with:
+          ref: refs/tags/${{ inputs.tag }}
+          fetch-depth: 0
+          persist-credentials: false
+      - id: verify
+        name: Verify release source before running build scripts
+        env:
+          TAG: ${{ inputs.tag }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          set -euo pipefail
+          commit=$(git rev-parse HEAD)
+          test "$commit" = "$(git rev-parse "refs/tags/$TAG^{commit}")"
+          git merge-base --is-ancestor "$commit" "refs/remotes/origin/$DEFAULT_BRANCH"
+          test "v$(awk 'NR == 1 { print $1 }' VERSION)" = "$TAG"
+          # github.event_name can also be workflow_dispatch for reusable calls.
+          # Only a direct dispatch of this file can select an earlier stable tag.
+          if [[ "$GITHUB_EVENT_NAME" != workflow_dispatch || "$GITHUB_WORKFLOW_REF" != "$GITHUB_REPOSITORY/.github/workflows/desktop-release.yml@$GITHUB_REF" ]]; then
+            test "$commit" = "$GITHUB_SHA"
+          fi
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
   linux:
+    needs: source
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
         with:
-          ref: ${{ inputs.tag }}
+          ref: ${{ needs.source.outputs.commit }}
+          persist-credentials: false
       - uses: actions/setup-node@v6
         with:
           node-version: '24'
@@ -49,7 +94,7 @@ jobs:
           if-no-files-found: error
   publish-linux:
     if: inputs.publish
-    needs: linux
+    needs: [source, linux]
     runs-on: ubuntu-latest
     environment: desktop-release
     permissions:
@@ -64,10 +109,20 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ inputs.tag }}
           GH_REPO: ${{ github.repository }}
+          BUILT_COMMIT: ${{ needs.source.outputs.commit }}
         run: |
-          gh release view "$RELEASE_TAG"
+          set -euo pipefail
+          test "$(gh api "repos/$GH_REPO/commits/refs/tags/$RELEASE_TAG" --jq '.sha')" = "$BUILT_COMMIT"
+          existing=$(gh release view "$RELEASE_TAG" --json assets --jq '.assets[].name')
+          for file in assets/*; do
+            if grep -Fxq -- "${file##*/}" <<< "$existing"; then
+              echo "::error::Asset already present, refusing to overwrite ${file##*/}."
+              exit 1
+            fi
+          done
           gh release upload "$RELEASE_TAG" assets/*
   windows-signed:
+    needs: source
     # No unsigned Windows asset or metadata is ever sent to GitHub Releases.
     # Owner must first get SignPath approval and configure the protected environment.
     if: inputs.publish && vars.SIGNPATH_APPROVED == 'true'
@@ -76,7 +131,8 @@ jobs:
     steps:
       - uses: actions/checkout@v6
         with:
-          ref: ${{ inputs.tag }}
+          ref: ${{ needs.source.outputs.commit }}
+          persist-credentials: false
       - uses: actions/setup-node@v6
         with:
           node-version: '24'
@@ -137,7 +193,7 @@ jobs:
           path: desktop/signed-installer/*
           if-no-files-found: error
   publish-windows:
-    needs: windows-signed
+    needs: [source, windows-signed]
     runs-on: ubuntu-latest
     environment: desktop-release
     permissions:
@@ -152,6 +208,15 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ inputs.tag }}
           GH_REPO: ${{ github.repository }}
+          BUILT_COMMIT: ${{ needs.source.outputs.commit }}
         run: |
-          gh release view "$RELEASE_TAG"
+          set -euo pipefail
+          test "$(gh api "repos/$GH_REPO/commits/refs/tags/$RELEASE_TAG" --jq '.sha')" = "$BUILT_COMMIT"
+          existing=$(gh release view "$RELEASE_TAG" --json assets --jq '.assets[].name')
+          for file in assets/*; do
+            if grep -Fxq -- "${file##*/}" <<< "$existing"; then
+              echo "::error::Asset already present, refusing to overwrite ${file##*/}."
+              exit 1
+            fi
+          done
           gh release upload "$RELEASE_TAG" assets/*

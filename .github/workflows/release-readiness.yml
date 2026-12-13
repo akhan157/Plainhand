@@ -6,6 +6,9 @@ name: Release readiness
 # fixtures. The separate clean-machine workflow covers Linux, macOS and Windows.
 on:
   workflow_call:
+    outputs:
+      store:
+        value: ${{ jobs.store-download.outputs.store }}
     inputs:
       baseline:
         type: string
@@ -16,8 +19,6 @@ on:
         description: 'Public release tag to compare with and update from (latest = newest tag)'
         required: false
         default: 'latest'
-  schedule:
-    - cron: '41 6 * * 2'
 
 permissions:
   contents: read
@@ -32,6 +33,8 @@ jobs:
   store-download:
     runs-on: ubuntu-latest
     continue-on-error: true
+    outputs:
+      store: ${{ steps.compare.outputs.store }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -40,7 +43,10 @@ jobs:
         with:
           node-version: '22'
       - run: npm run package:extension
-      - run: python3 scripts/check-store-download.py dist/plainhand-extension-*.zip --verify-baseline
+      - id: compare
+        run: |
+          python3 scripts/check-store-download.py dist/plainhand-extension-*.zip --verify-baseline > store.json
+          echo "store=$(jq -r 'if .extensionUpdateNeeded then "update" else "current" end' store.json)" >> "$GITHUB_OUTPUT"
   readiness:
     runs-on: ubuntu-latest
     timeout-minutes: 120
@@ -78,6 +84,12 @@ jobs:
       - name: Surface unresolved features and separate CI evidence
         if: ${{ !cancelled() && hashFiles('output/release-readiness/REVIEW.md') != '' }}
         run: cat output/release-readiness/REVIEW.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: release-review
+          path: output/release-readiness/REVIEW.md
+          if-no-files-found: error
       - name: Hosted first visit on the disposable database
         run: npm run test:hosted-journey
         env:
