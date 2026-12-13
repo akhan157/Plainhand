@@ -13,6 +13,7 @@ on:
       - 'plainhand/web/favicon.svg'
       - 'plainhand/web/apple-touch-icon.png'
       - 'docs/images/home-light.png'
+      - 'scripts/check-pages.mjs'
       - '.github/workflows/pages.yml'
   workflow_dispatch:
 
@@ -45,6 +46,14 @@ jobs:
           cp docs/images/home-light.png _site/og-preview.png
           cp -r plainhand/web/fonts _site/fonts
           touch _site/.nojekyll
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - run: npx playwright install --with-deps chromium
+      - name: Verify the staged installation page on desktop and phone
+        run: node scripts/check-pages.mjs _site
       - uses: actions/configure-pages@v6
       - id: upload
         uses: actions/upload-pages-artifact@v5

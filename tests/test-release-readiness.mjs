@@ -56,6 +56,7 @@ test('a journey whose checks did not run is reported unverified, never pass', as
     const run = spawnSync(process.execPath, ['benchmarks/release-readiness.mjs', '--journeys', 'J18', '--only', 'installed', '--out', out, '--json'], { cwd: ROOT, encoding: 'utf8', timeout: 60000 });
     assert.equal(run.status, 0, run.stderr);
     const report = JSON.parse(await readFile(path.join(out, 'results.json'), 'utf8'));
+    assert.match(await readFile(path.join(out, 'REVIEW.md'), 'utf8'), /Release blocker.*J18.*node:test-workspace-import/);
     assert.equal(report.journeys.length, 1);
     assert.equal(report.journeys[0].status, 'unverified');
     assert.equal(report.status, 'unverified');
@@ -67,9 +68,14 @@ test('a journey whose checks did not run is reported unverified, never pass', as
 test('CI-only and live requirements keep a journey unverified', async () => {
   const out = await mkdtemp(path.join(os.tmpdir(), 'plainhand-rr-'));
   try {
-    const run = spawnSync(process.execPath, ['benchmarks/release-readiness.mjs', '--journeys', 'J14', '--only', 'installed', '--out', out, '--json'], { cwd: ROOT, encoding: 'utf8', timeout: 60000 });
+    const run = spawnSync(process.execPath, ['benchmarks/release-readiness.mjs', '--journeys', 'J14,J23,J28', '--only', 'installed', '--out', out, '--json'], { cwd: ROOT, encoding: 'utf8', timeout: 60000 });
     assert.equal(run.status, 0, run.stderr);
     const report = JSON.parse(await readFile(path.join(out, 'results.json'), 'utf8'));
+    const review = await readFile(path.join(out, 'REVIEW.md'), 'utf8');
+    assert.match(review, /Live verification.*J14.*live:chrome-web-store/);
+    assert.match(review, /Separate CI evidence.*J23.*ci:test:cloud/);
+    assert.match(review, /Live verification.*J28.*live:mobile-return/);
+    assert.doesNotMatch(review, /Release blocker.*live:/);
     const live = report.journeys[0].requirements.flatMap(r => r.checks).find(c => c.id.startsWith('live:'));
     assert.equal(live.status, 'unverified');
     assert.match(live.reproduce, /not automated/);

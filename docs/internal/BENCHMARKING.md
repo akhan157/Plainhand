@@ -276,7 +276,12 @@ any journey fails; unverified journeys are reported, not hidden.
 `.github/workflows/release-readiness.yml` runs it on demand, weekly and before
 publishing a tagged release. It supplies disposable PostgreSQL and uses
 `--require-automated` to fail if an automated candidate check skips or lacks
-evidence. The release workflow separately requires the clean-machine jobs and
+evidence. Strict runs need Chromium, Firefox and WebKit installed. The artifact
+includes `REVIEW.md` listing unresolved checks by journey, including the live
+checks and external CI jobs to verify separately. The tag workflow also runs
+the full product test workflow. Its core and cloud lanes use
+`--require-complete` so even a whole skipped suite or TODO fails the lane.
+The release workflow separately requires the clean-machine jobs and
 repeats them against the public download after publication. Live account and
 employer checks still need their own evidence.
 

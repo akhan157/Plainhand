@@ -1,6 +1,7 @@
 name: Tests
 
 on:
+  workflow_call:
   pull_request:
     branches: [main]
   push:
@@ -41,13 +42,13 @@ jobs:
           npm audit --omit=dev --audit-level=high
           npm audit --prefix desktop --omit=dev --audit-level=high
           npm audit --prefix desktop/runtime --omit=dev --audit-level=high
-      # The browser tests drive a real Chromium; PDF import tests use pdftotext.
+      # Browser recovery runs on all three engines. PDF import tests use pdftotext.
       - id: setup-tools
         run: |
           npx playwright install --with-deps chromium firefox webkit
           sudo apt-get install -y --no-install-recommends poppler-utils xvfb
       - name: Run core regression suite
-        run: xvfb-run -a npm run benchmark:suite -- --lane core --coverage --min-line-coverage 88
+        run: xvfb-run -a npm run benchmark:suite -- --lane core --require-complete --coverage --min-line-coverage 88
         env:
           PLAINHAND_CROSS_BROWSER: '1'
           QA_SELFTEST_QUICK: '1'
@@ -143,7 +144,7 @@ jobs:
       # suites run against MemoryStorage workspaces. The extension suite needs Chromium.
       - run: npx playwright install --with-deps chromium
       - name: Run cloud, mobile, extension and hosted browser regression suite
-        run: npm run benchmark:suite -- --lane cloud --require-database --coverage --min-line-coverage 52
+        run: npm run benchmark:suite -- --lane cloud --require-complete --require-database --coverage --min-line-coverage 52
         env:
           PLAINHAND_TEST_DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/postgres
       # A first-time person on the hosted site, end to end, against the production handler and

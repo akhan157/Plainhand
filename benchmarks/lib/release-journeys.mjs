@@ -217,6 +217,42 @@ export const JOURNEYS = [
       { text: 'Postgres-backed storage, the traced bundle and the render smoke', checks: ['ci:test:cloud'] },
     ],
   },
+  {
+    id: 'J24', title: 'Assistant, conversations and local tool access', owner: 'backend',
+    requirements: [
+      { text: 'Propose actions, keep conversations separate and recover interrupted responses', checks: ['node:test-agent-engine', 'node:test-agent-conversations', 'node:test-agent-streaming', 'node:test-plainhand-agent-ui'] },
+      { text: 'Local MCP permissions and action boundaries', checks: ['node:test-plainhand-mcp'] },
+    ],
+  },
+  {
+    id: 'J25', title: 'Saved answers, corrections and form privacy', owner: 'backend',
+    requirements: [
+      { text: 'Keep answers tied to sources and respect corrections and scope', checks: ['node:test-answer-bank', 'node:test-reusable-answers', 'node:test-corrections'] },
+      { text: 'Protect sensitive fields and saved sessions across sites', checks: ['node:test-field-policy', 'node:test-form-matching', 'node:test-portal-sessions'] },
+    ],
+  },
+  {
+    id: 'J26', title: 'Inbox, follow-ups and interview preparation', owner: 'web',
+    requirements: [
+      { text: 'Read messages, confirm changes and manage follow-ups', checks: ['node:test-feature-inbox', 'node:test-feature-followups-ui', 'node:test-followup-cadence-core'] },
+      { text: 'Interview preparation and skill plans', checks: ['node:test-feature-interview-prep', 'node:test-feature-skill-plan'] },
+    ],
+  },
+  {
+    id: 'J27', title: 'Campaigns, insights and notification delivery', owner: 'web',
+    requirements: [
+      { text: 'Manage campaigns and inspect results', checks: ['node:test-feature-campaigns-ui', 'node:test-feature-insights', 'node:test-feature-insights-ui'] },
+      { text: 'Schedule and deduplicate local notifications', checks: ['node:test-notifications', 'node:test-notification-delivery'] },
+    ],
+  },
+  {
+    id: 'J28', title: 'Mobile web and remote access', owner: 'web',
+    requirements: [
+      { text: 'Mobile navigation, install, offline recovery and updates', checks: ['node:test-mobile-pwa'] },
+      { text: 'Remote setup using a simulated deployment', checks: ['node:test-remote'] },
+      { text: 'Return to a self-hosted workspace over a second network on real devices', checks: ['live:mobile-return'] },
+    ],
+  },
 ];
 
 export const CI_CHECKS = {
@@ -227,6 +263,7 @@ export const CI_CHECKS = {
 };
 
 export const LIVE_CHECKS = {
+  'live:mobile-return': 'Use a fictional workspace on physical iOS and Android devices, switch networks, reconnect, and verify saved work and sign-out.',
   'live:provider-sign-in': 'Needs real Claude/ChatGPT/Gemini accounts (paid plans); this benchmark uses stand-ins only.',
   'live:resume-scan': 'A scanned or photographed resume is read by the real Claude account.',
   'live:real-sites': 'npm run benchmark:real-sites reads live employer postings over the network (opt-in, CI real-sites-check.yml).',

@@ -73,6 +73,9 @@ jobs:
           PLAINHAND_CROSS_BROWSER: '1'
           BASELINE: ${{ inputs.baseline || 'latest' }}
         run: xvfb-run -a npm run benchmark:release -- --baseline "$BASELINE" --require-automated --out output/release-readiness
+      - name: Surface unresolved features and separate CI evidence
+        if: ${{ !cancelled() && hashFiles('output/release-readiness/REVIEW.md') != '' }}
+        run: cat output/release-readiness/REVIEW.md >> "$GITHUB_STEP_SUMMARY"
       - name: Hosted first visit on the disposable database
         run: npm run test:hosted-journey
         env:

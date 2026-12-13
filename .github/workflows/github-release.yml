@@ -29,6 +29,9 @@ jobs:
             --jq '[.[].tagName | select(. != env.GITHUB_REF_NAME)][0]')
           [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
+  product-tests:
+    needs: preflight
+    uses: ./.github/workflows/test.yml
   readiness:
     needs: preflight
     uses: ./.github/workflows/release-readiness.yml
@@ -38,7 +41,7 @@ jobs:
     needs: preflight
     uses: ./.github/workflows/clean-machine-journey.yml
   release:
-    needs: [readiness, clean-install]
+    needs: [product-tests, readiness, clean-install]
     permissions:
       contents: write
     runs-on: ubuntu-latest

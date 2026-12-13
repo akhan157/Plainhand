@@ -56,6 +56,36 @@ release notes are missing, then runs in order:
 A partial run is not a release. If a gate fails, fix it and run the whole check
 again. `--dry-run` runs only the preflight (used by tests).
 
+### Which features can ship?
+
+Use the [verification matrix](../VERIFICATION-MATRIX.md) for historical evidence.
+A new release needs results for its own commit. Read `REVIEW.md` in the
+release-readiness artifact and the separate workflow results. A passing
+automated gate can still have unverified live integrations.
+
+| Scope | Decision | Evidence needed |
+| --- | --- | --- |
+| Local install, first visit, profile, fit, packet, approvals, application review, tracking, recovery, update and rollback | Block the app release on automated failure or missing required evidence | J01–J22 automated checks, three browser engines, clean installs on Linux, macOS and Windows, and the full core and offline QA jobs |
+| Assistant, saved answers, privacy, inbox, interviews, follow-ups, campaigns and insights | Same app release gate | J24–J27 cover recovery, tool permissions, corrections, sensitive fields, isolation and notification delivery with fictional data |
+| Self-hosting and mobile web | Block on broken automated flows, including database restore | J23 and J28 automated checks, hosted first visit, cloud tests, Docker render and the backup job using disposable Postgres and local simulated storage |
+| AI provider or scan quality changes | Withhold reliability claims pending live review | Repeat the changed workflow with fictional users and an authorized account within its included usage. Keep every failure, inspect facts and generated files, and record recovery. See J06 and J07. |
+| Employer websites | Withhold support claims for unverified sites or steps | Review the read-only canaries for J08 and J13. A challenge or rate limit leaves the step unverified. Check a signed-in Workday tenant separately. Never submit. |
+| Store extension | Verify packaged behavior before the app release. Verify store availability separately | J14, published version, manual install, toolbar permission, pairing, fill and disconnect on a practice form. Keep the built-in browser fallback while Google reviews an update. |
+| Remote access and physical phones | Withhold off-network or device claims until demonstrated | J28 on physical iOS and Android. Switch networks, reconnect to a private test workspace, verify corrections persist and sign out. |
+| Signed desktop or Android downloads | Separate publication decision for each asset | Build and test the tagged package, verify signatures and checksums, and exercise installation and upgrade on the target OS. Native iOS remains deferred. |
+| Public landing page | Separate deployment gate | The Pages workflow loads the staged site at its repository path at phone and desktop widths, checks local resources and opens the install section. |
+
+Stop publication for any known loss of work, exposure of private information,
+unapproved submission, incorrect approval or reproducible blocker on the core
+path. A passing test cannot clear an unresolved incident. For usability changes,
+observe a first-time tester without coaching as described in the matrix.
+Record the commit, environment, expected outcome, actual outcome and supporting
+artifact. Keep personal data and credentials out of reports.
+
+The automated workflow enforces the machine checks. Live and human decisions
+are maintainer reviews before tagging. If a secondary integration lacks evidence,
+state its limit and the working fallback in the release notes.
+
 ## 4. Tag and publish
 
 ```sh
@@ -64,7 +94,8 @@ git push origin vX.Y.Z
 ```
 
 The tag triggers `.github/workflows/github-release.yml`. It verifies the release
-metadata, runs the full automated readiness benchmark against the previous
+metadata, runs the reusable product test workflow, runs the full automated
+readiness benchmark against the previous
 release and checks clean installs on Linux, macOS and Windows. After those jobs
 pass it publishes the release and repeats the clean-machine checks with the
 unpinned public installers. Verify that the public jobs report the expected
