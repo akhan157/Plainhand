@@ -26,6 +26,11 @@ are free under the current policy. Desktop Safari uses the
 [macOS 15 image](https://github.com/actions/runner-images/blob/main/images/macos/macos-15-arm64-Readme.md).
 The iPhone job uses the [macOS 26 image](https://github.com/actions/runner-images/blob/main/images/macos/macos-26-arm64-Readme.md)
 after SafariDriver timed out twice on Xcode 16.4 in [run 49172929832](https://github.com/akhan157/Plainhand/actions/runs/49172929832).
+The [macOS 26 retry](https://github.com/akhan157/Plainhand/actions/runs/49174259945)
+also timed out before any Plainhand checks ran. The workflow now runs a
+Swift package test on an iPhone 17 simulator with parallel clones disabled.
+It verifies JavaScript execution in a WKWebView before SafariDriver requests
+the same device name. Only the Safari journey counts as browser evidence.
 The workflow logs the OS, SDKs and driver version. A connection timeout
 leaves the journey unverified and fails the job even after the single retry. These are Apple
 tools licensed for the Mac environment. The Linux machine does not need to

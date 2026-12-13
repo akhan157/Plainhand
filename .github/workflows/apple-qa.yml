@@ -28,7 +28,9 @@ jobs:
   safari:
     name: Safari (${{ matrix.platform }})
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 15
+    timeout-minutes: 25
+    env:
+      IOS_QA_DEVICE: iPhone 17
     strategy:
       fail-fast: false
       matrix:
@@ -55,10 +57,19 @@ jobs:
           xcodebuild -showsdks
           /usr/bin/safaridriver --version
           sudo -n /usr/bin/safaridriver --enable
+      - name: Verify the iPhone simulator can run WebKit
+        if: matrix.platform == 'ios'
+        working-directory: qa/apple/preflight
+        timeout-minutes: 10
+        run: |
+          xcodebuild test -scheme BrowserProbe \
+            -destination "platform=iOS Simulator,name=$IOS_QA_DEVICE,OS=latest" \
+            -parallel-testing-enabled NO -maximum-concurrent-test-simulator-destinations 1
       - name: Check first visit and draft recovery
+        id: journey
         run: node qa/apple/safari.mjs ${{ matrix.platform }}
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.journey.outcome != 'skipped' }}
         with:
           name: safari-${{ matrix.platform }}
           path: safari-${{ matrix.platform }}.json

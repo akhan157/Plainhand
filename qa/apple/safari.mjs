@@ -16,6 +16,9 @@ let driver;
 try {
   const options = new safari.Options();
   if (mobile) {
+    if (!process.env.IOS_QA_DEVICE) throw new Error('Missing simulator name from the iOS preflight');
+    evidence.requestedDevice = process.env.IOS_QA_DEVICE;
+    options.set('safari:deviceName', evidence.requestedDevice);
     options.set('platformName', 'iOS');
     options.set('safari:useSimulator', true);
     options.set('safari:deviceType', 'iPhone');
