@@ -65,11 +65,12 @@ jobs:
           node-version: '22'
           cache: npm
       - run: npm ci
-      - name: Install Chromium for the drivers and the installed apps
-        run: npx playwright install --with-deps chromium
+      - name: Install browsers for first-visit and recovery checks
+        run: npx playwright install --with-deps chromium firefox webkit
       - run: sudo apt-get install -y --no-install-recommends poppler-utils xvfb
       - name: Release readiness
         env:
+          PLAINHAND_CROSS_BROWSER: '1'
           BASELINE: ${{ inputs.baseline || 'latest' }}
         run: xvfb-run -a npm run benchmark:release -- --baseline "$BASELINE" --require-automated --out output/release-readiness
       - name: Hosted first visit on the disposable database

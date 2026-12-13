@@ -1191,7 +1191,7 @@ tbody tr:last-child th[scope="row"] { border-bottom: 0; }
   .people li .button { grid-column: 1 / -1; justify-self: start; }
 }
 /* Connections: one question, then one provider card. */
-.ai-choice { border: 0; padding: 0; margin: 0 0 var(--sp-4); display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: var(--sp-3); }
+.ai-choice { min-width: 0; width: 100%; border: 0; padding: 0; margin: 0 0 var(--sp-4); display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: var(--sp-3); }
 .ai-choice legend { font-weight: 600; font-size: var(--fs-lg); margin-bottom: var(--sp-3); padding: 0; }
 .ai-option { display: grid; grid-template-columns: auto auto minmax(0, 1fr); gap: var(--sp-3); align-items: center; padding: var(--sp-3) var(--sp-4); background: var(--surface); border: 1px solid var(--border); border-radius: var(--r-lg); cursor: pointer; }
 .ai-option.selected { border-color: var(--brand); box-shadow: 0 0 0 1px var(--brand); }

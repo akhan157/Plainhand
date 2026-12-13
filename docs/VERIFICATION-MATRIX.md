@@ -1,5 +1,115 @@
 # Plainhand verification matrix
 
+## Plainhand 1.4.3 · 12–13 December 2026
+
+**Verdict for the public build** (`403a5d3`) — suitable for a supervised trial.
+A live run stopped during preparation, and several real environments remain
+unverified. The results cannot estimate a user's probability of hitting a bug.
+
+### Evidence by product area
+
+| Area | What ran | Limits |
+| --- | --- | --- |
+| Install, return, recovery | [Public install CI](https://github.com/akhan157/Plainhand/actions/runs/49033873312) passed on Linux, Windows and macOS, including first visit and reinstall. Local update, rollback, restart and queue recovery passed. | A killed server can leave an in-flight AI process running. |
+| Desktop and mobile | [Linux and Windows packages](https://github.com/akhan157/Plainhand/actions/runs/49127248958) and [Android emulator](https://github.com/akhan157/Plainhand/actions/runs/49127239925) passed. | Physical phones, iOS Safari, assistive technology and sustained off-network use still need trials. |
+| First visit through tracking | The 23-journey local release benchmark passed 15, failed 0 and left 8 unverified. The separate evidence here supplements that result. Low-fit decisions, profile return, preparation, approval, tracking, export, restore and demo mode passed on fixtures. | Automated interactions cannot tell us how many new users will understand the instructions unaided. |
+| Core and hosted | [CI evidence](https://github.com/akhan157/Plainhand/actions/runs/49027551944) included 1,666 core and 265 cloud-suite passes. A service-worker timing failure passed on rerun. The hosted journey used a test database. | No production account, production deployment or high-load endurance claim. |
+| Real AI | Three fresh workspaces per signed-in provider, same fictional engineering graduate. Codex 3/3 and Antigravity 3/3 reached a filled unsent form. Claude reached it 2/3. All eight successes generated PDFs, approved the packet and attached the résumé. No employer submissions. | One scenario, three repetitions. This does not establish provider rankings or general reliability. Scanned résumé extraction was separately checked with Claude. |
+| Live discovery and forms | 25 read-only checks passed. Greenhouse, Lever and Ashby exposed 18, 22 and 15 fields respectively. Workday returned HTTP 429. Lever EU was reachable only. | No real employer uploads or submission. Field discovery alone gives no fill accuracy. Signed-in Workday and customized employer forms remain open. |
+| Extension | Google's 1.4.2 download matched the 1.4.3 package runtime files. The unpacked store build paired with a clean local install. | Chrome Web Store installation and toolbar permission on a live tab remain unverified. The new hidden-field fix is absent from that download. |
+
+### Repeatability and failure analysis
+
+The four-layer strict run passed its severity threshold. Of 418 checks, two
+needed attention. A hidden text field appeared as a question and the Workday
+probe was blocked. The persona journeys passed 121/121 and the UX checks
+passed 54/54.
+
+We ran 67 controlled scenarios three times, including held-out cases.
+All 64 positive scenarios passed every repetition. Three deliberately
+incomplete profiles missed their targets on all nine trials combined.
+There were no unexpected failures, inconsistent scenarios, sensitive
+auto-fills or false-ready results. All 162 PDF checks passed. The harness
+recorded 72 accepted submissions to its **local simulator**. A field-level
+review still found optional city fields left blank in passing cases.
+
+Claude's failed run identified faulty advice about “the two” and “the
+stiffer one”. Plainhand regenerated the documents, received the same
+objection and stopped. Review of the saved attempts showed that a reference
+to an answer number made the concern ambiguous. We keep the failure in
+the published-build result even if a later trial succeeds.
+
+### Local fixes following the audit
+
+These changes are separate from the public 1.4.3 results.
+
+* The application form reader ignores hidden text questions and inert fields.
+  A locally packaged extension paired and filled five simulated sites without
+  sending anything. That test grants the fixture hosts permission in advance.
+* The tracker now matches escaped role names and prevents a status leaking
+  to another posting. Two evaluated postings with the same company and
+  title still share a single Markdown row. Their in-app records are separate.
+* Changes to shared sources invalidate approvals. Approval checks the
+  documents exist. Manual export checks freshness and verifies both PDFs.
+  A revision finishing after submission cannot overwrite the sent packet.
+  The Fit screen preserves the submitted record and points to the undo action.
+* A reviewer disputing advice that cites an answer can trigger a second
+  review of the documents without the disputed notes. A further live trial
+  caught a quoted period that defeated the first fix. The saved workspace
+  completed on retry after the correction. That retry generated a different
+  draft, so the positive and negative fixture replays are the direct evidence
+  for the new branch. A factual objection on recheck still blocks the packet.
+* Keyboard navigation, browser history, mobile focus and long actions were
+  repaired. WebKit also exposed a 714-pixel AI selector on a 320-pixel screen.
+  Constraining the fieldset fixed that case.
+* Evaluation now rejects invalid repeat counts and counts crashed controls
+  as unexpected failures. The sandbox supplies a real choice of cities and
+  isolates the iCIMS fixture from Lever behavior. On scorer v6, all 64
+  positive cases passed once and all three controls failed as designed.
+  The location was correct on 14 of 16 forms. Two held-out cities were absent
+  from the menu, so the app left them blank. This is a fixture result only.
+  Do not compare the revised score directly with the previous scorer.
+
+The backend run passed 1,199 tests with no skips. All 391 offline QA checks
+passed on rerun. The new novice recovery suite passed locally in Chromium,
+Firefox and WebKit. The CI workflow now requires all three engines. Its
+remote run remains unverified. The suites ran in stages as fixes landed.
+
+Keep the remaining risks
+visible during release review, including simultaneous CLI and server writes,
+an AI process surviving a forced exit, and the human and live-site gaps above.
+
+### How to reproduce
+
+Use the audit branch for the three-engine suite and the new regression tests.
+Run from separate clean workspaces with fictional inputs. Keep live provider
+checks opt-in and use an existing account within its included allowance.
+The controlled benchmark needs no live model. Only layer 2 reads public sites.
+
+```sh
+npm run benchmark:release -- --baseline v1.4.2
+npx playwright install chromium firefox webkit
+PLAINHAND_CROSS_BROWSER=1 node --test tests/test-browser-qa-regressions.mjs
+node qa/run-qa.mjs --layers 1,2,3,4 --strict --out output/audit
+node benchmarks/benchmark-eval.mjs --repeat 3 --out output/repeats
+node --test tests/test-bench-eval.mjs tests/test-u14-cost.mjs tests/test-providers-and-adapters.mjs
+```
+
+For live provider trials run `node tests/test-plainhand-live.mjs --provider claude`
+three times, then repeat for `codex` and `antigravity`. Retain every result,
+including failed attempts. Inspect the generated files and the form state.
+
+This approach follows [OpenAI's evaluation guidance](https://developers.openai.com/api/docs/guides/evaluation-best-practices/)
+and [Anthropic's agent evaluation guidance](https://www.anthropic.com/engineering/demystifying-evals-for-ai-agents).
+It combines task outcomes, negative controls, trace review and repeated
+trials. Human grading and unassisted first-time user trials are still needed.
+For each trial, give the tester a fictional résumé and an owned practice
+form, with the goal of reaching final review and returning the following day.
+Record completion, time, requests for help, wrong turns, incorrect fields
+and any lost work. Have two people independently check the draft against
+the source facts and reconcile disagreements. Turn each confirmed failure
+into a regression case before accepting a fix.
+
 ## Plainhand 1.2.1 to 1.2.3, 6–8 December 2026
 
 Three kinds of evidence: **live** (real model or real third-party site),

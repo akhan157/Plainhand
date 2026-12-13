@@ -44,11 +44,12 @@ jobs:
       # The browser tests drive a real Chromium; PDF import tests use pdftotext.
       - id: setup-tools
         run: |
-          npx playwright install --with-deps chromium
+          npx playwright install --with-deps chromium firefox webkit
           sudo apt-get install -y --no-install-recommends poppler-utils xvfb
       - name: Run core regression suite
         run: xvfb-run -a npm run benchmark:suite -- --lane core --coverage --min-line-coverage 88
         env:
+          PLAINHAND_CROSS_BROWSER: '1'
           QA_SELFTEST_QUICK: '1'
       - name: Run controlled benchmarks
         if: ${{ !cancelled() && steps.setup-tools.outcome == 'success' }}

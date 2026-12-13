@@ -8,7 +8,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { tmpdir, homedir } from 'node:os';
-import { chromium, firefox } from 'playwright';
+import { chromium, firefox, webkit } from 'playwright';
 import AxeBuilder from '@axe-core/playwright';
 import { createPlainhand } from '../plainhand-server.mjs';
 import { fixtureAgent, fixtureProviders } from '../plainhand/test-fixtures.mjs';
@@ -30,6 +30,7 @@ async function findCachedFirefox() {
 }
 
 async function launchBrowser(kind) {
+  if (kind === 'webkit') return webkit.launch({ headless: true });
   if (kind === 'chromium') return chromium.launch({ headless: true });
   if (kind === 'firefox') {
     try {
@@ -65,6 +66,7 @@ async function assertNoHorizontalOverflow(page, label) {
 async function runFreshUserBrowserChallenge(browserName, t) {
   const browser = await launchBrowser(browserName);
   if (!browser) {
+    if (process.env.PLAINHAND_CROSS_BROWSER) assert.fail(`${browserName} is required for cross-browser QA`);
     t.skip(`${browserName} executable is not installed on this host`);
     return;
   }
@@ -134,7 +136,7 @@ async function runFreshUserBrowserChallenge(browserName, t) {
     const focusedSkip = await page.evaluate(() => document.activeElement?.className || '');
     assert.match(focusedSkip, /skip-link/, 'First Tab stop on fresh load should be skip-link');
     await page.keyboard.press('Enter');
-    await page.waitForTimeout(150);
+    await page.locator('#main:focus').waitFor();
     const afterSkip = await page.evaluate(() => ({
       hash: location.hash,
       h1: document.querySelector('h1')?.textContent?.trim(),
@@ -147,8 +149,9 @@ async function runFreshUserBrowserChallenge(browserName, t) {
     // 3. Fresh fictional user connects synthetic AI & completes profile via UI (no seeded success)
     await page.goto(`${base}/#connections`);
     await page.getByRole('heading', { level: 1 }).waitFor();
+    const connection = page.waitForResponse(`${base}/api/provider/test`);
     await page.getByRole('button', { name: 'Check and use', exact: true }).first().click();
-    await page.waitForFunction(() => document.body.innerText.includes('connected') || document.body.innerText.includes('Selected'));
+    assert.ok((await connection).ok());
 
     await page.goto(`${base}/#profile`);
     await page.getByRole('heading', { level: 1 }).waitFor();
@@ -159,8 +162,10 @@ async function runFreshUserBrowserChallenge(browserName, t) {
     await page.getByLabel('Your resume', { exact: true }).fill(
       'Maren Solvang\nPortland, OR | maren.solvang@nordicmail.example\nMaterials Engineer at Cascade Thermal (2022-2026): led glass-ceramic thermal cycling tests and reduced kiln defect rates by 19%.'
     );
+    const savedProfile = page.waitForResponse(`${base}/api/profile`);
     await page.getByRole('button', { name: 'Save my profile', exact: true }).click();
-    await page.waitForTimeout(300);
+    assert.ok((await savedProfile).ok());
+    assert.equal((await app.workspace.load()).profile.name, 'Maren Solvang');
 
     // 4. Browser Back dismisses an open modal dialog cleanly instead of leaving it orphaned
     await page.goto(`${base}/#home`);
@@ -170,6 +175,7 @@ async function runFreshUserBrowserChallenge(browserName, t) {
     await page.getByRole('dialog').waitFor();
     await page.goBack();
     await page.waitForFunction(() => location.hash === '#home');
+    await page.getByRole('dialog').waitFor({ state: 'hidden' });
     assert.equal(await page.getByRole('dialog').count(), 0, 'Modal dialog must close when Browser Back changes route');
     const backCurrent = await page.locator('nav[aria-label="Main navigation"] a[aria-current="page"]').textContent();
     assert.match(backCurrent || '', /Home/i);
@@ -203,15 +209,19 @@ async function runFreshUserBrowserChallenge(browserName, t) {
     await dialog.waitFor({ state: 'hidden' });
 
     // Simulated 503 on POST /api/jobs preserves dialog & draft, then retry succeeds
-    let failSaveOnce = true;
-    await page.route('**/api/jobs', async route => {
-      if (route.request().method() === 'POST' && failSaveOnce) {
-        failSaveOnce = false;
-        await route.fulfill({ status: 503, contentType: 'application/json', body: JSON.stringify({ error: 'Temporary local busy error' }) });
-        return;
-      }
-      await route.continue();
-    });
+    // Inject at the local server so a service worker cannot bypass page.route.
+    const [serve] = app.server.listeners('request');
+    assert.equal(app.server.listenerCount('request'), 1);
+    app.server.off('request', serve);
+    function failSaveOnce(req, res) {
+      if (req.method !== 'POST' || req.url !== '/api/jobs') return serve.call(this, req, res);
+      app.server.off('request', failSaveOnce);
+      app.server.on('request', serve);
+      req.resume();
+      res.writeHead(503, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: 'Temporary local busy error' }));
+    }
+    app.server.on('request', failSaveOnce);
     await page.getByRole('button', { name: 'Add a job', exact: true }).click();
     await dialog.waitFor();
     await dialog.getByLabel('Job posting URL', { exact: true }).fill('https://jobs.solis-glassworks.example/mat-1');
@@ -219,11 +229,11 @@ async function runFreshUserBrowserChallenge(browserName, t) {
     await dialog.getByLabel('Role', { exact: true }).fill('Principal Glass-Ceramic Thermal Processing Engineer');
     await dialog.getByLabel('Job description', { exact: true }).fill('Lead glass-ceramic thermal cycling tests and SPC.');
     await dialog.getByRole('button', { name: 'Save role', exact: true }).click();
-    await dialog.locator('[role="alert"]').waitFor();
+    await dialog.locator('[role="alert"]').filter({ hasText: 'Temporary local busy error' }).waitFor();
     assert.equal(await dialog.getByLabel('Role', { exact: true }).inputValue(), 'Principal Glass-Ceramic Thermal Processing Engineer');
     await dialog.getByRole('button', { name: 'Save role', exact: true }).click();
     await dialog.waitFor({ state: 'hidden' });
-    await page.unroute('**/api/jobs');
+
 
     // Add third role for clear/delete checks
     await page.getByRole('button', { name: 'Add a job', exact: true }).click();
@@ -308,6 +318,7 @@ async function runFreshUserBrowserChallenge(browserName, t) {
 
     for (const view of ['home', 'jobs', 'applications', 'profile', 'connections', 'workspace', 'help']) {
       await mPage.goto(`${base}/#${view}`);
+      await mPage.locator(`#sidenav a[href="#${view}"][aria-current="page"]`).waitFor({ state: 'attached' });
       await mPage.getByRole('heading', { level: 1 }).waitFor();
       await assertNoHorizontalOverflow(mPage, `${browserName}:mobile320-${view}`);
     }
@@ -358,3 +369,9 @@ test('fresh-user browser QA regressions pass in Chromium', async t => {
 test('fresh-user browser QA regressions pass in Firefox when available', async t => {
   await runFreshUserBrowserChallenge('firefox', t);
 });
+
+if (process.env.PLAINHAND_CROSS_BROWSER) {
+  test('fresh-user browser QA regressions pass in WebKit', async t => {
+    await runFreshUserBrowserChallenge('webkit', t);
+  });
+}

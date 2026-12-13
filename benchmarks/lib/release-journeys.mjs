@@ -135,7 +135,7 @@ export const JOURNEYS = [
   {
     id: 'J12', title: 'Review and approval', owner: 'backend',
     requirements: [
-      { text: 'Approval binds the exact packet; any change clears it; revisions', checks: ['node:test-approval-state', 'node:test-packet-review-fixes', 'node:test-application-packet-review', 'node:test-u05-revision'] },
+      { text: 'Approval binds the exact packet; any change clears it; revisions', checks: ['node:test-workflow-integrity', 'node:test-u14-cost', 'node:test-approval-state', 'node:test-packet-review-fixes', 'node:test-application-packet-review', 'node:test-u05-revision'] },
       { text: 'Installed: approval and apply steps taken out of order are refused and change nothing', checks: ['installed:outOfOrder'] },
       { text: 'Untrusted posting text never approves or submits', checks: ['node:test-u11-safety', 'node:test-agent-injection'] },
     ],
@@ -200,7 +200,7 @@ export const JOURNEYS = [
     id: 'J21', title: 'Screens, layout and visual UX', owner: 'web',
     requirements: [
       { text: 'Local screen navigation, profile and job decisions', checks: ['node:test-web-ui-full-coverage', 'node:test-plainhand-brain-ui', 'node:test-profile-ux-ui'] },
-      { text: 'Desktop and phone layout, accessibility, draft recovery and next actions', checks: ['node:test-novice-audit-ux-regressions'] },
+      { text: 'Desktop and phone layout, accessibility, draft recovery and next actions', checks: ['node:test-novice-audit-ux-regressions', 'node:test-browser-qa-regressions'] },
       { text: 'Unconnected account, interrupted first visit, narrow phones and private Help diagnostics', checks: ['node:test-blind-trial-ux-and-support-report'] },
     ],
   },
