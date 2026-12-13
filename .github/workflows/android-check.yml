@@ -41,7 +41,9 @@ jobs:
         uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2
         with:
           api-level: 35
-          target: google_apis
+          # Pixel Launcher blocked the native Fill button in run 49180177071.
+          # Use AOSP here and retain Google APIs coverage in android-release.yml.
+          target: default
           arch: x86_64
           disable-animations: true
           emulator-options: -no-window -no-audio -no-snapshot -gpu swiftshader_indirect -no-boot-anim
