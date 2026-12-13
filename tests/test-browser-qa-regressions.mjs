@@ -152,6 +152,9 @@ async function runFreshUserBrowserChallenge(browserName, t) {
     const connection = page.waitForResponse(`${base}/api/provider/test`);
     await page.getByRole('button', { name: 'Check and use', exact: true }).first().click();
     assert.ok((await connection).ok());
+    // Provider verification still refreshes the workspace after the HTTP response.
+    // Wait for the UI to acknowledge the new revision before editing the profile.
+    await page.getByText(/works\. .*Next: build your profile\./).waitFor();
 
     await page.goto(`${base}/#profile`);
     await page.getByRole('heading', { level: 1 }).waitFor();
@@ -164,7 +167,8 @@ async function runFreshUserBrowserChallenge(browserName, t) {
     );
     const savedProfile = page.waitForResponse(`${base}/api/profile`);
     await page.getByRole('button', { name: 'Save my profile', exact: true }).click();
-    assert.ok((await savedProfile).ok());
+    const saved = await savedProfile;
+    if (!saved.ok()) assert.fail(`Profile save returned ${saved.status()}: ${(await saved.json()).error}`);
     assert.equal((await app.workspace.load()).profile.name, 'Maren Solvang');
 
     // 4. Browser Back dismisses an open modal dialog cleanly instead of leaving it orphaned
@@ -247,6 +251,7 @@ async function runFreshUserBrowserChallenge(browserName, t) {
 
     // Keyboard arrow navigation on Role filter tabs
     const allTab = page.getByRole('tab', { name: /^All/i });
+    await page.locator('.panel-title:focus').filter({ hasText: 'Lab Process Coordinator' }).waitFor();
     await allTab.focus();
     await page.keyboard.press('ArrowRight');
     const nextTabText = await page.evaluate(() => document.activeElement?.textContent?.trim() || '');
