@@ -34,11 +34,13 @@ jobs:
     continue-on-error: true
     steps:
       - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
       - uses: actions/setup-node@v6
         with:
           node-version: '22'
       - run: npm run package:extension
-      - run: python3 scripts/check-store-download.py dist/plainhand-extension-*.zip
+      - run: python3 scripts/check-store-download.py dist/plainhand-extension-*.zip --verify-baseline
   readiness:
     runs-on: ubuntu-latest
     timeout-minutes: 120

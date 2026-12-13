@@ -5,10 +5,40 @@ to host) and with a **Plainhand website they host themselves**
 ([SELF-HOSTING.md](../SELF-HOSTING.md)). The same package goes to the Chrome Web Store
 and to Microsoft Edge Add-ons.
 
+For testing before publication, follow the [browser preview guide](browser-previews.md).
+
+## When to update the extension
+
+The app and extension have independent versions. Keep the store build installed
+for ordinary app updates. New profile, AI, tracker and app UI behavior belongs
+in Plainhand. Preserve the requests and responses older extensions use. Add
+optional fields with safe defaults when the app needs to send more information.
+
+Chrome requires a package update for changes to the popup, permissions, browser
+scripts or bundled form helper. Keep all executable extension code in the
+package. Never fetch replacement scripts from the app. A description or
+screenshot change can be submitted in the dashboard without a new ZIP.
+Google may review listing edits.
+
+Before an app release, run the compatibility check from a full Git checkout.
+
+```sh
+PLAINHAND_TEST_STORE_BASELINE=1 node --test tests/test-extension-packaged-portals.mjs
+```
+
+This pairs the current app separately with the candidate ZIP and the reviewed
+source pinned in `tests/extension-baseline.json`. It exercises the toolbar action
+on five practice forms with no extra host permissions. The release workflow
+compares Google's public download with that pin without executing downloaded
+code. If Google serves a different build, verify the new source commit and
+version before updating the pin. Retain compatibility during store review.
+A package difference means the new extension features need their own upload.
+It does not imply that users must upgrade to keep using the app.
+
 ## Build the upload
 
-1. Make sure `extension/manifest.json` `version` equals `VERSION`. `npm run
-   package:extension` refuses a mismatch, and `npm run release:check` checks it too.
+1. For a new browser build, increase `extension/manifest.json` above the
+   published extension version. Leave the app's `VERSION` alone.
 2. Run the checks:
    ```bash
    npm run test:extension      # real Chromium: load, fill, pairing with local Plainhand, E2E
@@ -44,17 +74,27 @@ and to Microsoft Edge Add-ons.
 
 **Description:**
 
-> Plainhand helps you apply for jobs without retyping the same information on every site. It works with Plainhand running on your own computer, so there's nothing to host and no account to create.
+> Plainhand helps you save job postings, fill application forms with information you approved, and track where you applied. You review the form and submit it yourself.
 >
-> • Connect in one click: click Connect to local Plainhand, then Connect on the page Plainhand opens.
-> • Save this job: one click saves the company, role and posting link to Plainhand.
-> • Fill this page: Plainhand enters the answers you approved and attaches your approved resume and cover letter files.
-> • You stay in charge: sensitive questions, such as work authorization, salary, demographics and legal consent, are left for you. Plainhand never presses Submit; you check the form and submit it yourself.
-> • I submitted this: after you apply, one click marks the application as Applied in your tracker.
+> Getting started
 >
-> Saved jobs and your tracker stay on your computer, or on a Plainhand website you host yourself. Fill this page enters your approved answers and files into the employer's form in the tab you're on, only when you click it. No analytics and no tracking.
+> Install the free Plainhand app on your computer and open it before using the extension. Choose “Connect to local Plainhand” in the extension, then “Connect” in the app. Local use requires no Plainhand account. You can also connect to a Plainhand website you host yourself.
 >
-> Requires the free Plainhand app: https://github.com/akhan157/Plainhand
+> Get the app and setup instructions at https://github.com/akhan157/Plainhand
+>
+> How it works
+>
+> • Save this job adds the posting to your workspace.
+> • Prepare and approve your application in Plainhand. AI features use your own supported AI account and its usage limits.
+> • Fill this page enters matching approved answers and attaches approved documents where supported. Check each field. Some sites require manual entry or sign-in.
+> • If you see unanswered questions, you can send eligible questions to Plainhand, review the drafts and approve them before filling again.
+> • After you submit on the employer’s site, choose “I submitted this” to update your tracker.
+>
+> You decide what to send
+>
+> Plainhand leaves sensitive questions such as pay, work authorization and demographics for you. It never clicks Submit. A site may save information as you type or fill, so check the employer and the page before choosing “Fill this page”.
+>
+> Your workspace stays on your computer or on the website you host. You can disconnect the extension at any time.
 
 ## Privacy practices tab
 
@@ -126,11 +166,8 @@ also covered by automated tests in real Chromium (`npm run test:extension`).
 
 ## After approval
 
-- **Local Plainhand** works with one click either way. To have Plainhand's approval
-  page label the published build as "Published Plainhand extension" instead of
-  "Unverified / developer extension", add its ID (and Edge's) to
-  `PLAINHAND_KNOWN_EXTENSION_IDS` (comma separated) in the environment Plainhand
-  starts with, and ship that default in the next release.
+- **Local Plainhand** recognizes the published Chrome ID by default.
+  Use `PLAINHAND_KNOWN_EXTENSION_IDS` only to override the trusted list.
 - **Self-hosted websites:** add the published extension ID (and Edge's, which differs) to
   the Vercel environment variable `PLAINHAND_EXTENSION_IDS` (comma separated) and
   redeploy, so the published extension can sign in to that website.

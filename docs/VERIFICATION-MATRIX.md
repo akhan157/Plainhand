@@ -44,8 +44,14 @@ the published-build result even if a later trial succeeds.
 These changes are separate from the public 1.4.3 results.
 
 * The application form reader ignores hidden text questions and inert fields.
-  A locally packaged extension paired and filled five simulated sites without
-  sending anything. That test grants the fixture hosts permission in advance.
+  Chromium ran the published 1.4.2 source, the candidate and the preview
+  against five simulated sites each. All three paired, attached the approved
+  PDF, left sensitive fields empty and disconnected. Nothing was submitted.
+  The browser granted activeTab through the toolbar action. The test drove
+  the popup document in a separate tab. Google’s download matched the pin.
+* Firefox 161 on Linux temporarily installed the preview, paired, refused a
+  mismatched form and revoked access. Successful filling on Firefox, a real
+  store installation and Safari extension support remain unverified.
 * The tracker now matches escaped role names and prevents a status leaking
   to another posting. Two evaluated postings with the same company and
   title still share a single Markdown row. Their in-app records are separate.

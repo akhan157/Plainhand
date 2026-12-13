@@ -147,7 +147,7 @@ if (runSuites) {
     const logFile = path.join(evidence, 'suites', `${name}.tap`);
     const args = ['--test', '--test-reporter=tap', '--test-concurrency=1', `tests/${name}.mjs`];
     say(`RUN  ${id}`);
-    const run = await runProcess(process.execPath, args, { logFile, env: { ...process.env, ...(options['require-automated'] ? { PLAINHAND_CROSS_BROWSER: '1' } : {}), FORCE_COLOR: '0', PLAINHAND_UI_OUTPUT: path.join(evidence, 'browser', name) } });
+    const run = await runProcess(process.execPath, args, { logFile, env: { ...process.env, ...(options['require-automated'] ? { PLAINHAND_CROSS_BROWSER: '1', PLAINHAND_TEST_STORE_BASELINE: '1' } : {}), FORCE_COLOR: '0', PLAINHAND_UI_OUTPUT: path.join(evidence, 'browser', name) } });
     const { counts, skips } = parseTap(run.output);
     const passed = counts.pass || 0, failed = (counts.fail || 0) + (counts.cancelled || 0);
     let status = run.code === 0 && failed === 0 && passed > 0 ? 'pass' : 'fail';

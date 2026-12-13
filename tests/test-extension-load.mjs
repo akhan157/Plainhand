@@ -27,8 +27,9 @@ test('manifest is store-ready: PNG icons, toolbar popup, no unused permissions',
   for (const pattern of [...manifest.host_permissions, ...manifest.optional_host_permissions]) assert.doesNotMatch(pattern, /<all_urls>|^\*:|^https?:\/\/\*\//, pattern);
   assert.equal(manifest.content_scripts, undefined, 'scripts are injected on a popup click only');
   assert.doesNotMatch(manifest.content_security_policy.extension_pages, /unsafe-eval|https?:/, 'no remote code');
-  const version = (await readFile(new URL('../VERSION', import.meta.url), 'utf8')).trim().split(/\s+/)[0];
-  assert.equal(manifest.version, version, 'the extension ships with the Plainhand version it belongs to');
+  const { validExtensionVersion } = await import('../scripts/extension-version.mjs');
+  assert.ok(validExtensionVersion(manifest.version));
+  for (const invalid of ['0.0.0', '1.2.65536', '1.02.3', 'dev', null]) assert.equal(validExtensionVersion(invalid), false);
 });
 
 test('every local address a person types is sent to 127.0.0.1, the one host the extension may fetch', async () => {

@@ -1,0 +1,40 @@
+name: Extension preview
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  preview:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci
+      - run: npx playwright install --with-deps chromium
+      - uses: browser-actions/setup-firefox@v1
+        id: firefox
+        with:
+          firefox-version: latest
+      - name: Verify temporary Firefox install and local pairing
+        run: node scripts/verify-firefox-preview.mjs
+        env:
+          FIREFOX_BIN: ${{ steps.firefox.outputs.firefox-path }}
+      - name: Check published, candidate and preview builds against five practice forms
+        run: node --test tests/test-extension-packaged-portals.mjs
+        env:
+          PLAINHAND_TEST_STORE_BASELINE: '1'
+          PLAINHAND_TEST_CHROMIUM_PREVIEW: '1'
+      - run: npm run preview:extension
+      - run: cd dist/preview && sha256sum *.zip > SHA256SUMS
+      - uses: actions/upload-artifact@v6
+        with:
+          name: plainhand-preview-${{ github.sha }}
+          path: dist/preview/
+          retention-days: 14
+          if-no-files-found: error

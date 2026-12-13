@@ -108,7 +108,7 @@ jobs:
             echo "cloud=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          if git diff --name-only "$BASE_SHA"...HEAD | grep -Eq '^(plainhand/(cloud|web|store|storage|workflow|jobs|presubmit|answer-bank|field-policy|form-matching|local-extension|usage|standard|migrations|workspace-import|actions)|extension/|package(-lock)?\.json|benchmarks/|tests/(.*cloud.*|hosted-.*|test-mobile-pwa.*|test-extension.*|test-web-ui.*)|\.github/workflows/test\.yml)'; then
+          if git diff --name-only "$BASE_SHA"...HEAD | grep -Eq '^(plainhand/(cloud|web|store|storage|workflow|jobs|presubmit|answer-bank|field-policy|form-matching|local-extension|usage|standard|migrations|workspace-import|actions)|extension/|scripts/(package-extension|extension-version|build-extension)|tests/extension-baseline|package(-lock)?\.json|benchmarks/|tests/(.*cloud.*|hosted-.*|test-mobile-pwa.*|test-extension.*|test-web-ui.*)|\.github/workflows/test\.yml)'; then
             echo "cloud=true" >> "$GITHUB_OUTPUT"
           else
             echo "cloud=false" >> "$GITHUB_OUTPUT"
@@ -135,6 +135,8 @@ jobs:
           --health-retries 10
     steps:
       - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
       - uses: actions/setup-node@v6
         with:
           node-version: '22'
@@ -146,6 +148,7 @@ jobs:
       - name: Run cloud, mobile, extension and hosted browser regression suite
         run: npm run benchmark:suite -- --lane cloud --require-complete --require-database --coverage --min-line-coverage 52
         env:
+          PLAINHAND_TEST_STORE_BASELINE: '1'
           PLAINHAND_TEST_DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/postgres
       # A first-time person on the hosted site, end to end, against the production handler and
       # this Postgres: real connector OAuth, scan, Evaluate fit, Disconnect, sign-out. Claude and

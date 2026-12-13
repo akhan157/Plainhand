@@ -151,7 +151,7 @@ export const JOURNEYS = [
   {
     id: 'J14', title: 'Browser extension (the packaged build)', owner: 'backend',
     requirements: [
-      { text: 'The store zip pairs with local Plainhand and fills Greenhouse, Lever, Ashby, Workday and a custom careers form; sensitive fields left; nothing sent', checks: ['node:test-extension-packaged-portals'] },
+      { text: 'In strict runs the candidate and pinned store build use activeTab, pair with local Plainhand and fill Greenhouse, Lever, Ashby, Workday and a custom careers form; sensitive fields left; nothing sent', checks: ['node:test-extension-packaged-portals'] },
       { text: 'Pair, save, fill, interlock, record Applied, disconnect; manifest loads', checks: ['node:test-extension-local-e2e', 'node:test-extension-load', 'node:test-extension-fill', 'node:test-local-extension'] },
       { text: 'The Chrome Web Store build installed by a person, with a real toolbar click', checks: ['live:chrome-web-store'] },
     ],

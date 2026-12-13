@@ -97,6 +97,18 @@ async function releaseRepo({ version = '1.2.3', notes = '# v1.2.3\n\n## Upgradin
   return repo;
 }
 
+test('an app release can keep the installed extension version', async () => {
+  const { preflight } = await import('../scripts/release-check.mjs');
+  const repo = await releaseRepo();
+  await write(repo, { 'extension/manifest.json': JSON.stringify({ version: '1.0.0' }) });
+  git(repo, ['add', 'extension']);
+  git(repo, ['commit', '-m', 'independent extension']);
+  const check = () => preflight({ root: repo, tag: 'v1.2.3', version: '1.2.3' });
+  assert.deepEqual(check().problems, []);
+  await write(repo, { 'extension/manifest.json': JSON.stringify({ version: 'bad' }) });
+  assert.match(check().problems.join(' '), /Invalid version/);
+});
+
 test('release-check preflight names every refusal', async () => {
   const { preflight, GATES } = await import('../scripts/release-check.mjs');
   assert.deepEqual(GATES.map(gate => gate.key), ['unit', 'ui', 'evaluation', 'simulation']);
