@@ -1,5 +1,6 @@
 // Fast, local WebKit coverage. The device descriptors simulate mobile browsers.
 import { webkit, devices } from 'playwright';
+import { centerButton, buttonTarget } from './mobile-button.mjs';
 import { journey } from './journey.mjs';
 
 const browser = await webkit.launch();
@@ -14,7 +15,15 @@ try {
     await journey({
       go: url => page.goto(url),
       reload: () => page.reload(),
-      button: name => page.getByRole('button', { name, exact: true }).click(),
+      button: async name => {
+        const button = page.getByRole('button', { name, exact: true });
+        if (!devices[device].isMobile) return button.click();
+        await button.evaluate(centerButton);
+        await button.tap({ trial: true });
+        const point = await button.evaluate(buttonTarget);
+        if (!point.ready) throw new Error(name + ' obscured by ' + point.hit);
+        await button.tap();
+      },
       fill: (selector, text) => page.locator(selector).fill(text),
       value: selector => page.locator(selector).inputValue(),
       visible: selector => page.locator(selector).waitFor(),

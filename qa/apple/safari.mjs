@@ -4,6 +4,7 @@ import { Builder, By, until } from 'selenium-webdriver';
 import safari from 'selenium-webdriver/safari.js';
 import { writeFile } from 'node:fs/promises';
 import { openSafariSession, simulatorId } from './session.mjs';
+import { centerButton, buttonTarget } from './mobile-button.mjs';
 import { journey } from './journey.mjs';
 
 const target = process.argv[2];
@@ -42,7 +43,28 @@ try {
     reload: () => driver.navigate().refresh(),
     button: async name => {
       const by = By.xpath(`//button[normalize-space(.)="${name}" or @aria-label="${name}"]`);
-      await (await locate(by)).click();
+      const button = await locate(by);
+      if (mobile) {
+        evidence.lastButton = name;
+        await driver.executeScript(centerButton, button);
+        let previous;
+        await driver.wait(async () => {
+          const point = await driver.executeScript(buttonTarget, button);
+          evidence.target = point;
+          const stable = previous?.ready && point.ready && previous.x === point.x && previous.y === point.y;
+          previous = point;
+          return stable;
+        }, 15000, 'Waiting for an unobstructed, stable button center');
+        await driver.executeScript(element => {
+          window.qaTap = [];
+          for (const type of ['pointerdown', 'click']) {
+            document.addEventListener(type, event => {
+              window.qaTap.push({ type, tag: event.target.tagName, onButton: element.contains(event.target) });
+            }, { once: true, capture: true });
+          }
+        }, button);
+      }
+      await button.click();
     },
     fill: async (selector, text) => (await visible(selector)).sendKeys(text),
     value: async selector => (await visible(selector)).getAttribute('value'),
@@ -51,6 +73,15 @@ try {
     evaluate: fn => driver.executeScript(fn),
   }, mobile, evidence.checks);
   evidence.result = 'passed';
+} catch (error) {
+  if (mobile && driver && evidence.lastButton) {
+    evidence.tap = await driver.executeScript(() => ({
+      events: window.qaTap, dialog: !!document.querySelector('[role="dialog"]'),
+      nameField: !!document.querySelector('#ft-name'),
+    })).catch(() => null);
+    console.log('Mobile tap diagnostics', JSON.stringify(evidence.tap));
+  }
+  throw error;
 } finally {
   console.log(evidence);
   await writeFile('safari-' + target + '.json', JSON.stringify(evidence, null, 2));
