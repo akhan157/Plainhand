@@ -3,6 +3,7 @@
 import { Builder, By, until } from 'selenium-webdriver';
 import safari from 'selenium-webdriver/safari.js';
 import { writeFile } from 'node:fs/promises';
+import { openSafariSession } from './session.mjs';
 import { journey } from './journey.mjs';
 
 const target = process.argv[2];
@@ -19,7 +20,10 @@ try {
     options.set('safari:useSimulator', true);
     options.set('safari:deviceType', 'iPhone');
   }
-  driver = await new Builder().disableEnvironmentOverrides().usingServer(await service.start()).forBrowser('safari').setSafariOptions(options).build();
+  const server = await service.start();
+  driver = await openSafariSession(mobile, () => new Builder()
+    .disableEnvironmentOverrides().usingServer(server).forBrowser('safari')
+    .setSafariOptions(options).build(), evidence);
   const caps = await driver.getCapabilities();
   evidence.platform = caps.get('platformName');
   evidence.browser = caps.get('browserName');

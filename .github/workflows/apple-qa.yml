@@ -42,6 +42,7 @@ jobs:
           node-version: '24'
       - run: npm ci --ignore-scripts
       - run: npm ci --ignore-scripts --prefix qa/apple
+      - run: node --test qa/apple/session.test.mjs
       - name: Enable SafariDriver on the disposable runner
         run: |
           xcodebuild -version
