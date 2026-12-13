@@ -115,8 +115,18 @@ jobs:
         shell: bash
         run: |
           if [ "$RUNNER_OS" = Linux ]; then
-            sudo apt-get update -q && sudo apt-get install -y -q --no-install-recommends xvfb
+            # Playwright installs Xvfb too. Refresh only signed Ubuntu sources for
+            # this step so an unrelated Microsoft feed outage cannot block it.
+            sources=/etc/apt/sources.list.d/ubuntu.sources
+            if [[ ! -s "$sources" ]]; then sources=/etc/apt/sources.list; fi
+            test -s "$sources"
+            config=$(sudo mktemp /etc/apt/apt.conf.d/99plainhandXXXXXXXX)
+            trap 'sudo rm -f -- "$config"' EXIT
+            printf '%s\n' "Dir::Etc::sourcelist \"$sources\";" \
+              'Dir::Etc::sourceparts "-";' | sudo tee "$config" >/dev/null
             npx playwright install --with-deps chromium
+            if ! command -v xauth >/dev/null; then sudo apt-get install -y xauth; fi
+            xvfb-run -a true
           else
             npx playwright install chromium
           fi
