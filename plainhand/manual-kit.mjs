@@ -2,7 +2,7 @@
 // links, the approved documents, and every approved answer with its sources.
 // Files are written under output/, which is local and gitignored. Nothing here
 // submits, opens a browser or contacts the employer.
-import { slug, packetIdentity } from './workflow.mjs';
+import { slug, packetIdentity, assertPacketFresh } from './workflow.mjs';
 import { digest } from './store.mjs';
 
 export const kitDirectory = job => `output/manual-kit/${slug(job.company)}-${slug(job.title)}-${job.id.slice(0, 8)}`;
@@ -14,6 +14,9 @@ export async function writeManualKit({ workspace, state, job }) {
   // approved: the resume PDF is verified against the approved hash; the cover-letter PDF
   // is copied from the prepared artifacts, whose hash the approval does not cover.
   if (!job.approvedHash || job.approvedHash !== packetIdentity(job)) throw new Error('Approve this application first; the kit carries only the version you approved.');
+  // The same freshness gate as browser filling: a profile, sharing choice or source file
+  // changed after approval means the approved packet is no longer the current one.
+  assertPacketFresh(job, await workspace.context(state));
   const directory = kitDirectory(job);
   const link = job.applyUrl || job.url;
   const files = [];

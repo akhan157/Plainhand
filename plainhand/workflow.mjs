@@ -438,7 +438,8 @@ export async function verifyPacketFiles(workspace, job) {
     if (!file && !hash) continue;
     if (!file || !hash) throw new Error(`The ${label} file is not recorded. Prepare the application again.`);
     const bytes = await workspace.readBinary(file).catch(() => null);
-    if (!bytes || digest(bytes) !== hash) throw new Error(`The ${label} file changed after it was written. Prepare the application again.`);
+    if (!bytes) throw new Error(`The ${label} file is missing on this computer. Prepare the application again.`);
+    if (digest(bytes) !== hash) throw new Error(`The ${label} file changed after it was written. Prepare the application again.`);
   }
   return true;
 }
@@ -517,6 +518,14 @@ export class TaskPaused extends Error {}
 // A task that was running or waiting when Plainhand closed. Retrying starts it again from
 // the beginning (nothing is resumed mid-way), so the wording promises nothing more.
 export const STOPPED_MESSAGE = 'Stopped when Plainhand closed. Try again.';
+
+const SUBMITTED_STATUSES = ['Applied', 'Responded', 'Interview', 'Offer', 'Rejected'];
+const SUBMITTED_EVALUATION = 'This application was already submitted, so its fit check is kept as it was when you applied.';
+// Work that started before the candidate confirmed a submission must not replace what was
+// sent: the packet, its documents and the submitted stage stay exactly as they were.
+function assertNotSubmitted(job) {
+  if (job?.submittedAt || SUBMITTED_STATUSES.includes(job?.status)) throw new Error('You marked this application as submitted while it was being prepared, so the version you sent is kept and nothing was changed.');
+}
 
 export class Workflow {
   // defaultProvider: the provider id used when the candidate has not selected one (the
@@ -689,6 +698,8 @@ export class Workflow {
         if (failures.length === sources.length) throw new Error(failures.join(' '));
         finished = `${added ? `${added} new role${added === 1 ? '' : 's'} added` : 'No new roles'} from ${sources.length - failures.length} of ${sources.length} source${sources.length === 1 ? '' : 's'}.${failures.length ? ` Could not read ${failures.join(' ')}` : ''}`;
       } else if (task.kind === 'evaluate') {
+        // The fit check a submitted application was sent with is part of its record.
+        if (job.submittedAt) throw new Error(SUBMITTED_EVALUATION);
         await this.progress(id, 'Opening the posting to verify the exact role');
         job.verification = await this.verifier(job);
         check();
@@ -736,6 +747,7 @@ export class Workflow {
           await this.assertContext(latest, context);
           const current = latest.jobs.find(j => j.id === job.id);
           assertJob(current);
+          if (current.submittedAt) throw new Error(SUBMITTED_EVALUATION);
           Object.assign(current, taskChanges(original, job), { status: current.status || job.status, approvedHash: null, packetJobHash: null });
           await this.workspace.write(job.reportPath, report);
           await syncTracker(this.workspace, latest);
@@ -1171,6 +1183,7 @@ export class Workflow {
           await this.workspace.mutate(latest => {
             const current = latest.jobs.find(j => j.id === job.id);
             assertJob(current);
+            assertNotSubmitted(current);
             current.factCheck = factCheck;
             if (!current.approvedHash) Object.assign(current, { review, reviewAttempts, stage: 'review-blocked' });
           });
@@ -1205,6 +1218,7 @@ export class Workflow {
           check(); await this.assertContext(latest, context);
           const current = latest.jobs.find(j => j.id === job.id);
           assertJob(current);
+          assertNotSubmitted(current);
           if (!current.selected) throw new Error('This role is no longer selected.');
           // Legacy resume-only renderers continue to use the existing resume handoff check.
           if (artifacts.coverPdf || artifacts.coverPdfHash) await verifyPacketFiles(this.workspace, artifacts);
