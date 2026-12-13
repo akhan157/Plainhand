@@ -68,6 +68,19 @@ function MobileTabBar() {
 function Nav() {
   const state = store.state;
   const pwa = usePwa();
+  const ref = useRef();
+  useLayoutEffect(() => {
+    if (!store.navOpen) return;
+    const previous = document.activeElement;
+    const active = ref.current?.querySelector('[aria-current="page"]') || ref.current?.querySelector('a, button');
+    active?.focus({ preventScroll: true });
+    return () => {
+      const current = document.activeElement;
+      if (previous?.isConnected && (!current || current === document.body || ref.current?.contains(current))) {
+        previous.focus({ preventScroll: true });
+      }
+    };
+  }, [store.navOpen]);
   const selected = state.jobs.filter(j => j.selected && !['Applied', 'Responded', 'Interview', 'Offer', 'Rejected'].includes(j.status)).length;
   const due = (state.followUps || []).filter(f => f.overdue || f.dueToday).length;
   const running = state.tasks.filter(t => ACTIVE.includes(t.status)).length;
@@ -78,7 +91,7 @@ function Nav() {
     ${key === 'activity' && running ? html`<span class="nav-badge tone-info pulse" aria-label=${`${running} running`}>${running}</span>` : null}
     ${key === 'connections' && !state.cloud && aiConnected(state) ? html`<span class="status-dot tone-success" aria-label="Connected"></span>` : null}
   </a></li>`;
-  return html`<nav id="sidenav" class=${'sidenav' + (store.navOpen ? ' open' : '')} aria-label="Main navigation">
+  return html`<nav id="sidenav" ref=${ref} class=${'sidenav' + (store.navOpen ? ' open' : '')} aria-label="Main navigation" onKeyDown=${e => { if (store.navOpen) trapTab(e, ref.current); }}>
     <ul class="nav-list">${NAV.filter(([key]) => !state.cloud || !['campaigns', 'insights', 'usage'].includes(key)).map(item)}</ul>
     <ul class="nav-list nav-bottom">${(state.cloud ? [['get-started', 'spark'], ...NAV_BOTTOM, ['help', 'info']] : [...NAV_BOTTOM, ['help', 'info']]).map(item)}
       ${showInstall ? html`<li key="install-app"><button type="button" class="nav-item nav-install-btn" onClick=${() => { update({ navOpen: false }); promptInstall(); }}><${Icon} name="smartphone" /><span class="nav-label">${pwa.platform.ios ? 'Add to Home Screen' : 'Install app'}</span></button></li>` : null}
@@ -215,7 +228,7 @@ function App() {
   const cloudHidden = store.state.cloud ? ['campaigns', 'insights', 'usage'].includes(store.view) : ['get-started'].includes(store.view);
   const Page = store.state.cloud && store.view === 'connections' ? ConnectPage : cloudHidden ? HomePage : !store.state.cloud && store.view === 'help' ? SupportPage : PAGES[store.view] || HomePage;
   return html`<div class=${'app' + (docked ? ' docked' : '') + (store.focus ? ' has-focus' : '') + (pwa.installed ? ' standalone' : '')}>
-    <a class="skip-link" href="#main">Skip to content</a>
+    <a class="skip-link" href="#main" onClick=${event => { event.preventDefault(); const main = document.getElementById('main'); main?.focus(); main?.scrollIntoView?.({ block: 'start' }); }}>Skip to content</a>
     <${Header} />
     ${pwa.updateReady ? html`<div class="update-banner" role="status"><${Icon} name="refresh" /><span>A new version of Plainhand is ready.</span><button type="button" class="button small primary" onClick=${applyUpdate}>Reload</button></div>` : null}
     ${!store.state.cloud && !store.state.desktop && !store.demo ? html`<${LocalReleaseNotice} checkOnMount=${Boolean(store.state.releaseNotices)} />` : null}
@@ -242,10 +255,14 @@ function exitDemo() {
 
 initPwa();
 window.addEventListener('hashchange', () => {
+  if (location.hash === '#main') {
+    document.getElementById('main')?.focus();
+    return;
+  }
   const view = viewFromHash();
   if (view === 'help' && store.view !== 'help') store.helpScreen = store.view;
   const docked = window.matchMedia?.('(min-width: 1280px)').matches;
-  update({ view, navOpen: false, focus: panelAfterNavigation(store.focus, store.view, view, docked) });
+  update({ view, navOpen: false, dialog: null, focus: panelAfterNavigation(store.focus, store.view, view, docked) });
   window.scrollTo(0, 0);
 });
 update({ view: viewFromHash() });
