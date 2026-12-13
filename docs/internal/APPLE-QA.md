@@ -22,8 +22,12 @@ No AI, cloud tenant, employer form or personal profile is needed.
 | Actual iPhone and Android | J28 requires a separate human or device-lab trial across networks. | This remains LIMITED even when every simulator passes. |
 
 [Standard GitHub-hosted runners for public repositories](https://docs.github.com/en/billing/concepts/product-billing/github-actions)
-are free under the current policy. The [macOS 15 image](https://github.com/actions/runner-images/blob/main/images/macos/macos-15-Readme.md)
-lists Xcode, iPhone simulators, Safari and SafariDriver. These are Apple
+are free under the current policy. Desktop Safari uses the
+[macOS 15 image](https://github.com/actions/runner-images/blob/main/images/macos/macos-15-arm64-Readme.md).
+The iPhone job uses the [macOS 26 image](https://github.com/actions/runner-images/blob/main/images/macos/macos-26-arm64-Readme.md)
+after SafariDriver timed out twice on Xcode 16.4 in [run 49172929832](https://github.com/akhan157/Plainhand/actions/runs/49172929832).
+The workflow logs the OS, SDKs and driver version. A connection timeout
+leaves the journey unverified and fails the job even after the single retry. These are Apple
 tools licensed for the Mac environment. The Linux machine does not need to
 emulate Apple's OS. Recheck billing before switching to a private repository,
 larger runners or substantial artifact storage.

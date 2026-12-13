@@ -27,12 +27,17 @@ jobs:
       - run: node qa/apple/webkit.mjs
   safari:
     name: Safari (${{ matrix.platform }})
-    runs-on: macos-15
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
-        platform: [macos, ios]
+        include:
+          - platform: macos
+            runner: macos-15
+          # SafariDriver timed out finding simulator Safari on Xcode 16.4.
+          - platform: ios
+            runner: macos-26
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -45,7 +50,9 @@ jobs:
       - run: node --test qa/apple/session.test.mjs
       - name: Enable SafariDriver on the disposable runner
         run: |
+          sw_vers
           xcodebuild -version
+          xcodebuild -showsdks
           /usr/bin/safaridriver --version
           sudo -n /usr/bin/safaridriver --enable
       - name: Check first visit and draft recovery
