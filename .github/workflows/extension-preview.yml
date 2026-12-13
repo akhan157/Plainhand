@@ -15,26 +15,23 @@ permissions:
   contents: read
 jobs:
   preview:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           fetch-depth: 0
-      - uses: actions/setup-node@v6
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: '22'
           cache: npm
       - run: npm ci
       - run: npx playwright install --with-deps chromium
-      - uses: browser-actions/setup-firefox@v1
-        id: firefox
-        with:
-          firefox-version: latest
+      # GitHub's Ubuntu 24.04 image already ships stock Firefox.
       - name: Verify temporary Firefox install and local pairing
-        run: node scripts/verify-firefox-preview.mjs
-        env:
-          FIREFOX_BIN: ${{ steps.firefox.outputs.firefox-path }}
+        run: |
+          firefox --version
+          node scripts/verify-firefox-preview.mjs
       - name: Check published, candidate and preview builds against five practice forms
         run: node --test tests/test-extension-packaged-portals.mjs
         env:
@@ -42,7 +39,7 @@ jobs:
           PLAINHAND_TEST_CHROMIUM_PREVIEW: '1'
       - run: npm run preview:extension
       - run: cd dist/preview && sha256sum *.zip > SHA256SUMS
-      - uses: actions/upload-artifact@v6
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: plainhand-preview-${{ github.sha }}
           path: dist/preview/
@@ -54,7 +51,7 @@ jobs:
           npm run store:extension-assets
           cp docs/store/chrome-web-store.md extension/icons/icon-128.png dist/store/
           cd dist/store && sha256sum *.zip *.png > SHA256SUMS
-      - uses: actions/upload-artifact@v6
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: chrome-store-review-${{ github.sha }}
           path: dist/store/
