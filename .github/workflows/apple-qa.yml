@@ -28,7 +28,7 @@ jobs:
   safari:
     name: Safari (${{ matrix.platform }})
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 25
+    timeout-minutes: 30
     env:
       IOS_QA_DEVICE: iPhone 17
     strategy:
@@ -60,11 +60,16 @@ jobs:
       - name: Verify the iPhone simulator can run WebKit
         if: matrix.platform == 'ios'
         working-directory: qa/apple/preflight
-        timeout-minutes: 10
+        timeout-minutes: 14
+        shell: bash
         run: |
           xcodebuild test -scheme BrowserProbe \
             -destination "platform=iOS Simulator,name=$IOS_QA_DEVICE,OS=latest" \
-            -parallel-testing-enabled NO -maximum-concurrent-test-simulator-destinations 1
+            -parallel-testing-enabled NO -maximum-concurrent-test-simulator-destinations 1 \
+            | tee "$RUNNER_TEMP/browser-probe.log"
+          device=$(sed -nE 's/.*BROWSER_PROBE_UDID=([0-9A-Fa-f-]{36}).*/\1/p' "$RUNNER_TEMP/browser-probe.log" | sort -u)
+          [[ "$device" =~ ^[0-9A-Fa-f-]{36}$ ]] || { echo "Missing or ambiguous simulator ID"; exit 1; }
+          echo "IOS_QA_UDID=$device" >> "$GITHUB_ENV"
       - name: Check first visit and draft recovery
         id: journey
         run: node qa/apple/safari.mjs ${{ matrix.platform }}

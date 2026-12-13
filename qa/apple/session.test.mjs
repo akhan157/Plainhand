@@ -1,21 +1,29 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { error } from 'selenium-webdriver';
-import { openSafariSession } from './session.mjs';
+import { openSafariSession, simulatorId } from './session.mjs';
 
 const timeout = new error.SessionNotCreatedError(
   'Could not create a session: The session timed out while connecting to a Safari instance. ' +
   'The following asynchronous operation timed out: Finding or launching a compatible remote Safari and waiting for its RWIApplication to appear.');
 
-test('a cold simulator gets one more connection attempt', async () => {
+test('only a simulator UUID from the preflight is accepted', () => {
+  const id = '12345678-ABCD-4abc-ABCD-123456789012';
+  assert.equal(simulatorId(id), id);
+  for (const invalid of [undefined, '', 'iPhone 17', id + ' extra']) assert.throws(() => simulatorId(invalid));
+});
+
+test('slow simulator can connect after multiple startup timeouts', async () => {
+  let elapsed = 0;
   const evidence = {};
   let calls = 0;
   const session = await openSafariSession(true, async () => {
-    if (++calls === 1) throw timeout;
+    elapsed += 120_000;
+    if (++calls < 4) throw timeout;
     return 'connected';
-  }, evidence);
+  }, evidence, { now: () => elapsed, wait: async ms => { elapsed += ms; } });
   assert.equal(session, 'connected');
-  assert.equal(evidence.sessionAttempts, 2);
+  assert.equal(evidence.sessionAttempts, 4);
 });
 
 for (const [label, mobile, failure, expected] of [
@@ -28,7 +36,7 @@ for (const [label, mobile, failure, expected] of [
     await assert.rejects(openSafariSession(mobile, async () => {
       calls++;
       throw failure;
-    }, {}), err => err === failure);
+    }, {}, { now: () => calls * 240_000, wait: async () => {} }), err => err === failure);
     assert.equal(calls, expected);
   });
 }

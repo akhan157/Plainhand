@@ -3,7 +3,7 @@
 import { Builder, By, until } from 'selenium-webdriver';
 import safari from 'selenium-webdriver/safari.js';
 import { writeFile } from 'node:fs/promises';
-import { openSafariSession } from './session.mjs';
+import { openSafariSession, simulatorId } from './session.mjs';
 import { journey } from './journey.mjs';
 
 const target = process.argv[2];
@@ -18,7 +18,7 @@ try {
   if (mobile) {
     if (!process.env.IOS_QA_DEVICE) throw new Error('Missing simulator name from the iOS preflight');
     evidence.requestedDevice = process.env.IOS_QA_DEVICE;
-    options.set('safari:deviceName', evidence.requestedDevice);
+    options.set('safari:deviceUDID', simulatorId(process.env.IOS_QA_UDID));
     options.set('platformName', 'iOS');
     options.set('safari:useSimulator', true);
     options.set('safari:deviceType', 'iPhone');

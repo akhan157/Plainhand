@@ -30,9 +30,11 @@ The [macOS 26 retry](https://github.com/akhan157/Plainhand/actions/runs/49174259
 also timed out before any Plainhand checks ran. The workflow now runs a
 Swift package test on an iPhone 17 simulator with parallel clones disabled.
 It verifies JavaScript execution in a WKWebView before SafariDriver requests
-the same device name. Only the Safari journey counts as browser evidence.
+the exact simulator UUID reported by XCTest. The [first successful WebKit probe](https://github.com/akhan157/Plainhand/actions/runs/49174918700)
+took 376 seconds, and both Safari connections timed out. The job allows
+eight minutes to start connection attempts for that specific timeout. Only the Safari journey counts as browser evidence.
 The workflow logs the OS, SDKs and driver version. A connection timeout
-leaves the journey unverified and fails the job even after the single retry. These are Apple
+leaves the journey unverified and fails the job if the startup window expires. These are Apple
 tools licensed for the Mac environment. The Linux machine does not need to
 emulate Apple's OS. Recheck billing before switching to a private repository,
 larger runners or substantial artifact storage.
