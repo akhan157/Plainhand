@@ -78,8 +78,11 @@ These changes are separate from the public 1.4.3 results.
 
 The backend run passed 1,199 tests with no skips. All 391 offline QA checks
 passed on rerun. The new novice recovery suite passed locally in Chromium,
-Firefox and WebKit. The CI workflow now requires all three engines. Its
-remote run remains unverified. The suites ran in stages as fixes landed.
+Firefox and WebKit. All 18 PR checks passed on `d0bbfad`, including the
+three-engine suite. That revision preceded the [Apple browser workflow](internal/APPLE-QA.md).
+The shared WebKit trial passed locally with iPhone SE, iPad and desktop
+profiles. Only the separate Safari jobs supply evidence for Apple's browser.
+A Home Screen instruction check does not prove installation or mobile return.
 
 Keep the remaining risks
 visible during release review, including simultaneous CLI and server writes,

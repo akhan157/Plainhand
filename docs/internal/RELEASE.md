@@ -117,6 +117,19 @@ The automated workflow enforces the machine checks. Live and human decisions
 are maintainer reviews before tagging. If a secondary integration lacks evidence,
 state its limit and the working fallback in the release notes.
 
+### Review the evidence for each feature
+
+Read the 28 journey rows and `features.json` in the release decision artifact.
+The [Apple testing guide](APPLE-QA.md) covers free infrastructure and physical
+device checks. The report matches the benchmark to the candidate commit and
+each registered requirement. It combines separate CI jobs with the benchmark.
+Missing automated evidence blocks publication. VERIFIED describes only
+the stated scope. LIMITED withholds the live support claim. Keep the fallback
+and the limitation in release notes until the corresponding external trial
+has been reviewed. Live trials are separate evidence and do not automatically
+change the automated result. For example, iOS Simulator Safari can pass while
+physical mobile return remains LIMITED.
+
 ## 4. Tag and publish
 
 ```sh

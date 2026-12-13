@@ -249,6 +249,7 @@ export const JOURNEYS = [
     id: 'J28', title: 'Mobile web and remote access', owner: 'web',
     requirements: [
       { text: 'Mobile navigation, install, offline recovery and updates', checks: ['node:test-mobile-pwa'] },
+      { text: 'Apple browser first visit, draft recovery and iPhone installation guide', checks: ['ci:apple:browser'] },
       { text: 'Remote setup using a simulated deployment', checks: ['node:test-remote'] },
       { text: 'Return to a self-hosted workspace over a second network on real devices', checks: ['live:mobile-return'] },
     ],
@@ -256,10 +257,11 @@ export const JOURNEYS = [
 ];
 
 export const CI_CHECKS = {
+  'ci:apple:browser': { workflow: '.github/workflows/apple-qa.yml', note: 'Mobile WebKit emulation, macOS Safari and iOS Simulator Safari. Physical-device return remains separate.' },
   'ci:clean-machine-journey:macOS': { workflow: '.github/workflows/clean-machine-journey.yml', note: 'macos-latest: one-line installer with Node.js hidden, the journey, a second install, day two in zsh.' },
   'ci:clean-machine-journey:Windows': { workflow: '.github/workflows/clean-machine-journey.yml', note: 'windows-latest: install.ps1, the journey, a second install, day two in cmd.' },
   'ci:test:cloud': { workflow: '.github/workflows/test.yml', note: 'cloud job: Postgres-backed tests (PLAINHAND_TEST_DATABASE_URL), the @vercel/nft trace and the Docker render smoke.' },
-  'ci:installer-check:windows': { workflow: '.github/workflows/installer-check.yml', note: 'install.ps1 from main and plainhand.cmd --check.' },
+  'ci:installer-check:windows': { workflow: '.github/workflows/clean-machine-journey.yml', note: 'Run plainhand.cmd --check on the candidate before the Windows journey.' },
 };
 
 export const LIVE_CHECKS = {

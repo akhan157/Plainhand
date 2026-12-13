@@ -1,4 +1,4 @@
-// Mobile browser & PWA end-to-end verification (iPhone & Android).
+// Mobile browser & PWA verification (Chromium emulation of iPhone and Android).
 // Checks manifests, raster/maskable/Apple PNG icons, privacy-first service workers,
 // local + hosted + remote-dashboard delivery, responsive mobile tab bar, iOS anti-zoom,
 // Android Share Target, install prompt / iOS Add-to-Home-Screen guide, offline fallback,
@@ -184,7 +184,7 @@ test('local server, hosted cloud app, and static remote dashboard serve PWA asse
   }
 });
 
-test('Playwright mobile & PWA workflows: iPhone, Android, Share Target, install UI, offline fallback, and axe', async () => {
+test('Playwright mobile & PWA workflows: emulated iPhone and Android, Share Target, install UI, offline fallback, and axe', async () => {
   await mkdir(SHOTS, { recursive: true });
   const root = await mkdtemp(path.join(tmpdir(), 'plainhand-pwa-browser-'));
   const local = await createPlainhand({ root, providers: fixtureProviders });

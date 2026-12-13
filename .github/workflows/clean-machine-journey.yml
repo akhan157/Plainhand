@@ -128,6 +128,10 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: ./scripts/ci-clean-install.ps1 "${{ steps.source.outputs.ref }}"
+      - name: Verify the installed Windows launcher before starting a journey
+        if: runner.os == 'Windows'
+        shell: cmd
+        run: '"%USERPROFILE%\.plainhand\bin\plainhand.cmd" --check'
       - name: Journey through the installed launcher
         env:
           JOURNEY_EXPECT_VERSION: ${{ steps.source.outputs.version }}

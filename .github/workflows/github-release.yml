@@ -72,6 +72,9 @@ jobs:
   extension:
     needs: plan
     uses: ./.github/workflows/extension-preview.yml
+  apple:
+    needs: plan
+    uses: ./.github/workflows/apple-qa.yml
   landing:
     needs: plan
     runs-on: ubuntu-latest
@@ -85,7 +88,7 @@ jobs:
       - run: bash scripts/stage-pages.sh && node scripts/check-pages.mjs _site
   report:
     if: ${{ !cancelled() }}
-    needs: [plan, product-tests, readiness, clean-install, desktop, android, extension, landing]
+    needs: [plan, product-tests, readiness, clean-install, desktop, android, extension, landing, apple]
     runs-on: ubuntu-latest
     outputs:
       verdict: ${{ steps.assess.outputs.verdict }}
@@ -114,7 +117,9 @@ jobs:
         if: ${{ !cancelled() }}
         with:
           name: release-decision
-          path: REPORT.md
+          path: |
+            REPORT.md
+            features.json
           if-no-files-found: error
   release:
     needs: [plan, report]

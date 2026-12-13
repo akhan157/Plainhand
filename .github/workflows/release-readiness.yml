@@ -88,7 +88,9 @@ jobs:
         if: ${{ !cancelled() }}
         with:
           name: release-review
-          path: output/release-readiness/REVIEW.md
+          path: |
+            output/release-readiness/REVIEW.md
+            output/release-readiness/results.json
           if-no-files-found: error
       - name: Hosted first visit on the disposable database
         run: npm run test:hosted-journey
