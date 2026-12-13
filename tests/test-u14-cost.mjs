@@ -432,3 +432,39 @@ test('U14: an unsettled reference drops only the link, never the stated result; 
   // "non-technical stakeholders" as "people who don't work with data"; the review blocked both.
   assert.match(PACKET_INSTRUCTION, /mirrors, meets or is part of the posting's work/);
 });
+
+// Observed in the live graduate trial. An indexed reference must never
+// silently override the document review, even if the note is the subject.
+for (const disputedFact of [false, true]) test(`indexed note dispute gets fresh factual review (unsupported fact: ${disputedFact})`, async () => {
+  let drafts = 0;
+  const seen = [];
+  const h = await harness((id, instruction, data, options) => {
+    if (instruction === PACKET_INSTRUCTION) {
+      drafts++;
+      return { ...fixtureAgent(id, instruction, data, options), suggestions: ['Check the count in your answer.'] };
+    }
+    if (instruction === REVIEW_INSTRUCTION) {
+      seen.push(structuredClone(data.packet));
+      if (data.packet.suggestions.length) return { passed: false, issues: [
+        'The suggestion asking to change "compare the two" in answer:0 is wrong. Remove this suggestion.',
+        'The suggestion asking to change "the stiffer one" in the cover letter is wrong. Remove this suggestion.'
+      ] };
+      if (disputedFact) return { passed: false, issues: ['The resume claims a certification missing from the sources.'] };
+      return { passed: true, issues: [] };
+    }
+    return fixtureAgent(id, instruction, data, options);
+  });
+  try {
+    const jobId = await h.addJob();
+    assert.equal((await h.runTask('evaluate', { jobId })).status, 'complete');
+    await h.ui('jobs.select', { jobId, selected: true });
+    const task = await h.runTask('prepare', { jobId });
+    assert.equal(task.status, disputedFact ? 'failed' : 'complete', task.message);
+    assert.equal(drafts, 1);
+    assert.equal(seen.length, 2);
+    assert.deepEqual(seen[1], { ...seen[0], suggestions: [] });
+    const job = (await h.app.workspace.load()).jobs.find(item => item.id === jobId);
+    assert.equal(job.reviewAttempts.length, 2);
+    assert.equal(job.review.passed, !disputedFact);
+  } finally { await h.close(); }
+});

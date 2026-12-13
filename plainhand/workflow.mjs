@@ -1100,25 +1100,38 @@ export class Workflow {
           const finalExperience = revising || !standard ? [] : relevantMissingExperience({ master: standard, packet, jobText });
           if (finalExperience.length) packet.suggestions = [...finalExperience.map(gap => experienceSuggestion(gap, jobText)), ...packet.suggestions].slice(0, 40);
           await this.progress(id, 'Checking factual claims against the original sources');
-          review = await run(REVIEW_INSTRUCTION, { job: providerJob(job), packet, ...lineData, ...(bindings.length ? { interviewBindings: bindings } : {}) });
-          if (typeof review.passed !== 'boolean') throw new Error('The reviewer returned an invalid result. Retry.');
-          review.issues = strings(review.issues, 'review issues');
-          // A number no factual source states is a deterministic unsupported finding: it
-          // must be resolved like a reviewer issue, never left as advice in calibration.
-          review = enforceCalibration(packet, dropSharedTitleIssues(review, packet, context.sources), context.sources, candidateLine(state), jobText);
-          reviewAttempts.push({ attempt: attempt + 1, ...review });
-          // Only an unsupported candidate fact fails the packet. A wording concern about a
-          // sentence whose facts are sourced becomes a note the candidate reads.
-          const wording = splitReviewIssues(review, review.blockingCalibration?.length || 0);
-          if (wording.soft.length) review = { ...review, issues: wording.hard, passed: wording.hard.length ? review.passed : true, softened: wording.soft };
-          // A review issue that clearly targets a suggestion or note is fixed by
-          // dropping the notes, not by spending a full draft+humanize+review cycle.
-          // Any issue naming a document fact still goes to the redraft.
-          const suggestionOnly = dropSuggestionIssues(packet, review);
-          if (suggestionOnly) {
-            review = { ...review, passed: true, issues: [], resolved: { kind: 'dropped-suggestions', ...suggestionOnly } };
-            break;
+          // When the reviewer disputes advice that cites a document entry, spend
+          // the existing retry on a fresh review of the unchanged documents.
+          // Never waive a factual finding based on the wording of a note.
+          let withoutNotes = false;
+          for (;;) {
+            review = await run(REVIEW_INSTRUCTION, { job: providerJob(job), packet, ...lineData, ...(bindings.length ? { interviewBindings: bindings } : {}) });
+            if (typeof review.passed !== 'boolean') throw new Error('The reviewer returned an invalid result. Retry.');
+            review.issues = strings(review.issues, 'review issues');
+            // A number no factual source states is a deterministic unsupported finding: it
+            // must be resolved like a reviewer issue, never left as advice in calibration.
+            review = enforceCalibration(packet, dropSharedTitleIssues(review, packet, context.sources), context.sources, candidateLine(state), jobText);
+            reviewAttempts.push({ attempt: attempt + 1, ...review, ...(withoutNotes ? { withoutNotes: true } : {}) });
+            // Only an unsupported candidate fact fails the packet. A wording concern about a
+            // sentence whose facts are sourced becomes a note the candidate reads.
+            const wording = splitReviewIssues(review, review.blockingCalibration?.length || 0);
+            if (wording.soft.length) review = { ...review, issues: wording.hard, passed: wording.hard.length ? review.passed : true, softened: wording.soft };
+            // A review issue that clearly targets a suggestion or note is fixed by
+            // dropping the notes, not by spending a full draft+humanize+review cycle.
+            // Any issue naming a document fact still goes to the redraft.
+            const suggestionOnly = dropSuggestionIssues(packet, review);
+            if (suggestionOnly) {
+              review = { ...review, passed: true, issues: [], resolved: { kind: 'dropped-suggestions', ...suggestionOnly } };
+              break;
+            }
+            if (withoutNotes || review.blockingCalibration || !packet.suggestions.length ||
+                !review.issues.length || !review.issues.every(issue => NOTE_SUBJECT.test(issue.split(/(?<=[.!?])\s+/)[0]))) break;
+            if (!(attempt === 0 || (attempt === 1 && draftRetried && attempts === 2))) break;
+            packet.suggestions = [];
+            withoutNotes = true;
+            await this.progress(id, 'Checking the documents again without the disputed writing tips');
           }
+          if (withoutNotes) break;
           if (review.passed && !review.issues.length) break;
           const reviewRetry = attempt === 0 || (attempt === 1 && draftRetried && attempts === 2);
           if (reviewRetry && attempt === 1) attempts = 3;
