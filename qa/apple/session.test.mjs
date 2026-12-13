@@ -1,5 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { Actions } from 'selenium-webdriver/lib/input.js';
+import { tapAt } from './touch.mjs';
 import { error } from 'selenium-webdriver';
 import { openSafariSession, simulatorId } from './session.mjs';
 
@@ -40,3 +42,18 @@ for (const [label, mobile, failure, expected] of [
     assert.equal(calls, expected);
   });
 }
+
+test('iOS sends one touch at the verified center without re-locating the element', async () => {
+  const commands = [];
+  const driver = { actions: () => new Actions({ execute: command => commands.push(command) }) };
+  const point = { x: 113, y: 379, ready: true };
+  assert.throws(() => tapAt(driver, { ...point, ready: false }), /unverified/);
+  await tapAt(driver, point);
+  assert.equal(commands.length, 1);
+  const inputs = commands[0].getParameters().actions;
+  assert.equal(inputs.length, 1);
+  assert.equal(inputs[0].parameters.pointerType, 'touch');
+  const steps = inputs[0].actions;
+  assert.deepEqual(steps.map(step => step.type), ['pointerMove', 'pointerDown', 'pause', 'pointerUp']);
+  assert.deepEqual([steps[0].origin, steps[0].x, steps[0].y], ['viewport', 113, 379]);
+});

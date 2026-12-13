@@ -5,6 +5,7 @@ import safari from 'selenium-webdriver/safari.js';
 import { writeFile } from 'node:fs/promises';
 import { openSafariSession, simulatorId } from './session.mjs';
 import { centerButton, buttonTarget } from './mobile-button.mjs';
+import { tapAt } from './touch.mjs';
 import { journey } from './journey.mjs';
 
 const target = process.argv[2];
@@ -50,7 +51,7 @@ try {
         let previous;
         await driver.wait(async () => {
           const point = await driver.executeScript(buttonTarget, button);
-          evidence.target = point;
+          evidence.buttonCenter = point;
           const stable = previous?.ready && point.ready && previous.x === point.x && previous.y === point.y;
           previous = point;
           return stable;
@@ -59,10 +60,11 @@ try {
           window.qaTap = [];
           for (const type of ['pointerdown', 'click']) {
             document.addEventListener(type, event => {
-              window.qaTap.push({ type, tag: event.target.tagName, onButton: element.contains(event.target) });
+              window.qaTap.push({ type, x: event.clientX, y: event.clientY, tag: event.target.tagName, onButton: element.contains(event.target) });
             }, { once: true, capture: true });
           }
         }, button);
+        return tapAt(driver, evidence.buttonCenter);
       }
       await button.click();
     },
