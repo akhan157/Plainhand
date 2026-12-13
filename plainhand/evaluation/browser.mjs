@@ -70,7 +70,10 @@ export function createSandboxBrowser({ scenario }) {
         const createPage = context.newPage.bind(context);
         context.newPage = async () => {
           page = await createPage();
-          await page.route('https://jobs.lever.co/**', route => {
+          const base = new URL(portalUrl(scenario));
+          await page.route('**/*', route => {
+            const url = new URL(route.request().url());
+            if (url.origin !== base.origin || url.pathname !== base.pathname) return route.abort();
             if (route.request().method() !== 'GET') return route.abort();
             return route.fulfill({ contentType: 'text/html; charset=utf-8', body: renderPortal({ scenario, step: stepOf(route.request().url()) }) });
           });

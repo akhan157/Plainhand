@@ -8,6 +8,7 @@
 // no phone Record-panel overlay leaks, and zero WCAG 2.0/2.1 A/AA critical/serious
 // violations + zero overflow at desktop (1280x900) and phone (390x844, 375x812).
 // Fictional data only; no external requests.
+import { attachBrowserCoverage } from './helpers/browser-coverage.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtemp, rm } from 'node:fs/promises';
@@ -107,7 +108,7 @@ test('novice UX regressions: true novice journey, draft/error recovery, keyboard
   await new Promise(r => app.server.listen(0, '127.0.0.1', r));
   const base = `http://127.0.0.1:${app.server.address().port}`;
 
-  const browser = await chromium.launch({ headless: true });
+  const browser = attachBrowserCoverage(await chromium.launch({ headless: true }), 'novice-audit-ux-regressions');
   const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
   const page = await context.newPage();
   page.setDefaultTimeout(15000);

@@ -143,6 +143,8 @@ export const personas = [
     degreeLabel: 'Bachelor of Science',
     educationEvidence: 'B.S. Computer Science, Example University, 2026',
     candidateAnswers: { authorization: 'yes', attest: true, salary: 'Open to discussion' },
+    // The city picker must contain only the place, without the work preference.
+    citySelection: 'Austin, US',
     profile: {
       ...emptyProfile(),
       name: 'Jordan Patel',
@@ -1046,6 +1048,7 @@ export function fieldOwner(field, persona, job) {
 export function expectedFor(field, persona, job) {
   const spec = field.expect;
   if (!spec) return { kind: 'none' };
+  if (spec.kind === 'profile' && spec.key === 'location' && persona.citySelection) return { kind: 'exact', value: persona.citySelection };
   if (spec.kind === 'profile') return { kind: 'exact', value: persona.profile[spec.key] || '' };
   if (spec.kind === 'record') return { kind: 'exact', value: persona.records?.[spec.index]?.[spec.key] || '' };
   if (spec.kind === 'degree') return { kind: 'exact', value: persona.degree };

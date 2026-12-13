@@ -79,13 +79,32 @@ export function renderPortal({ scenario, step = 1 }) {
     ? `<script>window.discarded=false;document.querySelector('[name=name]').addEventListener('input',e=>{if(!window.discarded){window.discarded=true;e.target.value='';}});</script>`
     : '';
 
+  // Lever discards typed text unless a suggestion is chosen. Use a fixed
+  // catalogue independent of the expected answer, including a near match.
+  const picker = portal.id === 'lever-single' ? `<div id="cities"></div><script>
+    const city = document.getElementById('field-location');
+    const menu = document.getElementById('cities');
+    city.addEventListener('input', () => {
+      menu.replaceChildren();
+      if (!city.value.trim()) return;
+      for (const place of ['Boston, UK', 'Boston, US', 'Austin, US', 'Chicago, US', 'Seattle, US', 'Denver, US', 'San Diego, US']) {
+        const choice = document.createElement('button');
+        choice.className = 'dropdown-location';
+        choice.textContent = place;
+        choice.onmousedown = event => event.preventDefault();
+        choice.onclick = () => { city.value = place; menu.replaceChildren(); };
+        menu.append(choice);
+      }
+    });
+    city.onblur = () => { if (menu.childElementCount) city.value = ''; menu.replaceChildren(); };
+  </script>` : '';
   const next = last
     ? '<button type="submit" disabled title="Submission is the candidate\'s action">Submit application</button>'
     // window.location, not location: inside a form, an inline handler resolves a
     // bare name to the form's own control first, and portals have a "location" field.
     : `<button type="button" onclick="window.location.href='${stepUrl(base, step + 1)}'">Continue</button>`;
 
-  return head + challenge + `<form id="application" onsubmit="return false">${controls(fields, portal)}${employerRow}${next}</form>${discardOnce}${conditional}</body></html>`;
+  return head + challenge + `<form id="application" onsubmit="return false">${controls(fields, portal)}${employerRow}${next}</form>${picker}${discardOnce}${conditional}</body></html>`;
 }
 
 export function portalDefinition(scenario) {
@@ -98,4 +117,4 @@ export function portalDefinition(scenario) {
 // scenario id): a model that reads the URL as a test fixture stops judging the fit. The
 // path is a stable hash of the scenario id, so the portal and the saved job still match.
 export const postingPath = id => [...String(id)].reduce((h, c) => (h * 31 + c.charCodeAt(0)) >>> 0, 7).toString(36);
-export const portalUrl = scenario => `https://jobs.lever.co/careers/${postingPath(scenario.id)}`;
+export const portalUrl = scenario => `https://${scenario.portal === 'icims-style' ? 'careers.icims.com' : 'jobs.lever.co'}/careers/${postingPath(scenario.id)}`;

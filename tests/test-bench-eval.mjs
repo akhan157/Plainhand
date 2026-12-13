@@ -399,6 +399,9 @@ test('controlled end-to-end evaluation runs a resume and a submitted application
     assert.equal(report.summary.scenarios, 2);
     assert.equal(report.summary.passed, 2, JSON.stringify(report.summary.failed));
     const submission = report.results.find(item => item.scenario.id === 'swe-submit');
+    const city = submission.application.fields.find(field => field.name === 'location');
+    assert.equal(city.value, 'Austin, US');
+    assert.equal(city.correct, true);
     assert.equal(submission.application.submission.accepted, true);
     assert.equal(submission.application.sensitiveAppFilled.length, 0);
     assert.equal(submission.application.unknownAppFilled.length, 0);
@@ -698,7 +701,7 @@ test('an honest zero-match Skip passes; Apply and Investigate with no evidence s
 });
 
 test('the scorer is versioned and a baseline from another version is never compared', () => {
-  assert.equal(SCORER_VERSION, 5);
+  assert.equal(SCORER_VERSION, 6);
   const holdout = scenarios.find(item => item.id === 'holdout-mismatch');
   const summary = aggregate([scoreScenario({ scenario: holdout, evaluation: { evaluation: { score: 0, recommendation: 'Skip', matches: [], gaps: ['FSA fellowship is required but is not evidenced in the supplied sources.'] }, sources: [{ id: 'cv', text: personaById('holdout-sre-platform').profile.resume }], prepareRefusedWithoutOverride: true } })]);
   assert.equal(summary.scorerVersion, SCORER_VERSION);
@@ -731,6 +734,24 @@ test('repeated runs compare to the baseline on their base scenario id', () => {
   assert.deepEqual(comparison.preExistingFailures, ['a-r1', 'a-r2']);
   assert.deepEqual(comparison.regressions, ['b-r1']);
   assert.deepEqual(comparison.improvements, []);
+});
+
+test('invalid evaluation settings fail before any trials or provider calls', async () => {
+  for (const name of ['repeat', 'concurrency', 'agent-timeout']) {
+    for (const value of ['oops', 'Infinity', '0', '1.5']) {
+      await assert.rejects(runEvaluation(['--' + name, value]), /positive integer/);
+    }
+  }
+  await assert.rejects(runEvaluation(['--profiles', 'unknown-persona']), /Unknown profile id/);
+  await assert.rejects(runEvaluation(['--repeat']), /argument/);
+});
+
+test('a crash on an expected quality failure still fails the evaluation', () => {
+  const scenario = scenarios.find(item => item.expectFail);
+  const crashed = scoreScenario({ scenario, error: 'Browser closed' });
+  const summary = aggregate([crashed]);
+  assert.deepEqual(summary.unexpectedFailures, [scenario.id]);
+  assert.equal(exitCodeFor(summary), 1);
 });
 
 test('an unknown --scenarios id stops the run and names the id', async () => {

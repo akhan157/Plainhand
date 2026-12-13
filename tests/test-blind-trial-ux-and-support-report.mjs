@@ -1,6 +1,7 @@
 // Regression tests for blind fresh-user desktop & narrow phone web usability fixes
 // and privacy-safe local diagnostic context in the Help problem report.
 // Fictional users, free fixture AI, and fake employer form only; no external calls or submissions.
+import { attachBrowserCoverage } from './helpers/browser-coverage.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtemp, rm } from 'node:fs/promises';
@@ -140,7 +141,7 @@ test('blind fresh-user web UX fixes & Help problem report diagnostics (desktop +
   };
 
   let srv = await startApp();
-  const browser = await chromium.launch({ headless: true });
+  const browser = attachBrowserCoverage(await chromium.launch({ headless: true }), 'blind-trial-ux-and-support-report');
   const externalAttempts = [];
 
   try {
