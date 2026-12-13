@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { Actions } from 'selenium-webdriver/lib/input.js';
-import { tapAt } from './touch.mjs';
+import { tapAt, touchOffset } from './touch.mjs';
 import { error } from 'selenium-webdriver';
 import { openSafariSession, simulatorId } from './session.mjs';
 
@@ -56,4 +56,17 @@ test('iOS sends one touch at the verified center without re-locating the element
   const steps = inputs[0].actions;
   assert.deepEqual(steps.map(step => step.type), ['pointerMove', 'pointerDown', 'pause', 'pointerUp']);
   assert.deepEqual([steps[0].origin, steps[0].x, steps[0].y], ['viewport', 113, 379]);
+});
+
+test('Safari 26.5 touch offset is measured and applied once in viewport coordinates', async () => {
+  const sent = { x: 113, y: 379, ready: true };
+  assert.deepEqual(touchOffset(sent, sent), { x: 0, y: 0 });
+  assert.throws(() => touchOffset(sent, {}), /Invalid/);
+  assert.throws(() => touchOffset(sent, { x: 113, y: 0 }), /Invalid/);
+  const offset = touchOffset(sent, { x: 113, y: 335 });
+  assert.deepEqual(offset, { x: 0, y: 44 });
+  const commands = [];
+  await tapAt({ actions: () => new Actions({ execute: command => commands.push(command) }) }, sent, offset);
+  const move = commands[0].getParameters().actions[0].actions[0];
+  assert.deepEqual([move.x, move.y], [113, 423]);
 });

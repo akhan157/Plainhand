@@ -5,7 +5,7 @@ import safari from 'selenium-webdriver/safari.js';
 import { writeFile } from 'node:fs/promises';
 import { openSafariSession, simulatorId } from './session.mjs';
 import { centerButton, buttonTarget } from './mobile-button.mjs';
-import { tapAt } from './touch.mjs';
+import { calibrateTouch, tapAt } from './touch.mjs';
 import { journey } from './journey.mjs';
 
 const target = process.argv[2];
@@ -47,6 +47,7 @@ try {
       const button = await locate(by);
       if (mobile) {
         evidence.lastButton = name;
+        evidence.touchOffset ??= await calibrateTouch(driver);
         await driver.executeScript(centerButton, button);
         let previous;
         await driver.wait(async () => {
@@ -64,7 +65,7 @@ try {
             }, { once: true, capture: true });
           }
         }, button);
-        return tapAt(driver, evidence.buttonCenter);
+        return tapAt(driver, evidence.buttonCenter, evidence.touchOffset);
       }
       await button.click();
     },
