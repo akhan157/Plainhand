@@ -447,7 +447,7 @@ for (const disputedFact of [false, true]) test(`indexed note dispute gets fresh 
       seen.push(structuredClone(data.packet));
       if (data.packet.suggestions.length) return { passed: false, issues: [
         'The suggestion asking to change "compare the two" in answer:0 is wrong. Remove this suggestion.',
-        'The suggestion asking to change "the stiffer one" in the cover letter is wrong. Remove this suggestion.'
+        'The suggestion about the cover-letter sentence “I had to decide between a lighter layout and a stiffer one.” is wrong. Here “one” stands in for “layout”.'
       ] };
       if (disputedFact) return { passed: false, issues: ['The resume claims a certification missing from the sources.'] };
       return { passed: true, issues: [] };

@@ -268,6 +268,12 @@ try {
   for (const heading of ['Before you submit', 'Last browser checkpoint', 'For you to answer']) assert.equal(await panel(page).getByText(heading, { exact: true }).count(), 0, `${heading} is hidden once submitted`);
   await panel(page).getByRole('button', { name: 'I haven’t submitted yet. Undo', exact: true }).waitFor();
   await shot(page, '13c-apply-after-submission.png');
+  await panel(page).getByRole('tab', { name: 'Fit', exact: true }).click();
+  await panel(page).getByText('Fit check saved with your application', { exact: true }).waitFor();
+  for (const name of ['Evaluate again', 'Prepare application', 'Save context']) {
+    assert.equal(await panel(page).getByRole('button', { name, exact: true }).count(), 0);
+  }
+  await panel(page).getByRole('tab', { name: 'Apply', exact: true }).click();
   // Undo it, then confirm again so the rest of the walk-through is unchanged.
   await panel(page).getByRole('button', { name: 'I haven’t submitted yet. Undo', exact: true }).click();
   await page.getByRole('button', { name: 'Yes, I haven’t submitted yet' }).click();

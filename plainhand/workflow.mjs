@@ -1137,7 +1137,7 @@ export class Workflow {
               break;
             }
             if (withoutNotes || review.blockingCalibration || !packet.suggestions.length ||
-                !review.issues.length || !review.issues.every(issue => NOTE_SUBJECT.test(issue.split(/(?<=[.!?])\s+/)[0]))) break;
+                !review.issues.length || !review.issues.every(issue => /^\s*(?:the |a |this )?(?:suggestion|note)\b/i.test(issue))) break;
             if (!(attempt === 0 || (attempt === 1 && draftRetried && attempts === 2))) break;
             packet.suggestions = [];
             withoutNotes = true;
@@ -1306,7 +1306,8 @@ export class Workflow {
     await this.workspace.mutate(async latest => {
       await this.assertContext(latest, context);
       const current = latest.jobs.find(item => item.id === jobId);
-      if (!current?.packet || digest(current.packet) !== before) throw new Error('The packet changed while the wording was applied. Try again.');
+      assertNotSubmitted(current);
+      if (!current?.packet || packetIsStale(current, context) || digest(current.packet) !== before) throw new Error('The packet changed while the wording was applied. Try again.');
       if (artifacts.coverPdf || artifacts.coverPdfHash) await verifyPacketFiles(this.workspace, artifacts);
       const claims = current.calibration.claims.map(item => item.id === claimId ? { ...item, text: claim.suggestion, rating: 'balanced', reason: '', suggestion: '', signals: [], withinLine: false, decision: null } : item);
       const regraded = { ...current.calibration, claims, ...summarize(claims) };
@@ -1352,7 +1353,8 @@ export class Workflow {
     await this.workspace.mutate(async latest => {
       await this.assertContext(latest, context);
       const current = latest.jobs.find(item => item.id === jobId);
-      if (!current?.factCheck || current.factCheck.createdAt !== flagged.createdAt) throw new Error('The flagged draft changed while you were reading it. Read the new one first.');
+      assertNotSubmitted(current);
+      if (!current?.factCheck || current.factCheck.createdAt !== flagged.createdAt || flagged.packetJobHash !== digest([current.url, current.company, current.title, current.description]) || flagged.packetAnswersHash !== answersHash(current)) throw new Error('The flagged draft changed while you were reading it. Read the new one first.');
       if (artifacts.coverPdf || artifacts.coverPdfHash) await verifyPacketFiles(this.workspace, artifacts);
       Object.assign(current, artifacts, { packet, review, reviewAttempts: flagged.reviewAttempts || [], calibration: draft.calibration, fromStandard: draft.fromStandard, humanizer: flagged.humanizer || null,
         packetJobHash: flagged.packetJobHash, packetAnswersHash: flagged.packetAnswersHash, factCheckOverride: override, atsCheck, approvedHash: null,

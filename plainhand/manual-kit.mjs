@@ -10,9 +10,6 @@ export const kitDirectory = job => `output/manual-kit/${slug(job.company)}-${slu
 export async function writeManualKit({ workspace, state, job }) {
   if (!job) throw new Error('Job not found.');
   if (!job.packet) throw new Error('Prepare this application packet first; the kit needs the reviewed documents.');
-  // The kit is what the candidate submits by hand, so it carries only documents they
-  // approved: the resume PDF is verified against the approved hash; the cover-letter PDF
-  // is copied from the prepared artifacts, whose hash the approval does not cover.
   if (!job.approvedHash || job.approvedHash !== packetIdentity(job)) throw new Error('Approve this application first; the kit carries only the version you approved.');
   // The same freshness gate as browser filling: a profile, sharing choice or source file
   // changed after approval means the approved packet is no longer the current one.
@@ -25,9 +22,16 @@ export async function writeManualKit({ workspace, state, job }) {
     await workspace.write(file, content);
     files.push({ name, path: file });
   };
-  const artifacts = job.artifacts || [];
-  const resume = job.pdf && artifacts.includes(job.pdf) ? job.pdf : artifacts.find(file => /(^|\/)cv-.*\.pdf$/.test(file) || /resume.*\.pdf$/i.test(file));
-  const cover = artifacts.find(file => /cover-letter.*\.pdf$/i.test(file));
+  // Verify both files before writing anything, then copy those same bytes.
+  const approvedBytes = async (file, hash, label) => {
+    if (!file || !hash) throw new Error(`The ${label} file is not recorded. Prepare and approve it again before saving the kit.`);
+    const bytes = await workspace.readBinary(file).catch(() => null);
+    if (!bytes || digest(bytes) !== hash) throw new Error(`The ${label} file is missing or changed after you approved it. Prepare and approve it again before saving the kit.`);
+    return bytes;
+  };
+  const resume = await approvedBytes(job.pdf, job.pdfHash, 'resume');
+  const hasCover = job.coverPdf || job.coverPdfHash || job.artifacts?.some(file => /cover-letter.*\.pdf$/i.test(file));
+  const cover = hasCover ? await approvedBytes(job.coverPdf, job.coverPdfHash, 'cover letter') : null;
   await write('posting.md', [
     `# ${job.company} — ${job.title}`,
     '',
@@ -42,13 +46,8 @@ export async function writeManualKit({ workspace, state, job }) {
     'Plainhand never submits an application.',
     '',
   ].join('\n'));
-  if (resume) {
-    // The approval covers the resume PDF's hash: copy those exact bytes or nothing.
-    const bytes = await workspace.readBinary(resume);
-    if (job.pdfHash && digest(bytes) !== job.pdfHash) throw new Error('The resume file changed after you approved it. Prepare and approve it again before saving the kit.');
-    await write('resume.pdf', bytes);
-  }
-  if (cover) await write('cover-letter.pdf', await workspace.readBinary(cover));
+  await write('resume.pdf', resume);
+  if (cover) await write('cover-letter.pdf', cover);
   if (job.packet.coverLetter) await write('cover-letter.md', job.packet.coverLetter.trim() + '\n');
   await write('answers.md', [
     `# ${job.company} — ${job.title}: approved answers`,
