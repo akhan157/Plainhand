@@ -1,5 +1,6 @@
 name: SBOM Generation
 on:
+  workflow_call:
   release:
     types: [published]
 
@@ -18,6 +19,7 @@ jobs:
       - name: Generate SBOM (SPDX)
         uses: anchore/sbom-action@e22c389904149dbc22b58101806040fa8d37a610 # v0
         with:
+          upload-release-assets: false
           artifact-name: plainhand-sbom.spdx.json
           format: spdx-json
           output-file: plainhand-sbom.spdx.json
@@ -25,5 +27,5 @@ jobs:
       - name: Upload SBOM to release
         env:
           GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          RELEASE_TAG: ${{ github.event.release.tag_name || github.ref_name }}
         run: gh release upload "$RELEASE_TAG" plainhand-sbom.spdx.json

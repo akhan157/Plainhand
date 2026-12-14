@@ -4,6 +4,13 @@ Your workspace is yours. An update replaces Plainhand's code; it does not touch
 your profile, resume, stories, applications, settings, writing samples or the
 AI sign-in on your computer. You do not set Plainhand up again.
 
+## Stable updates and previews
+
+Use the [latest stable release](https://github.com/akhan157/Plainhand/releases/latest)
+for everyday work. GitHub Actions test artifacts and [browser previews](store/browser-previews.md)
+are for separate test environments. Your app and store extension update independently.
+A different browser extension version is normal.
+
 ## Update by app
 
 | Where you use Plainhand | How updates arrive |
@@ -12,7 +19,7 @@ AI sign-in on your computer. You do not set Plainhand up again.
 | Chrome or Edge extension | The browser manages updates automatically for a Chrome Web Store install. For an unpacked copy, replace the extension files with the new build and click **Reload** on the browser's Extensions page. |
 | Read-only remote dashboard (Vercel) | The dashboard offers **Reload dashboard** after its web interface changes. **Refresh** fetches the current tracker data. |
 | Self-hosted web app / PWA (optional) | Deployments are served by the site you host yourself ([SELF-HOSTING.md](SELF-HOSTING.md)). Open **Workspace → Web app updates → Check web version** for a manual check, then use **Reload** when a new version is ready. Each open tab can reload when you are ready. |
-| Desktop & Android builds (not yet published as signed releases) | Desktop builds check via **Help → Check for updates**; Android builds check via **Workspace → Android app updates → Check for updates**. |
+| Desktop & Android builds (when available on the release page) | Desktop builds check via **Help → Check for updates**; Android builds check via **Workspace → Android app updates → Check for updates**. |
 
 ## Updating inside Plainhand (one click)
 

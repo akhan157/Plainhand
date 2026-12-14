@@ -6,6 +6,9 @@ name: Release readiness
 # fixtures. The separate clean-machine workflow covers Linux, macOS and Windows.
 on:
   workflow_call:
+    outputs:
+      store:
+        value: ${{ jobs.store-download.outputs.store }}
     inputs:
       baseline:
         type: string
@@ -16,8 +19,6 @@ on:
         description: 'Public release tag to compare with and update from (latest = newest tag)'
         required: false
         default: 'latest'
-  schedule:
-    - cron: '41 6 * * 2'
 
 permissions:
   contents: read
@@ -32,13 +33,20 @@ jobs:
   store-download:
     runs-on: ubuntu-latest
     continue-on-error: true
+    outputs:
+      store: ${{ steps.compare.outputs.store }}
     steps:
-      - uses: actions/checkout@v6
-      - uses: actions/setup-node@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: '22'
       - run: npm run package:extension
-      - run: python3 scripts/check-store-download.py dist/plainhand-extension-*.zip
+      - id: compare
+        run: |
+          python3 scripts/check-store-download.py dist/plainhand-extension-*.zip --verify-baseline > store.json
+          echo "store=$(jq -r 'if .extensionUpdateNeeded then "update" else "current" end' store.json)" >> "$GITHUB_OUTPUT"
   readiness:
     runs-on: ubuntu-latest
     timeout-minutes: 120
@@ -65,13 +73,25 @@ jobs:
           node-version: '22'
           cache: npm
       - run: npm ci
-      - name: Install Chromium for the drivers and the installed apps
-        run: npx playwright install --with-deps chromium
+      - name: Install browsers for first-visit and recovery checks
+        run: bash scripts/ci-install-browsers.sh chromium firefox webkit
       - run: sudo apt-get install -y --no-install-recommends poppler-utils xvfb
       - name: Release readiness
         env:
+          PLAINHAND_CROSS_BROWSER: '1'
           BASELINE: ${{ inputs.baseline || 'latest' }}
         run: xvfb-run -a npm run benchmark:release -- --baseline "$BASELINE" --require-automated --out output/release-readiness
+      - name: Surface unresolved features and separate CI evidence
+        if: ${{ !cancelled() && hashFiles('output/release-readiness/REVIEW.md') != '' }}
+        run: cat output/release-readiness/REVIEW.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: ${{ !cancelled() }}
+        with:
+          name: release-review
+          path: |
+            output/release-readiness/REVIEW.md
+            output/release-readiness/results.json
+          if-no-files-found: error
       - name: Hosted first visit on the disposable database
         run: npm run test:hosted-journey
         env:

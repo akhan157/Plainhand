@@ -4,7 +4,7 @@
 // and writes one evidence directory under output/verification-*.
 //
 //   node benchmarks/benchmark-suite.mjs [--lane all|core|cloud|desktop|benchmarks]
-//     [--list] [--json] [--coverage [--min-line-coverage <pct>]] [--require-database]
+//     [--list] [--json] [--coverage [--min-line-coverage <pct>]] [--require-database] [--require-complete]
 //     [--desktop-smoke] [--baseline <results.json|dir>] [--live <provider>]
 //
 // See docs/internal/BENCHMARKING.md.
@@ -16,7 +16,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import {
-  coverageProblems, isRuntimeSource, mergeLcov, npmCommand, parseGoCoverProfile, parseMinLineCoverage, parseTap, skipCountMatches, summarizeCoverage,
+  coverageProblems, isRuntimeSource, mergeLcov, npmCommand, parseGoCoverProfile, parseMinLineCoverage, parseTap, skipProblem, summarizeCoverage,
 } from './lib/suite-tools.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
@@ -29,6 +29,7 @@ const { values: options } = parseArgs({
     baseline: { type: 'string' },
     coverage: { type: 'boolean' },
     'min-line-coverage': { type: 'string' },
+    'require-complete': { type: 'boolean' },
     'require-database': { type: 'boolean' },
     'desktop-smoke': { type: 'boolean' },
   },
@@ -294,8 +295,9 @@ async function run(job) {
   }
   if (job.format && !(row.counts?.pass > 0)) row.problems.push('No passing tests were reported.');
   if (row.counts?.flaky) row.problems.push(`${row.counts.flaky} flaky test(s).`);
-  if (row.counts && row.skips && !skipCountMatches(row.counts, row.skips)) {
-    row.problems.push('Skip and TODO counts do not match the listed skipped tests.');
+  if (row.counts && row.skips) {
+    const problem = skipProblem(row.counts, row.skips, options['require-complete']);
+    if (problem) row.problems.push(problem);
   }
   if (job.coverage) {
     const file = path.join(evidence, job.coverage);

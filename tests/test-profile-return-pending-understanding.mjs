@@ -6,6 +6,7 @@
 // (store.saveProfile), because it was built from the profile that changed.
 // Without a role to return to, the pending review still comes first.
 // Fictional data only; no external requests.
+import { attachBrowserCoverage } from './helpers/browser-coverage.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtemp, rm } from 'node:fs/promises';
@@ -33,7 +34,7 @@ test('Complete profile from a role opens step 1 over a pending understanding, an
   await new Promise(resolve => app.server.listen(0, '127.0.0.1', resolve));
   const base = `http://127.0.0.1:${app.server.address().port}`;
   const ui = (name, input) => app.registry.run(name, input, { actor: 'ui' });
-  const browser = await chromium.launch({ headless: true });
+  const browser = attachBrowserCoverage(await chromium.launch({ headless: true }), 'profile-return-pending-understanding');
   const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
   page.setDefaultTimeout(15000);
   const pageErrors = [];

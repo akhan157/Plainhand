@@ -38,6 +38,12 @@ export function skipCountMatches(counts, skips) {
   return (counts.skipped || 0) + (counts.todo || 0) === skips.filter(skip => !skip.suite).length;
 }
 
+export function skipProblem(counts, skips, requireComplete) {
+  if (!skipCountMatches(counts, skips)) return 'Skip and TODO counts do not match the listed skipped tests.';
+  if (requireComplete && skips.length) return `${skips.length} skipped or TODO entries in a required suite.`;
+  return null;
+}
+
 const CMD_SAFE = /^[\w@./:=+,-]+$/;
 
 // How to start npm without a shell string. On Windows, `npm` is a .cmd shim that

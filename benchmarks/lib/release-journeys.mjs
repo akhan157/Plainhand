@@ -135,7 +135,7 @@ export const JOURNEYS = [
   {
     id: 'J12', title: 'Review and approval', owner: 'backend',
     requirements: [
-      { text: 'Approval binds the exact packet; any change clears it; revisions', checks: ['node:test-approval-state', 'node:test-packet-review-fixes', 'node:test-application-packet-review', 'node:test-u05-revision'] },
+      { text: 'Approval binds the exact packet; any change clears it; revisions', checks: ['node:test-workflow-integrity', 'node:test-u14-cost', 'node:test-approval-state', 'node:test-packet-review-fixes', 'node:test-application-packet-review', 'node:test-u05-revision'] },
       { text: 'Installed: approval and apply steps taken out of order are refused and change nothing', checks: ['installed:outOfOrder'] },
       { text: 'Untrusted posting text never approves or submits', checks: ['node:test-u11-safety', 'node:test-agent-injection'] },
     ],
@@ -151,7 +151,7 @@ export const JOURNEYS = [
   {
     id: 'J14', title: 'Browser extension (the packaged build)', owner: 'backend',
     requirements: [
-      { text: 'The store zip pairs with local Plainhand and fills Greenhouse, Lever, Ashby, Workday and a custom careers form; sensitive fields left; nothing sent', checks: ['node:test-extension-packaged-portals'] },
+      { text: 'In strict runs the candidate and pinned store build use activeTab, pair with local Plainhand and fill Greenhouse, Lever, Ashby, Workday and a custom careers form; sensitive fields left; nothing sent', checks: ['node:test-extension-packaged-portals'] },
       { text: 'Pair, save, fill, interlock, record Applied, disconnect; manifest loads', checks: ['node:test-extension-local-e2e', 'node:test-extension-load', 'node:test-extension-fill', 'node:test-local-extension'] },
       { text: 'The Chrome Web Store build installed by a person, with a real toolbar click', checks: ['live:chrome-web-store'] },
     ],
@@ -200,7 +200,7 @@ export const JOURNEYS = [
     id: 'J21', title: 'Screens, layout and visual UX', owner: 'web',
     requirements: [
       { text: 'Local screen navigation, profile and job decisions', checks: ['node:test-web-ui-full-coverage', 'node:test-plainhand-brain-ui', 'node:test-profile-ux-ui'] },
-      { text: 'Desktop and phone layout, accessibility, draft recovery and next actions', checks: ['node:test-novice-audit-ux-regressions'] },
+      { text: 'Desktop and phone layout, accessibility, draft recovery and next actions', checks: ['node:test-novice-audit-ux-regressions', 'node:test-browser-qa-regressions'] },
       { text: 'Unconnected account, interrupted first visit, narrow phones and private Help diagnostics', checks: ['node:test-blind-trial-ux-and-support-report'] },
     ],
   },
@@ -217,16 +217,55 @@ export const JOURNEYS = [
       { text: 'Postgres-backed storage, the traced bundle and the render smoke', checks: ['ci:test:cloud'] },
     ],
   },
+  {
+    id: 'J24', title: 'Assistant, conversations and local tool access', owner: 'backend',
+    requirements: [
+      { text: 'Propose actions, keep conversations separate and recover interrupted responses', checks: ['node:test-agent-engine', 'node:test-agent-conversations', 'node:test-agent-streaming', 'node:test-plainhand-agent-ui'] },
+      { text: 'Local MCP permissions and action boundaries', checks: ['node:test-plainhand-mcp'] },
+    ],
+  },
+  {
+    id: 'J25', title: 'Saved answers, corrections and form privacy', owner: 'backend',
+    requirements: [
+      { text: 'Keep answers tied to sources and respect corrections and scope', checks: ['node:test-answer-bank', 'node:test-reusable-answers', 'node:test-corrections'] },
+      { text: 'Protect sensitive fields and saved sessions across sites', checks: ['node:test-field-policy', 'node:test-form-matching', 'node:test-portal-sessions'] },
+    ],
+  },
+  {
+    id: 'J26', title: 'Inbox, follow-ups and interview preparation', owner: 'web',
+    requirements: [
+      { text: 'Read messages, confirm changes and manage follow-ups', checks: ['node:test-feature-inbox', 'node:test-feature-followups-ui', 'node:test-followup-cadence-core'] },
+      { text: 'Interview preparation and skill plans', checks: ['node:test-feature-interview-prep', 'node:test-feature-skill-plan'] },
+    ],
+  },
+  {
+    id: 'J27', title: 'Campaigns, insights and notification delivery', owner: 'web',
+    requirements: [
+      { text: 'Manage campaigns and inspect results', checks: ['node:test-feature-campaigns-ui', 'node:test-feature-insights', 'node:test-feature-insights-ui'] },
+      { text: 'Schedule and deduplicate local notifications', checks: ['node:test-notifications', 'node:test-notification-delivery'] },
+    ],
+  },
+  {
+    id: 'J28', title: 'Mobile web and remote access', owner: 'web',
+    requirements: [
+      { text: 'Mobile navigation, install, offline recovery and updates', checks: ['node:test-mobile-pwa'] },
+      { text: 'Apple browser first visit, draft recovery and iPhone installation guide', checks: ['ci:apple:browser'] },
+      { text: 'Remote setup using a simulated deployment', checks: ['node:test-remote'] },
+      { text: 'Return to a self-hosted workspace over a second network on real devices', checks: ['live:mobile-return'] },
+    ],
+  },
 ];
 
 export const CI_CHECKS = {
+  'ci:apple:browser': { workflow: '.github/workflows/apple-qa.yml', note: 'Mobile WebKit emulation, macOS Safari and iOS Simulator Safari. Physical-device return remains separate.' },
   'ci:clean-machine-journey:macOS': { workflow: '.github/workflows/clean-machine-journey.yml', note: 'macos-latest: one-line installer with Node.js hidden, the journey, a second install, day two in zsh.' },
   'ci:clean-machine-journey:Windows': { workflow: '.github/workflows/clean-machine-journey.yml', note: 'windows-latest: install.ps1, the journey, a second install, day two in cmd.' },
   'ci:test:cloud': { workflow: '.github/workflows/test.yml', note: 'cloud job: Postgres-backed tests (PLAINHAND_TEST_DATABASE_URL), the @vercel/nft trace and the Docker render smoke.' },
-  'ci:installer-check:windows': { workflow: '.github/workflows/installer-check.yml', note: 'install.ps1 from main and plainhand.cmd --check.' },
+  'ci:installer-check:windows': { workflow: '.github/workflows/clean-machine-journey.yml', note: 'Run plainhand.cmd --check on the candidate before the Windows journey.' },
 };
 
 export const LIVE_CHECKS = {
+  'live:mobile-return': 'Use a fictional workspace on physical iOS and Android devices, switch networks, reconnect, and verify saved work and sign-out.',
   'live:provider-sign-in': 'Needs real Claude/ChatGPT/Gemini accounts (paid plans); this benchmark uses stand-ins only.',
   'live:resume-scan': 'A scanned or photographed resume is read by the real Claude account.',
   'live:real-sites': 'npm run benchmark:real-sites reads live employer postings over the network (opt-in, CI real-sites-check.yml).',

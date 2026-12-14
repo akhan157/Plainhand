@@ -50,7 +50,7 @@ const renderer = async (workspace, state, job) => {
   await workspace.write(pdf, textPdf({ text: `${state.profile.name} — ${job.title} at ${job.company} — designed and tested a lightweight chassis` }));
   await workspace.write(cover, textPdf({ text: `Dear ${job.company}, I would like to bring my design and testing experience to the ${job.title} role.` }));
   await workspace.write(answers, `# ${job.company} — ${job.title}\n`);
-  return { pdf, pdfHash: digest(await workspace.readBinary(pdf)), artifacts: [pdf, cover, answers] };
+  return { pdf, pdfHash: digest(await workspace.readBinary(pdf)), coverPdf: cover, coverPdfHash: digest(await workspace.readBinary(cover)), artifacts: [pdf, cover, answers] };
 };
 
 async function harness() {
@@ -311,6 +311,10 @@ test('an unknown careers host cannot block preparation: the packet is rendered, 
     const kit = await h.request('jobs/manual-kit', { id: job.id });
     const names = kit.files.map(file => file.name);
     for (const name of ['posting.md', 'resume.pdf', 'cover-letter.pdf', 'answers.md', 'kit.json']) assert.ok(names.includes(name), `${name} is in the kit`);
+    const originalCover = await h.app.workspace.readBinary(job.coverPdf);
+    await h.app.workspace.write(job.coverPdf, Buffer.from('different cover'));
+    await assert.rejects(h.request('jobs/manual-kit', { id: job.id }), /cover letter file .*changed after you approved it/);
+    await h.app.workspace.write(job.coverPdf, originalCover);
     // A resume file changed after approval never goes into the kit.
     const original = await readFile(await h.app.workspace.safe(job.pdf));
     await h.app.workspace.write(job.pdf, Buffer.concat([original, Buffer.from('\n%tampered')]));

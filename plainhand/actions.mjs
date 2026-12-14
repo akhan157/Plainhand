@@ -3,7 +3,7 @@ import { digest, now, requireText, cleanText, syncTracker, recordStatusChange, s
 import { jobUrl, isBoardUrl } from './jobs.mjs';
 import { sourceUrl } from './careers-page.mjs';
 import { postingKey } from './posting-lookup.mjs';
-import { assertPacketFresh, packetIdentity } from './workflow.mjs';
+import { assertPacketFresh, packetIdentity, verifyPacketFiles } from './workflow.mjs';
 import { Corrections } from './corrections.mjs';
 import { AnswerBank, quoteInSources } from './answer-bank.mjs';
 import { AuditLog } from './audit.mjs';
@@ -355,6 +355,16 @@ export function createRegistry({ workspace, workflow, usage = workflow?.usage, f
   // ── write (reversible where possible) ───────────────────────────────────
   // Narrowing what the provider sees is a reversible write; widening it again is the candidate's call.
   const exclusionLists = { sources: 'excludedSources', fields: 'excludedFields' };
+  // What the provider sees is part of every packet's fingerprint: a packet approved under
+  // the old sharing choices is no longer the one that would be written, so its approval goes.
+  // Only a choice that changes what is actually sent counts: email and phone are never sent,
+  // so excluding them leaves every approval as it was.
+  const withExclusions = async (state, change) => {
+    const before = (await workspace.context(state)).hash;
+    change();
+    if ((await workspace.context(state)).hash === before) return;
+    for (const job of state.jobs) if (job.approvedHash) { job.approvedHash = null; if (job.packet && !job.submittedAt) job.stage = 'needs-refresh'; }
+  };
   function updateExclusions(state, requested, update) {
     const prefs = state.contextPrefs ||= {};
     const versions = prefs.exclusionVersions ||= {};
@@ -377,23 +387,23 @@ export function createRegistry({ workspace, workflow, usage = workflow?.usage, f
     run: async (ctx, input) => {
       const requested = validExclusion(input), version = randomUUID();
       let changed = false;
-      await workspace.mutate(state => updateExclusions(state, requested, (entries, versions, key, name) => {
+      await workspace.mutate(state => withExclusions(state, () => updateExclusions(state, requested, (entries, versions, key, name) => {
         if (entries.has(name)) return;
         entries.add(name); versions[key] = version; changed = true;
-      }));
+      })));
       // A later include followed by a new exclusion must survive this undo as well.
-      const undo = changed ? () => workspace.mutate(state => updateExclusions(state, requested, (entries, versions, key, name) => {
+      const undo = changed ? () => workspace.mutate(state => withExclusions(state, () => updateExclusions(state, requested, (entries, versions, key, name) => {
         if (versions[key] !== version) return;
         entries.delete(name); delete versions[key];
-      })) : null;
+      }))) : null;
       return { result: { excluded: requested }, undo };
     } });
   define({ name: 'context.include', tier: 'candidate', title: 'Share again with your AI', description: 'Send previously excluded sources or fields to the AI provider again. Only the candidate can widen what is shared.', input: { sources: 'string[]?', fields: 'string[]?' }, panel: () => ({ type: 'workspace' }),
     run: async (ctx, input) => {
       const requested = validExclusion(input);
-      await workspace.mutate(state => updateExclusions(state, requested, (entries, versions, key, name) => {
+      await workspace.mutate(state => withExclusions(state, () => updateExclusions(state, requested, (entries, versions, key, name) => {
         entries.delete(name); delete versions[key];
-      }));
+      })));
       return { result: { included: requested } };
     } });
   define({ name: 'answers.list', tier: 'read', title: 'Reusable answers', description: 'Approved reusable answers with their source quote, scope, review date and expiry.', input: {},
@@ -674,6 +684,9 @@ export function createRegistry({ workspace, workflow, usage = workflow?.usage, f
       if (ctx?.actor === 'mcp' && typeof input.roleAnswers === 'string') throw new ActionError('candidate_only', 'Enter your own answers on this role’s page.', { panel: { type: 'job', id: input.jobId } });
       await workspace.mutate(async state => {
         const job = findJob(state, input.jobId);
+        // A submitted application keeps the posting it was sent against, with its fit check:
+        // the record must still move on (Interview, Rejected) after the posting closes.
+        if (typeof input.description === 'string' && input.description !== job.description && job.submittedAt) throw new ActionError('failed', 'This application was already submitted, so its posting text is kept as the record of what you applied to. Use “I haven’t submitted yet” first if you need to change it.');
         if (typeof input.description === 'string' && input.description !== job.description) { job.description = cleanText(input.description, 45000); job.evaluation = null; job.integrity = null; job.approvedHash = null; job.stage = 'inbox'; }
         if (typeof input.roleAnswers === 'string') {
           const answers = cleanText(input.roleAnswers, 15000);
@@ -801,6 +814,9 @@ export function createRegistry({ workspace, workflow, usage = workflow?.usage, f
         // A review the candidate explicitly overrode (recorded on the job) no longer blocks.
         const reviewed = (job.review?.passed && !job.review.issues.length) || (job.review?.overridden === true && job.factCheckOverride?.factCheckOverridden === true);
         if (!job.selected || !reviewed || job.packet.questions.length) throw new ActionError('failed', 'Resolve open questions and factual review issues before approval.');
+        // The approval names the document hashes; the documents themselves must be here (an
+        // imported workspace carries the packet but not its PDFs).
+        await verifyPacketFiles(workspace, job);
         job.approvedHash = packetIdentity(job); job.stage = 'approved';
         state.events.unshift({ at: now(), text: `Reviewed the application packet for ${job.company} — ${job.title}.` });
         await syncTracker(workspace, state);

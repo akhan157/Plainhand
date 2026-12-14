@@ -8,10 +8,8 @@
 // resume PDF is attached where the form takes one, sensitive questions (SSN, date of
 // birth, race, disability, pay history) stay empty, and nothing is ever sent.
 //
-// One stand-in, as in test-extension-local-e2e.mjs: a person grants the extension a site
-// with a toolbar click (activeTab) or the optional-permission prompt, which automation
-// cannot press. The unpacked copy's manifest lists the five fixture hosts instead. Every
-// other byte is the packaged build.
+// Chromium triggers the extension action on each fixture tab. No fixture
+// permissions are added to the manifest, so activeTab must work as shipped.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
@@ -85,28 +83,41 @@ async function seed(workspace) {
   return ids;
 }
 
-test('the packaged store zip pairs with local Plainhand and fills Greenhouse, Lever, Ashby, Workday and a custom careers form without sending any', { timeout: 300000 }, async () => {
+// Pin reviewed source instead of executing whatever a network download returns.
+// The release workflow has full git history. Shallow checkouts test the new zip.
+const builds = ['candidate'];
+if (process.env.PLAINHAND_TEST_STORE_BASELINE === '1') builds.push('published');
+if (process.env.PLAINHAND_TEST_CHROMIUM_PREVIEW === '1') builds.push('preview');
+for (const build of builds) test(`${build} extension pairs and fills Greenhouse, Lever, Ashby, Workday and a custom form without sending any`, { timeout: 300000 }, async () => {
   const temp = await mkdtemp(path.join(tmpdir(), 'plainhand-ext-packaged-'));
   const sites = await startSiteFixtures();
   let app, context;
   try {
     // ── The store zip, built and unpacked as a person's browser would install it ──
-    const manifestSource = JSON.parse(await readFile(path.join(ROOT, 'extension', 'manifest.json'), 'utf8'));
-    execFileSync(process.execPath, [path.join(ROOT, 'scripts', 'package-extension.mjs'), '--out', temp], { cwd: ROOT, stdio: 'pipe' });
-    const zip = path.join(temp, `plainhand-extension-${manifestSource.version}.zip`);
     const extension = path.join(temp, 'extension');
-    execFileSync('unzip', ['-q', zip, '-d', extension]);
+    if (build === 'published') {
+      const { commit, version } = JSON.parse(await readFile(path.join(ROOT, 'tests/extension-baseline.json'), 'utf8'));
+      assert.match(commit, /^[a-f0-9]{40}$/);
+      const archive = execFileSync('git', ['archive', '--format=zip', commit + ':extension'], { cwd: ROOT });
+      const zip = path.join(temp, 'published.zip');
+      await writeFile(zip, archive);
+      execFileSync('unzip', ['-q', zip, '-d', extension]);
+      await rm(path.join(extension, 'icon.svg'), { force: true });
+      await rm(path.join(extension, 'README.md'), { force: true });
+      assert.equal(JSON.parse(await readFile(path.join(extension, 'manifest.json'), 'utf8')).version, version);
+    } else {
+      const manifest = JSON.parse(await readFile(path.join(ROOT, 'extension', 'manifest.json'), 'utf8'));
+      const preview = build === 'preview';
+      if (preview) manifest.name = 'Plainhand Preview';
+      execFileSync(process.execPath, [path.join(ROOT, 'scripts', 'package-extension.mjs'), '--out', temp, ...(preview ? ['--preview'] : [])], { cwd: ROOT, stdio: 'pipe' });
+      execFileSync('unzip', ['-q', path.join(temp, `plainhand-${preview ? 'chromium-preview' : 'extension'}-${manifest.version}.zip`), '-d', extension]);
+      assert.deepEqual(await listFiles(extension), await listFiles(path.join(ROOT, 'extension')));
+      assert.deepEqual(JSON.parse(await readFile(path.join(extension, 'manifest.json'), 'utf8')), manifest);
+    }
     const packaged = await listFiles(extension);
-    assert.deepEqual(packaged, await listFiles(path.join(ROOT, 'extension')), 'the zip holds every runtime file of the extension folder');
     const referenced = (await readFile(path.join(extension, 'manifest.json'), 'utf8')).match(/"[^"]+\.(?:png|js|html|css)"/g).map(name => name.slice(1, -1));
     for (const file of referenced) assert.ok(packaged.includes(file), `the manifest names ${file}, which the zip lacks`);
     assert.ok(packaged.includes('manifest.json') && packaged.includes('background/service-worker.js') && packaged.includes('vendor/plainhand-vendor.js'));
-    const manifest = JSON.parse(await readFile(path.join(extension, 'manifest.json'), 'utf8'));
-    assert.deepEqual(manifest, manifestSource, 'the packaged manifest is the shipped one');
-    // The only change: the five fixture sites granted, as a person's toolbar click would.
-    manifest.host_permissions = [...manifest.host_permissions, ...['greenhouse', 'lever', 'ashby', 'workday', 'unknown'].map(kind => `https://${FIXTURE_HOSTS[kind]}/*`)];
-    await writeFile(path.join(extension, 'manifest.json'), JSON.stringify(manifest, null, 2));
-
     // ── A real local Plainhand with five approved roles ──
     app = await createPlainhand({ root: path.join(temp, 'workspace'), providers: fixtureProviders, startFeatures: false });
     const ids = await seed(app.workspace);
@@ -115,7 +126,7 @@ test('the packaged store zip pairs with local Plainhand and fills Greenhouse, Le
 
     context = await chromium.launchPersistentContext(path.join(temp, 'profile'), {
       headless: true, channel: 'chromium', ignoreHTTPSErrors: true,
-      args: [`--disable-extensions-except=${extension}`, `--load-extension=${extension}`, `--host-resolver-rules=${sites.rules}`],
+      args: ['--enable-unsafe-extension-debugging', `--disable-extensions-except=${extension}`, `--load-extension=${extension}`, `--host-resolver-rules=${sites.rules}`],
     });
     const errors = [];
     let [worker] = context.serviceWorkers();
@@ -139,12 +150,22 @@ test('the packaged store zip pairs with local Plainhand and fills Greenhouse, Le
     await popup.getByRole('button', { name: 'Fill this page' }).waitFor({ timeout: 15000 });
     await approval.close();
 
+    const browserSession = await context.browser().newBrowserCDPSession();
     const press = async (jobPage, name) => {
       await jobPage.bringToFront();
+      const { targetInfos } = await browserSession.send('Target.getTargets', { filter: [{ type: 'tab' }] });
+      const targetInfo = targetInfos.find(tab => tab.url === jobPage.url());
+      assert.ok(targetInfo, JSON.stringify(targetInfos));
+      const activeUrl = () => worker.evaluate(async () => (await chrome.tabs.query({ active: true, currentWindow: true }))[0]?.url);
+      assert.ok(!await activeUrl(), 'The extension cannot read a new employer tab before activation');
+      await browserSession.send('Extensions.triggerAction', { id, targetId: targetInfo.targetId });
+      assert.equal(await activeUrl(), jobPage.url(), 'Chromium granted activeTab to the selected tab');
+      // Chromium toolbar popups are not Playwright pages. Drive the same popup
+      // document in its existing test tab with the employer tab still active.
       await popup.locator('.ok, .error').evaluateAll(nodes => nodes.forEach(n => n.remove()));
       await popup.getByRole('button', { name }).click();
       const note = popup.locator('.ok, .error').first();
-      await note.waitFor({ timeout: 30000 });
+      await note.waitFor({ timeout: 15000 });
       return { kind: await note.getAttribute('class'), text: await note.innerText() };
     };
     const fileOf = (page, selector) => page.evaluate(async sel => {
@@ -198,6 +219,11 @@ test('the packaged store zip pairs with local Plainhand and fills Greenhouse, Le
     }
     const state = await app.workspace.load();
     for (const jobId of Object.values(ids)) if (state.jobs.find(j => j.id === jobId).submittedAt) problems.push(`${jobId}: filling recorded a submission`);
+    await popup.locator('#account').click();
+    await popup.locator('#signout').click();
+    await popup.locator('#connect-local').waitFor();
+    const pairing = JSON.parse(await readFile(path.join(temp, 'workspace/data/plainhand/extension-pairing.json'), 'utf8'));
+    assert.equal(pairing.clients.length, 0, 'Disconnect revokes access on the server');
     assert.deepEqual(errors, [], 'no page or popup errors');
     assert.deepEqual(problems, [], JSON.stringify(report, null, 2));
   } finally {

@@ -1,5 +1,6 @@
 name: Android checks
 on:
+  workflow_call:
   pull_request:
     paths: ['mobile/**', 'extension/content/**', 'extension/vendor/**', 'plainhand/web/ui/native-fill*.mjs', 'plainhand/web/ui/pwa.mjs', 'plainhand/cloud/app.mjs', '.github/workflows/android-release.yml', 'scripts/build-extension.mjs', '.github/workflows/android-check.yml']
   workflow_dispatch:
@@ -22,6 +23,14 @@ jobs:
         with:
           distribution: temurin
           java-version: '21'
+          # Reuse Gradle downloads across PR updates. Capacitor's Android
+          # dependencies also change when the mobile npm lockfile changes.
+          cache: gradle
+          cache-dependency-path: |
+            mobile/android/**/*.gradle
+            mobile/android/gradle.properties
+            mobile/android/gradle/wrapper/gradle-wrapper.properties
+            mobile/package-lock.json
       - run: npm ci
       - run: npm ci --prefix mobile
       - name: Audit app dependencies
@@ -40,7 +49,9 @@ jobs:
         uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2
         with:
           api-level: 35
-          target: google_apis
+          # Pixel Launcher blocked the native Fill button in run 49180177071.
+          # Use AOSP here and retain Google APIs coverage in android-release.yml.
+          target: default
           arch: x86_64
           disable-animations: true
           emulator-options: -no-window -no-audio -no-snapshot -gpu swiftshader_indirect -no-boot-anim

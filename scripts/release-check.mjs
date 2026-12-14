@@ -6,6 +6,7 @@
 // It refuses on a dirty tree, checks that the version, release notes and tag agree, and
 // runs the gates every release must pass. It does not tag, push or publish: that stays a
 // maintainer action. See docs/internal/RELEASE.md.
+import { validExtensionVersion } from './extension-version.mjs';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
@@ -54,7 +55,7 @@ export function preflight({ root: directory = root, tag: releaseTag = tag, versi
   if (current && existsSync(manifestFile)) {
     let extensionVersion = null;
     try { extensionVersion = JSON.parse(readFileSync(manifestFile, 'utf8')).version; } catch {}
-    if (extensionVersion !== current) problems.push(`extension/manifest.json is ${extensionVersion || 'unreadable'} but VERSION is ${current}. Bump the extension version in the same commit.`);
+    if (!validExtensionVersion(extensionVersion)) problems.push('Invalid version in extension/manifest.json. Use a Chrome-compatible X.Y.Z.');
   }
   const file = releaseTag ? path.join(directory, 'docs', 'releases', `${releaseTag}.md`) : null;
   if (file && !existsSync(file)) problems.push(`Release notes are missing: docs/releases/${releaseTag}.md (the GitHub release workflow requires this file).`);

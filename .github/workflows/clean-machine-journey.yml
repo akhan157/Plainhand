@@ -115,8 +115,7 @@ jobs:
         shell: bash
         run: |
           if [ "$RUNNER_OS" = Linux ]; then
-            sudo apt-get update -q && sudo apt-get install -y -q --no-install-recommends xvfb
-            npx playwright install --with-deps chromium
+            CHECK_XVFB=1 bash scripts/ci-install-browsers.sh chromium
           else
             npx playwright install chromium
           fi
@@ -128,6 +127,10 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: ./scripts/ci-clean-install.ps1 "${{ steps.source.outputs.ref }}"
+      - name: Verify the installed Windows launcher before starting a journey
+        if: runner.os == 'Windows'
+        shell: cmd
+        run: '"%USERPROFILE%\.plainhand\bin\plainhand.cmd" --check'
       - name: Journey through the installed launcher
         env:
           JOURNEY_EXPECT_VERSION: ${{ steps.source.outputs.version }}

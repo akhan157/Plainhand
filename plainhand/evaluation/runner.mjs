@@ -7,7 +7,7 @@ import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { execFile } from 'node:child_process';
-import { promisify } from 'node:util';
+import { parseArgs, promisify } from 'node:util';
 import { createPlainhand } from '../../plainhand-server.mjs';
 import { emptyProfile } from '../store.mjs';
 import { executeAgent, inspectProviders, providerById } from '../agents.mjs';
@@ -22,8 +22,12 @@ import { scoreScenario, aggregate, markdownReport, compareToBaseline, SCORER_VER
 import { pdfEvidence } from './pdf-evidence.mjs';
 import { portalUrl } from './portals.mjs';
 
-const option = (argv, name) => { const index = argv.indexOf('--' + name); return index < 0 ? null : argv[index + 1]; };
-const has = (argv, name) => argv.includes('--' + name);
+function positiveInteger(name, value) {
+  const number = Number(value);
+  if (!Number.isSafeInteger(number) || number < 1) throw new Error(`--${name} must be a positive integer.`);
+  return number;
+}
+
 // A scenario may set roleOrder; anything else is the product default, seeded through
 // the same reading the app uses (roleOrderOf), never a second implementation of it.
 const roleOrderValue = value => roleOrderOf({ settings: { roleOrder: value } });
@@ -487,29 +491,40 @@ async function mapLimit(items, limit, work) {
 }
 
 export async function runEvaluation(argv = process.argv.slice(2)) {
-  const provider = option(argv, 'provider');
-  const live = Boolean(provider);
-  const agentTimeoutSec = Math.max(10, Number(option(argv, 'agent-timeout') || (live ? 600 : 180)));
-  const agentTimeoutMs = agentTimeoutSec * 1000;
-  if (provider) {
-    providerById(provider);
-    await assertProviderUsable(provider, (id, instruction, data, options = {}) => executeAgent(id, instruction, data, { ...options, timeout: agentTimeoutMs }));
+  const { values } = parseArgs({
+    args: argv,
+    options: {
+      provider: { type: 'string' }, scenarios: { type: 'string' }, profiles: { type: 'string' },
+      concurrency: { type: 'string' }, repeat: { type: 'string' }, 'agent-timeout': { type: 'string' },
+      out: { type: 'string' }, baseline: { type: 'string' }, retain: { type: 'boolean' },
+    },
+  });
+  for (const [key, value] of Object.entries(values)) {
+    if (typeof value === 'string' && !value.trim()) throw new Error(`--${key} needs a value.`);
   }
-  const requested = option(argv, 'scenarios');
+  const { provider, scenarios: requested, profiles: selectedProfiles, retain = false } = values;
+  const live = Boolean(provider);
+  const concurrency = positiveInteger('concurrency', values.concurrency ?? (live ? 1 : 2));
+  const repeat = positiveInteger('repeat', values.repeat ?? 1);
+  const agentTimeoutSec = Math.max(10, positiveInteger('agent-timeout', values['agent-timeout'] ?? (live ? 600 : 180)));
+  const agentTimeoutMs = agentTimeoutSec * 1000;
   const only = requested ? new Set(requested.split(',').map(item => item.trim()).filter(Boolean)) : null;
   if (only) {
     const known = new Set([...profileScenarios, ...scenarios].map(item => item.id));
     const unknown = [...only].filter(id => !known.has(id));
     if (unknown.length) throw new Error(`Unknown scenario id${unknown.length > 1 ? 's' : ''}: ${unknown.join(', ')}. Run with --list to see the ids.`);
   }
-  const selectedProfiles = option(argv, 'profiles');
-  const profileOnly = selectedProfiles ? new Set(selectedProfiles.split(',')) : null;
+  const profileOnly = selectedProfiles ? new Set(selectedProfiles.split(',').map(id => id.trim())) : null;
+  for (const id of profileOnly || []) {
+    if (!profileScenarios.some(item => item.persona === id)) throw new Error(`Unknown profile id: ${id}`);
+  }
   const all = [...profileScenarios, ...scenarios].filter(item => (!only || only.has(item.id)) && (!profileOnly || item.family !== 'profile' || profileOnly.has(item.persona)));
   if (!all.length) throw new Error('No scenarios selected.');
-  const concurrency = Math.max(1, Number(option(argv, 'concurrency') || (live ? 1 : 2)));
-  const repeat = Math.max(1, Number(option(argv, 'repeat') || 1));
-  const retain = has(argv, 'retain');
-  const out = option(argv, 'out') || path.join('output', `evaluation-${live ? provider : 'controlled'}-${new Date().toISOString().replace(/[:.]/g, '-')}`);
+  if (provider) {
+    providerById(provider);
+    await assertProviderUsable(provider, (id, instruction, data, options = {}) => executeAgent(id, instruction, data, { ...options, timeout: agentTimeoutMs }));
+  }
+  const out = values.out || path.join('output', `evaluation-${live ? provider : 'controlled'}-${new Date().toISOString().replace(/[:.]/g, '-')}`);
   await mkdir(out, { recursive: true });
   const scheduled = all.flatMap(scenario => Array.from({ length: repeat }, (_, index) => repeat > 1 ? { ...scenario, id: `${scenario.id}-r${index + 1}`, baseId: scenario.id } : scenario));
 
@@ -533,7 +548,7 @@ export async function runEvaluation(argv = process.argv.slice(2)) {
   });
 
   const summary = aggregate(results);
-  const baselinePath = option(argv, 'baseline');
+  const baselinePath = values.baseline;
   let comparison = null;
   if (baselinePath) {
     const resolved = baselinePath.endsWith('.json') ? baselinePath : path.join(baselinePath, 'results.json');

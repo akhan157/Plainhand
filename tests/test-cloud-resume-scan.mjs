@@ -32,12 +32,33 @@ test.after(async () => { await browser?.close(); });
 async function scannedPdf(pages) {
   const page = await browser.newPage({ viewport: { width: 816, height: 1056 } });
   try {
-    const shots = [];
-    for (let n = 1; n <= pages; n++) {
-      await page.setContent(`<body style="font:22px serif;padding:60px"><h1>Lena Fischer, page ${n}</h1><p>${'Cleaned and examined teeth for patients. '.repeat(8)}</p><p style="font-size:${40 + n * 6}px">PAGE-MARK-${n}</p></body>`);
-      shots.push((await page.screenshot({ type: 'png' })).toString('base64'));
-    }
-    await page.setContent(shots.map(png => `<div style="page-break-after:always;margin:0"><img src="data:image/png;base64,${png}" style="width:100%"></div>`).join(''));
+    // Render the fictional scans directly. Capturing the compositor between
+    // document replacements intermittently fails on hosted Chromium.
+    await page.evaluate(async count => {
+      document.body.style.margin = '0';
+      const canvas = document.createElement('canvas');
+      canvas.width = 816;
+      canvas.height = 1056;
+      const ctx = canvas.getContext('2d');
+      for (let n = 1; n <= count; n++) {
+        ctx.fillStyle = 'white';
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        ctx.fillStyle = 'black';
+        ctx.font = 'bold 44px serif';
+        ctx.fillText('Lena Fischer, page ' + n, 68, 120);
+        ctx.font = '22px serif';
+        for (let row = 0; row < 8; row++) {
+          ctx.fillText('Cleaned and examined teeth for patients.', 68, 180 + row * 30);
+        }
+        ctx.font = (40 + n * 6) + 'px serif';
+        ctx.fillText('PAGE-MARK-' + n, 68, 540, 680);
+        const image = new Image();
+        image.src = canvas.toDataURL('image/png');
+        await image.decode();
+        image.style.cssText = 'display:block;width:100%;break-after:page';
+        document.body.append(image);
+      }
+    }, pages);
     return await page.pdf({ format: 'Letter', printBackground: true, margin: { top: 0, bottom: 0, left: 0, right: 0 } });
   } finally { await page.close(); }
 }
@@ -199,15 +220,15 @@ test('a seven-page scan is read in full, one page per call; eleven pages are ref
   assert.equal(checked.pages, 7);
   assert.deepEqual(await importResume({ name: 'lena-7-pages.pdf', content: seven.toString('base64') }), { text: '', scan: 'pdf', preview: true });
   const scan = { ...checked, content: checked.bytes };
-  const sizes = [];
+  const pictures = [];
   for (let page = 1; page <= 7; page++) {
     const picture = await scanPage(scan, page);
     assert.equal(picture.mimeType, 'image/png');
     const size = pngSize(picture.data);
     assert.ok(size.width >= 600 && Math.max(size.width, size.height) <= SCAN_LIMITS.longEdge && size.bytes < SCAN_LIMITS.pictureBytes, JSON.stringify(size));
-    sizes.push(picture.data.length);
+    pictures.push(picture.data);
   }
-  assert.equal(new Set(sizes).size, 7, 'every page is its own picture');
+  assert.equal(new Set(pictures).size, 7, 'every page is its own picture');
   await assert.rejects(scanPage(scan, 8), /This scan has 7 pages/);
   const eleven = await scannedPdf(11);
   await assert.rejects(checkScanFile({ name: 'long.pdf', content: eleven.toString('base64') }), /This scan has 11 pages\. Plainhand can have Claude read up to 10 pages\. Import just the pages of your resume/);

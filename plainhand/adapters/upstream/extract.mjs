@@ -79,6 +79,10 @@ export async function extractForm(ctx              )                         {
       const tag = ctrl.tagName.toLowerCase();
       const itype = typeOf(ctrl);
       if (tag === "input" && EXCLUDED_TYPES.includes(itype)) return false;
+      // Keep custom upload and choice widgets whose native input is hidden
+      // behind a visible label. Hidden text controls are not user questions.
+      if (ctrl.closest('[inert]')) return false;
+      if (!["file", "radio", "checkbox"].includes(itype) && ctrl.closest('[aria-hidden="true" i]')) return false;
       if ((ctrl               ).offsetParent === null && itype !== "radio" && itype !== "checkbox" && itype !== "file") return false;
       // skip ATS "autofill from resume / parse my CV" helper widgets (Ashby) — these
       // are convenience uploaders, not real application fields.
@@ -99,7 +103,7 @@ export async function extractForm(ctx              )                         {
       const groups = new Map                    ();
       const byOwner = new Map                                        ();
       for (const r of els) {
-        if (r.tagName.toLowerCase() !== "input" || typeOf(r) !== kind) continue;
+        if (!eligible.has(r) || r.tagName.toLowerCase() !== "input" || typeOf(r) !== kind) continue;
         const name = (r                    ).name;
         if (!name) { groups.set(r, [r]); continue; }
         const owner = (r                    ).form || null;

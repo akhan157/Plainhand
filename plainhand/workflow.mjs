@@ -438,7 +438,8 @@ export async function verifyPacketFiles(workspace, job) {
     if (!file && !hash) continue;
     if (!file || !hash) throw new Error(`The ${label} file is not recorded. Prepare the application again.`);
     const bytes = await workspace.readBinary(file).catch(() => null);
-    if (!bytes || digest(bytes) !== hash) throw new Error(`The ${label} file changed after it was written. Prepare the application again.`);
+    if (!bytes) throw new Error(`The ${label} file is missing on this computer. Prepare the application again.`);
+    if (digest(bytes) !== hash) throw new Error(`The ${label} file changed after it was written. Prepare the application again.`);
   }
   return true;
 }
@@ -517,6 +518,14 @@ export class TaskPaused extends Error {}
 // A task that was running or waiting when Plainhand closed. Retrying starts it again from
 // the beginning (nothing is resumed mid-way), so the wording promises nothing more.
 export const STOPPED_MESSAGE = 'Stopped when Plainhand closed. Try again.';
+
+const SUBMITTED_STATUSES = ['Applied', 'Responded', 'Interview', 'Offer', 'Rejected'];
+const SUBMITTED_EVALUATION = 'This application was already submitted, so its fit check is kept as it was when you applied.';
+// Work that started before the candidate confirmed a submission must not replace what was
+// sent: the packet, its documents and the submitted stage stay exactly as they were.
+function assertNotSubmitted(job) {
+  if (job?.submittedAt || SUBMITTED_STATUSES.includes(job?.status)) throw new Error('You marked this application as submitted while it was being prepared, so the version you sent is kept and nothing was changed.');
+}
 
 export class Workflow {
   // defaultProvider: the provider id used when the candidate has not selected one (the
@@ -689,6 +698,8 @@ export class Workflow {
         if (failures.length === sources.length) throw new Error(failures.join(' '));
         finished = `${added ? `${added} new role${added === 1 ? '' : 's'} added` : 'No new roles'} from ${sources.length - failures.length} of ${sources.length} source${sources.length === 1 ? '' : 's'}.${failures.length ? ` Could not read ${failures.join(' ')}` : ''}`;
       } else if (task.kind === 'evaluate') {
+        // The fit check a submitted application was sent with is part of its record.
+        if (job.submittedAt) throw new Error(SUBMITTED_EVALUATION);
         await this.progress(id, 'Opening the posting to verify the exact role');
         job.verification = await this.verifier(job);
         check();
@@ -736,6 +747,7 @@ export class Workflow {
           await this.assertContext(latest, context);
           const current = latest.jobs.find(j => j.id === job.id);
           assertJob(current);
+          if (current.submittedAt) throw new Error(SUBMITTED_EVALUATION);
           Object.assign(current, taskChanges(original, job), { status: current.status || job.status, approvedHash: null, packetJobHash: null });
           await this.workspace.write(job.reportPath, report);
           await syncTracker(this.workspace, latest);
@@ -1100,25 +1112,38 @@ export class Workflow {
           const finalExperience = revising || !standard ? [] : relevantMissingExperience({ master: standard, packet, jobText });
           if (finalExperience.length) packet.suggestions = [...finalExperience.map(gap => experienceSuggestion(gap, jobText)), ...packet.suggestions].slice(0, 40);
           await this.progress(id, 'Checking factual claims against the original sources');
-          review = await run(REVIEW_INSTRUCTION, { job: providerJob(job), packet, ...lineData, ...(bindings.length ? { interviewBindings: bindings } : {}) });
-          if (typeof review.passed !== 'boolean') throw new Error('The reviewer returned an invalid result. Retry.');
-          review.issues = strings(review.issues, 'review issues');
-          // A number no factual source states is a deterministic unsupported finding: it
-          // must be resolved like a reviewer issue, never left as advice in calibration.
-          review = enforceCalibration(packet, dropSharedTitleIssues(review, packet, context.sources), context.sources, candidateLine(state), jobText);
-          reviewAttempts.push({ attempt: attempt + 1, ...review });
-          // Only an unsupported candidate fact fails the packet. A wording concern about a
-          // sentence whose facts are sourced becomes a note the candidate reads.
-          const wording = splitReviewIssues(review, review.blockingCalibration?.length || 0);
-          if (wording.soft.length) review = { ...review, issues: wording.hard, passed: wording.hard.length ? review.passed : true, softened: wording.soft };
-          // A review issue that clearly targets a suggestion or note is fixed by
-          // dropping the notes, not by spending a full draft+humanize+review cycle.
-          // Any issue naming a document fact still goes to the redraft.
-          const suggestionOnly = dropSuggestionIssues(packet, review);
-          if (suggestionOnly) {
-            review = { ...review, passed: true, issues: [], resolved: { kind: 'dropped-suggestions', ...suggestionOnly } };
-            break;
+          // When the reviewer disputes advice that cites a document entry, spend
+          // the existing retry on a fresh review of the unchanged documents.
+          // Never waive a factual finding based on the wording of a note.
+          let withoutNotes = false;
+          for (;;) {
+            review = await run(REVIEW_INSTRUCTION, { job: providerJob(job), packet, ...lineData, ...(bindings.length ? { interviewBindings: bindings } : {}) });
+            if (typeof review.passed !== 'boolean') throw new Error('The reviewer returned an invalid result. Retry.');
+            review.issues = strings(review.issues, 'review issues');
+            // A number no factual source states is a deterministic unsupported finding: it
+            // must be resolved like a reviewer issue, never left as advice in calibration.
+            review = enforceCalibration(packet, dropSharedTitleIssues(review, packet, context.sources), context.sources, candidateLine(state), jobText);
+            reviewAttempts.push({ attempt: attempt + 1, ...review, ...(withoutNotes ? { withoutNotes: true } : {}) });
+            // Only an unsupported candidate fact fails the packet. A wording concern about a
+            // sentence whose facts are sourced becomes a note the candidate reads.
+            const wording = splitReviewIssues(review, review.blockingCalibration?.length || 0);
+            if (wording.soft.length) review = { ...review, issues: wording.hard, passed: wording.hard.length ? review.passed : true, softened: wording.soft };
+            // A review issue that clearly targets a suggestion or note is fixed by
+            // dropping the notes, not by spending a full draft+humanize+review cycle.
+            // Any issue naming a document fact still goes to the redraft.
+            const suggestionOnly = dropSuggestionIssues(packet, review);
+            if (suggestionOnly) {
+              review = { ...review, passed: true, issues: [], resolved: { kind: 'dropped-suggestions', ...suggestionOnly } };
+              break;
+            }
+            if (withoutNotes || review.blockingCalibration || !packet.suggestions.length ||
+                !review.issues.length || !review.issues.every(issue => /^\s*(?:the |a |this )?(?:suggestion|note)\b/i.test(issue))) break;
+            if (!(attempt === 0 || (attempt === 1 && draftRetried && attempts === 2))) break;
+            packet.suggestions = [];
+            withoutNotes = true;
+            await this.progress(id, 'Checking the documents again without the disputed writing tips');
           }
+          if (withoutNotes) break;
           if (review.passed && !review.issues.length) break;
           const reviewRetry = attempt === 0 || (attempt === 1 && draftRetried && attempts === 2);
           if (reviewRetry && attempt === 1) attempts = 3;
@@ -1158,6 +1183,7 @@ export class Workflow {
           await this.workspace.mutate(latest => {
             const current = latest.jobs.find(j => j.id === job.id);
             assertJob(current);
+            assertNotSubmitted(current);
             current.factCheck = factCheck;
             if (!current.approvedHash) Object.assign(current, { review, reviewAttempts, stage: 'review-blocked' });
           });
@@ -1192,6 +1218,7 @@ export class Workflow {
           check(); await this.assertContext(latest, context);
           const current = latest.jobs.find(j => j.id === job.id);
           assertJob(current);
+          assertNotSubmitted(current);
           if (!current.selected) throw new Error('This role is no longer selected.');
           // Legacy resume-only renderers continue to use the existing resume handoff check.
           if (artifacts.coverPdf || artifacts.coverPdfHash) await verifyPacketFiles(this.workspace, artifacts);
@@ -1279,7 +1306,8 @@ export class Workflow {
     await this.workspace.mutate(async latest => {
       await this.assertContext(latest, context);
       const current = latest.jobs.find(item => item.id === jobId);
-      if (!current?.packet || digest(current.packet) !== before) throw new Error('The packet changed while the wording was applied. Try again.');
+      assertNotSubmitted(current);
+      if (!current?.packet || packetIsStale(current, context) || digest(current.packet) !== before) throw new Error('The packet changed while the wording was applied. Try again.');
       if (artifacts.coverPdf || artifacts.coverPdfHash) await verifyPacketFiles(this.workspace, artifacts);
       const claims = current.calibration.claims.map(item => item.id === claimId ? { ...item, text: claim.suggestion, rating: 'balanced', reason: '', suggestion: '', signals: [], withinLine: false, decision: null } : item);
       const regraded = { ...current.calibration, claims, ...summarize(claims) };
@@ -1325,7 +1353,8 @@ export class Workflow {
     await this.workspace.mutate(async latest => {
       await this.assertContext(latest, context);
       const current = latest.jobs.find(item => item.id === jobId);
-      if (!current?.factCheck || current.factCheck.createdAt !== flagged.createdAt) throw new Error('The flagged draft changed while you were reading it. Read the new one first.');
+      assertNotSubmitted(current);
+      if (!current?.factCheck || current.factCheck.createdAt !== flagged.createdAt || flagged.packetJobHash !== digest([current.url, current.company, current.title, current.description]) || flagged.packetAnswersHash !== answersHash(current)) throw new Error('The flagged draft changed while you were reading it. Read the new one first.');
       if (artifacts.coverPdf || artifacts.coverPdfHash) await verifyPacketFiles(this.workspace, artifacts);
       Object.assign(current, artifacts, { packet, review, reviewAttempts: flagged.reviewAttempts || [], calibration: draft.calibration, fromStandard: draft.fromStandard, humanizer: flagged.humanizer || null,
         packetJobHash: flagged.packetJobHash, packetAnswersHash: flagged.packetAnswersHash, factCheckOverride: override, atsCheck, approvedHash: null,

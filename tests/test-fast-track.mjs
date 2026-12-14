@@ -1,3 +1,4 @@
+import { attachBrowserCoverage } from './helpers/browser-coverage.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
@@ -19,7 +20,7 @@ async function withWorkspace(connected, run, profile = {}) {
   } });
   await new Promise(resolve => local.server.listen(0, '127.0.0.1', resolve));
   const base = `http://127.0.0.1:${local.server.address().port}`;
-  const browser = await chromium.launch({ headless: true });
+  const browser = attachBrowserCoverage(await chromium.launch({ headless: true }), 'fast-track');
 
   try {
     const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });

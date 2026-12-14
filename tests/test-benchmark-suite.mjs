@@ -8,7 +8,7 @@ import path from 'node:path';
 import { test } from 'node:test';
 import { promisify } from 'node:util';
 import {
-  coverageArea, coverageProblems, isRuntimeSource, mergeLcov, npmCommand, parseGoCoverProfile, parseLcov, parseMinLineCoverage, parseTap, skipCountMatches, summarizeCoverage,
+  coverageArea, coverageProblems, isRuntimeSource, mergeLcov, npmCommand, parseGoCoverProfile, parseLcov, parseMinLineCoverage, parseTap, skipCountMatches, skipProblem, summarizeCoverage,
 } from '../benchmarks/lib/suite-tools.mjs';
 import { contentFallbackAllowed, entriesToLcov, lcovRecord, resolveSource, urlCandidates, v8ToLineCounts } from './helpers/browser-coverage.mjs';
 
@@ -41,6 +41,11 @@ test('TAP parsing lists skipped tests, TODOs and whole skipped suites without a 
       { test: 'no reason', kind: 'skip', reason: '(no reason given)' },
     ]);
     assert.equal(skipCountMatches(counts, skips), true);
+    assert.equal(skipProblem(counts, skips, false), null);
+    assert.match(skipProblem(counts, skips, true), /required suite/);
+    assert.match(skipProblem({}, skips.filter(s => s.suite), true), /required suite/);
+    assert.match(skipProblem({ todo: 1 }, [{ kind: 'todo' }], true), /required suite/);
+    assert.equal(skipProblem({ pass: 1 }, [], true), null);
     // A skip the counts report but the list misses is still a mismatch.
     assert.equal(skipCountMatches(counts, skips.filter(skip => skip.test !== 'a')), false);
   } finally {

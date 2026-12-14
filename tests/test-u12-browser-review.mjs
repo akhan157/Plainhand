@@ -121,7 +121,7 @@ try {
     // Focus the document itself so Chromium's sequential-focus starting point is the
     // top of the page. Blurring alone keeps the last panel heading as that point.
     const openedInDialog = await page.evaluate(selector => {
-      const dialog = document.querySelector('[aria-modal="true"]');
+      const dialog = document.querySelector('[aria-modal="true"], #sidenav.open');
       if (!dialog) {
         document.documentElement.setAttribute('tabindex', '-1');
         document.documentElement.focus();
@@ -142,7 +142,7 @@ try {
     const scope = openedInDialog;
     const expectedElements = await page.evaluate(`(() => {
       const selector = ${JSON.stringify('a[href],button:not([disabled]),input:not([disabled]):not([type=hidden]),select:not([disabled]),textarea:not([disabled]),summary,[tabindex]:not([tabindex="-1"])')};
-      const root = document.querySelector('[aria-modal="true"]') || document;
+      const root = document.querySelector('[aria-modal="true"], #sidenav.open') || document;
       const all = [...document.querySelectorAll('*')];
       // checkVisibility also excludes a closed <details>, whose children keep an
       // offsetParent but are skipped by Tab.
@@ -175,7 +175,7 @@ try {
       const shows = style => (style.outlineStyle !== 'none' && parseFloat(style.outlineWidth) > 0) || style.boxShadow !== 'none';
       const self = shows(getComputedStyle(element));
       const wrapper = element.parentElement ? shows(getComputedStyle(element.parentElement)) : false;
-      const modal = element.closest('[aria-modal="true"]');
+      const modal = element.closest('[aria-modal="true"], #sidenav.open');
       return { key: `${index}:${element.tagName}`, label, indicator: self || wrapper, inModal: Boolean(modal) };
     };
     let firstKey = null;
@@ -200,7 +200,7 @@ try {
     }
     const missing = [...seen.values()].filter(item => !item.indicator).map(item => item.label);
     const unreached = expectedElements.filter(item => !seen.has(item.key)).map(item => item.label);
-    return { expected, reached: seen.size, missing, unreached, escaped, seen: [...seen.values()].map(item => item.label) };
+    return { expected, reached: expected - unreached.length, missing, unreached, escaped, seen: [...seen.values()].map(item => item.label) };
   };
 
   const settle = async page => {
@@ -257,11 +257,9 @@ try {
       await page.goto(`${base}/#home`, { waitUntil: 'domcontentloaded' });
       await page.waitForSelector('main h1, main h2');
       const toggle = page.locator('.nav-toggle, [aria-controls="sidenav"]').first();
-      if (await toggle.count()) {
-        await toggle.click();
-        await settle(page);
-        await review(page, viewport, 'mobile-navigation');
-      }
+      await toggle.press('Enter');
+      await page.locator('#sidenav.open').waitFor();
+      await review(page, viewport, 'mobile-navigation');
       if (errors.length > start) fail(viewport.id, 'mobile-navigation', 'console', errors.slice(start).join(' · '));
     }
     // The Apply tab after a real fill: the form review and its field provenance.

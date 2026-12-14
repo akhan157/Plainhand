@@ -180,11 +180,14 @@ export class Workspace {
       }
       if (cv) state.profile.resume = cv.trim();
       if (tracker) {
-        const byCompanyRole = new Map(state.jobs.map(j => [`${j.company.toLowerCase()}\0${j.title.toLowerCase()}`, j]));
+        // A row is matched the way syncTracker wrote it (brackets and pipes escaped). Two
+        // postings can share a company and title; the row then belongs to the one role the
+        // tracker holds (an evaluated one), and to nobody when that is still ambiguous.
+        const owners = trackerOwners(state.jobs);
         for (const line of tracker.split('\n')) {
-          if (!/^\|\s*\d+\s*\|/.test(line)) continue;
+          if (!TRACKER_ROW.test(line)) continue;
           const c = line.split('|').map(s => s.trim());
-          const job = byCompanyRole.get(`${(c[3] || '').toLowerCase()}\0${(c[4] || '').toLowerCase()}`);
+          const job = owners.get(trackerKey(c[3], c[4]));
           if (job) job.status = c[6];
         }
       }
@@ -422,6 +425,24 @@ export const storyKey = message => message?.id || `legacy-${message?.at
   : digest([message?.role || '', '', message?.text || '']).slice(0, 16)}`;
 
 const cell = value => String(value ?? '').replace(/[\t\r\n|]/g, ' ').replace(/\[/g, '(').replace(/\]/g, ')');
+const TRACKER_ROW = /^\|\s*\d+\s*\|/;
+// The company+role identity of a tracker row, compared as written: "Engineer [Remote]" is
+// stored as "Engineer (Remote)", so a raw comparison would never find its own row again.
+export const trackerKey = (company, title) => `${cell(company).trim().toLowerCase()}\0${cell(title).trim().toLowerCase()}`;
+function trackerOwners(jobs) {
+  const groups = new Map();
+  for (const job of jobs || []) {
+    if (typeof job?.company !== 'string' || typeof job?.title !== 'string') continue;
+    const key = trackerKey(job.company, job.title);
+    groups.set(key, [...(groups.get(key) || []), job]);
+  }
+  const owners = new Map();
+  for (const [key, group] of groups) {
+    const tracked = group.length === 1 ? group : group.filter(job => job.evaluation);
+    if (tracked.length === 1) owners.set(key, tracked[0]);
+  }
+  return owners;
+}
 // A status change is recorded, not overwritten: the canonical tracker keeps the
 // current value while the job keeps bounded history for later outcome analysis.
 export function recordStatusChange(job, status, at = new Date().toISOString()) {
@@ -435,11 +456,13 @@ export async function syncTracker(workspace, state) {
   let text = await workspace.read('data/applications.md');
   if (!text) text = '# Applications\n\n' + header + '\n';
   const lines = text.trimEnd().split('\n');
-  let max = Math.max(0, ...lines.filter(l => /^\|\s*\d+\s*\|/.test(l)).map(l => Number(l.split('|')[1].trim())));
+  let max = Math.max(0, ...lines.filter(l => TRACKER_ROW.test(l)).map(l => Number(l.split('|')[1].trim())));
   for (const job of state.jobs.filter(j => j.evaluation)) {
+    const key = trackerKey(job.company, job.title);
     const index = lines.findIndex(l => {
+      if (!TRACKER_ROW.test(l)) return false;
       const c = l.split('|').map(s => s.trim());
-      return c[3]?.toLowerCase() === job.company.toLowerCase() && c[4]?.toLowerCase() === job.title.toLowerCase();
+      return trackerKey(c[3], c[4]) === key;
     });
     const old = index >= 0 ? lines[index].split('|').map(s => s.trim()) : null;
     const number = old ? old[1] : String(++max);

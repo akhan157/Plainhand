@@ -40,7 +40,7 @@ async function startInstance() {
         kind: 'installer',
         version: currentVersion,
         latest: 'v1.3.1',
-        updateAvailable: currentVersion !== '1.3.1',
+        updateAvailable: currentVersion === '1.3.0',
       }),
       applyFn: async ({ onStep }) => {
         onStep('Downloading the new release…');
@@ -228,6 +228,16 @@ try {
   await page.getByText('Running version 1.3.1').waitFor();
   await page.getByText('You have the latest local release.').waitFor();
 
+  assert.equal(await page.getByRole('link', { name: 'Stable downloads and release notes' }).getAttribute('href'), 'https://github.com/akhan157/Plainhand/releases/latest');
+  assert.equal(await page.getByRole('link', { name: 'browser preview guide' }).getAttribute('href'), 'https://github.com/akhan157/Plainhand/blob/main/docs/store/browser-previews.md');
+
+  // An opt-in build can be ahead of stable without an available update.
+  currentVersion = '1.3.2-beta.1';
+  await page.getByRole('button', { name: 'Check local release' }).click();
+  await page.getByText('Running version 1.3.2-beta.1').waitFor();
+  await page.getByText('The latest stable release is Plainhand 1.3.1.').waitFor();
+  assert.equal(await page.getByText('You have the latest local release.').count(), 0);
+  assert.equal(await page.getByLabel('Local release update').count(), 0);
   assert.deepEqual(pageErrors, []);
   console.log('Local Update & Restart browser test passed.');
 } finally {

@@ -147,7 +147,7 @@ if (runSuites) {
     const logFile = path.join(evidence, 'suites', `${name}.tap`);
     const args = ['--test', '--test-reporter=tap', '--test-concurrency=1', `tests/${name}.mjs`];
     say(`RUN  ${id}`);
-    const run = await runProcess(process.execPath, args, { logFile, env: { ...process.env, FORCE_COLOR: '0', PLAINHAND_UI_OUTPUT: path.join(evidence, 'browser', name) } });
+    const run = await runProcess(process.execPath, args, { logFile, env: { ...process.env, ...(options['require-automated'] ? { PLAINHAND_CROSS_BROWSER: '1', PLAINHAND_TEST_STORE_BASELINE: '1' } : {}), FORCE_COLOR: '0', PLAINHAND_UI_OUTPUT: path.join(evidence, 'browser', name) } });
     const { counts, skips } = parseTap(run.output);
     const passed = counts.pass || 0, failed = (counts.fail || 0) + (counts.cancelled || 0);
     let status = run.code === 0 && failed === 0 && passed > 0 ? 'pass' : 'fail';
@@ -420,6 +420,23 @@ const count = list => Object.fromEntries(['pass', 'unverified', 'fail'].map(s =>
 report.summary = { candidate: count(report.journeys), ...(baseline ? { baseline: count(report.baselineJourneys) } : {}) };
 report.status = report.journeys.some(j => j.status === 'fail') || report.extraFailures.length ? 'fail' : report.journeys.some(j => j.status === 'unverified') ? 'unverified' : 'pass';
 await writeFile(path.join(evidence, 'results.json'), JSON.stringify(report, null, 2));
+
+// A green automated run can still have live-only and external CI gaps.
+// Give release reviewers a short list without making them search the TAP logs.
+const outstanding = report.journeys.flatMap(j => j.requirements.flatMap(r =>
+  r.checks.filter(c => c.status !== 'pass').map(c => ({
+    journey: j.id, id: c.id, status: c.status, text: r.text,
+    scope: c.id.startsWith('live:') ? 'Live verification' : c.id.startsWith('ci:') ? 'Separate CI evidence' : 'Release blocker',
+  }))));
+const review = [
+  '## Release evidence still needed', '',
+  `Candidate \`${candidateCommit}\` · ${journeys.length} ${journeys.length === 1 ? 'journey' : 'journeys'} in this run`, '',
+  'Check separate CI results on this commit. Limit support claims to verified environments. See docs/internal/RELEASE.md.', '',
+  ...outstanding.map(c => `- **${c.scope}** · ${c.journey} · \`${c.id}\` (${c.status}) — ${c.text}`),
+  ...report.extraFailures.map(f => `- **Release blocker** · \`${f.id}\``),
+  ...(!outstanding.length && !report.extraFailures.length ? ['No outstanding checks in this run.'] : []), '',
+];
+await writeFile(path.join(evidence, 'REVIEW.md'), review.join('\n'));
 
 // ── README ───────────────────────────────────────────────────────────────────
 const icon = { pass: 'PASS', fail: 'FAIL', unverified: 'UNVERIFIED' };

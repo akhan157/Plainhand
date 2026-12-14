@@ -1,58 +1,198 @@
-name: GitHub release
+name: Release review and publication
 
-# Pushing a version tag (v1.0.0) publishes a GitHub release whose notes come
-# from docs/releases/<tag>.md.
+# Scheduled and manual runs only create review artifacts. An owner-pushed
+# stable tag on main approves that commit and reruns the same checks.
 on:
+  workflow_dispatch:
+  schedule:
+    - cron: '41 6 * * 2'
   push:
     tags: ['v*.*.*']
 
 permissions:
   contents: read
+concurrency:
+  group: plainhand-release-${{ github.event_name == 'push' && 'stable' || github.ref }}
+  cancel-in-progress: false
 
 jobs:
-  preflight:
+  plan:
     runs-on: ubuntu-latest
     outputs:
       baseline: ${{ steps.previous.outputs.tag }}
     steps:
       - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
       - uses: actions/setup-node@v6
         with:
           node-version: '22'
-      - run: node scripts/release-check.mjs --tag "$GITHUB_REF_NAME" --dry-run
       - id: previous
-        name: Identify the most recent published version before this tag
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          tag=$(gh release list --exclude-drafts --exclude-pre-releases --json tagName \
-            --jq '[.[].tagName | select(. != env.GITHUB_REF_NAME)][0]')
+          tag=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)
           [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          node scripts/prepare-release.mjs --baseline "$tag" --out output/plan
+          echo "prepared=$(jq -r .prepared output/plan/plan.json)" >> "$GITHUB_OUTPUT"
+      - name: Verify prepared version and upgrade notes
+        if: github.event_name == 'push' || fromJSON(steps.previous.outputs.prepared || 'false')
+        run: |
+          tag=$(jq -r .tag output/plan/plan.json)
+          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+            git merge-base --is-ancestor HEAD origin/main
+            test "$tag" = "$GITHUB_REF_NAME"
+            test "$GITHUB_ACTOR" = "$GITHUB_REPOSITORY_OWNER"
+          fi
+          node scripts/release-check.mjs --tag "$tag" --dry-run
+          grep -q '^## Upgrading' "docs/releases/$tag.md"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-plan
+          path: output/plan
+          if-no-files-found: error
+  product-tests:
+    needs: plan
+    uses: ./.github/workflows/test.yml
   readiness:
-    needs: preflight
+    needs: plan
     uses: ./.github/workflows/release-readiness.yml
     with:
-      baseline: ${{ needs.preflight.outputs.baseline }}
+      baseline: ${{ needs.plan.outputs.baseline }}
   clean-install:
-    needs: preflight
+    needs: plan
     uses: ./.github/workflows/clean-machine-journey.yml
+  desktop:
+    needs: plan
+    uses: ./.github/workflows/desktop-check.yml
+  android:
+    needs: plan
+    uses: ./.github/workflows/android-check.yml
+  extension:
+    needs: plan
+    uses: ./.github/workflows/extension-preview.yml
+  apple:
+    needs: plan
+    uses: ./.github/workflows/apple-qa.yml
+  landing:
+    needs: plan
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+      - run: npm ci --ignore-scripts
+      - run: bash scripts/ci-install-browsers.sh chromium
+      - run: bash scripts/stage-pages.sh && node scripts/check-pages.mjs _site
+  report:
+    if: ${{ !cancelled() }}
+    needs: [plan, product-tests, readiness, clean-install, desktop, android, extension, landing, apple]
+    runs-on: ubuntu-latest
+    outputs:
+      verdict: ${{ steps.assess.outputs.verdict }}
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/download-artifact@v4
+        if: needs.plan.result == 'success'
+        with:
+          name: release-plan
+          path: plan
+      - uses: actions/download-artifact@v4
+        if: needs.readiness.result != 'skipped'
+        continue-on-error: true
+        with:
+          name: release-review
+          path: review
+      - id: assess
+        env:
+          JOBS: ${{ toJSON(needs) }}
+          APPROVED_TAG: ${{ github.event_name == 'push' && github.ref_name || '' }}
+        run: |
+          verdict=$(node scripts/release-report.mjs) || { cat REPORT.md >> "$GITHUB_STEP_SUMMARY"; exit 1; }
+          cat REPORT.md >> "$GITHUB_STEP_SUMMARY"
+          echo "verdict=$verdict" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: release-decision
+          path: |
+            REPORT.md
+            features.json
+          if-no-files-found: error
   release:
-    needs: [readiness, clean-install]
+    needs: [plan, report]
+    if: github.event_name == 'push' && github.ref_type == 'tag' && needs.report.outputs.verdict == 'GO'
     permissions:
       contents: write
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
-      - name: Publish release
+      - name: Verify tag and previous release again before publishing
         env:
           GH_TOKEN: ${{ github.token }}
-        # A release published by hand from the GitHub page is left as it is.
+          BASELINE: ${{ needs.plan.outputs.baseline }}
         run: |
-          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then echo "Release already exists."; exit 0; fi
-          gh release create "$GITHUB_REF_NAME" --title "Plainhand ${GITHUB_REF_NAME#v}" --notes-file "docs/releases/${GITHUB_REF_NAME}.md" --verify-tag
+          test "$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)" = "$BASELINE"
+          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/refs/tags/$GITHUB_REF_NAME" --jq .sha)" = "$GITHUB_SHA"
+          gh release create "$GITHUB_REF_NAME" --title "Plainhand ${GITHUB_REF_NAME#v}" --notes-file "docs/releases/$GITHUB_REF_NAME.md" --verify-tag
   public-download:
     needs: release
     uses: ./.github/workflows/clean-machine-journey.yml
     with:
       public_tag: ${{ github.ref_name }}
+  inventory:
+    needs: release
+    permissions:
+      contents: write
+    uses: ./.github/workflows/sbom.yml
+  publish-desktop:
+    needs: public-download
+    if: vars.PUBLISH_DESKTOP == 'true'
+    permissions:
+      contents: write
+      actions: read
+    uses: ./.github/workflows/desktop-release.yml
+    with:
+      tag: ${{ github.ref_name }}
+      publish: true
+    secrets:
+      SIGNPATH_API_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN }}
+  publish-android:
+    needs: public-download
+    if: vars.PUBLISH_ANDROID == 'true'
+    permissions:
+      contents: write
+    uses: ./.github/workflows/android-release.yml
+    with:
+      tag: ${{ github.ref_name }}
+      publish: true
+    secrets:
+      ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+      ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+      ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+      ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+
+  distribution:
+    if: ${{ !cancelled() && needs.release.result == 'success' }}
+    needs: [plan, release, public-download, inventory, publish-desktop, publish-android]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Record public checks and recovery instructions
+        env:
+          BASELINE: ${{ needs.plan.outputs.baseline }}
+          INSTALL: ${{ needs.public-download.result }}
+          INVENTORY: ${{ needs.inventory.result }}
+          DESKTOP: ${{ needs.publish-desktop.result }}
+          ANDROID: ${{ needs.publish-android.result }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          {
+            echo "## Public verification for $GITHUB_REF_NAME"
+            echo "Installer checks — $INSTALL. Software inventory — $INVENTORY. Desktop — $DESKTOP. Android — $ANDROID."
+            echo "If an install fails, pause sharing and preserve the workspace. Previous version recovery command: plainhand rollback --version $BASELINE"
+          } >> "$GITHUB_STEP_SUMMARY"
+          test "$INSTALL" = success
+          test "$INVENTORY" = success
+          test "$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)" = "$GITHUB_REF_NAME"

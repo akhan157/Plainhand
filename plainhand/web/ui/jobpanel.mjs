@@ -90,6 +90,7 @@ function isStaleEvaluation(job) {
 }
 
 function FitTab({ job }) {
+  const submitted = !!job.submittedAt || SUBMITTED.includes(job.status);
   const evaluation = job.evaluation;
   const evaluating = runningTask('evaluate', job.id);
   const preparing = runningTask('prepare', job.id);
@@ -153,22 +154,22 @@ function FitTab({ job }) {
     ${verification ? html`<${Notice} tone=${verification.state === 'active' ? 'success' : 'warn'} title=${`Posting ${verification.state} · checked ${ago(verification.checkedAt)}`}>${verification.reason}</${Notice}>`
       : html`<${Notice} tone="info">This posting has not been verified. Evaluation checks the live page on supported sites before comparing it with your profile.</${Notice}>`}
     ${job.integrity ? html`<${PostingCheck} integrity=${job.integrity} />` : null}
-    ${needsAi ? html`<${Notice} tone="info" title="Connect an AI account to evaluate or prepare this role">Your role is saved. Connect ChatGPT or Claude in Connections, then return here to continue.</${Notice}>` : null}
+    ${submitted ? html`<${Notice} tone="info" title="Fit check saved with your application">You marked this application as submitted. If that was a mistake, open Apply to undo it.</${Notice}>` : needsAi ? html`<${Notice} tone="info" title="Connect an AI account to evaluate or prepare this role">Your role is saved. Connect ChatGPT or Claude in Connections, then return here to continue.</${Notice}>` : null}
     <div class="action-row">
-      ${needsAi
+      ${submitted ? null : needsAi
         ? html`<${Button} class="primary" icon="link" onClick=${() => { recordStuckStep('fit', 'ai_not_connected'); closePanel(); navigate('connections'); }}>Connect an account</${Button}>`
         : html`<${ActionButton} class=${!evaluation || staleEval ? 'primary' : 'ghost'} icon="spark" disabled=${!!evaluating || saving} onClick=${() => queueTask('evaluate', job.id)}>${evaluation ? 'Evaluate again' : 'Evaluate fit'}</${ActionButton}>`}
-      ${evaluation ? html`<${ActionButton} class=${!job.selected && !lowFit && !staleEval ? 'primary' : ''} icon=${job.selected ? 'check' : 'plus'} aria-pressed=${job.selected ? 'true' : 'false'} disabled=${saving} onClick=${select}>${job.selected ? 'Selected for application' : 'Choose this role'}</${ActionButton}>` : null}
-      ${!needsAi && job.selected && evaluation && !needsPreferences() && !staleEval ? html`<${ActionButton} class="primary" icon="file" disabled=${!!preparing} onClick=${() => queueTask('prepare', job.id)}>Prepare application</${ActionButton}>` : null}
+      ${!submitted && evaluation ? html`<${ActionButton} class=${!job.selected && !lowFit && !staleEval ? 'primary' : ''} icon=${job.selected ? 'check' : 'plus'} aria-pressed=${job.selected ? 'true' : 'false'} disabled=${saving} onClick=${select}>${job.selected ? 'Selected for application' : 'Choose this role'}</${ActionButton}>` : null}
+      ${!submitted && !needsAi && job.selected && evaluation && !needsPreferences() && !staleEval ? html`<${ActionButton} class="primary" icon="file" disabled=${!!preparing} onClick=${() => queueTask('prepare', job.id)}>Prepare application</${ActionButton}>` : null}
       ${job.reportPath && !store.demo ? html`<${LinkButton} class="ghost" icon="download" href=${artifactHref(job.reportPath)}>Full report</${LinkButton}>` : null}
     </div>
     ${evaluation ? html`
-      ${needsPreferences() ? html`<${ProfileNextStep} job=${job} />` : staleEval ? html`<${Notice} tone="warn" title="Your profile changed since this fit check">Run Evaluate again to refresh this fit check with your updated profile before preparing the application.</${Notice}>` : null}
+      ${submitted ? null : needsPreferences() ? html`<${ProfileNextStep} job=${job} />` : staleEval ? html`<${Notice} tone="warn" title="Your profile changed since this fit check">Run Evaluate again to refresh this fit check with your updated profile before preparing the application.</${Notice}>` : null}
       <section class="fit-summary" aria-labelledby="fit-title">
         <div class="fit-score"><${Score} value=${evaluation.score} size="lg" /><${Pill} tone=${evaluation.recommendation === 'Apply' ? 'success' : evaluation.recommendation === 'Skip' ? 'neutral' : 'warn'}>${evaluation.recommendation}</${Pill}></div>
         <div><h3 id="fit-title">How this role fits</h3><p>${evaluation.summary}</p></div>
       </section>
-      ${lowFit ? html`<section class="decision-box" aria-labelledby="reason-title">
+      ${!submitted && lowFit ? html`<section class="decision-box" aria-labelledby="reason-title">
         <h3 id="reason-title">Below 4/5</h3>
         <p>We recommend stronger matches. If this role is still worth pursuing, record your reason here. Nothing is submitted.</p>
         <${Field} form=${'ctx-' + job.id} name="overrideReason" label="Why pursue this role despite the fit score?" full disabled=${saving} placeholder="What makes this opportunity different?" value=${draft.overrideReason} onInput=${value => { setDecisionError(''); set('overrideReason')(value); }} />
@@ -184,11 +185,11 @@ function FitTab({ job }) {
       ${evaluation.questions.length ? html`<${Section} title="Questions for you" id="fit-questions"><ul class="plain-list">${evaluation.questions.map((q, i) => html`<li key=${i}>${q}</li>`)}</ul></${Section}>` : null}
     ` : html`<${Section} title="Let’s look beyond the job title." id="fit-intro"><p class="muted-text">Plainhand compares this role with your actual experience, projects and preferences. It shows supporting evidence and asks about meaningful gaps.</p></${Section}>`}
     <${Section} title="Job description & your context" id="fit-context">
-      <form class="form-grid" onSubmit=${e => saveContext(e).catch(error => toast(error.message, true))}>
+      ${submitted ? html`<p>${job.description}</p>${job.roleAnswers ? html`<p>${job.roleAnswers}</p>` : null}` : html`<form class="form-grid" onSubmit=${e => saveContext(e).catch(error => toast(error.message, true))}>
         <${Field} form=${'ctx-' + job.id} name="description" disabled=${saving} label="Posting text" area large full placeholder="Paste the full job description if the live page cannot be read." value=${draft.description} onInput=${set('description')} />
         <${Field} form=${'ctx-' + job.id} name="roleAnswers" disabled=${saving} label="Your answers or corrections for this role" area full placeholder="Add only facts you want Plainhand to use." hint="Saved answers are evidence for this role only. Prepare the application again to use them." value=${draft.roleAnswers} onInput=${set('roleAnswers')} />
         <div class="form-footer full"><small>${dirty ? 'Unsaved changes · ' : ''}New posting text needs a fresh evaluation; new answers need a fresh packet.</small><button type="submit" disabled=${saving} class="button">Save context</button></div>
-      </form>
+      </form>`}
     </${Section}>`;
 }
 

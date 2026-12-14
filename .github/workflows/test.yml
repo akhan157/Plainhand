@@ -1,6 +1,7 @@
 name: Tests
 
 on:
+  workflow_call:
   pull_request:
     branches: [main]
   push:
@@ -41,14 +42,15 @@ jobs:
           npm audit --omit=dev --audit-level=high
           npm audit --prefix desktop --omit=dev --audit-level=high
           npm audit --prefix desktop/runtime --omit=dev --audit-level=high
-      # The browser tests drive a real Chromium; PDF import tests use pdftotext.
+      # Browser recovery runs on all three engines. PDF import tests use pdftotext.
       - id: setup-tools
         run: |
-          npx playwright install --with-deps chromium
+          bash scripts/ci-install-browsers.sh chromium firefox webkit
           sudo apt-get install -y --no-install-recommends poppler-utils xvfb
       - name: Run core regression suite
-        run: xvfb-run -a npm run benchmark:suite -- --lane core --coverage --min-line-coverage 88
+        run: xvfb-run -a npm run benchmark:suite -- --lane core --require-complete --coverage --min-line-coverage 88
         env:
+          PLAINHAND_CROSS_BROWSER: '1'
           QA_SELFTEST_QUICK: '1'
       - name: Run controlled benchmarks
         if: ${{ !cancelled() && steps.setup-tools.outcome == 'success' }}
@@ -72,7 +74,7 @@ jobs:
           node-version: '22'
           cache: npm
       - run: npm ci
-      - run: npx playwright install --with-deps chromium
+      - run: bash scripts/ci-install-browsers.sh chromium
       - name: QA harness self-test
         run: node --test tests/test-qa-system.mjs
         env:
@@ -106,7 +108,7 @@ jobs:
             echo "cloud=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          if git diff --name-only "$BASE_SHA"...HEAD | grep -Eq '^(plainhand/(cloud|web|store|storage|workflow|jobs|presubmit|answer-bank|field-policy|form-matching|local-extension|usage|standard|migrations|workspace-import|actions)|extension/|package(-lock)?\.json|benchmarks/|tests/(.*cloud.*|hosted-.*|test-mobile-pwa.*|test-extension.*|test-web-ui.*)|\.github/workflows/test\.yml)'; then
+          if git diff --name-only "$BASE_SHA"...HEAD | grep -Eq '^(plainhand/(cloud|web|store|storage|workflow|jobs|presubmit|answer-bank|field-policy|form-matching|local-extension|usage|standard|migrations|workspace-import|actions)|extension/|scripts/(package-extension|extension-version|build-extension)|tests/extension-baseline|package(-lock)?\.json|benchmarks/|tests/(.*cloud.*|hosted-.*|test-mobile-pwa.*|test-extension.*|test-web-ui.*)|\.github/workflows/test\.yml)'; then
             echo "cloud=true" >> "$GITHUB_OUTPUT"
           else
             echo "cloud=false" >> "$GITHUB_OUTPUT"
@@ -133,6 +135,8 @@ jobs:
           --health-retries 10
     steps:
       - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
       - uses: actions/setup-node@v6
         with:
           node-version: '22'
@@ -140,10 +144,11 @@ jobs:
       - run: npm ci
       # Postgres-backed suites (storage, accounts, app, OAuth); the remaining cloud
       # suites run against MemoryStorage workspaces. The extension suite needs Chromium.
-      - run: npx playwright install --with-deps chromium
+      - run: bash scripts/ci-install-browsers.sh chromium
       - name: Run cloud, mobile, extension and hosted browser regression suite
-        run: npm run benchmark:suite -- --lane cloud --require-database --coverage --min-line-coverage 52
+        run: npm run benchmark:suite -- --lane cloud --require-complete --require-database --coverage --min-line-coverage 52
         env:
+          PLAINHAND_TEST_STORE_BASELINE: '1'
           PLAINHAND_TEST_DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/postgres
       # A first-time person on the hosted site, end to end, against the production handler and
       # this Postgres: real connector OAuth, scan, Evaluate fit, Disconnect, sign-out. Claude and

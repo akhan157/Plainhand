@@ -482,14 +482,17 @@ function UpdatesCard({ cloud, desktop }) {
     }
     await checkLocalRelease({ force: true });
   };
+  const stable = local.release?.latest?.replace(/^v/, '');
   const localMessage = local.checkError
     || (local.checked && local.release
-      ? (!local.release.latest ? 'Could not check for a release. Try again when you are online.'
-        : local.release.updateAvailable ? `Plainhand ${local.release.latest.replace(/^v/, '')} is available.`
-        : 'You have the latest local release.')
+      ? (!stable ? 'Could not check for a release. Try again when you are online.'
+        : local.release.updateAvailable ? `Plainhand ${stable} is available.`
+        : local.release.version?.replace(/^v/, '') === stable ? 'You have the latest local release.'
+        : `The latest stable release is Plainhand ${stable}.`)
       : '');
   const versionLabel = (local.job.version || local.job.targetVersion || local.release?.latest || '').replace(/^v/, '');
   return html`<${Card} title=${cloud ? 'Web app updates' : 'Local app updates'} icon="refresh">
+    ${!cloud ? html`<p class="muted-text"><a href="https://github.com/akhan157/Plainhand/releases/latest" target="_blank" rel="noreferrer">Stable downloads and release notes</a></p>` : null}
     ${desktop ? html`<p>In the desktop app, open <strong>Help → Check for updates</strong>.</p>` : cloud ? html`
       <p>Plainhand updates online. Reload when a new web version is ready.</p>
       <div class="action-row"><${Button} disabled=${cloudChecking} onClick=${check}>${cloudChecking ? 'Checking…' : 'Check web version'}</${Button}>
@@ -520,7 +523,7 @@ function UpdatesCard({ cloud, desktop }) {
 export function WorkspacePage() {
   const state = store.state;
   const theme = useTheme();
-  if (state.cloud) return html`<${PageHeading} title="Online workspace" subtitle="Your candidate data is stored in Supabase on the server, rather than on this computer. Your connected AI receives context for the tasks you request." /><${Card} title="Your account and data"><${HostedBetaNotice} onWorkspace=${true} confirmed=${state.backupsConfirmed === true} /><p>To move to the local app on your computer, export your workspace here and import it there. The local app installs with one command and brings its own Node.js (<a href="https://github.com/akhan157/Plainhand#quick-start" target="_blank" rel="noreferrer">install steps on GitHub</a>). Packaged desktop installers (.dmg and .exe) aren't released yet.</p><div class="action-row"><${ActionButton} icon="download" onClick=${exportWorkspace}>Export workspace</${ActionButton}><label class="button"><${Icon} name="upload" /><span>Upload a workspace export</span><input type="file" accept="application/json,.json" class="visually-hidden" aria-label="Upload a workspace export" onChange=${chooseImport} /></label><a class="button" href="/account/delete">Delete my account</a><a class="button" href="#help">Get help</a></div></${Card}><${ConnectedApps} /><${UpdatesCard} cloud=${true} /><${MobileAppCard} cloud=${true} /><${DataPanel} />`;
+  if (state.cloud) return html`<${PageHeading} title="Online workspace" subtitle="Your candidate data is stored in Supabase on the server, rather than on this computer. Your connected AI receives context for the tasks you request." /><${Card} title="Your account and data"><${HostedBetaNotice} onWorkspace=${true} confirmed=${state.backupsConfirmed === true} /><p>To move to the local app on your computer, export your workspace here and import it there. The local app installs with one command and brings its own Node.js (<a href="https://github.com/akhan157/Plainhand#quick-start" target="_blank" rel="noreferrer">install steps on GitHub</a>). See <a href="https://github.com/akhan157/Plainhand/releases/latest" target="_blank" rel="noreferrer">stable downloads and release notes</a> for available installers.</p><div class="action-row"><${ActionButton} icon="download" onClick=${exportWorkspace}>Export workspace</${ActionButton}><label class="button"><${Icon} name="upload" /><span>Upload a workspace export</span><input type="file" accept="application/json,.json" class="visually-hidden" aria-label="Upload a workspace export" onChange=${chooseImport} /></label><a class="button" href="/account/delete">Delete my account</a><a class="button" href="#help">Get help</a></div></${Card}><${ConnectedApps} /><${UpdatesCard} cloud=${true} /><${MobileAppCard} cloud=${true} /><${DataPanel} />`;
   return html`
     <${PageHeading} title="Settings and files" subtitle="Your data is saved on this computer, you can look at it, and you can move it to another computer." />
     <${Card} title="Appearance" icon=${theme.resolved === 'dark' ? 'moon' : 'sun'} id="appearance-title" subtitle="Your choice is saved in this browser and shared between its tabs.">

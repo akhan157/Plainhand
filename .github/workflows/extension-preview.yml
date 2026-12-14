@@ -1,0 +1,67 @@
+name: Extension preview
+on:
+  pull_request:
+    paths:
+      - 'extension/**'
+      - 'scripts/*extension*.mjs'
+      - 'scripts/verify-firefox-preview.mjs'
+      - 'scripts/firefox-preview-startup.mjs'
+      - 'tests/test-firefox-preview-startup.mjs'
+      - 'tests/extension-baseline.json'
+      - 'tests/test-extension-packaged-portals.mjs'
+      - 'docs/store/**'
+      - '.github/workflows/extension-preview.yml'
+  workflow_call:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  preview:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci
+      - run: bash scripts/ci-install-browsers.sh chromium
+      # GitHub's Ubuntu 24.04 image already ships stock Firefox.
+      - name: Verify temporary Firefox install and local pairing
+        run: |
+          node --test tests/test-firefox-preview-startup.mjs
+          # A confined Firefox can have a private /tmp. Share a disposable
+          # non-hidden directory for the isolated profile and extension zip.
+          preview_tmp=$(mktemp -d "$HOME/plainhand-firefox.XXXXXXXX")
+          trap 'rm -rf -- "$preview_tmp"' EXIT
+          export TMPDIR="$preview_tmp"
+          firefox --version
+          node scripts/verify-firefox-preview.mjs
+      - name: Check published, candidate and preview builds against five practice forms
+        run: node --test tests/test-extension-packaged-portals.mjs
+        env:
+          PLAINHAND_TEST_STORE_BASELINE: '1'
+          PLAINHAND_TEST_CHROMIUM_PREVIEW: '1'
+      - run: npm run preview:extension
+      - run: cd dist/preview && sha256sum *.zip > SHA256SUMS
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: plainhand-preview-${{ github.sha }}
+          path: dist/preview/
+          retention-days: 14
+          if-no-files-found: error
+      - name: Prepare separate Chrome store review files
+        run: |
+          npm run package:extension -- --out dist/store
+          npm run store:extension-assets
+          cp docs/store/chrome-web-store.md extension/icons/icon-128.png dist/store/
+          cd dist/store && sha256sum *.zip *.png > SHA256SUMS
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: chrome-store-review-${{ github.sha }}
+          path: dist/store/
+          if-no-files-found: error
+          retention-days: 14

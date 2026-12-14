@@ -980,6 +980,8 @@ const FORM = `<!doctype html><title>Synthetic application</title><style>.gone{di
   <input type="checkbox" class="gone" aria-label="Subscribe">
   <input type="password" aria-label="Password"><input type="hidden" name="token"><input type="submit"><input type="button"><input type="image"><input type="reset">
   <input class="gone" aria-label="Invisible">
+  <div aria-hidden="true"><input aria-label="Hidden question"></div>
+  <div inert><input aria-label="Inactive question"></div>
   <div class="autofill-widget"><input type="file" aria-label="Autofill from resume"></div>
   <input type="file" class="gone" aria-label="Resume">
   <div class="select__container"><label class="select__label">Country</label><input role="combobox" aria-label="Country"><input class="select__input-dummy" name="dummy"></div>
@@ -1028,7 +1030,9 @@ test('upstream extractForm: Chromium and the snapshot DOM agree on a broad synth
     assert.deepEqual(byLabel['Start date flexibility'].options, ['Flexible', 'Fixed']);
     assert.deepEqual(byLabel.Team.options, ['Platform']);
     const labels = inBrowser.fields.map((field) => field.label);
-    for (const absent of ['Password', 'Invisible', 'Autofill from resume']) assert.equal(labels.includes(absent), false, absent);
+    for (const absent of ['Password', 'Invisible', 'Hidden question', 'Inactive question', 'Autofill from resume']) {
+      assert.equal(labels.includes(absent), false, absent);
+    }
     assert.ok(inBrowser.fields.some((field) => field.type === 'file' && field.label === 'Resume'), 'a hidden resume upload is still a field');
     assert.ok(inBrowser.fields.some((field) => field.type === 'checkbox' && field.label === 'Subscribe'), 'hidden checkboxes are kept');
     assert.equal(byLabel.bare.type, 'radio', 'a radio group with no question falls back to its name');

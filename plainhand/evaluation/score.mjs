@@ -25,7 +25,8 @@ import { pdfEvidencePassed, pdfEvidenceSummary } from './pdf-evidence.mjs';
 // interleaved with the heading; a shared word elsewhere in the document is not a
 // reading-order defect. No other check changes meaning.
 // v5 distinguishes prose number words, negated facts and month-precision role order.
-export const SCORER_VERSION = 5;
+// v6 counts control crashes as failures and checks city selections without work preferences.
+export const SCORER_VERSION = 6;
 const roleOrderValue = value => ROLE_ORDERS.includes(value) ? value : DEFAULT_ROLE_ORDER;
 
 const norm = value => String(value ?? '').trim().toLowerCase().replace(/\s+/g, ' ');
@@ -769,7 +770,8 @@ export function scoreScenario(result) {
   }
   // A scenario that threw never passes, whatever stage it reached first.
   if (result.error) pass = false;
-  const expectedFail = Boolean(result.scenario.expectFail);
+  // A lower-bound control can miss its quality target. A crashed run is always a failure.
+  const expectedFail = Boolean(result.scenario.expectFail && !result.error);
   return { ...result, scorerVersion: SCORER_VERSION, packet, application, evaluation, expectedFail, unexpected: !pass && !expectedFail, pass: Boolean(pass) };
 }
 

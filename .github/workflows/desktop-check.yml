@@ -1,5 +1,6 @@
 name: Desktop checks
 on:
+  workflow_call:
   pull_request:
     paths: ['desktop/**', 'plainhand/**', 'plainhand-server.mjs', 'lib/**', 'providers/**', 'dashboard-web/**', 'dashboard/node/**', 'benchmarks/benchmark-suite.mjs', 'benchmarks/lib/suite-tools.mjs', '.github/workflows/desktop-*.yml']
   workflow_dispatch:
