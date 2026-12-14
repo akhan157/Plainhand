@@ -23,12 +23,12 @@ jobs:
         with:
           node-version: '22'
       - run: npm ci --ignore-scripts
-      - run: npx playwright install --with-deps webkit
+      - run: bash scripts/ci-install-browsers.sh webkit
       - run: node qa/apple/webkit.mjs
   safari:
     name: Safari (${{ matrix.platform }})
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 30
+    timeout-minutes: 50
     strategy:
       fail-fast: false
       matrix:
@@ -56,10 +56,19 @@ jobs:
           /usr/bin/safaridriver --version
           sudo -n /usr/bin/safaridriver --enable
       - name: Resolve an available iPhone for BrowserProbe
+        id: discovery
         if: matrix.platform == 'ios'
         working-directory: qa/apple/preflight
         timeout-minutes: 5
-        run: node ../resolve-destination.mjs
+        run: node ../resolve-destination.mjs --allow-download
+      - name: Install the iOS runtime and require a usable iPhone
+        if: steps.discovery.outputs.needs_runtime == 'true'
+        working-directory: qa/apple/preflight
+        timeout-minutes: 20
+        run: |
+          df -h /
+          xcodebuild -downloadPlatform iOS
+          node ../resolve-destination.mjs
       - name: Verify the iPhone simulator can run WebKit
         if: matrix.platform == 'ios'
         working-directory: qa/apple/preflight

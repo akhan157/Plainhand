@@ -45,7 +45,7 @@ jobs:
       # Browser recovery runs on all three engines. PDF import tests use pdftotext.
       - id: setup-tools
         run: |
-          npx playwright install --with-deps chromium firefox webkit
+          bash scripts/ci-install-browsers.sh chromium firefox webkit
           sudo apt-get install -y --no-install-recommends poppler-utils xvfb
       - name: Run core regression suite
         run: xvfb-run -a npm run benchmark:suite -- --lane core --require-complete --coverage --min-line-coverage 88
@@ -74,7 +74,7 @@ jobs:
           node-version: '22'
           cache: npm
       - run: npm ci
-      - run: npx playwright install --with-deps chromium
+      - run: bash scripts/ci-install-browsers.sh chromium
       - name: QA harness self-test
         run: node --test tests/test-qa-system.mjs
         env:
@@ -144,7 +144,7 @@ jobs:
       - run: npm ci
       # Postgres-backed suites (storage, accounts, app, OAuth); the remaining cloud
       # suites run against MemoryStorage workspaces. The extension suite needs Chromium.
-      - run: npx playwright install --with-deps chromium
+      - run: bash scripts/ci-install-browsers.sh chromium
       - name: Run cloud, mobile, extension and hosted browser regression suite
         run: npm run benchmark:suite -- --lane cloud --require-complete --require-database --coverage --min-line-coverage 52
         env:

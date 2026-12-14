@@ -28,7 +28,7 @@ jobs:
           node-version: '22'
           cache: npm
       - run: npm ci
-      - run: npx playwright install --with-deps chromium
+      - run: bash scripts/ci-install-browsers.sh chromium
       # GitHub's Ubuntu 24.04 image already ships stock Firefox.
       - name: Verify temporary Firefox install and local pairing
         run: |

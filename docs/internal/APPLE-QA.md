@@ -38,7 +38,10 @@ Swift package test with parallel clones disabled. It checks the scheme's
 available destinations up to four times, prefers iPhone 17 and otherwise
 uses an available iPhone simulator. If two checks with the default Xcode
 find no phone, it tries up to two other installed versions and keeps the
-selected developer directory for XCTest and SafariDriver. A placeholder cannot satisfy the check.
+selected developer directory for XCTest and SafariDriver. If Xcode lists
+destinations but none offers a phone, the hosted job requests the iOS
+runtime once with `xcodebuild -downloadPlatform iOS` and repeats discovery.
+A placeholder or a successful download alone cannot satisfy the check.
 It verifies JavaScript execution in a WKWebView before SafariDriver requests
 the exact simulator UUID reported by XCTest. The [first successful WebKit probe](https://github.com/akhan157/Plainhand/actions/runs/49174918700)
 took 376 seconds, and both Safari connections timed out. The job allows
