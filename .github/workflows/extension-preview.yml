@@ -5,6 +5,8 @@ on:
       - 'extension/**'
       - 'scripts/*extension*.mjs'
       - 'scripts/verify-firefox-preview.mjs'
+      - 'scripts/firefox-preview-startup.mjs'
+      - 'tests/test-firefox-preview-startup.mjs'
       - 'tests/extension-baseline.json'
       - 'tests/test-extension-packaged-portals.mjs'
       - 'docs/store/**'
@@ -30,6 +32,12 @@ jobs:
       # GitHub's Ubuntu 24.04 image already ships stock Firefox.
       - name: Verify temporary Firefox install and local pairing
         run: |
+          node --test tests/test-firefox-preview-startup.mjs
+          # A confined Firefox can have a private /tmp. Share a disposable
+          # non-hidden directory for the isolated profile and extension zip.
+          preview_tmp=$(mktemp -d "$HOME/plainhand-firefox.XXXXXXXX")
+          trap 'rm -rf -- "$preview_tmp"' EXIT
+          export TMPDIR="$preview_tmp"
           firefox --version
           node scripts/verify-firefox-preview.mjs
       - name: Check published, candidate and preview builds against five practice forms

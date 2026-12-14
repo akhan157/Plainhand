@@ -2,6 +2,7 @@
 import { spawn, execFileSync } from 'node:child_process';
 import { createServer } from 'node:http';
 import { seedReviewDemo } from './extension-review-demo.mjs';
+import { firefoxEndpoint } from './firefox-preview-startup.mjs';
 import { once } from 'node:events';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -41,14 +42,7 @@ try {
     'browser.shell.checkDefaultBrowser': false, 'browser.startup.page': 0, 'datareporting.policy.dataSubmissionEnabled': false };
   await writeFile(path.join(profile, 'user.js'), Object.entries(prefs).map(([k,v]) => `user_pref("${k}", ${JSON.stringify(v)});`).join('\n'));
   browser = spawn(process.env.FIREFOX_BIN || 'firefox', ['-headless', '-no-remote', '-profile', profile, '--remote-debugging-port', '0'], { env: { ...process.env, MOZ_REMOTE_ALLOW_SYSTEM_ACCESS: '1' } });
-  const endpoint = await new Promise((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error('Firefox BiDi startup timed out')), 20000);
-    browser.on('error', reject);
-    browser.stderr.on('data', chunk => {
-      const match = String(chunk).match(/WebDriver BiDi listening on (ws:\/\/[^\s]+)/);
-      if (match) { clearTimeout(timer); resolve(match[1]); }
-    });
-  });
+  const endpoint = await firefoxEndpoint(browser);
   socket = new WebSocket(endpoint + '/session');
   await once(socket, 'open', { signal: AbortSignal.timeout(10000) });
   let sequence = 0;
@@ -115,7 +109,7 @@ try {
   console.log('Temporary install, local approval, pairing, wrong-site refusal and disconnect passed.');
 } finally {
   socket?.close();
-  if (browser?.pid && browser.exitCode === null) {
+  if (browser?.pid && browser.exitCode === null && browser.signalCode === null) {
     const exited = once(browser, 'exit');
     browser.kill();
     await exited;
