@@ -5,7 +5,7 @@ import safari from 'selenium-webdriver/safari.js';
 import { writeFile } from 'node:fs/promises';
 import { boundCommands, openSafariSession, simulatorId } from './session.mjs';
 import { centerButton, buttonTarget } from './mobile-button.mjs';
-import { calibrateTouch, canUseElementClick, tapAt, typeFocused } from './touch.mjs';
+import { activateGuide, calibrateTouch, canUseElementClick, tapAt, typeFocused } from './touch.mjs';
 import { journey } from './journey.mjs';
 
 const target = process.argv[2];
@@ -75,8 +75,12 @@ try {
           return JSON.stringify([innerWidth, innerHeight, v?.width, v?.height,
             v?.offsetLeft, v?.offsetTop, v?.scale, devicePixelRatio]);
         });
-        if (!offsets.has(geometry)) offsets.set(geometry, await calibrateTouch(driver));
-        evidence.touchOffset = offsets.get(geometry);
+        if (name === 'Done' && evidence.guideInput === 'webdriver-enter-after-no-contact') {
+          evidence.touchOffset = null;
+        } else {
+          if (!offsets.has(geometry)) offsets.set(geometry, await calibrateTouch(driver, name));
+          evidence.touchOffset = offsets.get(geometry);
+        }
         let previous;
         await driver.wait(async () => {
           const point = await driver.executeScript(buttonTarget, button);
@@ -93,10 +97,17 @@ try {
             }, { once: true, capture: true });
           }
         }, button);
-        await tapAt(driver, evidence.buttonCenter, evidence.touchOffset);
         const waitForClick = () => driver.wait(() => driver.executeScript(() =>
           window.qaTap.some(event => event.type === 'click' && event.trusted && event.onButton)
         ), 15000, 'Waiting for the native click on ' + name);
+        if (evidence.touchOffset === null) {
+          evidence.guideInput = 'webdriver-enter-after-no-contact';
+          console.warn('::warning::No calibration contact. Checking the guide with WebDriver Enter. Guide touch unverified.');
+          await activateGuide(driver, button, name);
+          await waitForClick();
+          return;
+        }
+        await tapAt(driver, evidence.buttonCenter, evidence.touchOffset);
         try {
           await waitForClick();
         } catch (error) {

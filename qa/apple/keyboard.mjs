@@ -41,6 +41,7 @@ try {
     }
     assert.equal(code, 0, 'Native Safari keyboard journey failed');
     assert.ok(log.includes('KEYBOARD_RELOAD_OK=' + device), 'Missing keyboard proof on the selected iPhone');
+    assert.ok(log.includes('GUIDE_TOUCH_OK=' + device), 'Missing native guide touch proof');
     assert.ok(loads >= 2, 'Safari did not reload the page');
     break;
   }

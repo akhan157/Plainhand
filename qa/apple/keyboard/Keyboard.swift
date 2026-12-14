@@ -36,10 +36,12 @@ final class KeyboardTests: XCTestCase {
             }
             XCTAssertTrue(stable, "First-job button did not settle")
             print("Tapping first-job button at \(start.frame)")
-            start.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+            // Give Mobile Safari a contact interval instead of a zero-delay tap.
+            start.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).press(forDuration: 0.15)
             let close = page.buttons["Close dialog"].firstMatch
             guard close.waitForExistence(timeout: 20) else {
                 print("Dialog did not open. Web buttons: \(page.buttons.allElementsBoundByIndex.map { $0.label })")
+                print("Safari alerts: \(safari.alerts.count), web fields: \(page.textFields.count), keyboard: \(safari.keyboards.count)")
                 throw NSError(domain: "KeyboardDialog", code: 1)
             }
             // Mobile Safari may expose the HTML label as adjacent static text.
@@ -80,5 +82,18 @@ final class KeyboardTests: XCTestCase {
         let restored = try openNameField()
         XCTAssertEqual(restored.value as? String, expected)
         print("KEYBOARD_RELOAD_OK=\(device)")
+
+        // Keep touch coverage independent of the WebDriver keyboard path.
+        // A different query forces Safari to load the Workspace document.
+        safari.open(try XCTUnwrap(URL(string: "http://127.0.0.1:\(port)/?view=qa#workspace")))
+        let guide = page.buttons["Add to iPhone Home Screen"].firstMatch
+        XCTAssertTrue(guide.waitForExistence(timeout: 45))
+        guide.tap()
+        let done = page.buttons["Done"].firstMatch
+        XCTAssertTrue(done.waitForExistence(timeout: 15))
+        done.tap()
+        XCTAssertTrue(done.waitForNonExistence(timeout: 15))
+        XCTAssertTrue(guide.exists)
+        print("GUIDE_TOUCH_OK=\(device)")
     }
 }

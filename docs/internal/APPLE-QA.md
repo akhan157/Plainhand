@@ -28,8 +28,13 @@ The mobile journey checks Workspace both after navigation and after
 reloading the route. The fresh document gets a new touch calibration.
 For the Home Screen guide only, if a touch produces no events and the
 target remains unobstructed at the same coordinates, SafariDriver tries
-Element Click. The test still requires a trusted click on that button,
+Element Click. If the calibration surface itself receives no contact,
+the guide uses WebDriver Enter on its focused controls and reports guide
+touch as unverified. Cancelled and partial touches still fail. All paths
+require a trusted click on the intended button,
 three visible guide steps and successful dismissal.
+XCTest independently requires native taps to open and dismiss the guide
+on the same simulator. WebDriver Enter cannot satisfy this touch check.
 A browser edit cannot satisfy the native keyboard check.
 
 No AI, cloud tenant, employer form or personal profile is needed.

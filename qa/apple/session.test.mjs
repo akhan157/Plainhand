@@ -244,3 +244,44 @@ test('returning to Home or missing the settings control fails before the guide',
   await assert.rejects(reloadWorkspace(browser), /workspace/);
   await assert.rejects(reloadWorkspace({ ...browser, visible() { throw new Error('missing settings'); } }), /missing settings/);
 });
+
+test('only missing guide calibration contact permits keyboard activation', async () => {
+  const { calibrateTouch } = await import('./touch.mjs');
+  const timeout = new error.TimeoutError('Waiting for calibration touchstart');
+  const guide = 'Add to iPhone Home Screen';
+  for (const [name, events, permitted] of [
+    [guide, { started: false, cancelled: false }, true],
+    [guide, { started: true, cancelled: false }, false],
+    [guide, { started: false, cancelled: true }, false],
+    [guide, null, false],
+    ['Try one job now', { started: false, cancelled: false }, false],
+  ]) {
+    const results = [{ ready: true, x: 150, y: 350 }, events, undefined];
+    const driver = {
+      actions: () => new Actions({ execute: async () => {} }),
+      executeScript: async () => results.shift(),
+      wait: async () => { throw timeout; },
+    };
+    if (permitted) assert.equal(await calibrateTouch(driver, name), null);
+    else await assert.rejects(calibrateTouch(driver, name), timeout);
+    assert.equal(results.length, 0);
+  }
+});
+
+test('guide sends Enter only on a focused guide control', async () => {
+  const { activateGuide } = await import('./touch.mjs');
+  const commands = [];
+  const driver = {
+    executeScript: async () => false,
+    actions: () => new Actions({ execute: async command => commands.push(command) }),
+  };
+  await assert.rejects(activateGuide(driver, {}, 'Try one job now'), /Unexpected/);
+  await assert.rejects(activateGuide(driver, {}, 'Done'), /lost focus/);
+  assert.equal(commands.length, 0);
+  driver.executeScript = async () => true;
+  await activateGuide(driver, {}, 'Add to iPhone Home Screen');
+  const [keyboard] = commands[0].getParameters().actions;
+  assert.equal(keyboard.type, 'key');
+  assert.deepEqual(keyboard.actions.map(a => a.value), ['\uE007', '\uE007']);
+  assert.equal(commands[1].getName(), 'clearActions');
+});

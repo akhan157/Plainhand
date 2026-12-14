@@ -1,4 +1,4 @@
-import { Origin, Pointer } from 'selenium-webdriver/lib/input.js';
+import { Key, Origin, Pointer } from 'selenium-webdriver/lib/input.js';
 
 // On iOS 26.5 Element Click landed on a paragraph after the center hit test
 // found the button. Send a single touch at the point we actually verified.
@@ -53,7 +53,7 @@ export function touchOffset(sent, received) {
   return { x, y };
 }
 
-export async function calibrateTouch(driver) {
+export async function calibrateTouch(driver, name) {
   const sent = await driver.executeScript(installProbe);
   try {
     await tapAt(driver, sent);
@@ -62,9 +62,12 @@ export async function calibrateTouch(driver) {
   } catch (error) {
     const events = await driver.executeScript(() => {
       const data = document.getElementById('qa-touch-probe')?.dataset;
-      return { started: !!data?.point, cancelled: !!data?.cancelled };
+      return data ? { started: !!data.point, cancelled: !!data.cancelled } : null;
     }).catch(() => null);
     console.log('Calibration gesture', { sent, events });
+    if (name === 'Add to iPhone Home Screen' && error.name === 'TimeoutError' &&
+        error.message.includes('Waiting for calibration touchstart') &&
+        events && !events.started && !events.cancelled) return null;
     throw error;
   } finally {
     await driver.executeScript(removeProbe);
@@ -140,4 +143,18 @@ export function canUseElementClick(name, error, events, current, original) {
   return name === 'Add to iPhone Home Screen' && error.name === 'TimeoutError' &&
     Array.isArray(events) && events.length === 0 && current.ready &&
     current.x === original.x && current.y === original.y;
+}
+
+// Use WebDriver's keyboard source only for the two guide controls. Focus
+// cannot activate the button. The caller independently verifies a trusted click.
+export async function activateGuide(driver, button, name) {
+  if (!['Add to iPhone Home Screen', 'Done'].includes(name)) throw new Error('Unexpected guide control');
+  const focused = await driver.executeScript(el => {
+    el.focus({ preventScroll: true });
+    return el === document.activeElement && !el.disabled && el.isConnected;
+  }, button);
+  if (!focused) throw new Error('Guide control lost focus');
+  const actions = driver.actions();
+  try { await actions.sendKeys(Key.ENTER).perform(); }
+  finally { await actions.clear(); }
 }
