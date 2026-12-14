@@ -220,7 +220,23 @@ test('novice UX regressions: true novice journey, draft/error recovery, keyboard
     assert.ok(focusedReasonId.includes('overrideReason'));
 
     await page.locator(`#${focusedReasonId}`).fill('Led regional operations rollouts at Alder Creek.');
-    await page.getByRole('button', { name: 'Save and choose role' }).click();
+    // Hold the selection write so a fast click cannot start a profile draft
+    // with the previous workspace revision.
+    const selection = page.waitForRequest('**/api/jobs/update');
+    let releaseSelection;
+    const held = new Promise(resolve => { releaseSelection = resolve; });
+    await page.route('**/api/jobs/update', async route => {
+      await held;
+      await route.continue();
+    }, { times: 1 });
+    try {
+      await page.getByRole('button', { name: 'Save and choose role' }).click();
+      await selection;
+      assert.ok(await page.getByRole('button', { name: 'Complete profile' }).isDisabled(),
+        'profile must wait until the role selection has been saved');
+    } finally {
+      releaseSelection();
+    }
     await page.getByRole('button', { name: 'Selected for application' }).waitFor();
 
     // Missing profile preferences gate -> Complete profile -> Step 1 opens with the outstanding
