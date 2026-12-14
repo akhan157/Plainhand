@@ -71,7 +71,7 @@ test('Safari 26.5 touch offset is measured and applied once in viewport coordina
   assert.deepEqual([move.x, move.y], [113, 423]);
 });
 
-test('calibration captures the final click and keeps it off app controls', async t => {
+test('calibration waits for touchend and suppresses the delayed compatibility click', async t => {
   const { installProbe, readProbe, removeProbe } = await import('./touch.mjs');
   const surface = new EventTarget();
   Object.assign(surface, { style: {}, dataset: {}, remove() { this.removed = true; } });
@@ -88,9 +88,15 @@ test('calibration captures the final click and keeps it off app controls', async
     elementFromPoint: () => surface, getElementById: () => surface.removed ? null : surface,
   };
   assert.deepEqual(installProbe(), { x: 205, y: 361, ready: true });
-  surface.dispatchEvent(new Event('pointerdown'));
+  const start = new Event('touchstart', { cancelable: true });
+  surface.dispatchEvent(start);
+  assert.equal(start.defaultPrevented, true);
   assert.equal(readProbe(), null);
-  surface.dispatchEvent(Object.assign(new Event('click'), { clientX: 205, clientY: 317 }));
+  const end = Object.assign(new Event('touchend', { cancelable: true }), {
+    changedTouches: [{ clientX: 205, clientY: 317 }],
+  });
+  surface.dispatchEvent(end);
+  assert.equal(end.defaultPrevented, true);
   assert.deepEqual(readProbe(), { x: 205, y: 317 });
   removeProbe();
   assert.equal(readProbe(), null);

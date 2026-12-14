@@ -19,12 +19,22 @@ export function installProbe() {
   surface.type = 'button';
   surface.id = 'qa-touch-probe';
   surface.style.cssText = 'all:initial;position:fixed;width:100%;height:100%;inset:0;z-index:2147483647;pointer-events:auto;touch-action:none';
-  // A delayed compatibility click can otherwise land on the app after removal.
-  surface.addEventListener('click', event => {
-    event.stopPropagation();
+  // Consume only the probe gesture. iOS may omit the compatibility click
+  // or deliver it after the probe disappears. Cancel that click at the
+  // touch source and keep the surface until the finger is lifted.
+  surface.addEventListener('pointerdown', () => { surface.dataset.pointer = 'true'; });
+  surface.addEventListener('touchcancel', () => { surface.dataset.cancelled = 'true'; });
+  surface.addEventListener('touchstart', event => {
     event.preventDefault();
-    surface.dataset.point = JSON.stringify({ x: event.clientX, y: event.clientY });
-  }, { once: true });
+    surface.dataset.started = 'true';
+  }, { passive: false });
+  surface.addEventListener('touchend', event => {
+    event.preventDefault();
+    const finger = event.changedTouches[0];
+    if (surface.dataset.started && finger) {
+      surface.dataset.point = JSON.stringify({ x: finger.clientX, y: finger.clientY });
+    }
+  }, { passive: false });
   document.body.append(surface);
   const viewport = window.visualViewport;
   const x = Math.floor(viewport ? viewport.offsetLeft + viewport.width / 2 : innerWidth / 2);
@@ -51,8 +61,15 @@ export async function calibrateTouch(driver) {
   const sent = await driver.executeScript(installProbe);
   try {
     await tapAt(driver, sent);
-    const received = await driver.wait(() => driver.executeScript(readProbe), 10000, 'Waiting for calibration click');
+    const received = await driver.wait(() => driver.executeScript(readProbe), 45000, 'Waiting for calibration touchend');
     return touchOffset(sent, received);
+  } catch (error) {
+    const events = await driver.executeScript(() => {
+      const data = document.getElementById('qa-touch-probe')?.dataset;
+      return { pointer: !!data?.pointer, started: !!data?.started, cancelled: !!data?.cancelled };
+    }).catch(() => null);
+    console.log('Calibration gesture', { sent, events });
+    throw error;
   } finally {
     await driver.executeScript(removeProbe);
   }
