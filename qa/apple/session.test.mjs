@@ -49,12 +49,12 @@ test('iOS sends one touch at the verified center without re-locating the element
   const point = { x: 113, y: 379, ready: true };
   assert.throws(() => tapAt(driver, { ...point, ready: false }), /unverified/);
   await tapAt(driver, point);
-  assert.equal(commands.length, 1);
+  assert.deepEqual(commands.map(command => command.getName()), ['actions', 'clearActions']);
   const inputs = commands[0].getParameters().actions;
   assert.equal(inputs.length, 1);
   assert.equal(inputs[0].parameters.pointerType, 'touch');
   const steps = inputs[0].actions;
-  assert.deepEqual(steps.map(step => step.type), ['pointerMove', 'pointerDown', 'pause', 'pointerUp']);
+  assert.deepEqual(steps.map(step => step.type), ['pointerMove', 'pointerDown', 'pointerUp']);
   assert.deepEqual([steps[0].origin, steps[0].x, steps[0].y], ['viewport', 113, 379]);
 });
 
@@ -71,7 +71,7 @@ test('Safari 26.5 touch offset is measured and applied once in viewport coordina
   assert.deepEqual([move.x, move.y], [113, 423]);
 });
 
-test('calibration waits for touchend and suppresses the delayed compatibility click', async t => {
+test('calibration works with only touchstart and suppresses the delayed compatibility click', async t => {
   const { installProbe, readProbe, removeProbe } = await import('./touch.mjs');
   const surface = new EventTarget();
   Object.assign(surface, { style: {}, dataset: {}, remove() { this.removed = true; } });
@@ -88,16 +88,15 @@ test('calibration waits for touchend and suppresses the delayed compatibility cl
     elementFromPoint: () => surface, getElementById: () => surface.removed ? null : surface,
   };
   assert.deepEqual(installProbe(), { x: 205, y: 361, ready: true });
-  const start = new Event('touchstart', { cancelable: true });
-  surface.dispatchEvent(start);
-  assert.equal(start.defaultPrevented, true);
   assert.equal(readProbe(), null);
-  const end = Object.assign(new Event('touchend', { cancelable: true }), {
+  const start = Object.assign(new Event('touchstart', { cancelable: true }), {
     changedTouches: [{ clientX: 205, clientY: 317 }],
   });
-  surface.dispatchEvent(end);
-  assert.equal(end.defaultPrevented, true);
+  surface.dispatchEvent(start);
+  assert.equal(start.defaultPrevented, true);
   assert.deepEqual(readProbe(), { x: 205, y: 317 });
+  surface.dispatchEvent(new Event('touchcancel'));
+  assert.throws(readProbe, /cancelled/);
   removeProbe();
   assert.equal(readProbe(), null);
 });
