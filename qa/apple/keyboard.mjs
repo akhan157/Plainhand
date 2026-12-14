@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { createPlainhand } from '../../plainhand-server.mjs';
 import { fixtureProviders } from '../../plainhand/test-fixtures.mjs';
+import { installTouchStart } from './touch-start.mjs';
 import { retrySafariLaunch, simulatorId } from './session.mjs';
 
 assert.equal(process.platform, 'darwin');
@@ -16,6 +17,7 @@ const root = await mkdtemp(path.join(tmpdir(), 'plainhand-keyboard-'));
 let app;
 try {
   app = await createPlainhand({ root, providers: fixtureProviders, startFeatures: false });
+  installTouchStart(app.server);
   let loads = 0;
   app.server.on('request', req => {
     if (req.method === 'GET' && req.url === '/') loads++;

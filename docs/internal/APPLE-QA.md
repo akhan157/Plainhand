@@ -19,7 +19,11 @@ Both paths require a trusted input event, the exact name and a successful
 reload. Partial edits or an app-only failure stop the check.
 
 A separate required XCUITest opens a fresh loopback workspace in Mobile
-Safari on the same simulator. It uses native `typeText`, checks the exact
+Safari on the same simulator. Before loading Plainhand, XCTest taps an
+ordinary link on an isolated page with no application scripts. If Safari
+still shows the link after eight seconds it can tap that link once more.
+The link opens the bare app URL. Only requests for that URL count toward
+the reload check. XCTest uses native `typeText`, checks the exact
 name, taps Reload, reopens the dialog and checks the name again. The
 runner requires two document requests, a matching simulator ID and zero
 jobs. XCTest launches Safari before SafariDriver starts. After a successful

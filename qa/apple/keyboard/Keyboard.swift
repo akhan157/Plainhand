@@ -13,8 +13,19 @@ final class KeyboardTests: XCTestCase {
         safari.launch()
         XCTAssertTrue(safari.wait(for: .runningForeground, timeout: 30))
         defer { safari.terminate() }
-        safari.open(try XCTUnwrap(URL(string: "http://127.0.0.1:\(port)/")))
+        safari.open(try XCTUnwrap(URL(string: "http://127.0.0.1:\(port)/qa-touch")))
         let page = safari.webViews.firstMatch
+        let launch = page.links["Open Plainhand"].firstMatch
+        XCTAssertTrue(launch.waitForExistence(timeout: 45))
+        launch.tap()
+        // A cold browser may consume the first tap. Retry only this inert
+        // link, never a Plainhand interaction or a partially typed name.
+        if !launch.waitForNonExistence(timeout: 8) && launch.isHittable {
+            print("Safari still shows the standalone link after the first tap")
+            launch.tap()
+        }
+        XCTAssertTrue(launch.waitForNonExistence(timeout: 20), "Safari failed the standalone link check")
+        print("SAFARI_LINK_OK")
         let start = page.buttons["Try one job now"].firstMatch
         @MainActor
         func openNameField() throws -> XCUIElement {
@@ -36,8 +47,7 @@ final class KeyboardTests: XCTestCase {
             }
             XCTAssertTrue(stable, "First-job button did not settle")
             print("Tapping first-job button at \(start.frame)")
-            // Give Mobile Safari a contact interval instead of a zero-delay tap.
-            start.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).press(forDuration: 0.15)
+            start.tap()
             let close = page.buttons["Close dialog"].firstMatch
             guard close.waitForExistence(timeout: 20) else {
                 print("Dialog did not open. Web buttons: \(page.buttons.allElementsBoundByIndex.map { $0.label })")
