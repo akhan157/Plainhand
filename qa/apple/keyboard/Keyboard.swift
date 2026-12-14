@@ -19,7 +19,24 @@ final class KeyboardTests: XCTestCase {
         @MainActor
         func openNameField() throws -> XCUIElement {
             XCTAssertTrue(start.waitForExistence(timeout: 45))
-            start.tap()
+            // Accessibility can expose the button before first paint settles.
+            // Wait for two hittable samples at the same location, then use
+            // its center rather than XCTest's inferred activation point.
+            var previous = CGRect.null
+            let deadline = Date().addingTimeInterval(15)
+            var stable = false
+            while Date() < deadline {
+                let frame = start.exists && start.isHittable ? start.frame : CGRect.null
+                if !frame.isEmpty && frame == previous {
+                    stable = true
+                    break
+                }
+                previous = frame
+                RunLoop.current.run(until: Date().addingTimeInterval(0.5))
+            }
+            XCTAssertTrue(stable, "First-job button did not settle")
+            print("Tapping first-job button at \(start.frame)")
+            start.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
             let close = page.buttons["Close dialog"].firstMatch
             guard close.waitForExistence(timeout: 20) else {
                 print("Dialog did not open. Web buttons: \(page.buttons.allElementsBoundByIndex.map { $0.label })")

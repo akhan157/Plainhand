@@ -192,32 +192,6 @@ test('only a completely dropped touch on the unchanged guide can use element cli
   assert.equal(canUseElementClick(guide, new Error(), [], target, target), false);
 });
 
-test('guide uses a bounded native swipe only while below the visible area', async () => {
-  const { revealGuide } = await import('./touch.mjs');
-  for (const points of [[350], [850, 450], [850, 850]]) {
-    const commands = [];
-    let index = 0;
-    const driver = {
-      executeScript: async () => {
-        const y = points[index++];
-        return { y, height: 700, x: 330, scroll: 850 - y };
-      },
-      actions: () => new Actions({ execute: command => commands.push(command) }),
-      sleep: async () => {},
-    };
-    const positions = await revealGuide(driver, {});
-    assert.equal(positions.length, points.length);
-    assert.equal(commands.length, points.length === 1 ? 0 : 1);
-    if (commands.length) {
-      const [finger] = commands[0].getParameters().actions;
-      assert.equal(finger.parameters.pointerType, 'touch');
-      assert.deepEqual(finger.actions.map(a => a.type), ['pointerMove', 'pointerDown', 'pointerMove', 'pointerUp']);
-      assert.ok(finger.actions[0].y > finger.actions[2].y);
-      assert.equal(finger.id, 'finger');
-    }
-  }
-});
-
 test('a stalled Safari command stops the service and never replays input', async () => {
   const { boundCommands } = await import('./session.mjs');
   const stopped = [];
@@ -253,16 +227,20 @@ test('native launch retry excludes every started journey and is limited to one',
   }
 });
 
-test('a failed swipe releases the pointer without replaying the gesture', async () => {
-  const { revealGuide } = await import('./touch.mjs');
-  const commands = [];
-  const driver = {
-    executeScript: async () => ({ y: 950, height: 700, x: 330, scroll: 0 }),
-    actions: () => new Actions({ execute: async command => {
-      commands.push(command.getName());
-      if (command.getName() === 'actions') throw new Error('swipe failed');
-    } }),
-  };
-  await assert.rejects(revealGuide(driver, {}), /swipe failed/);
-  assert.deepEqual(commands, ['actions', 'clearActions']);
+test('the workspace reload must keep its route and render the settings control', async () => {
+  const { reloadWorkspace } = await import('./journey.mjs');
+  const steps = [];
+  await reloadWorkspace({
+    reload: screen => steps.push(screen),
+    visible: selector => steps.push(selector),
+    evaluate: () => '#workspace',
+  });
+  assert.deepEqual(steps, ['workspace', '#extension-title']);
+});
+
+test('returning to Home or missing the settings control fails before the guide', async () => {
+  const { reloadWorkspace } = await import('./journey.mjs');
+  const browser = { reload() {}, visible() {}, evaluate: () => '#home' };
+  await assert.rejects(reloadWorkspace(browser), /workspace/);
+  await assert.rejects(reloadWorkspace({ ...browser, visible() { throw new Error('missing settings'); } }), /missing settings/);
 });

@@ -24,6 +24,8 @@ name, taps Reload, reopens the dialog and checks the name again. The
 runner requires two document requests, a matching simulator ID and zero
 jobs. XCTest launches Safari before SafariDriver starts. After a successful
 preflight, both journeys run independently and both must pass.
+The mobile journey checks Workspace both after navigation and after
+reloading the route. The fresh document gets a new touch calibration.
 For the Home Screen guide only, if a touch produces no events and the
 target remains unobstructed at the same coordinates, SafariDriver tries
 Element Click. The test still requires a trusted click on that button,

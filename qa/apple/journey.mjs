@@ -29,7 +29,7 @@ export async function journey(browser, mobile, evidence) {
     await browser.fill('#ft-name', 'Alex Example');
     assert.equal(await browser.value('#ft-name'), 'Alex Example', 'Name entry failed before reload');
     await checkLayout('First job dialog');
-    await browser.reload();
+    await browser.reload('draft');
     await browser.button('Try one job now');
     assert.equal(await browser.value('#ft-name'), 'Alex Example', 'Entered name was lost after reload');
     evidence.push('Draft after reload');
@@ -38,6 +38,10 @@ export async function journey(browser, mobile, evidence) {
     await browser.visible('#extension-title');
     await checkLayout('Workspace');
     if (mobile) {
+      // A fragment-only navigation left SafariDriver unable to deliver
+      // touches after scrolling. Also check a direct load of this route.
+      await reloadWorkspace(browser);
+      await checkLayout('Workspace after reload');
       await browser.button('Add to iPhone Home Screen');
       await browser.visible('[role="dialog"] .install-steps');
       assert.equal(await browser.evaluate(() => document.querySelectorAll('.install-steps li').length), 3);
@@ -51,4 +55,10 @@ export async function journey(browser, mobile, evidence) {
     await app?.close();
     await rm(root, { recursive: true, force: true });
   }
+}
+
+export async function reloadWorkspace(browser) {
+  await browser.reload('workspace');
+  await browser.visible('#extension-title');
+  assert.equal(await browser.evaluate(() => location.hash), '#workspace');
 }

@@ -5,7 +5,7 @@ import safari from 'selenium-webdriver/safari.js';
 import { writeFile } from 'node:fs/promises';
 import { boundCommands, openSafariSession, simulatorId } from './session.mjs';
 import { centerButton, buttonTarget } from './mobile-button.mjs';
-import { calibrateTouch, canUseElementClick, revealGuide, tapAt, typeFocused } from './touch.mjs';
+import { calibrateTouch, canUseElementClick, tapAt, typeFocused } from './touch.mjs';
 import { journey } from './journey.mjs';
 
 const target = process.argv[2];
@@ -51,11 +51,12 @@ try {
   const offsets = new Map();
   await journey({
     go: url => driver.get(url),
-    reload: async () => {
-      console.log('Reloading the first-job dialog');
-      evidence.draftBeforeReload = await hasDraft();
+    reload: async screen => {
+      console.log('Reloading', screen);
+      if (screen === 'draft') evidence.draftBeforeReload = await hasDraft();
       await driver.navigate().refresh();
-      evidence.draftAfterReload = await hasDraft();
+      if (screen === 'draft') evidence.draftAfterReload = await hasDraft();
+      else offsets.clear();
     },
     button: async name => {
       console.log('Activating', name);
@@ -63,9 +64,6 @@ try {
       const button = await locate(by);
       if (mobile) {
         evidence.lastButton = name;
-        if (name === 'Add to iPhone Home Screen') {
-          evidence.guideScroll = await revealGuide(driver, button);
-        }
         if (!(await driver.executeScript(buttonTarget, button)).ready) {
           await driver.executeScript(centerButton, button);
         }
