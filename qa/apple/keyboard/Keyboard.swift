@@ -63,6 +63,23 @@ final class KeyboardTests: XCTestCase {
             print("Tapping first-job button at \(start.frame)")
             start.tap()
             let close = page.buttons["Close dialog"].firstMatch
+            if !close.waitForExistence(timeout: 8) && start.exists && start.isHittable &&
+                start.frame == previous && page.textFields.count == 0 && safari.alerts.count == 0 {
+                // Fail closed on any delivered gesture or unavailable observer.
+                let idle = XCTestExpectation(description: "No first touch reached the current document")
+                let status = try XCTUnwrap(URL(string: "http://127.0.0.1:\(port)/qa-contact"))
+                let request = URLRequest(url: status, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 4)
+                URLSession.shared.dataTask(with: request) { data, response, _ in
+                    if (response as? HTTPURLResponse)?.statusCode == 200 && data == Data("ready".utf8) {
+                        idle.fulfill()
+                    }
+                }.resume()
+                if XCTWaiter.wait(for: [idle], timeout: 5) == .completed &&
+                    !close.exists && start.isHittable && start.frame == previous {
+                    print("No touch delivered to Home. Sending one native center tap.")
+                    start.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+                }
+            }
             guard close.waitForExistence(timeout: 20) else {
                 print("Dialog did not open. Web buttons: \(page.buttons.allElementsBoundByIndex.map { $0.label })")
                 print("Safari alerts: \(safari.alerts.count), web fields: \(page.textFields.count), keyboard: \(safari.keyboards.count)")

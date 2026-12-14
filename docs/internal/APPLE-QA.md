@@ -25,7 +25,14 @@ The server records completion of that response separately. XCTest accepts
 the link or button accessibility role across Safari tabs. If Safari
 still shows the link after eight seconds it can tap that link once more.
 The link opens the bare app URL. Only requests for that URL count toward
-the reload check. XCTest uses native `typeText`, checks the exact
+the reload check. On the disposable server only, a passive observer in
+the early theme script reports readiness and the first trusted contact
+and click to loopback. It reports only event categories and whether the
+target was the primary setup button. It never reads field values.
+XCTest allows one more tap on the unchanged first-job button only when
+the dialog is absent and the current page reported readiness without a
+contact. A delivered gesture or missing observation prevents the retry.
+XCTest uses native `typeText`, checks the exact
 name, reloads the same tab with the draft open, reopens the dialog and
 checks the name again. When Safari hides its Reload button, XCTest sends
 Command-R. Both paths require the original field to disappear and Home

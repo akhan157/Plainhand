@@ -310,3 +310,28 @@ test('standalone Safari link needs no script and cannot count as a Plainhand loa
   assert.deepEqual(requests, ['/', '/app.mjs', '/', '/?view=qa']);
   assert.equal(served, 1);
 });
+
+test('native contact observer keeps a delivered gesture and rejects stale document signals', async t => {
+  const { createServer } = await import('node:http');
+  const { once } = await import('node:events');
+  const { installTouchStart } = await import('./touch-start.mjs');
+  const server = createServer((req, res) => res.end(Buffer.from('original')));
+  installTouchStart(server);
+  server.listen(0, '127.0.0.1');
+  t.after(() => server.close());
+  await once(server, 'listening');
+  const read = async path => (await fetch('http://127.0.0.1:' + server.address().port + path)).text();
+  assert.equal(await read('/'), 'original');
+  assert.match(await read('/theme.js'), /^original\n;\(function observeContact/);
+  assert.equal(await read('/qa-contact'), 'unknown');
+  await read('/qa-contact/1/ready-other');
+  assert.equal(await read('/qa-contact'), 'ready');
+  await read('/qa-contact/1/down-other');
+  await read('/qa-contact/1/ready-other');
+  assert.equal(await read('/qa-contact'), 'down');
+  await read('/qa-contact/1/click-start');
+  assert.equal(await read('/qa-contact'), 'click');
+  await read('/');
+  await read('/qa-contact/1/ready-other');
+  assert.equal(await read('/qa-contact'), 'unknown');
+});
