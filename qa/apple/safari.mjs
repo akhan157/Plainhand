@@ -42,6 +42,7 @@ try {
   const hasDraft = () => driver.executeScript(() =>
     !!JSON.parse(sessionStorage.getItem('plainhand:session'))?.drafts?.['fast-track']?.name
   );
+  const offsets = new Map();
   await journey({
     go: url => driver.get(url),
     reload: async () => {
@@ -57,7 +58,16 @@ try {
         if (!(await driver.executeScript(buttonTarget, button)).ready) {
           await driver.executeScript(centerButton, button);
         }
-        evidence.touchOffset = await calibrateTouch(driver);
+        // A redundant probe on Workspace lost its touchstart after three
+        // successful taps. Reuse calibration only for identical viewport geometry.
+        // Every target still has to receive its own native click.
+        const geometry = await driver.executeScript(() => {
+          const v = window.visualViewport;
+          return JSON.stringify([innerWidth, innerHeight, v?.width, v?.height,
+            v?.offsetLeft, v?.offsetTop, v?.scale, devicePixelRatio]);
+        });
+        if (!offsets.has(geometry)) offsets.set(geometry, await calibrateTouch(driver));
+        evidence.touchOffset = offsets.get(geometry);
         let previous;
         await driver.wait(async () => {
           const point = await driver.executeScript(buttonTarget, button);

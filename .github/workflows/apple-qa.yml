@@ -28,7 +28,7 @@ jobs:
   safari:
     name: Safari (${{ matrix.platform }})
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 50
+    timeout-minutes: 65
     strategy:
       fail-fast: false
       matrix:
@@ -70,6 +70,7 @@ jobs:
           xcodebuild -downloadPlatform iOS
           node ../resolve-destination.mjs
       - name: Verify the iPhone simulator can run WebKit
+        id: preflight
         if: matrix.platform == 'ios'
         working-directory: qa/apple/preflight
         timeout-minutes: 14
@@ -86,6 +87,10 @@ jobs:
       - name: Check first visit and draft recovery
         id: journey
         run: node qa/apple/safari.mjs ${{ matrix.platform }}
+      - name: Verify keyboard entry and draft recovery with native Safari UI testing
+        if: ${{ !cancelled() && matrix.platform == 'ios' && steps.preflight.outcome == 'success' }}
+        timeout-minutes: 15
+        run: node qa/apple/keyboard.mjs
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: ${{ !cancelled() && steps.journey.outcome != 'skipped' }}
         with:

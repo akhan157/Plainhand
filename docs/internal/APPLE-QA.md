@@ -18,6 +18,13 @@ entry as unverified and uses Safari's editing command for draft recovery.
 Both paths require a trusted input event, the exact name and a successful
 reload. Partial edits or an app-only failure stop the check.
 
+A separate required XCUITest opens a fresh loopback workspace in Mobile
+Safari on the same simulator. It uses native `typeText`, checks the exact
+name, taps Reload, reopens the dialog and checks the name again. The
+runner requires two document requests, a matching simulator ID and zero
+jobs. This runs even if the SafariDriver journey fails after preflight.
+A browser edit cannot satisfy the native keyboard check.
+
 No AI, cloud tenant, employer form or personal profile is needed.
 
 | Environment | Evidence | Limits |
