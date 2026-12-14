@@ -36,7 +36,9 @@ The [macOS 26 retry](https://github.com/akhan157/Plainhand/actions/runs/49174259
 also timed out before any Plainhand checks ran. The workflow now runs a
 Swift package test with parallel clones disabled. It checks the scheme's
 available destinations up to four times, prefers iPhone 17 and otherwise
-uses an available iPhone simulator. A placeholder cannot satisfy the check.
+uses an available iPhone simulator. If two checks with the default Xcode
+find no phone, it tries up to two other installed versions and keeps the
+selected developer directory for XCTest and SafariDriver. A placeholder cannot satisfy the check.
 It verifies JavaScript execution in a WKWebView before SafariDriver requests
 the exact simulator UUID reported by XCTest. The [first successful WebKit probe](https://github.com/akhan157/Plainhand/actions/runs/49174918700)
 took 376 seconds, and both Safari connections timed out. The job allows

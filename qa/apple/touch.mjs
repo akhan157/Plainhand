@@ -126,7 +126,6 @@ export async function typeFocused(driver, input, text, evidence = {}) {
     }, control, input);
   }
   if (!evidence.controlAlsoDroppedKeys) throw new Error('Name entry failed only in Plainhand or the control was inconclusive');
-  console.warn('::warning::SafariDriver dropped keystrokes in both fields. Keyboard entry unverified. Testing draft recovery with browser editing.');
   evidence.nameEntry = 'browser-insertText';
   const inserted = await driver.executeScript((el, value) =>
     document.activeElement === el && !el.value && !window.qaInput.inputs &&

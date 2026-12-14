@@ -58,30 +58,15 @@ jobs:
       - name: Resolve an available iPhone for BrowserProbe
         if: matrix.platform == 'ios'
         working-directory: qa/apple/preflight
-        timeout-minutes: 4
-        shell: bash
-        run: |
-          for attempt in 1 2 3 4; do
-            xcodebuild -scheme BrowserProbe -showdestinations 2>&1 | tee "$RUNNER_TEMP/destinations.log"
-            if node --input-type=module <<'JS'
-          import { readFileSync, appendFileSync } from 'node:fs';
-          import { iphoneDestination } from '../destination.mjs';
-          const phone = iphoneDestination(readFileSync(process.env.RUNNER_TEMP + '/destinations.log', 'utf8'));
-          if (!phone) process.exit(1);
-          console.log('Selected', phone.name, 'iOS', phone.os);
-          appendFileSync(process.env.GITHUB_ENV, 'IOS_QA_DEVICE=' + phone.name + '\nIOS_QA_UDID=' + phone.id + '\n');
-          JS
-            then exit 0; fi
-            if [[ "$attempt" != 4 ]]; then sleep 15; fi
-          done
-          echo "::error::Xcode listed no available iPhone simulator for BrowserProbe"
-          exit 1
+        timeout-minutes: 5
+        run: node ../resolve-destination.mjs
       - name: Verify the iPhone simulator can run WebKit
         if: matrix.platform == 'ios'
         working-directory: qa/apple/preflight
         timeout-minutes: 14
         shell: bash
         run: |
+          xcodebuild -version
           xcodebuild test -scheme BrowserProbe \
             -destination "platform=iOS Simulator,id=$IOS_QA_UDID" \
             -parallel-testing-enabled NO -maximum-concurrent-test-simulator-destinations 1 \

@@ -15,3 +15,10 @@ export function iphoneDestination(output) {
   return phones.sort((a, b) => Number(b.name === 'iPhone 17') - Number(a.name === 'iPhone 17')
     || b.os.localeCompare(a.os, 'en', { numeric: true }))[0];
 }
+
+// Some runner images provide multiple aliases for the same Xcode.
+// Allow the default runtime time to register, then try distinct installations.
+export function toolchainOrder(selected, installed) {
+  const alternatives = [...new Set(installed)].filter(dir => dir !== selected);
+  return [selected, selected, alternatives[0] ?? selected, alternatives[1] ?? selected];
+}

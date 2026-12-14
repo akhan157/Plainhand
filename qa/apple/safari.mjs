@@ -92,7 +92,11 @@ try {
         await tapAt(driver, await driver.executeScript(buttonTarget, input), evidence.touchOffset);
         await driver.wait(() => driver.executeScript(el => document.activeElement === el, input),
           15000, 'Waiting for input focus after native touch');
-        return typeFocused(driver, input, text, evidence);
+        await typeFocused(driver, input, text, evidence);
+        if (evidence.controlAlsoDroppedKeys) {
+          console.warn('::warning::SafariDriver dropped keystrokes in both fields. Keyboard entry unverified. Testing draft recovery with browser editing.');
+        }
+        return;
       }
       await input.sendKeys(text);
       await driver.wait(() => driver.executeScript((el, expected) => el.value === expected, input, text),

@@ -170,3 +170,9 @@ test('Safari edit fallback requires the same failure in a plain control', async 
     }
   }
 });
+
+test('simulator discovery skips duplicate Xcode aliases and bounds attempts', async () => {
+  const { toolchainOrder } = await import('./destination.mjs');
+  assert.deepEqual(toolchainOrder('A', ['A', 'B', 'B', 'C', 'D']), ['A', 'A', 'B', 'C']);
+  assert.deepEqual(toolchainOrder('A', []), ['A', 'A', 'A', 'A']);
+});
