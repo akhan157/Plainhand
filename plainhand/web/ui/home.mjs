@@ -1,7 +1,7 @@
 import { CloudProgress, CloudChatCard } from './onboarding.mjs';
 // Home: a briefing computed from the workspace (no model call), the assistant
 // thread when the agent engine is available, and a compact list of roles.
-import { html, useState, store, api, refresh, toast, openJob, openDialog, navigate, queueTask, update, aiConnected, Icon, ago, Day, relativeDay, daysUntil, todayISO, plural, ACTIVE, SUBMITTED, TASK_TITLES } from './core.mjs';
+import { html, useRef, useState, store, api, refresh, toast, openJob, openDialog, navigate, queueTask, update, aiConnected, Icon, ago, Day, relativeDay, daysUntil, todayISO, plural, ACTIVE, SUBMITTED, TASK_TITLES } from './core.mjs';
 import { Button, ActionButton, PageHeading, Card, Pill, HostedBetaNotice } from './components.mjs';
 import { TaskCard } from './conversation.mjs';
 import { JobList } from './jobs.mjs';
@@ -120,6 +120,54 @@ const PROFILE_STEP_HELP = {
   understanding: ['Check how Plainhand sees you', 'Plainhand sums up your strengths and voice. Approve it only if it’s right.', 'Open profile'],
   standard: ['Approve your master resume', 'Everything you have done, in wording you approve. Each application picks from it.', 'Open profile'],
 };
+// Mobile Safari can deliver a complete tap without a compatibility click.
+// Only the first-job dialog needs this. Leave scrolling and long presses alone.
+function FirstJobButton({ action, label }) {
+  const contact = useRef(null);
+  const pending = useRef(null);
+  function cancel() {
+    clearTimeout(pending.current);
+    contact.current = null;
+  }
+  function activate() {
+    cancel();
+    action();
+  }
+  function start(event) {
+    cancel();
+    const touch = event.touches[0];
+    contact.current = event.touches.length === 1
+      ? { id: touch.identifier, x: touch.clientX, y: touch.clientY, time: event.timeStamp }
+      : null;
+  }
+  function withinTap(touch) {
+    const point = contact.current;
+    return point && touch?.identifier === point.id &&
+      Math.hypot(touch.clientX - point.x, touch.clientY - point.y) <= 10;
+  }
+  function move(event) {
+    if (event.touches.length !== 1 || !withinTap(event.touches[0])) cancel();
+  }
+  function end(event) {
+    const touch = event.changedTouches[0];
+    const tap = !event.touches.length && event.changedTouches.length === 1 &&
+      withinTap(touch) && event.timeStamp - contact.current.time < 500;
+    cancel();
+    if (!tap || event.defaultPrevented) return;
+    const button = event.currentTarget;
+    const { clientX, clientY } = touch;
+    const stillOnButton = () => button.contains(document.elementFromPoint(clientX, clientY));
+    if (!stillOnButton()) return;
+    // The usual click cancels this timer. Never open after a route change,
+    // scroll away, or another dialog taking focus.
+    pending.current = setTimeout(() => {
+      if (button.isConnected && !store.dialog && stillOnButton()) activate();
+    }, 450);
+  }
+  return html`<${Button} class="primary" iconEnd="arrow" onClick=${activate}
+    onTouchStart=${start} onTouchMove=${move} onTouchCancel=${cancel} onTouchEnd=${end}>${label}</${Button}>`;
+}
+
 function SetupSteps({ state }) {
   const list = setupChecklist(state, { skipFormat: skipFormatChoice(), aiUsable: aiConnected(state) });
   const own = {
@@ -159,7 +207,8 @@ function SetupSteps({ state }) {
         <h2 id="setup-title">${next.title}</h2>
         <p>${next.text}</p>
         <div class="action-row">
-          <${Button} class="primary" iconEnd="arrow" onClick=${next.action}>${next.label}</${Button}>
+          ${starting ? html`<${FirstJobButton} action=${next.action} label=${next.label} />`
+            : html`<${Button} class="primary" iconEnd="arrow" onClick=${next.action}>${next.label}</${Button}>`}
           ${starting && !state.profile.resume ? html`<${Button} class="ghost" onClick=${startDemo}>Take a look around</${Button}>` : null}
         </div>
       </div>

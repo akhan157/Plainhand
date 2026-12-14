@@ -79,9 +79,9 @@ function needsPreferences() {
   return !cloud && (!profile.roles || !profile.location);
 }
 
-function ProfileNextStep({ job }) {
+function ProfileNextStep({ job, saving = false }) {
   return html`<${Notice} tone="info">Before preparing documents, add your target roles and location. Then return to this role to continue.
-    <${Button} class="small" onClick=${() => { update({ returnJobId: job?.id || null }); closePanel(); navigate('profile'); }}>Complete profile</${Button}>
+    <${Button} class="small" disabled=${saving} onClick=${() => { update({ returnJobId: job?.id || null }); closePanel(); navigate('profile'); }}>Complete profile</${Button}>
   </${Notice}>`;
 }
 
@@ -164,7 +164,7 @@ function FitTab({ job }) {
       ${job.reportPath && !store.demo ? html`<${LinkButton} class="ghost" icon="download" href=${artifactHref(job.reportPath)}>Full report</${LinkButton}>` : null}
     </div>
     ${evaluation ? html`
-      ${submitted ? null : needsPreferences() ? html`<${ProfileNextStep} job=${job} />` : staleEval ? html`<${Notice} tone="warn" title="Your profile changed since this fit check">Run Evaluate again to refresh this fit check with your updated profile before preparing the application.</${Notice}>` : null}
+      ${submitted ? null : needsPreferences() ? html`<${ProfileNextStep} job=${job} saving=${saving} />` : staleEval ? html`<${Notice} tone="warn" title="Your profile changed since this fit check">Run Evaluate again to refresh this fit check with your updated profile before preparing the application.</${Notice}>` : null}
       <section class="fit-summary" aria-labelledby="fit-title">
         <div class="fit-score"><${Score} value=${evaluation.score} size="lg" /><${Pill} tone=${evaluation.recommendation === 'Apply' ? 'success' : evaluation.recommendation === 'Skip' ? 'neutral' : 'warn'}>${evaluation.recommendation}</${Pill}></div>
         <div><h3 id="fit-title">How this role fits</h3><p>${evaluation.summary}</p></div>

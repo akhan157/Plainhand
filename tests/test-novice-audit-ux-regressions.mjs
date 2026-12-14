@@ -220,7 +220,23 @@ test('novice UX regressions: true novice journey, draft/error recovery, keyboard
     assert.ok(focusedReasonId.includes('overrideReason'));
 
     await page.locator(`#${focusedReasonId}`).fill('Led regional operations rollouts at Alder Creek.');
-    await page.getByRole('button', { name: 'Save and choose role' }).click();
+    // Hold the selection write so a fast click cannot start a profile draft
+    // with the previous workspace revision.
+    const selection = page.waitForRequest('**/api/jobs/update');
+    let releaseSelection;
+    const held = new Promise(resolve => { releaseSelection = resolve; });
+    await page.route('**/api/jobs/update', async route => {
+      await held;
+      await route.continue();
+    }, { times: 1 });
+    try {
+      await page.getByRole('button', { name: 'Save and choose role' }).click();
+      await selection;
+      assert.ok(await page.getByRole('button', { name: 'Complete profile' }).isDisabled(),
+        'profile must wait until the role selection has been saved');
+    } finally {
+      releaseSelection();
+    }
     await page.getByRole('button', { name: 'Selected for application' }).waitFor();
 
     // Missing profile preferences gate -> Complete profile -> Step 1 opens with the outstanding
@@ -337,5 +353,63 @@ test('novice UX regressions: true novice journey, draft/error recovery, keyboard
     await browser.close();
     await app.close();
     await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('a completed first-job tap opens the draft even when Safari omits the click', async t => {
+  const root = await mkdtemp(path.join(tmpdir(), 'plainhand-first-tap-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const app = await createPlainhand({ root, providers: async () => [], startFeatures: false });
+  await new Promise(resolve => app.server.listen(0, '127.0.0.1', resolve));
+  const browser = await chromium.launch();
+  try {
+    const page = await browser.newPage({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
+    await page.goto('http://127.0.0.1:' + app.server.address().port);
+    const start = page.getByRole('button', { name: 'Try one job now' });
+    const dialog = page.getByRole('dialog', { name: 'Try one job now' });
+    for (const interrupted of ['touchmove', 'touchcancel', 'second-finger']) {
+      await start.evaluate((button, interruption) => {
+        const { x, y } = button.getBoundingClientRect();
+        const point = (identifier, dx = 0) => new Touch({ identifier, target: button, clientX: x + 20 + dx, clientY: y + 20 });
+        const send = (type, touches, changedTouches = [point(1)]) =>
+          button.dispatchEvent(new TouchEvent(type, { bubbles: true, cancelable: true, touches, changedTouches }));
+        send('touchstart', [point(1)]);
+        if (interruption === 'second-finger') send('touchstart', [point(1), point(2)], [point(2)]);
+        else if (interruption === 'touchmove') send('touchmove', [point(1, 40)], [point(1, 40)]);
+        else send('touchcancel', []);
+        send('touchend', []);
+      }, interrupted);
+      // Allow the missing-click fallback to run before checking for false opens.
+      await page.waitForTimeout(600);
+      assert.equal(await dialog.count(), 0, interrupted);
+    }
+    // A normal touch must deliver its native click and must not open twice.
+    await start.evaluate(button => button.addEventListener('click', e => { window.nativeTap = e.isTrusted; }));
+    await start.tap();
+    await dialog.waitFor();
+    assert.equal(await page.evaluate(() => window.nativeTap), true);
+    await dialog.getByRole('button', { name: 'Close dialog' }).click();
+    await page.waitForTimeout(600);
+    assert.equal(await dialog.count(), 0);
+    for (const afterReload of [false, true]) {
+      // Reproduce the native trace: touchstart and touchend, no compatibility click.
+      await start.evaluate(button => {
+        button.addEventListener('touchstart', e => e.preventDefault(), { passive: false, once: true });
+        button.addEventListener('click', () => { window.firstJobClicked = true; });
+      });
+      await start.tap();
+      await dialog.waitFor({ timeout: 3000 });
+      assert.equal(await page.evaluate(() => Boolean(window.firstJobClicked)), false);
+      const name = dialog.getByLabel('Full name');
+      if (afterReload) assert.equal(await name.inputValue(), 'Alex Example');
+      else {
+        await name.tap();
+        await page.keyboard.type('Alex Example');
+        await page.reload();
+      }
+    }
+  } finally {
+    await browser.close();
+    await app.close();
   }
 });
