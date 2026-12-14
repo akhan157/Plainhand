@@ -73,22 +73,64 @@ export async function calibrateTouch(driver) {
 
 // Element Send Keys returned successfully on iOS 26.5 without entering the
 // expected name. Use the focused control and the WebDriver keyboard source.
-export async function typeFocused(driver, input, text) {
+export async function typeFocused(driver, input, text, evidence = {}) {
   await driver.executeScript(el => {
-    window.qaInput = { keydowns: 0, inputs: 0, trusted: 0 };
-    el.addEventListener('keydown', () => window.qaInput.keydowns++);
+    const counts = window.qaInput = { keydowns: 0, inputs: 0, trusted: 0 };
+    el.addEventListener('keydown', () => counts.keydowns++);
     el.addEventListener('input', event => {
-      window.qaInput.inputs++;
-      if (event.isTrusted) window.qaInput.trusted++;
+      counts.inputs++;
+      if (event.isTrusted) counts.trusted++;
     });
   }, input);
-  const actions = driver.actions();
+  const send = async () => {
+    const actions = driver.actions();
+    try { await actions.sendKeys(text).perform(); }
+    finally { await actions.clear(); }
+  };
+  await send();
+  const entered = () => driver.executeScript((el, expected) =>
+    window.qaInput.trusted > 0 && el.value === expected, input, text);
   try {
-    await actions.sendKeys(text).perform();
-    await driver.wait(() => driver.executeScript((el, expected) =>
-      window.qaInput.trusted > 0 && el.value === expected, input, text),
-    15000, 'Waiting for trusted keyboard input and the full name before reload');
-  } finally {
-    await actions.clear();
+    await driver.wait(entered, 15000, 'Waiting for trusted keyboard input and the full name before reload');
+    evidence.nameEntry = 'webdriver-keyboard';
+    return;
+  } catch (error) {
+    if (error.name !== 'TimeoutError') throw error;
+    // Only investigate a complete sequence of keydowns with zero edits.
+    const unchanged = await driver.executeScript((el, count) =>
+      document.activeElement === el && !el.value && window.qaInput.inputs === 0 &&
+      window.qaInput.keydowns === count, input, text.length);
+    if (!unchanged) throw error;
   }
+
+  // Compare the driver with a plain input outside the app's component tree.
+  const control = await driver.executeScript(() => {
+    const field = document.createElement('input');
+    field.style.cssText = 'position:fixed;top:25%;left:10%;z-index:2147483647;font-size:18px';
+    field.dataset.keys = '0';
+    field.onkeydown = () => { field.dataset.keys = String(Number(field.dataset.keys) + 1); };
+    field.oninput = () => { field.dataset.edited = 'yes'; };
+    document.body.append(field);
+    field.focus({ preventScroll: true });
+    return field;
+  });
+  try {
+    await send();
+    evidence.controlAlsoDroppedKeys = await driver.executeScript((field, count) =>
+      document.activeElement === field && !field.value && !field.dataset.edited &&
+      Number(field.dataset.keys) === count, control, text.length);
+  } finally {
+    await driver.executeScript((field, el) => {
+      field.remove();
+      el.focus({ preventScroll: true });
+    }, control, input);
+  }
+  if (!evidence.controlAlsoDroppedKeys) throw new Error('Name entry failed only in Plainhand or the control was inconclusive');
+  console.warn('::warning::SafariDriver dropped keystrokes in both fields. Keyboard entry unverified. Testing draft recovery with browser editing.');
+  evidence.nameEntry = 'browser-insertText';
+  const inserted = await driver.executeScript((el, value) =>
+    document.activeElement === el && !el.value && !window.qaInput.inputs &&
+    document.execCommand('insertText', false, value), input, text);
+  if (!inserted) throw new Error('Safari refused the browser edit');
+  await driver.wait(entered, 15000, 'Waiting for trusted input from the Safari edit');
 }

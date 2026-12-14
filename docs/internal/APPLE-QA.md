@@ -12,6 +12,12 @@ workflow. Its three jobs exercise the [same fictional user](../../qa/apple/journ
 They open the first-job dialog, verify the typed name survives a refresh,
 check the workspace width and, on mobile, open and dismiss the three-step
 Home Screen guide. Each test has its own loopback app and temporary workspace.
+The iOS result records `nameEntry`. If SafariDriver sends every key but
+inserts nothing in both the app and a plain input, the test reports keyboard
+entry as unverified and uses Safari's editing command for draft recovery.
+Both paths require a trusted input event, the exact name and a successful
+reload. Partial edits or an app-only failure stop the check.
+
 No AI, cloud tenant, employer form or personal profile is needed.
 
 | Environment | Evidence | Limits |

@@ -145,3 +145,28 @@ test('focused iOS typing requires trusted input and exact text before reload', a
   assert.equal(keyboard.type, 'key');
   assert.equal(keyboard.actions.filter(a => a.type === 'keyDown').map(a => a.value).join(''), 'Alex Example');
 });
+
+test('Safari edit fallback requires the same failure in a plain control', async () => {
+  const { typeFocused } = await import('./touch.mjs');
+  for (const [unchanged, controlFailed, expected] of [
+    [false, false, /timeout/], [true, false, /only in Plainhand/], [true, true, null],
+  ]) {
+    const responses = [undefined, unchanged, {}, controlFailed, undefined, true];
+    let waits = 0;
+    const driver = {
+      actions: () => new Actions({ execute: async () => {} }),
+      executeScript: async () => responses.shift(),
+      wait: async () => { if (!waits++) throw new error.TimeoutError('timeout'); },
+    };
+    const evidence = {};
+    const run = typeFocused(driver, {}, 'Alex Example', evidence);
+    if (expected) {
+      await assert.rejects(run, expected);
+      assert.equal(evidence.nameEntry, undefined);
+    } else {
+      await run;
+      assert.equal(evidence.nameEntry, 'browser-insertText');
+      assert.equal(waits, 2);
+    }
+  }
+});
