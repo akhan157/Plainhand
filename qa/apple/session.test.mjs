@@ -292,18 +292,21 @@ test('standalone Safari link needs no script and cannot count as a Plainhand loa
   const { installTouchStart } = await import('./touch-start.mjs');
   const requests = [];
   const server = createServer((req, res) => { requests.push(req.url); res.end('workspace'); });
-  installTouchStart(server);
+  let served = 0;
+  installTouchStart(server, () => { served++; });
   server.listen(0, '127.0.0.1');
   t.after(() => server.close());
   await once(server, 'listening');
   const url = 'http://127.0.0.1:' + server.address().port;
   const start = await fetch(url + '/qa-touch');
   const page = await start.text();
-  assert.match(page, /<a href="\/">Open Plainhand<\/a>/);
+  assert.equal(served, 1);
+  assert.match(page, /<a href="\/" role="button" aria-label="Open Plainhand">Open Plainhand<\/a>/);
   assert.doesNotMatch(page, /<script|http:/);
   assert.deepEqual(requests, []);
   for (const path of ['/', '/app.mjs', '/', '/?view=qa']) {
     assert.equal(await (await fetch(url + path)).text(), 'workspace');
   }
   assert.deepEqual(requests, ['/', '/app.mjs', '/', '/?view=qa']);
+  assert.equal(served, 1);
 });

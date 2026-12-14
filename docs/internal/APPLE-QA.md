@@ -20,7 +20,9 @@ reload. Partial edits or an app-only failure stop the check.
 
 A separate required XCUITest opens a fresh loopback workspace in Mobile
 Safari on the same simulator. Before loading Plainhand, XCTest taps an
-ordinary link on an isolated page with no application scripts. If Safari
+explicitly labeled link on an isolated page with no application scripts.
+The server records completion of that response separately. XCTest accepts
+the link or button accessibility role across Safari tabs. If Safari
 still shows the link after eight seconds it can tap that link once more.
 The link opens the bare app URL. Only requests for that URL count toward
 the reload check. XCTest uses native `typeText`, checks the exact

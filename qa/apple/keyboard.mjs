@@ -17,7 +17,10 @@ const root = await mkdtemp(path.join(tmpdir(), 'plainhand-keyboard-'));
 let app;
 try {
   app = await createPlainhand({ root, providers: fixtureProviders, startFeatures: false });
-  installTouchStart(app.server);
+  let probeLoads = 0;
+  installTouchStart(app.server, () => {
+    console.log('Standalone touch page served:', ++probeLoads);
+  });
   let loads = 0;
   app.server.on('request', req => {
     if (req.method === 'GET' && req.url === '/') loads++;
@@ -25,6 +28,7 @@ try {
   app.server.listen(0, '127.0.0.1');
   await once(app.server, 'listening');
   for (let attempt = 1; ; attempt++) {
+    const beforeProbe = probeLoads;
     const test = spawn('xcodebuild', [
       'test', '-project', 'qa/apple/keyboard/Keyboard.xcodeproj', '-scheme', 'Keyboard',
       '-destination', 'platform=iOS Simulator,id=' + device,
@@ -42,6 +46,7 @@ try {
       continue;
     }
     assert.equal(code, 0, 'Native Safari keyboard journey failed');
+    assert.ok(probeLoads > beforeProbe && log.includes('SAFARI_LINK_OK'), 'Missing standalone touch proof');
     assert.ok(log.includes('KEYBOARD_RELOAD_OK=' + device), 'Missing keyboard proof on the selected iPhone');
     assert.ok(log.includes('GUIDE_TOUCH_OK=' + device), 'Missing native guide touch proof');
     assert.ok(loads >= 2, 'Safari did not reload the page');

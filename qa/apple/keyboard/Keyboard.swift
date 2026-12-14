@@ -14,9 +14,22 @@ final class KeyboardTests: XCTestCase {
         XCTAssertTrue(safari.wait(for: .runningForeground, timeout: 30))
         defer { safari.terminate() }
         safari.open(try XCTUnwrap(URL(string: "http://127.0.0.1:\(port)/qa-touch")))
-        let page = safari.webViews.firstMatch
-        let launch = page.links["Open Plainhand"].firstMatch
-        XCTAssertTrue(launch.waitForExistence(timeout: 45))
+        // Search the active application instead of binding to the first
+        // WebView while Safari is still switching tabs. WebKit can expose an
+        // anchor with a button role as either accessibility element type.
+        let launchButton = safari.buttons["Open Plainhand"].firstMatch
+        let launchLink = safari.links["Open Plainhand"].firstMatch
+        let readyBy = Date().addingTimeInterval(90)
+        var control: XCUIElement?
+        while Date() < readyBy {
+            control = [launchButton, launchLink].first { $0.exists && $0.isHittable }
+            if control != nil { break }
+            RunLoop.current.run(until: Date().addingTimeInterval(0.5))
+        }
+        guard let launch = control else {
+            print("Touch page unavailable. Web views: \(safari.webViews.count), links: \(safari.webViews.links.count), buttons: \(safari.webViews.buttons.count), alerts: \(safari.alerts.count)")
+            throw NSError(domain: "SafariTouchStart", code: 1)
+        }
         launch.tap()
         // A cold browser may consume the first tap. Retry only this inert
         // link, never a Plainhand interaction or a partially typed name.
@@ -25,6 +38,7 @@ final class KeyboardTests: XCTestCase {
             launch.tap()
         }
         XCTAssertTrue(launch.waitForNonExistence(timeout: 20), "Safari failed the standalone link check")
+        let page = safari.webViews.firstMatch
         print("SAFARI_LINK_OK")
         let start = page.buttons["Try one job now"].firstMatch
         @MainActor

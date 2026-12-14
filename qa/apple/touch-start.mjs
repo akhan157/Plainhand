@@ -1,6 +1,6 @@
 // A standalone control on the disposable XCTest server. No Plainhand code
 // runs here. A real click follows a normal same-origin link to the bare URL.
-export function installTouchStart(server) {
+export function installTouchStart(server, onServed = () => {}) {
   const handlers = server.listeners('request');
   if (handlers.length !== 1) throw new Error('Expected one Plainhand request handler');
   const [serve] = handlers;
@@ -10,6 +10,7 @@ export function installTouchStart(server) {
         req.headers.host !== '127.0.0.1:' + server.address().port) {
       return serve.call(this, req, res);
     }
+    res.once('finish', onServed);
     res.writeHead(200, {
       'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store',
       'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'",
@@ -18,6 +19,6 @@ export function installTouchStart(server) {
       <title>Safari touch check</title><style>
         body { display:grid; place-items:center; min-height:100svh; margin:0 }
         a { display:grid; place-items:center; width:80vw; height:40svh; font:22px system-ui }
-      </style><a href="/">Open Plainhand</a></html>`);
+      </style><body><a href="/" role="button" aria-label="Open Plainhand">Open Plainhand</a></body></html>`);
   });
 }
