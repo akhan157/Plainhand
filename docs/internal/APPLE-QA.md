@@ -56,7 +56,12 @@ runtime once with `xcodebuild -downloadPlatform iOS` and repeats discovery.
 A placeholder or a successful download alone cannot satisfy the check.
 It verifies JavaScript execution in a WKWebView before SafariDriver requests
 the exact simulator UUID reported by XCTest. The [first successful WebKit probe](https://github.com/akhan157/Plainhand/actions/runs/49174918700)
-took 376 seconds, and both Safari connections timed out. The job allows
+took 376 seconds, and both Safari connections timed out. In
+[run 49201101443](https://github.com/akhan157/Plainhand/actions/runs/49201101443/job/151358636480)
+the probe itself passed in 724 seconds, but the 14-minute step expired
+before the runner confirmed the device ID. The 20-minute preflight now
+includes startup, test execution, Xcode shutdown and ID validation.
+The job allows
 eight minutes to start connection attempts for that specific timeout. Only the Safari journey counts as browser evidence.
 The workflow logs the OS, SDKs and driver version. A connection timeout
 leaves the journey unverified and fails the job if the startup window expires. These are Apple

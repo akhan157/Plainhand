@@ -28,7 +28,7 @@ jobs:
   safari:
     name: Safari (${{ matrix.platform }})
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 65
+    timeout-minutes: ${{ matrix.platform == 'ios' && 80 || 65 }}
     strategy:
       fail-fast: false
       matrix:
@@ -73,9 +73,12 @@ jobs:
         id: preflight
         if: matrix.platform == 'ios'
         working-directory: qa/apple/preflight
-        timeout-minutes: 14
+        # Run 49201101443 reached TEST SUCCEEDED at the 14-minute cutoff.
+        # Include cold boot, Xcode shutdown and simulator identity validation.
+        timeout-minutes: 20
         shell: bash
         run: |
+          SECONDS=0
           xcodebuild -version
           xcodebuild test -scheme BrowserProbe \
             -destination "platform=iOS Simulator,id=$IOS_QA_UDID" \
@@ -84,6 +87,7 @@ jobs:
           device=$(sed -nE 's/.*BROWSER_PROBE_UDID=([0-9A-Fa-f-]{36}).*/\1/p' "$RUNNER_TEMP/browser-probe.log" | sort -u)
           [[ "$device" =~ ^[0-9A-Fa-f-]{36}$ ]] || { echo "Missing or ambiguous simulator ID"; exit 1; }
           [[ "$device" == "$IOS_QA_UDID" ]] || { echo "Unexpected simulator ID"; exit 1; }
+          echo "Verified simulator WebKit and device ID in ${SECONDS}s"
       # Start XCTest before SafariDriver takes control of Mobile Safari.
       # Both journeys must run and pass independently once preflight succeeds.
       - name: Verify keyboard entry and draft recovery with native Safari UI testing
