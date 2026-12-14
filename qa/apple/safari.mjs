@@ -5,7 +5,7 @@ import safari from 'selenium-webdriver/safari.js';
 import { writeFile } from 'node:fs/promises';
 import { openSafariSession, simulatorId } from './session.mjs';
 import { centerButton, buttonTarget } from './mobile-button.mjs';
-import { calibrateTouch, tapAt } from './touch.mjs';
+import { calibrateTouch, tapAt, typeFocused } from './touch.mjs';
 import { journey } from './journey.mjs';
 
 const target = process.argv[2];
@@ -92,6 +92,7 @@ try {
         await tapAt(driver, await driver.executeScript(buttonTarget, input), evidence.touchOffset);
         await driver.wait(() => driver.executeScript(el => document.activeElement === el, input),
           15000, 'Waiting for input focus after native touch');
+        return typeFocused(driver, input, text);
       }
       await input.sendKeys(text);
       await driver.wait(() => driver.executeScript((el, expected) => el.value === expected, input, text),
@@ -108,6 +109,8 @@ try {
     evidence.tap = await driver.executeScript(() => ({
       events: window.qaTap, dialog: !!document.querySelector('[role="dialog"]'),
       nameField: !!document.querySelector('#ft-name'),
+      input: window.qaInput, focused: document.activeElement?.id === 'ft-name',
+      length: document.querySelector('#ft-name')?.value.length,
     })).catch(() => null);
     console.log('Mobile tap diagnostics', JSON.stringify(evidence.tap));
   }

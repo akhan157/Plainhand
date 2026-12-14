@@ -117,3 +117,31 @@ test('select an available simulator, preferring iPhone 17 and newest matching ru
   assert.deepEqual(iphoneDestination(fallback + line('iPhone 17', '26.2') + line('iPhone 17', '26.4')),
     { id, name: 'iPhone 17', os: '26.4' });
 });
+
+test('focused iOS typing requires trusted input and exact text before reload', async t => {
+  const { typeFocused } = await import('./touch.mjs');
+  const prior = globalThis.window;
+  globalThis.window = {};
+  t.after(() => { if (prior === undefined) delete globalThis.window; else globalThis.window = prior; });
+  const commands = [];
+  const input = new EventTarget();
+  const driver = {
+    executeScript: (fn, ...args) => fn(...args),
+    actions: () => new Actions({ execute: c => commands.push(c) }),
+    wait: async check => {
+      input.value = 'Alex Example';
+      input.dispatchEvent(new Event('input'));
+      assert.equal(await check(), false);
+      window.qaInput.trusted = 1;
+      input.value = 'Alex';
+      assert.equal(await check(), false);
+      input.value = 'Alex Example';
+      assert.equal(await check(), true);
+    },
+  };
+  await typeFocused(driver, input, 'Alex Example');
+  assert.deepEqual(commands.map(c => c.getName()), ['actions', 'clearActions']);
+  const [keyboard] = commands[0].getParameters().actions;
+  assert.equal(keyboard.type, 'key');
+  assert.equal(keyboard.actions.filter(a => a.type === 'keyDown').map(a => a.value).join(''), 'Alex Example');
+});

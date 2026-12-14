@@ -70,3 +70,25 @@ export async function calibrateTouch(driver) {
     await driver.executeScript(removeProbe);
   }
 }
+
+// Element Send Keys returned successfully on iOS 26.5 without entering the
+// expected name. Use the focused control and the WebDriver keyboard source.
+export async function typeFocused(driver, input, text) {
+  await driver.executeScript(el => {
+    window.qaInput = { keydowns: 0, inputs: 0, trusted: 0 };
+    el.addEventListener('keydown', () => window.qaInput.keydowns++);
+    el.addEventListener('input', event => {
+      window.qaInput.inputs++;
+      if (event.isTrusted) window.qaInput.trusted++;
+    });
+  }, input);
+  const actions = driver.actions();
+  try {
+    await actions.sendKeys(text).perform();
+    await driver.wait(() => driver.executeScript((el, expected) =>
+      window.qaInput.trusted > 0 && el.value === expected, input, text),
+    15000, 'Waiting for trusted keyboard input and the full name before reload');
+  } finally {
+    await actions.clear();
+  }
+}
