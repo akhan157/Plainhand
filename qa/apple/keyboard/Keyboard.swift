@@ -43,7 +43,17 @@ final class KeyboardTests: XCTestCase {
         let expected = "Alex Example"
         XCTAssertNotEqual(name.value as? String, expected)
         name.tap()
-        name.typeText(expected)
+        // XCTest returned from bulk typeText with only "Alex E" visible.
+        // Synchronize each native key with WebKit without resending lost keys.
+        var prefix = ""
+        for character in expected {
+            prefix.append(character)
+            name.typeText(String(character))
+            let updated = XCTNSPredicateExpectation(
+                predicate: NSPredicate(format: "value == %@", prefix), object: name)
+            XCTAssertEqual(XCTWaiter.wait(for: [updated], timeout: 5), .completed,
+                           "Name failed to update after key \(prefix.count)")
+        }
         XCTAssertEqual(name.value as? String, expected)
         print("KEYBOARD_ENTRY_OK")
         let reload = safari.buttons.matching(NSPredicate(format: "label BEGINSWITH[c] 'Reload'")).firstMatch

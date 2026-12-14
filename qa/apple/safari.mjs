@@ -3,7 +3,7 @@
 import { Builder, By, until } from 'selenium-webdriver';
 import safari from 'selenium-webdriver/safari.js';
 import { writeFile } from 'node:fs/promises';
-import { openSafariSession, simulatorId } from './session.mjs';
+import { boundCommands, openSafariSession, simulatorId } from './session.mjs';
 import { centerButton, buttonTarget } from './mobile-button.mjs';
 import { calibrateTouch, canUseElementClick, revealGuide, tapAt, typeFocused } from './touch.mjs';
 import { journey } from './journey.mjs';
@@ -29,6 +29,12 @@ try {
   driver = await openSafariSession(mobile, () => new Builder()
     .disableEnvironmentOverrides().usingServer(server).forBrowser('safari')
     .setSafariOptions(options).build(), evidence);
+  boundCommands(driver.getExecutor(), command => {
+    evidence.result = 'failed';
+    evidence.stalledCommand = command;
+    console.error('SafariDriver command stalled', command, evidence.checks, evidence.lastButton);
+    return service.kill();
+  });
   const caps = await driver.getCapabilities();
   evidence.platform = caps.get('platformName');
   evidence.browser = caps.get('browserName');
@@ -46,11 +52,13 @@ try {
   await journey({
     go: url => driver.get(url),
     reload: async () => {
+      console.log('Reloading the first-job dialog');
       evidence.draftBeforeReload = await hasDraft();
       await driver.navigate().refresh();
       evidence.draftAfterReload = await hasDraft();
     },
     button: async name => {
+      console.log('Activating', name);
       const by = By.xpath(`//button[normalize-space(.)="${name}" or @aria-label="${name}"]`);
       const button = await locate(by);
       if (mobile) {
@@ -132,7 +140,7 @@ try {
   }, mobile, evidence.checks);
   evidence.result = 'passed';
 } catch (error) {
-  if (mobile && driver && evidence.lastButton) {
+  if (mobile && driver && evidence.lastButton && !evidence.stalledCommand) {
     evidence.tap = await driver.executeScript(() => ({
       events: window.qaTap, dialog: !!document.querySelector('[role="dialog"]'),
       nameField: !!document.querySelector('#ft-name'),
@@ -145,5 +153,5 @@ try {
 } finally {
   console.log(evidence);
   await writeFile('safari-' + target + '.json', JSON.stringify(evidence, null, 2));
-  try { await driver?.quit(); } finally { await service.kill(); }
+  try { if (!evidence.stalledCommand) await driver?.quit(); } finally { await service.kill(); }
 }

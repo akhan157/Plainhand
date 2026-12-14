@@ -217,3 +217,25 @@ test('guide uses a bounded native swipe only while below the visible area', asyn
     }
   }
 });
+
+test('a stalled Safari command stops the service and never replays input', async () => {
+  const { boundCommands } = await import('./session.mjs');
+  const stopped = [];
+  const executor = { calls: 0, execute() { this.calls++; return new Promise(() => {}); } };
+  boundCommands(executor, name => stopped.push(name), 10);
+  await assert.rejects(executor.execute({ getName: () => 'actions' }), /stalled during actions/);
+  assert.deepEqual(stopped, ['actions']);
+  assert.equal(executor.calls, 1);
+});
+
+test('completed Safari commands preserve results and errors and disarm their timers', async () => {
+  const { boundCommands } = await import('./session.mjs');
+  const stopped = [];
+  const executor = { execute(command) { if (command.fail) throw new Error('test error'); return 42; } };
+  boundCommands(executor, name => stopped.push(name), 10);
+  const command = { getName: () => 'findElement' };
+  assert.equal(await executor.execute(command), 42);
+  await assert.rejects(executor.execute({ ...command, fail: true }), /test error/);
+  await new Promise(resolve => setTimeout(resolve, 25));
+  assert.deepEqual(stopped, []);
+});

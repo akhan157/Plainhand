@@ -28,3 +28,24 @@ export async function openSafariSession(mobile, connect, evidence, { now = Date.
     }
   }
 }
+
+// WebDriver waits cannot interrupt an individual hung HTTP command.
+// Apply this only after session creation, which has its own startup budget.
+export function boundCommands(executor, stop, timeoutMs = 90000) {
+  const execute = executor.execute.bind(executor);
+  executor.execute = async command => {
+    let timer;
+    const deadline = new Promise((_, reject) => {
+      timer = setTimeout(() => {
+        const name = command.getName();
+        reject(new Error('SafariDriver stalled during ' + name));
+        Promise.resolve().then(() => stop(name)).catch(error => console.warn('SafariDriver shutdown:', error.message));
+      }, timeoutMs);
+    });
+    try {
+      return await Promise.race([execute(command), deadline]);
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+}

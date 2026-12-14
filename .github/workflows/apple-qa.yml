@@ -96,6 +96,7 @@ jobs:
         run: node qa/apple/keyboard.mjs
       - name: Check first visit and draft recovery
         id: journey
+        timeout-minutes: 16
         if: ${{ !cancelled() && ((matrix.platform == 'macos' && success()) || steps.preflight.outcome == 'success') }}
         run: node qa/apple/safari.mjs ${{ matrix.platform }}
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
