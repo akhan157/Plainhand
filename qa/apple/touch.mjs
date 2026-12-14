@@ -155,14 +155,17 @@ export async function revealGuide(driver, button) {
     }, button);
     positions.push(point);
     if (point.y < point.height - 90 || positions.at(-2)?.scroll === point.scroll) break;
-    const finger = new Pointer('scroll', Pointer.Type.TOUCH);
+    const finger = new Pointer('finger', Pointer.Type.TOUCH);
     const actions = driver.actions();
     const move = (fraction, duration) => finger.move({ origin: Origin.VIEWPORT,
       x: point.x, y: Math.round(point.height * fraction), duration });
     try {
       await actions.insert(finger, move(0.75, 0), finger.press(), move(0.35, 550), finger.release()).perform();
-    } finally {
-      await actions.clear();
+    } catch (error) {
+      // On success pointerUp already released the finger. SafariDriver hung
+      // on a second release during scrolling in job 151405137727.
+      await actions.clear().catch(() => {});
+      throw error;
     }
     await driver.sleep(600);
   }

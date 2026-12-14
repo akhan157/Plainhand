@@ -207,13 +207,13 @@ test('guide uses a bounded native swipe only while below the visible area', asyn
     };
     const positions = await revealGuide(driver, {});
     assert.equal(positions.length, points.length);
-    assert.equal(commands.length, points.length === 1 ? 0 : 2);
+    assert.equal(commands.length, points.length === 1 ? 0 : 1);
     if (commands.length) {
       const [finger] = commands[0].getParameters().actions;
       assert.equal(finger.parameters.pointerType, 'touch');
       assert.deepEqual(finger.actions.map(a => a.type), ['pointerMove', 'pointerDown', 'pointerMove', 'pointerUp']);
       assert.ok(finger.actions[0].y > finger.actions[2].y);
-      assert.equal(commands[1].getName(), 'clearActions');
+      assert.equal(finger.id, 'finger');
     }
   }
 });
@@ -238,4 +238,31 @@ test('completed Safari commands preserve results and errors and disarm their tim
   await assert.rejects(executor.execute({ ...command, fail: true }), /test error/);
   await new Promise(resolve => setTimeout(resolve, 25));
   assert.deepEqual(stopped, []);
+});
+
+test('native launch retry excludes every started journey and is limited to one', async () => {
+  const { retrySafariLaunch } = await import('./session.mjs');
+  const failure = "Keyboard.swift:13: error: XCTest : Application 'com.apple.mobilesafari' ";
+  const log = failure + 'does not have a process ID';
+  const first = { attempt: 1, code: 65, loads: 0, log };
+  assert.ok(retrySafariLaunch(first));
+  assert.ok(retrySafariLaunch({ ...first, log: failure + 'has not loaded accessibility' }));
+  for (const override of [{ attempt: 2 }, { code: 1 }, { loads: 1 }, { log: 'build error' },
+    { log: log + '\nKeyboard.swift:47: error: assertion failed' }, { log: log + '\nKEYBOARD_ENTRY_OK' }]) {
+    assert.equal(retrySafariLaunch({ ...first, ...override }), false);
+  }
+});
+
+test('a failed swipe releases the pointer without replaying the gesture', async () => {
+  const { revealGuide } = await import('./touch.mjs');
+  const commands = [];
+  const driver = {
+    executeScript: async () => ({ y: 950, height: 700, x: 330, scroll: 0 }),
+    actions: () => new Actions({ execute: async command => {
+      commands.push(command.getName());
+      if (command.getName() === 'actions') throw new Error('swipe failed');
+    } }),
+  };
+  await assert.rejects(revealGuide(driver, {}), /swipe failed/);
+  assert.deepEqual(commands, ['actions', 'clearActions']);
 });

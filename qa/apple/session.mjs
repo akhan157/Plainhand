@@ -49,3 +49,12 @@ export function boundCommands(executor, stop, timeoutMs = 90000) {
     }
   };
 }
+
+// A cold simulator may time out launching Safari itself. Never rerun an
+// assertion, a partial journey, or a build failure as a startup failure.
+export function retrySafariLaunch({ attempt, code, loads, log }) {
+  if (attempt !== 1 || code !== 65 || loads !== 0 || log.includes('KEYBOARD_ENTRY_OK')) return false;
+  const failures = log.split('\n').filter(line => line.includes('Keyboard.swift:') && line.includes('error:'));
+  return failures.length === 1 &&
+    /Application 'com\.apple\.mobilesafari' (does not have a process ID|has not loaded accessibility)/.test(failures[0]);
+}
