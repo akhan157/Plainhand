@@ -70,3 +70,28 @@ test('Safari 26.5 touch offset is measured and applied once in viewport coordina
   const move = commands[0].getParameters().actions[0].actions[0];
   assert.deepEqual([move.x, move.y], [113, 423]);
 });
+
+test('calibration captures the final click and keeps it off app controls', async t => {
+  const { installProbe, readProbe, removeProbe } = await import('./touch.mjs');
+  const surface = new EventTarget();
+  Object.assign(surface, { style: {}, dataset: {}, remove() { this.removed = true; } });
+  const before = { window: globalThis.window, document: globalThis.document };
+  t.after(() => {
+    for (const [key, value] of Object.entries(before)) {
+      if (value === undefined) delete globalThis[key];
+      else globalThis[key] = value;
+    }
+  });
+  globalThis.window = { visualViewport: { offsetLeft: 0, offsetTop: 44, width: 410, height: 634 } };
+  globalThis.document = {
+    createElement: () => surface, body: { append() {} },
+    elementFromPoint: () => surface, getElementById: () => surface.removed ? null : surface,
+  };
+  assert.deepEqual(installProbe(), { x: 205, y: 361, ready: true });
+  surface.dispatchEvent(new Event('pointerdown'));
+  assert.equal(readProbe(), null);
+  surface.dispatchEvent(Object.assign(new Event('click'), { clientX: 205, clientY: 317 }));
+  assert.deepEqual(readProbe(), { x: 205, y: 317 });
+  removeProbe();
+  assert.equal(readProbe(), null);
+});

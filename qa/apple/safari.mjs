@@ -47,8 +47,10 @@ try {
       const button = await locate(by);
       if (mobile) {
         evidence.lastButton = name;
-        evidence.touchOffset ??= await calibrateTouch(driver);
-        await driver.executeScript(centerButton, button);
+        if (!(await driver.executeScript(buttonTarget, button)).ready) {
+          await driver.executeScript(centerButton, button);
+        }
+        evidence.touchOffset = await calibrateTouch(driver);
         let previous;
         await driver.wait(async () => {
           const point = await driver.executeScript(buttonTarget, button);
@@ -65,7 +67,11 @@ try {
             }, { once: true, capture: true });
           }
         }, button);
-        return tapAt(driver, evidence.buttonCenter, evidence.touchOffset);
+        await tapAt(driver, evidence.buttonCenter, evidence.touchOffset);
+        await driver.wait(() => driver.executeScript(() =>
+          window.qaTap.some(event => event.type === 'click' && event.onButton)
+        ), 15000, 'Waiting for the native click on ' + name);
+        return;
       }
       await button.click();
     },
