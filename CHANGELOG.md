@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.4.4 (2026-12-14)
+
+Release notes: [docs/releases/v1.4.4.md](docs/releases/v1.4.4.md).
+
+- Browser Back closes open dialogs. Keyboard users can skip to the current page’s content and move through the mobile menu without losing focus.
+- Plainhand keeps submitted documents intact when a revision finishes after submission. It checks for missing or changed files before approval and export.
+- Tracker updates handle punctuation in job titles and keep a status change from carrying over to another posting with the same title.
+- Autofill skips hidden text fields and inactive questions. Review your answers and submit the application yourself.
+
 ## 1.4.3 (2026-12-12)
 
 Release notes: [docs/releases/v1.4.3.md](docs/releases/v1.4.3.md).
