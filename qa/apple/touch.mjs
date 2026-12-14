@@ -133,3 +133,11 @@ export async function typeFocused(driver, input, text, evidence = {}) {
   if (!inserted) throw new Error('Safari refused the browser edit');
   await driver.wait(entered, 15000, 'Waiting for trusted input from the Safari edit');
 }
+
+// Only the informational guide may use Element Click after a dropped touch.
+// Never replay a partial gesture, a missed target, or a changed page.
+export function canUseElementClick(name, error, events, current, original) {
+  return name === 'Add to iPhone Home Screen' && error.name === 'TimeoutError' &&
+    Array.isArray(events) && events.length === 0 && current.ready &&
+    current.x === original.x && current.y === original.y;
+}

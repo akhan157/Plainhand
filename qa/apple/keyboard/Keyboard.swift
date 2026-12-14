@@ -9,6 +9,10 @@ final class KeyboardTests: XCTestCase {
         let device = try XCTUnwrap(env["SIMULATOR_UDID"])
         let port = try XCTUnwrap(UInt16(env["QA_PORT"] ?? ""))
         let safari = XCUIApplication(bundleIdentifier: "com.apple.mobilesafari")
+        // Bring up Safari and its accessibility process before opening the URL.
+        safari.launch()
+        XCTAssertTrue(safari.wait(for: .runningForeground, timeout: 30))
+        defer { safari.terminate() }
         safari.open(try XCTUnwrap(URL(string: "http://127.0.0.1:\(port)/")))
         let page = safari.webViews.firstMatch
         let start = page.buttons["Try one job now"].firstMatch

@@ -31,6 +31,7 @@ try {
   let log = '';
   test.stdout.setEncoding('utf8').on('data', chunk => { log += chunk; process.stdout.write(chunk); });
   const [code] = await once(test, 'close');
+  console.log('Safari document requests during XCTest:', loads);
   assert.equal(code, 0, 'Native Safari keyboard journey failed');
   assert.ok(log.includes('KEYBOARD_RELOAD_OK=' + device), 'Missing keyboard proof on the selected iPhone');
   assert.ok(loads >= 2, 'Safari did not reload the page');

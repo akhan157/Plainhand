@@ -84,13 +84,16 @@ jobs:
           device=$(sed -nE 's/.*BROWSER_PROBE_UDID=([0-9A-Fa-f-]{36}).*/\1/p' "$RUNNER_TEMP/browser-probe.log" | sort -u)
           [[ "$device" =~ ^[0-9A-Fa-f-]{36}$ ]] || { echo "Missing or ambiguous simulator ID"; exit 1; }
           [[ "$device" == "$IOS_QA_UDID" ]] || { echo "Unexpected simulator ID"; exit 1; }
-      - name: Check first visit and draft recovery
-        id: journey
-        run: node qa/apple/safari.mjs ${{ matrix.platform }}
+      # Start XCTest before SafariDriver takes control of Mobile Safari.
+      # Both journeys must run and pass independently once preflight succeeds.
       - name: Verify keyboard entry and draft recovery with native Safari UI testing
         if: ${{ !cancelled() && matrix.platform == 'ios' && steps.preflight.outcome == 'success' }}
         timeout-minutes: 15
         run: node qa/apple/keyboard.mjs
+      - name: Check first visit and draft recovery
+        id: journey
+        if: ${{ !cancelled() && ((matrix.platform == 'macos' && success()) || steps.preflight.outcome == 'success') }}
+        run: node qa/apple/safari.mjs ${{ matrix.platform }}
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: ${{ !cancelled() && steps.journey.outcome != 'skipped' }}
         with:

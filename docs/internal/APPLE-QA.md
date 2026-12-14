@@ -22,7 +22,12 @@ A separate required XCUITest opens a fresh loopback workspace in Mobile
 Safari on the same simulator. It uses native `typeText`, checks the exact
 name, taps Reload, reopens the dialog and checks the name again. The
 runner requires two document requests, a matching simulator ID and zero
-jobs. This runs even if the SafariDriver journey fails after preflight.
+jobs. XCTest launches Safari before SafariDriver starts. After a successful
+preflight, both journeys run independently and both must pass.
+For the Home Screen guide only, if a touch produces no events and the
+target remains unobstructed at the same coordinates, SafariDriver tries
+Element Click. The test still requires a trusted click on that button,
+three visible guide steps and successful dismissal.
 A browser edit cannot satisfy the native keyboard check.
 
 No AI, cloud tenant, employer form or personal profile is needed.

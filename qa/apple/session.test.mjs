@@ -176,3 +176,18 @@ test('simulator discovery skips duplicate Xcode aliases and bounds attempts', as
   assert.deepEqual(toolchainOrder('A', ['A', 'B', 'B', 'C', 'D']), ['A', 'A', 'B', 'C']);
   assert.deepEqual(toolchainOrder('A', []), ['A', 'A', 'A', 'A']);
 });
+
+test('only a completely dropped touch on the unchanged guide can use element click', async () => {
+  const { canUseElementClick } = await import('./touch.mjs');
+  const target = { ready: true, x: 154, y: 357 };
+  const guide = 'Add to iPhone Home Screen';
+  const timeout = new error.TimeoutError();
+  assert.ok(canUseElementClick(guide, timeout, [], target, target));
+  for (const events of [undefined, [{ type: 'touchstart' }], [{ type: 'click', onButton: false }]]) {
+    assert.equal(canUseElementClick(guide, timeout, events, target, target), false);
+  }
+  assert.equal(canUseElementClick(guide, timeout, [], { ...target, y: 320 }, target), false);
+  assert.equal(canUseElementClick(guide, timeout, [], { ...target, ready: false }, target), false);
+  assert.equal(canUseElementClick('Done', timeout, [], target, target), false);
+  assert.equal(canUseElementClick(guide, new Error(), [], target, target), false);
+});

@@ -5,7 +5,7 @@ import safari from 'selenium-webdriver/safari.js';
 import { writeFile } from 'node:fs/promises';
 import { openSafariSession, simulatorId } from './session.mjs';
 import { centerButton, buttonTarget } from './mobile-button.mjs';
-import { calibrateTouch, tapAt, typeFocused } from './touch.mjs';
+import { calibrateTouch, canUseElementClick, tapAt, typeFocused } from './touch.mjs';
 import { journey } from './journey.mjs';
 
 const target = process.argv[2];
@@ -78,16 +78,26 @@ try {
         }, 15000, 'Waiting for an unobstructed, stable button center');
         await driver.executeScript(element => {
           window.qaTap = [];
-          for (const type of ['pointerdown', 'click']) {
+          for (const type of ['touchstart', 'pointerdown', 'mousedown', 'click']) {
             document.addEventListener(type, event => {
-              window.qaTap.push({ type, x: event.clientX, y: event.clientY, tag: event.target.tagName, onButton: element.contains(event.target) });
+              window.qaTap.push({ type, x: event.clientX, y: event.clientY, tag: event.target.tagName, trusted: event.isTrusted, onButton: element.contains(event.target) });
             }, { once: true, capture: true });
           }
         }, button);
         await tapAt(driver, evidence.buttonCenter, evidence.touchOffset);
-        await driver.wait(() => driver.executeScript(() =>
-          window.qaTap.some(event => event.type === 'click' && event.onButton)
+        const waitForClick = () => driver.wait(() => driver.executeScript(() =>
+          window.qaTap.some(event => event.type === 'click' && event.trusted && event.onButton)
         ), 15000, 'Waiting for the native click on ' + name);
+        try {
+          await waitForClick();
+        } catch (error) {
+          const current = await driver.executeScript(buttonTarget, button);
+          const events = await driver.executeScript(() => window.qaTap);
+          if (!canUseElementClick(name, error, events, current, evidence.buttonCenter)) throw error;
+          evidence.guideInput = 'webdriver-element-click-after-no-contact';
+          await button.click();
+          await waitForClick();
+        }
         return;
       }
       await button.click();
