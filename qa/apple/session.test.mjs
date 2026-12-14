@@ -95,3 +95,20 @@ test('calibration captures the final click and keeps it off app controls', async
   removeProbe();
   assert.equal(readProbe(), null);
 });
+
+test('select an available simulator, preferring iPhone 17 and newest matching runtime', async () => {
+  const { iphoneDestination } = await import('./destination.mjs');
+  const id = '7A654C94-4A1D-4F23-8C91-662448C37039';
+  const unavailable = `
+    { platform:iOS Simulator, id:dvtdevice-DVTiOSDeviceSimulatorPlaceholder-iphonesimulator:placeholder, name:Any iOS Simulator Device }
+    { platform:iOS, id:${id}, OS:26.5, name:iPhone 17 }
+    { platform:iOS Simulator, id:${id}, OS:26.5, name:iPad Air }
+    Ineligible destinations for the "BrowserProbe" scheme:
+    { platform:iOS Simulator, id:${id}, OS:26.5, name:iPhone 17 }`;
+  assert.equal(iphoneDestination(unavailable), undefined);
+  const line = (name, os) => `{ platform:iOS Simulator, arch:arm64, id:${id}, OS:${os}, name:${name} }\n`;
+  const fallback = line('iPhone 16e', '26.5');
+  assert.equal(iphoneDestination(fallback + unavailable).name, 'iPhone 16e');
+  assert.deepEqual(iphoneDestination(fallback + line('iPhone 17', '26.2') + line('iPhone 17', '26.4')),
+    { id, name: 'iPhone 17', os: '26.4' });
+});

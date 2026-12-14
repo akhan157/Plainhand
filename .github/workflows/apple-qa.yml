@@ -29,8 +29,6 @@ jobs:
     name: Safari (${{ matrix.platform }})
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
-    env:
-      IOS_QA_DEVICE: iPhone 17
     strategy:
       fail-fast: false
       matrix:
@@ -57,6 +55,27 @@ jobs:
           xcodebuild -showsdks
           /usr/bin/safaridriver --version
           sudo -n /usr/bin/safaridriver --enable
+      - name: Resolve an available iPhone for BrowserProbe
+        if: matrix.platform == 'ios'
+        working-directory: qa/apple/preflight
+        timeout-minutes: 4
+        shell: bash
+        run: |
+          for attempt in 1 2 3 4; do
+            xcodebuild -scheme BrowserProbe -showdestinations 2>&1 | tee "$RUNNER_TEMP/destinations.log"
+            if node --input-type=module <<'JS'
+          import { readFileSync, appendFileSync } from 'node:fs';
+          import { iphoneDestination } from '../destination.mjs';
+          const phone = iphoneDestination(readFileSync(process.env.RUNNER_TEMP + '/destinations.log', 'utf8'));
+          if (!phone) process.exit(1);
+          console.log('Selected', phone.name, 'iOS', phone.os);
+          appendFileSync(process.env.GITHUB_ENV, 'IOS_QA_DEVICE=' + phone.name + '\nIOS_QA_UDID=' + phone.id + '\n');
+          JS
+            then exit 0; fi
+            if [[ "$attempt" != 4 ]]; then sleep 15; fi
+          done
+          echo "::error::Xcode listed no available iPhone simulator for BrowserProbe"
+          exit 1
       - name: Verify the iPhone simulator can run WebKit
         if: matrix.platform == 'ios'
         working-directory: qa/apple/preflight
@@ -64,12 +83,12 @@ jobs:
         shell: bash
         run: |
           xcodebuild test -scheme BrowserProbe \
-            -destination "platform=iOS Simulator,name=$IOS_QA_DEVICE,OS=latest" \
+            -destination "platform=iOS Simulator,id=$IOS_QA_UDID" \
             -parallel-testing-enabled NO -maximum-concurrent-test-simulator-destinations 1 \
             | tee "$RUNNER_TEMP/browser-probe.log"
           device=$(sed -nE 's/.*BROWSER_PROBE_UDID=([0-9A-Fa-f-]{36}).*/\1/p' "$RUNNER_TEMP/browser-probe.log" | sort -u)
           [[ "$device" =~ ^[0-9A-Fa-f-]{36}$ ]] || { echo "Missing or ambiguous simulator ID"; exit 1; }
-          echo "IOS_QA_UDID=$device" >> "$GITHUB_ENV"
+          [[ "$device" == "$IOS_QA_UDID" ]] || { echo "Unexpected simulator ID"; exit 1; }
       - name: Check first visit and draft recovery
         id: journey
         run: node qa/apple/safari.mjs ${{ matrix.platform }}

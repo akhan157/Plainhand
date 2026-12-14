@@ -28,7 +28,9 @@ The iPhone job uses the [macOS 26 image](https://github.com/actions/runner-image
 after SafariDriver timed out twice on Xcode 16.4 in [run 49172929832](https://github.com/akhan157/Plainhand/actions/runs/49172929832).
 The [macOS 26 retry](https://github.com/akhan157/Plainhand/actions/runs/49174259945)
 also timed out before any Plainhand checks ran. The workflow now runs a
-Swift package test on an iPhone 17 simulator with parallel clones disabled.
+Swift package test with parallel clones disabled. It checks the scheme's
+available destinations up to four times, prefers iPhone 17 and otherwise
+uses an available iPhone simulator. A placeholder cannot satisfy the check.
 It verifies JavaScript execution in a WKWebView before SafariDriver requests
 the exact simulator UUID reported by XCTest. The [first successful WebKit probe](https://github.com/akhan157/Plainhand/actions/runs/49174918700)
 took 376 seconds, and both Safari connections timed out. The job allows
