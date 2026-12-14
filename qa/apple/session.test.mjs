@@ -329,6 +329,11 @@ test('native contact observer keeps a delivered gesture and rejects stale docume
   await read('/qa-contact/1/down-other');
   await read('/qa-contact/1/ready-other');
   assert.equal(await read('/qa-contact'), 'down');
+  for (const kind of ['pointerup', 'touchend', 'pointercancel', 'touchcancel']) {
+    await read('/qa-contact/1/' + kind + '-start');
+    await read('/qa-contact/1/ready-other');
+    assert.equal(await read('/qa-contact'), kind);
+  }
   await read('/qa-contact/1/click-start');
   assert.equal(await read('/qa-contact'), 'click');
   await read('/');

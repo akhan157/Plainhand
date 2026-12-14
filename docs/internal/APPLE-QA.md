@@ -26,8 +26,8 @@ the link or button accessibility role across Safari tabs. If Safari
 still shows the link after eight seconds it can tap that link once more.
 The link opens the bare app URL. Only requests for that URL count toward
 the reload check. On the disposable server only, a passive observer in
-the early theme script reports readiness and the first trusted contact
-and click to loopback. It reports only event categories and whether the
+the early theme script reports readiness, trusted contact, release,
+cancellation and click events to loopback. It reports only event categories and whether the
 target was the primary setup button. It never reads field values.
 XCTest allows one more tap on the unchanged first-job button only when
 the dialog is absent and the current page reported readiness without a

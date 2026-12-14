@@ -19,7 +19,7 @@ export function installTouchStart(server, onServed = () => {}) {
       res.writeHead(200, { 'Cache-Control': 'no-store', 'Content-Type': 'text/plain' });
       return res.end(contact);
     }
-    const signal = /^\/qa-contact\/(\d+)\/(ready|down|click)-(start|other)$/.exec(req.url);
+    const signal = /^\/qa-contact\/(\d+)\/(ready|down|pointerup|touchend|pointercancel|touchcancel|click)-(start|other)$/.exec(req.url);
     if (signal) {
       if (Number(signal[1]) === documentId) {
         const [, , event, target] = signal;
@@ -54,14 +54,17 @@ export function installTouchStart(server, onServed = () => {}) {
 }
 
 function observeContact(id) {
-  const report = (kind, target) => {
-    const start = target?.closest?.('.setup-start button.primary');
+  const report = (kind, start = false) => {
     fetch('/qa-contact/' + id + '/' + kind + '-' + (start ? 'start' : 'other'),
       { cache: 'no-store', keepalive: true }).catch(() => {});
   };
-  for (const type of ['pointerdown', 'touchstart', 'click']) {
+  for (const type of ['pointerdown', 'touchstart', 'pointerup', 'touchend', 'pointercancel', 'touchcancel', 'click']) {
     addEventListener(type, event => {
-      if (event.isTrusted) report(type === 'click' ? 'click' : 'down', event.target);
+      if (!event.isTrusted) return;
+      const kind = type === 'pointerdown' || type === 'touchstart' ? 'down' : type;
+      const start = Boolean(event.target?.closest?.('.setup-start button.primary'));
+      // Keep diagnostic requests out of the tap's critical path.
+      setTimeout(() => report(kind, start), 500);
     }, { capture: true, passive: true, once: true });
   }
   report('ready');
