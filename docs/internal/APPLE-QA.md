@@ -26,7 +26,10 @@ the link or button accessibility role across Safari tabs. If Safari
 still shows the link after eight seconds it can tap that link once more.
 The link opens the bare app URL. Only requests for that URL count toward
 the reload check. XCTest uses native `typeText`, checks the exact
-name, taps Reload, reopens the dialog and checks the name again. The
+name, reloads the same tab with the draft open, reopens the dialog and
+checks the name again. When Safari hides its Reload button, XCTest sends
+Command-R. Both paths require the original field to disappear and Home
+to return before reopening the dialog. The
 runner requires two document requests, a matching simulator ID and zero
 jobs. XCTest launches Safari before SafariDriver starts. After a successful
 preflight, both journeys run independently and both must pass.

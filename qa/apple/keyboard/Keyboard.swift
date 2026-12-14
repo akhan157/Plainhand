@@ -99,10 +99,19 @@ final class KeyboardTests: XCTestCase {
         }
         XCTAssertEqual(name.value as? String, expected)
         print("KEYBOARD_ENTRY_OK")
-        let reload = safari.buttons.matching(NSPredicate(format: "label BEGINSWITH[c] 'Reload'")).firstMatch
-        XCTAssertTrue(reload.waitForExistence(timeout: 10))
-        reload.tap()
-        XCTAssertTrue(name.waitForNonExistence(timeout: 15))
+        // Safari can hide Reload in the compact toolbar while editing.
+        // Use the browser shortcut with the draft still open in the same tab.
+        let reload = safari.buttons.matching(NSPredicate(format:
+            "label BEGINSWITH[c] 'Reload' OR identifier == 'ReloadButton'")).firstMatch
+        if reload.waitForExistence(timeout: 3) && reload.isHittable {
+            print("Reloading with Safari toolbar")
+            reload.tap()
+        } else {
+            print("Reloading with Safari Command-R")
+            safari.typeKey("r", modifierFlags: .command)
+        }
+        XCTAssertTrue(name.waitForNonExistence(timeout: 30), "Safari did not leave the original draft")
+        XCTAssertTrue(start.waitForExistence(timeout: 45), "Reload did not return to Home")
         let restored = try openNameField()
         XCTAssertEqual(restored.value as? String, expected)
         print("KEYBOARD_RELOAD_OK=\(device)")
