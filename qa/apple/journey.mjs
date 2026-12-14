@@ -21,10 +21,11 @@ export async function journey(browser, mobile, evidence) {
     await browser.go(base + '/');
     await browser.button('Try one job now');
     await browser.fill('#ft-name', 'Alex Example');
+    assert.equal(await browser.value('#ft-name'), 'Alex Example', 'Name entry failed before reload');
     await checkLayout('First job dialog');
     await browser.reload();
     await browser.button('Try one job now');
-    assert.equal(await browser.value('#ft-name'), 'Alex Example');
+    assert.equal(await browser.value('#ft-name'), 'Alex Example', 'Entered name was lost after reload');
     evidence.push('Draft after reload');
     await browser.button('Close dialog');
     await browser.go(base + '/#workspace');

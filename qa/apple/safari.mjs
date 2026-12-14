@@ -39,9 +39,16 @@ try {
   evidence.result = 'failed';
   const locate = async by => driver.wait(until.elementIsVisible(await driver.wait(until.elementLocated(by), 15000)), 15000);
   const visible = selector => locate(By.css(selector));
+  const hasDraft = () => driver.executeScript(() =>
+    !!JSON.parse(sessionStorage.getItem('plainhand:session'))?.drafts?.['fast-track']?.name
+  );
   await journey({
     go: url => driver.get(url),
-    reload: () => driver.navigate().refresh(),
+    reload: async () => {
+      evidence.draftBeforeReload = await hasDraft();
+      await driver.navigate().refresh();
+      evidence.draftAfterReload = await hasDraft();
+    },
     button: async name => {
       const by = By.xpath(`//button[normalize-space(.)="${name}" or @aria-label="${name}"]`);
       const button = await locate(by);
@@ -75,8 +82,22 @@ try {
       }
       await button.click();
     },
-    fill: async (selector, text) => (await visible(selector)).sendKeys(text),
-    value: async selector => (await visible(selector)).getAttribute('value'),
+    fill: async (selector, text) => {
+      const input = await visible(selector);
+      if (mobile) {
+        // Programmatic autofocus alone may leave the iOS keyboard inactive.
+        if (!(await driver.executeScript(buttonTarget, input)).ready) {
+          await driver.executeScript(centerButton, input);
+        }
+        await tapAt(driver, await driver.executeScript(buttonTarget, input), evidence.touchOffset);
+        await driver.wait(() => driver.executeScript(el => document.activeElement === el, input),
+          15000, 'Waiting for input focus after native touch');
+      }
+      await input.sendKeys(text);
+      await driver.wait(() => driver.executeScript((el, expected) => el.value === expected, input, text),
+        15000, 'Waiting for Safari to enter the full name before reload');
+    },
+    value: async selector => driver.executeScript(el => el.value, await visible(selector)),
     visible,
     hidden: selector => driver.wait(async () => !(await driver.findElements(By.css(selector))).length, 15000),
     evaluate: fn => driver.executeScript(fn),
