@@ -20,6 +20,12 @@ export async function journey(browser, mobile, evidence) {
     };
     await browser.go(base + '/');
     await browser.button('Try one job now');
+    // Verify the field order and label used by the native accessibility query.
+    assert.equal(await browser.evaluate(() => {
+      const first = document.querySelector('[role="dialog"] input[type="text"]');
+      return first?.id === 'ft-name' && first.labels[0]?.textContent.trim() === 'Full name' &&
+        !first.placeholder;
+    }), true, 'Expected the labeled name field first in the dialog');
     await browser.fill('#ft-name', 'Alex Example');
     assert.equal(await browser.value('#ft-name'), 'Alex Example', 'Name entry failed before reload');
     await checkLayout('First job dialog');

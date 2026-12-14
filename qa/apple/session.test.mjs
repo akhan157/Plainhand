@@ -191,3 +191,29 @@ test('only a completely dropped touch on the unchanged guide can use element cli
   assert.equal(canUseElementClick('Done', timeout, [], target, target), false);
   assert.equal(canUseElementClick(guide, new Error(), [], target, target), false);
 });
+
+test('guide uses a bounded native swipe only while below the visible area', async () => {
+  const { revealGuide } = await import('./touch.mjs');
+  for (const points of [[350], [850, 450], [850, 850]]) {
+    const commands = [];
+    let index = 0;
+    const driver = {
+      executeScript: async () => {
+        const y = points[index++];
+        return { y, height: 700, x: 330, scroll: 850 - y };
+      },
+      actions: () => new Actions({ execute: command => commands.push(command) }),
+      sleep: async () => {},
+    };
+    const positions = await revealGuide(driver, {});
+    assert.equal(positions.length, points.length);
+    assert.equal(commands.length, points.length === 1 ? 0 : 2);
+    if (commands.length) {
+      const [finger] = commands[0].getParameters().actions;
+      assert.equal(finger.parameters.pointerType, 'touch');
+      assert.deepEqual(finger.actions.map(a => a.type), ['pointerMove', 'pointerDown', 'pointerMove', 'pointerUp']);
+      assert.ok(finger.actions[0].y > finger.actions[2].y);
+      assert.equal(commands[1].getName(), 'clearActions');
+    }
+  }
+});

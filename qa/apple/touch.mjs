@@ -141,3 +141,30 @@ export function canUseElementClick(name, error, events, current, original) {
     Array.isArray(events) && events.length === 0 && current.ready &&
     current.x === original.x && current.y === original.y;
 }
+
+// SafariDriver lost both touch and Element Click after programmatic page
+// scrolling. Move the actual viewport with a finger before tapping the guide.
+export async function revealGuide(driver, button) {
+  const positions = [];
+  for (let i = 0; i < 6; i++) {
+    const point = await driver.executeScript(el => {
+      const v = window.visualViewport;
+      const rect = el.getBoundingClientRect();
+      return { y: rect.top + rect.height / 2 - v.offsetTop, height: v.height,
+        x: Math.round(v.width * 0.85), scroll: window.scrollY };
+    }, button);
+    positions.push(point);
+    if (point.y < point.height - 90 || positions.at(-2)?.scroll === point.scroll) break;
+    const finger = new Pointer('scroll', Pointer.Type.TOUCH);
+    const actions = driver.actions();
+    const move = (fraction, duration) => finger.move({ origin: Origin.VIEWPORT,
+      x: point.x, y: Math.round(point.height * fraction), duration });
+    try {
+      await actions.insert(finger, move(0.75, 0), finger.press(), move(0.35, 550), finger.release()).perform();
+    } finally {
+      await actions.clear();
+    }
+    await driver.sleep(600);
+  }
+  return positions;
+}

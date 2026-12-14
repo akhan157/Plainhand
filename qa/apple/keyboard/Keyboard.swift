@@ -16,10 +16,30 @@ final class KeyboardTests: XCTestCase {
         safari.open(try XCTUnwrap(URL(string: "http://127.0.0.1:\(port)/")))
         let page = safari.webViews.firstMatch
         let start = page.buttons["Try one job now"].firstMatch
-        XCTAssertTrue(start.waitForExistence(timeout: 45))
-        start.tap()
-        let name = page.textFields.matching(NSPredicate(format: "label CONTAINS[c] %@", "Full name")).firstMatch
-        XCTAssertTrue(name.waitForExistence(timeout: 15))
+        @MainActor
+        func openNameField() throws -> XCUIElement {
+            XCTAssertTrue(start.waitForExistence(timeout: 45))
+            start.tap()
+            let close = page.buttons["Close dialog"].firstMatch
+            guard close.waitForExistence(timeout: 20) else {
+                print("Dialog did not open. Web buttons: \(page.buttons.allElementsBoundByIndex.map { $0.label })")
+                throw NSError(domain: "KeyboardDialog", code: 1)
+            }
+            // Mobile Safari may expose the HTML label as adjacent static text.
+            // Match the DOM identifier too, then use the verified first-field
+            // layout only if the label exists separately and the field is unnamed.
+            let named = page.textFields.matching(NSPredicate(format:
+                "identifier == 'ft-name' OR label CONTAINS[c] 'Full name'")).firstMatch
+            if named.waitForExistence(timeout: 3) { return named }
+            let fields = page.textFields.allElementsBoundByIndex
+            print("Web field identifiers and labels: \(fields.map { [$0.identifier, $0.label] })")
+            let first = try XCTUnwrap(fields.first)
+            XCTAssertTrue(page.staticTexts.matching(NSPredicate(format:
+                "label CONTAINS[c] 'Full name'")).firstMatch.exists)
+            XCTAssertTrue(first.label.isEmpty && (first.placeholderValue ?? "").isEmpty)
+            return first
+        }
+        let name = try openNameField()
         let expected = "Alex Example"
         XCTAssertNotEqual(name.value as? String, expected)
         name.tap()
@@ -30,10 +50,8 @@ final class KeyboardTests: XCTestCase {
         XCTAssertTrue(reload.waitForExistence(timeout: 10))
         reload.tap()
         XCTAssertTrue(name.waitForNonExistence(timeout: 15))
-        XCTAssertTrue(start.waitForExistence(timeout: 15))
-        start.tap()
-        XCTAssertTrue(name.waitForExistence(timeout: 15))
-        XCTAssertEqual(name.value as? String, expected)
+        let restored = try openNameField()
+        XCTAssertEqual(restored.value as? String, expected)
         print("KEYBOARD_RELOAD_OK=\(device)")
     }
 }

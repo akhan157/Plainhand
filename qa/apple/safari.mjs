@@ -5,7 +5,7 @@ import safari from 'selenium-webdriver/safari.js';
 import { writeFile } from 'node:fs/promises';
 import { openSafariSession, simulatorId } from './session.mjs';
 import { centerButton, buttonTarget } from './mobile-button.mjs';
-import { calibrateTouch, canUseElementClick, tapAt, typeFocused } from './touch.mjs';
+import { calibrateTouch, canUseElementClick, revealGuide, tapAt, typeFocused } from './touch.mjs';
 import { journey } from './journey.mjs';
 
 const target = process.argv[2];
@@ -55,6 +55,9 @@ try {
       const button = await locate(by);
       if (mobile) {
         evidence.lastButton = name;
+        if (name === 'Add to iPhone Home Screen') {
+          evidence.guideScroll = await revealGuide(driver, button);
+        }
         if (!(await driver.executeScript(buttonTarget, button)).ready) {
           await driver.executeScript(centerButton, button);
         }
