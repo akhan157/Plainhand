@@ -23,6 +23,14 @@ jobs:
         with:
           distribution: temurin
           java-version: '21'
+          # Reuse Gradle downloads across PR updates. Capacitor's Android
+          # dependencies also change when the mobile npm lockfile changes.
+          cache: gradle
+          cache-dependency-path: |
+            mobile/android/**/*.gradle
+            mobile/android/gradle.properties
+            mobile/android/gradle/wrapper/gradle-wrapper.properties
+            mobile/package-lock.json
       - run: npm ci
       - run: npm ci --prefix mobile
       - name: Audit app dependencies
