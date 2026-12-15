@@ -70,7 +70,9 @@ jobs:
           name: desktop-windows-UNSIGNED-test-only
           path: desktop/dist/*.exe
   macos:
-    runs-on: macos-15
+    # GitHub twice abandoned this job before assigning an arm64 runner.
+    # Both pools build and verify the universal app. Smoke runs natively.
+    runs-on: ${{ github.run_attempt == 1 && 'macos-15-intel' || 'macos-15' }}
     timeout-minutes: 35
     steps:
       - uses: actions/checkout@v6
