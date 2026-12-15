@@ -3,7 +3,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 case "${1:-}" in
-  test) options=(-c.mac.identity=- -c.mac.hardenedRuntime=false -c.mac.notarize=false) ;;
+  test) options=(-c.mac.identity=null -c.mac.hardenedRuntime=false -c.mac.notarize=false) ;;
   release)
     : "${CSC_LINK:?}" "${CSC_KEY_PASSWORD:?}" "${APPLE_ID:?}" "${APPLE_TEAM_ID:?}" "${APPLE_APP_SPECIFIC_PASSWORD:?}"
     node scripts/check-version.cjs
@@ -17,6 +17,13 @@ app=dist/mac-universal/Plainhand.app
 node_modules/.bin/electron-builder --mac zip --universal --publish never -c.mac.icon=assets/icon.png "${options[@]}"
 test -s "$app/Contents/Resources/app-update.yml"
 test -s "dist/$name.zip"
+# Electron Builder skips signing on pull requests. Sign only the local
+# smoke-test bundle, without a certificate or access to release credentials.
+if [[ $1 == test ]]; then
+  codesign --force --deep --sign - --timestamp=none "$app"
+  info=$(codesign -dv --verbose=4 "$app" 2>&1)
+  grep -Fxq 'Signature=adhoc' <<<"$info"
+fi
 codesign --verify --deep --strict "$app"
 lipo -verify_arch arm64 x86_64 "$app/Contents/MacOS/Plainhand"
 if [[ $1 == release ]]; then
