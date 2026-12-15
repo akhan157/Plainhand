@@ -25,7 +25,7 @@ if [[ $1 == test ]]; then
   grep -Fxq 'Signature=adhoc' <<<"$info"
 fi
 codesign --verify --deep --strict "$app"
-lipo -verify_arch arm64 x86_64 "$app/Contents/MacOS/Plainhand"
+lipo "$app/Contents/MacOS/Plainhand" -verify_arch arm64 x86_64
 if [[ $1 == release ]]; then
   info=$(codesign -dv --verbose=4 "$app" 2>&1)
   grep -q '^Authority=Developer ID Application:' <<<"$info"
