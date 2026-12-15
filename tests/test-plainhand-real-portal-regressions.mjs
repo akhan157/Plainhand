@@ -2,7 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { chromium, firefox } from 'playwright';
-import { readFile, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { readFile, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { ApplicationBrowser, defaultFieldAnswers, verifyJob, browserObservation, fieldsOn, titleMatches, canonicalChoice, plannedAnswer, redirectedPosting } from '../plainhand/jobs.mjs';
@@ -834,21 +834,41 @@ const WORKDAY_REVIEW = `<!doctype html><title>Acme Careers</title>
 for (const engine of process.env.PLAINHAND_CROSS_BROWSER === '1' ? [chromium, firefox] : [chromium]) {
   test(`Workday fixture in ${engine.name()}: sign-in, profile, experience and manual decisions through unsent review`, async t => {
     const root = await mkdtemp(path.join(tmpdir(), 'plainhand-workday-review-'));
-    let signedIn = false;
-    const { runtime, requests } = await workdayRuntime({ engine, fixturePage: () => signedIn ? WORKDAY_REVIEW : WORKDAY_SIGN_IN });
+    const accounts = new Set();
+    const registration = WORKDAY_SIGN_IN + `
+      <button type="button" id="register">Create local test account</button>
+      <script>
+        document.querySelector('#register').onclick = async () => {
+          const email = document.querySelector('#wd-email');
+          if (email.value && email.checkValidity() && await window.registerFixture(email.value)) {
+            location.reload();
+          }
+        };
+      </script>`;
+    const { runtime, requests } = await workdayRuntime({
+      engine, fixturePage: () => accounts.has(dana.email) ? WORKDAY_REVIEW : registration,
+    });
     t.after(async () => { await runtime.closeAll(); await rm(root, { recursive: true, force: true }); });
     const job = { id: 'wd-review', url: WORKDAY_APPLY + '/applyManually' };
     const pdf = path.join(root, 'fictional-resume.pdf');
-    await writeFile(pdf, '%PDF-1.4\nFictional resume\n%%EOF');
+    const { textPdf } = await import('./helpers/hosted-onboarding.mjs');
+    await writeFile(pdf, textPdf({ text: 'Dana Whitfield - Customer Success Manager - Fictional QA resume' }));
     await runtime.open(job, true);
     const { page } = runtime.sessions.get(job.id);
     assert.equal((await runtime.status(job.id)).state, 'login');
     await assert.rejects(runtime.fill(job, {}, pdf));
     assert.deepEqual(await page.locator('input').evaluateAll(nodes => nodes.map(n => n.value)), ['', '']);
 
-    // Simulate a successful sign-in response entirely within the fixture.
-    signedIn = true;
-    await page.reload();
+    // The test person registers locally. No identity provider or employer is contacted.
+    await page.exposeFunction('registerFixture', email => {
+      if (email !== dana.email || accounts.has(email)) return false;
+      accounts.add(email);
+      return true;
+    });
+    await page.locator('#wd-email').fill(dana.email);
+    await page.locator('#register').click();
+    await page.locator('h2').waitFor({ timeout: 5000 });
+    assert.deepEqual([...accounts], [dana.email]);
     assert.equal(await page.locator('h2').innerText(), 'My Information');
     const advance = async expected => {
       const result = await runtime.advance(job);
@@ -882,7 +902,8 @@ for (const engine of process.env.PLAINHAND_CROSS_BROWSER === '1' ? [chromium, fi
       await advance(next);
     }
     assert.equal((await runtime.status(job.id)).state, 'review');
-    assert.deepEqual(await page.locator('form p').allTextContents(), [
+    const review = await page.locator('form p').allTextContents();
+    assert.deepEqual(review, [
       'United States of America', 'Dana', 'Whitfield', dana.email, dana.phone,
       'Customer Success Manager', path.basename(pdf), 'No', 'Decline to answer', 'Decline to answer',
     ]);
@@ -891,5 +912,32 @@ for (const engine of process.env.PLAINHAND_CROSS_BROWSER === '1' ? [chromium, fi
     assert.equal(await page.evaluate(() => window.submissions), 0);
     assert.equal(await page.evaluate(() => window.submitClicks), 0);
     assert.deepEqual(requests.map(r => r.method), ['GET', 'GET']);
+    if (process.env.PLAINHAND_WORKDAY_REVIEW === '1' && engine === firefox) {
+      const out = path.resolve('output/workday-fixture');
+      await mkdir(out, { recursive: true });
+      const labels = ['Country', 'First name', 'Last name', 'Email', 'Phone', 'Job title',
+        'Résumé', 'Sponsorship needed', 'Gender', 'Disability status'];
+      const rows = review.map((value, i) => {
+        const safe = value.replaceAll('&', '&amp;').replaceAll('<', '&lt;');
+        const content = i === 6 ? `<a href="fictional-resume.pdf">${safe}</a>` : safe;
+        return `<tr><th scope="row">${labels[i]}</th><td>${content}</td></tr>`;
+      });
+      await writeFile(path.join(out, 'review.html'), `<!doctype html><html lang="en">
+        <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+        <title>Plainhand QA · Workday simulation · Review</title>
+        <style>
+          body{font:16px/1.5 system-ui;color:#192d39;background:#f4f7f8;margin:4vh auto;padding:0 5%;max-width:720px}
+          header{color:#136357;font-weight:700}h1{margin:12px 0 0}p{margin:6px 0 20px}
+          table{border-collapse:collapse;width:100%;background:white}
+          th,td{padding:10px 14px;text-align:left;border-bottom:1px solid #dce4e7;overflow-wrap:anywhere}
+          th{width:40%;font-weight:500;color:#435867}a{color:#00655a}footer{margin:18px 0}
+        </style>
+        <header>Plainhand QA · Local Workday simulation · Step 7 of 7</header>
+        <h1>Application review</h1><p>Fictional candidate · Firefox test · No employer received this information.</p>
+        <table>${rows.join('')}</table>
+        <footer><strong>Stopped before submission.</strong> The test simulated the candidate’s last three choices.
+        Plainhand left those fields blank for the candidate. This copy is read-only.</footer></html>`);
+      await writeFile(path.join(out, path.basename(pdf)), await readFile(pdf));
+    }
   });
 }
