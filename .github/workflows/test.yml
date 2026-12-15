@@ -11,10 +11,13 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: plainhand-tests-${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
-  test:
+  core:
     runs-on: ubuntu-latest
-    # Allow 50 minutes for serial coverage plus setup, Go, benchmarks and artifact upload.
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v6
@@ -28,6 +31,8 @@ jobs:
       - uses: actions/setup-go@v6
         with:
           go-version: '1.26'
+      - name: Check manual submission boundary before installing dependencies
+        run: node --test tests/test-indeed-boundary.mjs
       - run: npm ci
       - name: Cache dependencies for the offline release proof
         run: |
@@ -43,8 +48,7 @@ jobs:
           npm audit --prefix desktop --omit=dev --audit-level=high
           npm audit --prefix desktop/runtime --omit=dev --audit-level=high
       # Browser recovery runs on all three engines. PDF import tests use pdftotext.
-      - id: setup-tools
-        run: |
+      - run: |
           bash scripts/ci-install-browsers.sh chromium firefox webkit
           sudo apt-get install -y --no-install-recommends poppler-utils xvfb
       - name: Run core regression suite
@@ -52,14 +56,46 @@ jobs:
         env:
           PLAINHAND_CROSS_BROWSER: '1'
           QA_SELFTEST_QUICK: '1'
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: core-evidence
+          path: output/verification-*
+
+  benchmarks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+          cache: npm
+      - uses: actions/setup-go@v6
+        with:
+          go-version: '1.26'
+      - run: npm ci
+      - run: |
+          bash scripts/ci-install-browsers.sh chromium firefox webkit
+          sudo apt-get install -y --no-install-recommends poppler-utils xvfb
       - name: Run controlled benchmarks
-        if: ${{ !cancelled() && steps.setup-tools.outcome == 'success' }}
         run: npm run benchmark:suite -- --lane benchmarks
       - uses: actions/upload-artifact@v4
         if: ${{ !cancelled() }}
         with:
-          name: core-and-benchmark-evidence
+          name: benchmark-evidence
           path: output/verification-*
+
+  # Retain the required check even when a prerequisite fails or is skipped.
+  test:
+    needs: [core, benchmarks]
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - run: test "${{ needs.core.result }}" = success && test "${{ needs.benchmarks.result }}" = success
 
   # Fast deterministic QA gates (docs/QA-SYSTEM.md): the messy-input corpus with its
   # resume, portal and extension invariants (Layer 1) and the UX/copy critic at desktop,
@@ -99,6 +135,15 @@ jobs:
       - uses: actions/checkout@v6
         with:
           fetch-depth: 0
+      - name: Record scope prediction without skipping checks
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          prediction=full
+          if [ -n "$BASE_SHA" ] && git diff --quiet "$BASE_SHA"...HEAD -- . ':(exclude)docs/**'; then
+            prediction=docs-only
+          fi
+          echo "Shadow scope $prediction, tree $(git rev-parse 'HEAD^{tree}')" >> "$GITHUB_STEP_SUMMARY"
       - id: detect
         env:
           EVENT_NAME: ${{ github.event_name }}

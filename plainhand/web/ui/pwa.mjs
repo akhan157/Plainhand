@@ -175,7 +175,7 @@ export function IosInstallDialog() {
       <li><span class="step-no" aria-hidden="true">2</span><div><strong>Choose “Add to Home Screen”</strong><p>Scroll the action list and tap <strong>Add to Home Screen</strong>, then tap <strong>Add</strong>.</p></div></li>
       <li><span class="step-no" aria-hidden="true">3</span><div><strong>Open from your Home Screen</strong><p>Plainhand opens full-screen with your saved session, light or dark theme, and quick bottom navigation.</p></div></li>
     </ol>
-    <p class="muted-text">A native iPhone app (.ipa) is deferred for later. The web app works on iPhone and Android today without an App Store install.</p>
+    <p class="muted-text">Plainhand works in your iPhone or Android browser today without an App Store install.</p>
     <div class="dialog-actions"><${Button} class="primary" data-autofocus onClick=${closeDialog}>Done</${Button}></div>
   </${Dialog}>`;
 }
@@ -210,7 +210,7 @@ function AndroidUpdatesCard({ updates }) {
   </${Card}>`;
 }
 
-export function MobileAppCard({ cloud = false } = {}) {
+export function MobileAppCard({ cloud = false, hasRemote = !cloud } = {}) {
   const pwa = usePwa();
   const { platform, canInstall, installed } = pwa;
   const cap = globalThis.Capacitor;
@@ -218,26 +218,26 @@ export function MobileAppCard({ cloud = false } = {}) {
     return html`<${AndroidUpdatesCard} updates=${cap.Plugins.AndroidUpdates} />`;
   }
   return html`<${Card} title="Use on your phone (iPhone & Android)" icon="smartphone" id="mobile-app-title"
-    subtitle="Install Plainhand as a web app (PWA) or use it in your mobile browser. A native iPhone app (.ipa) is deferred for a later release."
+    subtitle="Add Plainhand to your phone’s home screen or open it in your mobile browser."
     actions=${installed ? html`<${Pill} tone="success" icon="checkCircle">Installed as app</${Pill}>` : null}>
     ${installed ? html`<${Notice} tone="success">You’re running Plainhand in standalone app mode. Your workspace stays synced with your browser session.</${Notice}>` : null}
     ${canInstall ? html`<div class="action-row"><${Button} class="primary" icon="download" onClick=${promptInstall}>Install Plainhand app</${Button}></div>` : null}
     ${!installed && platform.ios ? html`<div class="action-row"><${Button} class="primary" icon="share" onClick=${() => openDialog({ type: 'ios-install' })}>Add to iPhone Home Screen</${Button}></div>` : null}
     <div class="mobile-platforms">
       <div class="mobile-platform">
-        <h3>iPhone & iPad (Safari PWA)</h3>
-        <p class="muted-text">Open ${cloud ? 'this website' : 'your self-hosted Plainhand website or Vercel remote dashboard'} in Safari, tap <strong>Share</strong>, then choose <strong>Add to Home Screen</strong>. Plainhand opens full-screen with safe-area layout and quick bottom tabs.</p>
+        <h3>iPhone & iPad (Safari)</h3>
+        <p class="muted-text">Open ${cloud ? 'this website' : 'your Plainhand link'} in Safari, tap <strong>Share</strong>, then choose <strong>Add to Home Screen</strong>. Plainhand opens full-screen with quick bottom tabs.</p>
       </div>
       <div class="mobile-platform">
-        <h3>Android (Chrome & Edge PWA)</h3>
+        <h3>Android (Chrome & Edge)</h3>
         <p class="muted-text">Tap <strong>Install app</strong> in your browser menu (or use the install button here when available). Once installed, you can share job links from Chrome, LinkedIn or Indeed directly to Plainhand via Android’s Share menu.</p>
       </div>
     </div>
     <ul class="check-list compact">
       <li class="done"><${Icon} name="checkCircle" />Works on phone: review packets, approve drafts, track statuses, log interviews, copy answers and check follow-ups.</li>
       <li><${Icon} name="info" />Needs a computer: initial AI connector setup and browser form autofill.</li>
-      <li><${Icon} name="shield" />Privacy: offline shell caching stores only public interface files, never your resume, workspace data or session tokens.</li>
+      <li><${Icon} name="shield" />Privacy: offline caching stores only public interface files, never your resume, workspace data or session tokens.</li>
     </ul>
-    ${!cloud ? html`<p class="muted-text">Running locally on <code>127.0.0.1</code>? Use <strong>Open from anywhere</strong> below for a read-only mobile dashboard PWA, or deploy your own website (see <code>docs/SELF-HOSTING.md</code>) for full mobile review and tracking.</p>` : null}
+    ${!cloud && hasRemote ? html`<p class="muted-text">Using Plainhand on this computer? Use <strong>Open from anywhere</strong> below to check your dashboard from your phone.</p>` : null}
   </${Card}>`;
 }

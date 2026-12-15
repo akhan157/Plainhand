@@ -532,7 +532,7 @@ export function WorkspacePage() {
         <small>Follow system tracks your device, including changes while Plainhand is open.</small></div>
     </${Card}>
     <${UpdatesCard} desktop=${state.desktop} />
-    <${MobileAppCard} cloud=${false} />
+    <${MobileAppCard} cloud=${false} hasRemote=${!state.demo} />
     <${RoleOrderCard} />
     <${AutonomyCard} />
     <${RemoteCard} />

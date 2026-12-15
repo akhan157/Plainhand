@@ -29,8 +29,50 @@ async function findCachedFirefox() {
   return null;
 }
 
+async function findWebKitLibDir() {
+  if (process.platform !== 'linux') return null;
+  const candidates = [
+    process.env.PLAINHAND_WEBKIT_LIB_DIR,
+    path.join(homedir(), '.local', 'lib', 'playwright-webkit-libs'),
+  ].filter(Boolean);
+  for (const dir of candidates) {
+    try {
+      await fs.access(path.join(dir, 'libicudata.so.74'));
+      return dir;
+    } catch {}
+  }
+  return null;
+}
+
 async function launchBrowser(kind) {
-  if (kind === 'webkit') return webkit.launch({ headless: true });
+  if (kind === 'webkit') {
+    try {
+      return await webkit.launch({ headless: true });
+    } catch (err) {
+      const libDir = await findWebKitLibDir();
+      if (!libDir) throw err;
+      const wpeDir = path.join(path.dirname(webkit.executablePath()), 'minibrowser-wpe');
+      const miniBrowserBin = path.join(wpeDir, 'bin', 'MiniBrowser');
+      await fs.access(miniBrowserBin);
+      const ldParts = [
+        path.join(wpeDir, 'lib'),
+        path.join(wpeDir, 'sys', 'lib'),
+        libDir,
+      ];
+      return webkit.launch({
+        headless: true,
+        executablePath: miniBrowserBin,
+        env: {
+          ...process.env,
+          WEBKIT_EXEC_PATH: path.join(wpeDir, 'bin'),
+          WEBKIT_INJECTED_BUNDLE_PATH: path.join(wpeDir, 'lib'),
+          WEBKIT_INSPECTOR_RESOURCES_PATH: path.join(wpeDir, 'share'),
+          WEBKIT_FORCE_COMPLEX_TEXT: '1',
+          LD_LIBRARY_PATH: ldParts.join(':'),
+        },
+      });
+    }
+  }
   if (kind === 'chromium') return chromium.launch({ headless: true });
   if (kind === 'firefox') {
     try {

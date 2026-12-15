@@ -14,8 +14,7 @@ Every human-facing prose item must go through `/humanizer` using the full
 draft→audit→final process. This includes CV summaries, cover letters, portal
 answers, and recruiter-facing free text. The user receives only the final version.
 
-When switching between Antigravity and Claude Code, first read
-`SESSION_NOTES.md` (the shared chronological memory bank).
+When switching agents, reconcile the current checkout with `WORKFLOW.md` and the relevant tracker or draft record. Read `SESSION_NOTES.md` only if present.
 
 ## Platform integrations
 

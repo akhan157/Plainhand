@@ -75,6 +75,6 @@ export function Inbox() {
   return html`<${Card} title="Emails about your applications" icon="inbox" id="inbox-title" subtitle="Paste a reply from an employer. Plainhand proposes what it changes, quotes the email, and waits for you."
     actions=${!open ? html`<${Button} class="small" icon="plus" onClick=${() => setOpen(true)}>Paste an email</${Button}>` : null}>
     ${open ? html`<${PasteForm} onDone=${() => setOpen(false)} />` : null}
-    ${items.length ? html`<ul class="fu-list">${items.map(item => html`<li key=${item.id}><${Item} item=${item} /></li>`)}</ul>` : !open ? html`<p class="muted-text">Nothing waiting. An email can also arrive from your own agent through the Plainhand MCP server.</p>` : null}
+    ${items.length ? html`<ul class="fu-list">${items.map(item => html`<li key=${item.id}><${Item} item=${item} /></li>`)}</ul>` : !open ? html`<p class="muted-text">Nothing waiting. You can paste an employer email above, or let your connected AI pass updates along.</p>` : null}
   </${Card}>`;
 }
