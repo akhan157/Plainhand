@@ -13,10 +13,25 @@ on:
         default: false
         type: boolean
     secrets:
+      MAC_CERTIFICATE_BASE64:
+        required: false
+      MAC_CERTIFICATE_PASSWORD:
+        required: false
+      APPLE_TEAM_ID:
+        required: false
+      APPLE_ID:
+        required: false
+      APPLE_APP_SPECIFIC_PASSWORD:
+        required: false
       SIGNPATH_API_TOKEN:
         required: false
   workflow_dispatch:
     inputs:
+      platform:
+        description: Publish a single platform when adding assets to an existing release
+        type: choice
+        options: [all, linux, windows, mac]
+        default: all
       tag:
         description: Existing version tag and GitHub Release (e.g. v1.1.1)
         required: true
@@ -61,6 +76,7 @@ jobs:
           fi
           echo "commit=$commit" >> "$GITHUB_OUTPUT"
   linux:
+    if: "!inputs.platform || inputs.platform == 'all' || inputs.platform == 'linux'"
     needs: source
     runs-on: ubuntu-latest
     steps:
@@ -125,7 +141,7 @@ jobs:
     needs: source
     # No unsigned Windows asset or metadata is ever sent to GitHub Releases.
     # Owner must first get SignPath approval and configure the protected environment.
-    if: inputs.publish && vars.SIGNPATH_APPROVED == 'true'
+    if: inputs.publish && (!inputs.platform || inputs.platform == 'all' || inputs.platform == 'windows') && vars.SIGNPATH_APPROVED == 'true'
     runs-on: windows-latest
     environment: desktop-windows-signing
     steps:
@@ -141,9 +157,13 @@ jobs:
           DESKTOP_RELEASE_TAG: ${{ inputs.tag }}
       - run: npm ci --prefix desktop
       - run: npm --prefix desktop run stage
-      - name: Build application directory for SignPath
+      - name: Build application with NSIS updater configuration for SignPath
         working-directory: desktop
-        run: npx electron-builder --win --dir --publish never
+        run: |
+          npx electron-builder --win nsis --publish never
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (!(Test-Path dist/win-unpacked/resources/app-update.yml)) { throw 'Missing updater config' }
+          Remove-Item dist/*.exe
       - uses: actions/upload-artifact@v4
         id: unsigned-app
         with:
@@ -163,9 +183,34 @@ jobs:
       - name: Verify signed application
         shell: pwsh
         run: desktop/scripts/verify-signature.ps1 desktop/signed-app/Plainhand.exe
+      - name: Extract NSIS uninstaller for signing
+        working-directory: desktop
+        run: npx electron-builder --win nsis --prepackaged signed-app --publish never --config scripts/nsis-builder.cjs
+        env:
+          PLAINHAND_NSIS_PHASE: export
+      - uses: actions/upload-artifact@v4
+        id: unsigned-remove
+        with:
+          name: windows-uninstaller-for-signpath
+          path: desktop/unsigned-remove/*.exe
+          if-no-files-found: error
+      - uses: signpath/github-action-submit-signing-request@a2c5b60d9c75f073142b653c354b632eedce097b # v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+          signing-policy-slug: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG }}
+          artifact-configuration-slug: ${{ vars.SIGNPATH_UNINSTALLER_CONFIGURATION_SLUG }}
+          github-artifact-id: ${{ steps.unsigned-remove.outputs.artifact-id }}
+          wait-for-completion: true
+          output-artifact-directory: desktop/signed-remove
+      - name: Remove first-pass installer
+        run: Remove-Item desktop/dist/*.exe
       - name: Package the signed application
         working-directory: desktop
-        run: npx electron-builder --win nsis --prepackaged signed-app --publish never
+        run: npx electron-builder --win nsis --prepackaged signed-app --publish never --config scripts/nsis-builder.cjs
+        env:
+          PLAINHAND_NSIS_PHASE: embed
       - uses: actions/upload-artifact@v4
         id: unsigned-installer
         with:
@@ -187,6 +232,8 @@ jobs:
         run: |
           Get-ChildItem desktop/signed-installer/*.exe | ForEach-Object { desktop/scripts/verify-signature.ps1 $_.FullName }
           node desktop/scripts/signed-metadata.cjs
+      - name: Verify installed signatures, launch, reinstall and uninstall
+        run: ./desktop/scripts/test-installer.ps1 -Folder desktop/signed-installer -Signed
       - uses: actions/upload-artifact@v4
         with:
           name: desktop-windows-signed-release
@@ -220,3 +267,64 @@ jobs:
             fi
           done
           gh release upload "$RELEASE_TAG" assets/*
+  mac-signed:
+    needs: source
+    if: inputs.publish && (!inputs.platform || inputs.platform == 'all' || inputs.platform == 'mac') && vars.APPLE_SIGNING_APPROVED == 'true'
+    runs-on: macos-15
+    environment: desktop-mac-signing
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ needs.source.outputs.commit }}
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+      - run: npm ci --prefix desktop
+      - run: npm --prefix desktop run stage
+      - name: Sign, notarize and verify the universal app and disk image
+        run: bash desktop/scripts/build-mac.sh release
+        env:
+          DESKTOP_RELEASE_TAG: ${{ inputs.tag }}
+          CSC_LINK: ${{ secrets.MAC_CERTIFICATE_BASE64 }}
+          CSC_KEY_PASSWORD: ${{ secrets.MAC_CERTIFICATE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+      - name: Verify signed app startup and shutdown
+        run: npm --prefix desktop run smoke
+        env:
+          PLAINHAND_SMOKE_BINARY: ${{ github.workspace }}/desktop/dist/mac-universal/Plainhand.app/Contents/MacOS/Plainhand
+      - uses: actions/upload-artifact@v4
+        with:
+          name: desktop-mac-signed-release
+          path: |
+            desktop/dist/*-mac-universal.dmg
+            desktop/dist/*-mac-universal.zip
+            desktop/dist/latest-mac.yml
+          if-no-files-found: error
+  publish-mac:
+    needs: [source, mac-signed]
+    runs-on: ubuntu-latest
+    environment: desktop-release
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: desktop-mac-signed-release
+          path: assets
+      - name: Attach verified Mac assets without replacing existing downloads
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.tag }}
+          GH_REPO: ${{ github.repository }}
+          BUILT_COMMIT: ${{ needs.source.outputs.commit }}
+        run: |
+          set -euo pipefail
+          test "$(gh api "repos/$GH_REPO/commits/refs/tags/$RELEASE_TAG" --jq '.sha')" = "$BUILT_COMMIT"
+          prefix="assets/Plainhand-${RELEASE_TAG#v}-mac-universal"
+          for file in "$prefix.dmg" "$prefix.zip" assets/latest-mac.yml; do test -s "$file"; done
+          gh release upload "$RELEASE_TAG" "$prefix.dmg" "$prefix.zip"
+          gh release upload "$RELEASE_TAG" assets/latest-mac.yml

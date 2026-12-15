@@ -108,7 +108,7 @@ function setMenu() {
       { label: 'Get help', click: menuAction(() => external(HELP)) },
       { label: 'Check for updates', click: menuAction(async () => {
         if (checkUpdates) await checkUpdates({ manual: true });
-        else await dialog.showMessageBox(main || status, { message: 'Updates are available in installed Windows releases and Linux AppImages.', detail: 'Development and unpacked builds do not check for updates.' });
+        else await dialog.showMessageBox(main || status, { message: 'Updates are available in installed Windows and Mac releases and Linux AppImages.', detail: 'Development and unpacked builds do not check for updates.' });
       }) },
     ] },
   ]));

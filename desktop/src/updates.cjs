@@ -1,5 +1,5 @@
 function configureUpdates({ app, updater, dialog, window, restart, platform = process.platform, env = process.env }) {
-  if (!app.isPackaged || (platform === 'linux' && !env.APPIMAGE) || platform === 'darwin') return null;
+  if (!app.isPackaged || (platform === 'linux' && !env.APPIMAGE)) return null;
   updater.autoDownload = false;
   updater.autoInstallOnAppQuit = false;
   updater.allowPrerelease = false;

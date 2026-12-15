@@ -2,8 +2,9 @@
 
 The Electron shell uses the existing local UI and ChatGPT Sign in button. It does
 not change provider OAuth. Windows x64 NSIS and Linux x64 AppImage are configured.
-macOS distribution is deferred until an Apple Developer account, signing identity
-and notarization are available. No macOS installer is promised.
+The Mac check builds a universal DMG for Apple silicon and Intel. Its ad hoc
+signature is for testing only. Public downloads require Apple Developer ID
+signing and notarization.
 
 ## Build and run
 
@@ -119,19 +120,21 @@ verification stays enabled. No signing certificate or service approval is bundle
 SignPath setup must create ZIP-root artifact configurations matching the Actions
 artifact layout: one signs `Plainhand.exe` in the application artifact, the other
 signs the top-level `Plainhand-*-win-x64.exe` installer. Scope them to this repository
-and approved tags. Embedded uninstaller signing is not integrated by this two-stage
-pipeline; owner acceptance or an additional builder signing hook is required before
-turning on the Windows release gate. Test install, launch, update and uninstall on
-Windows after configuring SignPath. The gate must remain off until these pass.
+and approved tags. Also configure a third artifact for
+`Uninstall Plainhand.exe` at ZIP root. The first NSIS pass exports the uninstaller.
+The second verifies and embeds the signed file before the outer installer goes
+to SignPath. The Windows job checks signatures on the installer, installed app
+and installed uninstaller. It launches, reinstalls and removes the app on a
+disposable runner. Validate an update between two signed versions separately.
 
 Secret names only: `SIGNPATH_API_TOKEN`; publication uses GitHub's built-in
 `GITHUB_TOKEN`. Repository/environment variables:
 `SIGNPATH_APPROVED`, `SIGNPATH_ORGANIZATION_ID`, `SIGNPATH_PROJECT_SLUG`,
 `SIGNPATH_SIGNING_POLICY_SLUG`, `SIGNPATH_APP_CONFIGURATION_SLUG`,
-`SIGNPATH_INSTALLER_CONFIGURATION_SLUG`. Never put credentials in JSON or source.
+`SIGNPATH_UNINSTALLER_CONFIGURATION_SLUG`, `SIGNPATH_INSTALLER_CONFIGURATION_SLUG`. Never put credentials in JSON or source.
 
-The updater reads electron-builder's GitHub Releases configuration. Development,
-unpacked Linux and macOS builds do not check for updates. Installed Windows and
+The updater reads electron-builder's GitHub Releases configuration. Development and
+unpacked Linux builds do not check for updates. Installed Windows, Mac and
 AppImage builds check once at startup and through Help. Download requires a user
 choice and displays taskbar progress. Installation requires **Restart and install**;
 **Later** does not install on ordinary quit (`autoInstallOnAppQuit=false`). The
@@ -174,3 +177,27 @@ Official references checked 2026-11-06:
 - [Builder/updater stable releases](https://github.com/electron-userland/electron-builder/releases)
 - [Builder v26 Windows signing](https://www.electron.build/v26/docs/features/code-signing/code-signing-win/)
 - [SignPath GitHub trusted builds and action inputs](https://docs.signpath.io/trusted-build-systems/github)
+
+
+## Mac distribution and release controls
+
+Use the free desktop check to exercise ad hoc packaging on a hosted Mac.
+It verifies both CPU slices, checks the signature and disk image, and launches
+the app on the runner’s native architecture. Only use that artifact for QA.
+
+For a trusted release, restrict the `desktop-mac-signing` environment to reviewed
+release tags and the default branch, require owner approval and configure
+`MAC_CERTIFICATE_BASE64` (a Developer ID Application identity exported as a
+password-protected P12), `MAC_CERTIFICATE_PASSWORD`, `APPLE_TEAM_ID`,
+`APPLE_ID` and `APPLE_APP_SPECIFIC_PASSWORD` as environment secrets.
+Set the repository variable `APPLE_SIGNING_APPROVED=true` after setup.
+The signing job checks the team, Gatekeeper acceptance and stapled tickets.
+It creates the DMG, the ZIP for automatic updates and the ZIP hash in
+`latest-mac.yml`. Test a signed install and update on both CPU families.
+
+For one platform, dispatch **Desktop release assets** on main and choose
+`windows` or `mac`, a reviewed tag containing these scripts and **publish**.
+Use the protected `desktop-release` approval to review signing and test results
+before upload. A previous Linux upload can stay in place. To include configured
+platforms in subsequent tag releases, set `PUBLISH_DESKTOP=true`. Keep signing
+credentials out of PR builds. Apple lists [fee waiver eligibility](https://developer.apple.com/support/fee-waiver/).

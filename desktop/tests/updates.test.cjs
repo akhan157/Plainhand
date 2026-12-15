@@ -23,7 +23,7 @@ test('the desktop menu reports that the installed release is current', async () 
   const messages = [];
   updater.checkForUpdates = async () => updater.emit('update-not-available');
   const check = configureUpdates({
-    app: { isPackaged: true }, updater, platform: 'win32', window: () => null,
+    app: { isPackaged: true }, updater, platform: 'darwin', window: () => null,
     dialog: { showMessageBox: async (_window, options) => messages.push(options.message) },
   });
   await check();

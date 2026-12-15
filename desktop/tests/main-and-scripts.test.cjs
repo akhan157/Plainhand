@@ -427,7 +427,7 @@ test('Workspace menu: export, import, online upload and help, with errors report
     await menuItem(menu, 'Get help').click();
     assert.equal(doubles.record.external.at(-1), 'https://github.com/akhan157/Plainhand/issues/new/choose');
     await menuItem(menu, 'Check for updates').click();
-    assert.match(doubles.record.messages.at(-1).message, /Updates are available in installed Windows releases and Linux AppImages/);
+    assert.match(doubles.record.messages.at(-1).message, /Updates are available in installed Windows and Mac releases and Linux AppImages/);
   } finally { doubles.restore(); }
 });
 
@@ -607,7 +607,7 @@ test('installed Linux AppImages check for updates and restart only through a cle
   const doubles = await loadMain({ packaged: true }, { env: { APPIMAGE: '/opt/Plainhand.AppImage', PLAINHAND_DESKTOP_TEST_DATA: '/should/not/be/used' }, resourcesPath: resources });
   try {
     await started(doubles);
-    if (process.platform !== 'linux') return; // updates are configured for Linux AppImages and Windows only
+    if (process.platform !== 'linux') return; // this case exercises the Linux AppImage path
     assert.notEqual(doubles.paths.userData, '/should/not/be/used', 'the test data override is ignored in packaged builds');
     assert.equal(doubles.children.at(-1).args[0], path.join(resources, 'runtime', 'desktop', 'server-child.mjs'), 'packaged builds run the staged runtime');
     assert.equal(doubles.updater.checks, 1, 'an update check runs at startup');

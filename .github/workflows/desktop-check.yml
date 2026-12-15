@@ -52,9 +52,45 @@ jobs:
       - name: Audit desktop runtime dependencies
         run: npm audit --prefix desktop/runtime --omit=dev --audit-level=high
       - run: npm ci --prefix desktop
-      - run: npm --prefix desktop run build:win
+      - name: Package Windows and exercise the NSIS uninstaller export
+        working-directory: desktop
+        env:
+          PLAINHAND_NSIS_PHASE: export
+        run: |
+          npm run stage
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npx electron-builder --win nsis --publish never --config scripts/nsis-builder.cjs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (!(Test-Path 'unsigned-remove/Uninstall Plainhand.exe')) { throw 'Missing uninstaller' }
+      - name: Install, launch, reinstall and uninstall on a disposable runner
+        run: ./desktop/scripts/test-installer.ps1 -Folder desktop/dist
       - run: npm --prefix desktop test
       - uses: actions/upload-artifact@v4
         with:
           name: desktop-windows-UNSIGNED-test-only
           path: desktop/dist/*.exe
+  macos:
+    # GitHub twice abandoned this job before assigning an arm64 runner.
+    # Both pools build and verify the universal app. Smoke runs natively.
+    runs-on: ${{ github.run_attempt == 1 && 'macos-15-intel' || 'macos-15' }}
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+      - run: npm ci --prefix desktop
+      - run: npm --prefix desktop run stage
+      - name: Build an ad hoc universal DMG and verify both architectures
+        run: bash desktop/scripts/build-mac.sh test
+      - name: Launch the packaged app and verify workspace cleanup
+        run: npm --prefix desktop run smoke
+        env:
+          PLAINHAND_SMOKE_BINARY: ${{ github.workspace }}/desktop/dist/mac-universal/Plainhand.app/Contents/MacOS/Plainhand
+      - uses: actions/upload-artifact@v4
+        with:
+          name: desktop-macos-ADHOC-test-only
+          path: desktop/dist/*.dmg
+          if-no-files-found: error

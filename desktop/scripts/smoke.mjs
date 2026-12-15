@@ -18,7 +18,8 @@ if (process.env.PLAINHAND_SMOKE_BROWSERS) {
   const { symlink } = await import('node:fs/promises');
   await symlink(path.resolve(process.env.PLAINHAND_SMOKE_BROWSERS), path.join(userData, 'browsers'), 'dir');
 }
-const args = packagedBinary ? ['--desktop-smoke', '--ozone-platform=x11'] : [desktop, '--desktop-smoke', '--ozone-platform=x11'];
+const args = [...(packagedBinary ? [] : [desktop]), '--desktop-smoke', '--user-data-dir=' + userData];
+if (process.platform === 'linux') args.push('--ozone-platform=x11');
 const env = { ...process.env, PLAINHAND_DESKTOP_TEST_DATA: userData };
 delete env.ELECTRON_RUN_AS_NODE;
 delete env.WAYLAND_DISPLAY;
@@ -37,14 +38,7 @@ const timer = setTimeout(() => child.kill('SIGKILL'), 12 * 60 * 1000);
 try {
   const code = await new Promise((resolve, reject) => { child.once('exit', resolve); child.once('error', reject); });
   if (code !== 0 || !ready) throw new Error(`Electron smoke failed (${code}): ${errors}`);
-  const workspace = packagedBinary ? path.join(env.XDG_CONFIG_HOME, 'Plainhand', 'workspace') : path.join(userData, 'workspace');
-  // App name is from package metadata (plainhand-desktop unless productName is used).
-  let actualWorkspace = workspace;
-  if (packagedBinary) {
-    const { readdir } = await import('node:fs/promises');
-    const names = await readdir(env.XDG_CONFIG_HOME);
-    actualWorkspace = path.join(env.XDG_CONFIG_HOME, names.find(name => /plainhand/i.test(name)), 'workspace');
-  }
+  const actualWorkspace = path.join(userData, 'workspace');
   await readFile(path.join(actualWorkspace, 'data/plainhand/workspace.json'));
   let handoff = false;
   try { await access(path.join(actualWorkspace, 'data/plainhand/local-api.json')); handoff = true; } catch {}
