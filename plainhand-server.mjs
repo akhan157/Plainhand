@@ -882,7 +882,14 @@ export async function createPlainhand({ root = APP_ROOT, workflowOptions = {}, b
     cancelVercelLogin();
     for (const controller of loginControllers.values()) controller.abort();
     // The aborted task writes "stopped when Plainhand closed" before the app goes away.
-    await Promise.race([stopped, new Promise(resolve => setTimeout(resolve, 8000))]);
+    // A completed queue must not keep a caller's event loop alive for the full grace period.
+    let stopTimer;
+    try {
+      const deadline = new Promise(resolve => { stopTimer = setTimeout(resolve, 8000); });
+      await Promise.race([stopped, deadline]);
+    } finally {
+      clearTimeout(stopTimer);
+    }
     chatgpt.close();
     // A stop may return nothing (automatic publishing) or a promise; neither may break close.
     for (const stop of stops.splice(0)) { try { await stop?.(); } catch { /* keep closing */ } }

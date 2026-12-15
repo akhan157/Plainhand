@@ -6,7 +6,10 @@
 // data is fictional.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { masterCompleteness, completeMasterResume, namesCredential, sourceRoleLines, splitTopLevelCommas } from '../plainhand/master-completeness.mjs';
+import { masterCompleteness, completeMasterResume, credentialIndex, namesCredential, sourceRoleLines, splitTopLevelCommas } from '../plainhand/master-completeness.mjs';
+import { verifyHeadings } from '../plainhand/resume-format.mjs';
+import { headingOnlyRow } from '../plainhand/workflow.mjs';
+import { gapAddressed } from '../plainhand/career-gaps.mjs';
 import { masterCoverage } from '../plainhand/standard.mjs';
 import { titleCaseName, contactFromResume } from '../plainhand/web/ui/resume-contact.mjs';
 import { failedMasterTask } from '../plainhand/web/ui/master-status.mjs';
@@ -497,4 +500,43 @@ test('French and Spanish section headings, "present" words and title-first lines
   for (const heading of ['EXPÉRIENCE PROFESSIONNELLE', 'EXPÉRIENCE', 'EXPERIENCIA LABORAL', 'EXPERIENCIA PROFESIONAL', 'EXPERIENCIA']) {
     assert.ok(read(`${heading}\nIngénieur, Acme, 2018 – 2020`).every(role => role.org !== heading), `${heading} is a section label`);
   }
+});
+
+test('issuer-less credentials, acronym-overlapping role titles, single-line degrees, and plural gap wording stay accurate', () => {
+  // A certificate with no separate issuer keeps its heading-only Education/Certifications row.
+  assert.equal(headingOnlyRow({ section: 'Education', heading: { org: '', title: 'Google UX Design Certificate', location: '', dates: '2024' }, text: '' }), true);
+  assert.equal(headingOnlyRow({ section: 'Education', heading: { org: '', title: 'Google UX Design Certificate', location: '', dates: '' }, text: '' }), false);
+
+  // An Experience title containing "UX" must not falsely satisfy "Google UX Design Certificate".
+  const uxRoleOnly = [{ section: 'Experience', heading: { org: 'Lakeshore Design Collective', title: 'UX Research Fellow', location: '', dates: 'Mar 2025 – Present' }, text: '' }];
+  assert.equal(credentialIndex({ text: 'Google UX Design Certificate, 2024' }, uxRoleOnly), -1);
+
+  // completeMasterResume repairs both the certificate and a single-line comma-separated degree.
+  const cv = [
+    'EXPERIENCE',
+    'UX Research Fellow, Lakeshore Design Collective',
+    'Mar 2025 – Present',
+    'EDUCATION',
+    'Google UX Design Certificate, 2024',
+    'B.S. Biology, Example College, 2016.',
+  ].join('\n');
+  const done = completeMasterResume([{ id: 'cv', text: cv }], uxRoleOnly);
+  assert.equal(done.completeness.counts.certifications.missing, 0);
+  assert.equal(done.completeness.counts.degrees.missing, 0);
+  assert.ok(done.added.some(row => /Google UX Design Certificate/i.test(`${row.text} ${row.heading?.title || ''} ${row.heading?.org || ''}`)));
+  assert.ok(done.added.some(row => /B\.S\. Biology/i.test(`${row.text} ${row.heading?.title || ''}`)));
+
+  // Plural "Gaps" in an assistant question counts as addressing the gap.
+  const gap = { fromLabel: 'January 2024', toLabel: 'February 2025', fromYear: 2024, toYear: 2025 };
+  assert.equal(gapAddressed(gap, [{ role: 'assistant', text: 'Gaps like this between 2024 and 2025 are common — want to share what that time was?' }], []), true);
+
+  // verifyHeadings keeps multi-letter degree abbreviations (M.Sc., B.Tech., B.Sc., Sr.).
+  const eduRows = [
+    { section: 'Education', heading: { org: 'Technische Universität Berlin', title: 'M.Sc. Informatik', location: '', dates: '2017' }, text: '' },
+    { section: 'Education', heading: { org: 'Example Institute of Technology', title: 'B.Tech. Mechanical Engineering', location: '', dates: '2026' }, text: '' },
+  ];
+  const dropped = verifyHeadings(eduRows, 'M.Sc. Informatik, Technische Universität Berlin, 2017.\nB.Tech. Mechanical Engineering, Example Institute of Technology, 2026.');
+  assert.equal(dropped, 0);
+  assert.equal(eduRows[0].heading.title, 'M.Sc. Informatik');
+  assert.equal(eduRows[1].heading.title, 'B.Tech. Mechanical Engineering');
 });

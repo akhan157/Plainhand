@@ -114,3 +114,11 @@ test('availability answers pass; wording cannot launder a historical identity cl
   for (const answer of ['Director at Northwind, 2019 to 2021.', 'I worked at Northwind in 2020.', 'I can confirm I was Director at Northwind in 2019.', 'I would note I worked at Northwind from 2018 to 2020.', 'Available immediately; previously VP at Northwind 2017-2019.', 'Start date: 2020-06-01.', `Director at Northwind, ${year}.`])
     assert.equal(valid(answer), false, answer);
 });
+
+test('claim evidence accepts whitespace/line-wrap differences from wrapped PDF columns without weakening exact wording', () => {
+  const wrappedCv = { sources: [{ id: 'cv', text: 'EDUCATION\nB.S. Biology, Example College,\n2016.\nDesigned a project-based\ncurriculum for 150 students.' }] };
+  assert.equal(hasEvidence({ text: 'B.S. Biology, Example College, 2016.', evidence: [{ sourceId: 'cv', quote: 'B.S. Biology, Example College, 2016.' }] }, wrappedCv), true);
+  assert.equal(hasEvidence({ text: 'Designed a project-based curriculum for 150 students.', evidence: [{ sourceId: 'cv', quote: 'Designed a project-based curriculum for 150 students.' }] }, wrappedCv), true);
+  assert.equal(hasEvidence({ text: 'B.S. Chemistry, Example College, 2016.', evidence: [{ sourceId: 'cv', quote: 'B.S. Chemistry, Example College, 2016.' }] }, wrappedCv), false, 'changed wording still fails');
+  assert.equal(hasEvidence({ text: 'Short', evidence: [{ sourceId: 'cv', quote: '   2016.   ' }] }, wrappedCv), false, 'whitespace-padded short quotes still fail');
+});

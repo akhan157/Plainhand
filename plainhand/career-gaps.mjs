@@ -48,7 +48,7 @@ export function careerGaps(sources, { minMonths = 6, asOf = new Date() } = {}) {
   return gaps.sort((a, b) => b.from - a.from);
 }
 
-const GAP_WORDS = /\b(?:gap|break|time (?:off|away)|between (?:jobs|roles)|sabbatical|laid off|let go|unemployed|job search(?:ing)?|searching|maternity|parental|caregiv\w*|car(?:e|ing|ed)|family|health|illness|surgery|mother|father|parents?|child(?:ren)?|kids|baby|pregnan\w*|moved|studying|school|travel\w*|freelanc\w*|contract\w*)\b/i;
+const GAP_WORDS = /\b(?:gaps?|breaks?|time (?:off|away)|between (?:jobs|roles)|sabbatical|laid off|let go|unemployed|job search(?:ing)?|searching|maternity|parental|caregiv\w*|car(?:e|ing|ed)|family|health|illness|surgery|mother|father|parents?|child(?:ren)?|kids|baby|pregnan\w*|moved|studying|school|travel\w*|freelanc\w*|contract\w*)\b/i;
 
 // True when the conversation already covers this gap: a question that was asked about it, or
 // the candidate's own words naming a year inside it next to a word about time away.

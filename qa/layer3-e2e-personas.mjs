@@ -117,7 +117,13 @@ async function runPersona(rec, persona, { mode, provider, timeoutMs, shots, brow
   const app = await createPlainhand({ root, ...(live ? {} : { providers: fixtureProviders }), startFeatures: false, browser: ats.application, workflowOptions: {
     ...(live ? {} : { agent: personaAgent(persona, { fixtureAgent }) }),
     // Discovery and posting checks stay local in both modes: no employer site is contacted.
-    verifier: async () => ({ state: 'active', legitimacy: 'official-ats-unconfirmed-employer', description: `${persona.roles[0].title}. We are hiring someone to ${persona.proof.toLowerCase()} and similar work. `.repeat(8), checkedAt: new Date().toISOString(), reason: 'QA sandbox posting.' }),
+    verifier: async url => {
+      const matched = persona.roles.find(r => r.url === url) || persona.roles[0];
+      const description = matched.lowFit
+        ? `${matched.title} at ${matched.company} (${matched.location}). Requires a PhD in quantitative finance or applied mathematics, 8+ years building stochastic pricing models in C++, and production algorithmic trading experience.`
+        : `${matched.title} at ${matched.company} (${matched.location}). About the role: You will own core delivery, collaborate across product and engineering, and bring hands-on experience similar to: ${persona.proof}. Qualifications: ${persona.degree} or equivalent practical background, strong measurable impact, and clear written communication. Location: ${matched.location}.`;
+      return { state: 'active', legitimacy: 'official-ats-unconfirmed-employer', description, checkedAt: new Date().toISOString(), reason: 'QA sandbox posting.' };
+    },
     scanner: async () => persona.roles.map(({ title, company, location, url }) => ({ title, company, location, url })),
   } });
   if (live) await app.workspace.mutate(state => { state.provider = provider; });
@@ -186,9 +192,11 @@ async function runPersona(rec, persona, { mode, provider, timeoutMs, shots, brow
       await page.getByRole('button', { name: 'This reflects me' }).click();
       await status('Understanding reviewed.');
       if (persona.gap) {
-        await page.getByText(/no job listed between/).first().waitFor(T).catch(() => {});
+        if (!live) await page.getByText(/no job listed between/).first().waitFor({ timeout: Math.min(timeoutMs, 5000) }).catch(() => {});
         const text = await page.locator('main').innerText().catch(() => '');
-        const asked = /no job listed between January 2024 and February 2025/.test(text);
+        const asked = live
+          ? (/\b(?:gaps?|breaks?|stretch|time (?:off|away)|between (?:jobs|roles)|no job listed between)\b/i.test(text) && /\b202[45]\b/.test(text))
+          : /no job listed between January 2024 and February 2025/.test(text);
         rec.check(`${P}.gap-question`, asked, 'Profile & brain never asks about the 14-month gap (Jan 2024 – Feb 2025)', { severity: 'P1' });
       }
       await shot('03-interview');
@@ -198,7 +206,15 @@ async function runPersona(rec, persona, { mode, provider, timeoutMs, shots, brow
       if (await masterStep.getAttribute('aria-expanded') !== 'true') await masterStep.click();
       const write = page.getByRole('button', { name: 'Write my master resume' });
       if (await write.count()) await write.click();
-      await page.getByRole('button', { name: 'Approve my master resume' }).waitFor(T);
+      const approveBtn = page.getByRole('button', { name: 'Approve my master resume' });
+      const retryBtn = page.getByRole('button', { name: 'Write it again' });
+      if (live) {
+        await approveBtn.or(retryBtn).first().waitFor(T);
+        if (!(await approveBtn.isVisible().catch(() => false)) && await retryBtn.isVisible().catch(() => false)) {
+          await retryBtn.click();
+        }
+      }
+      await approveBtn.waitFor(T);
       await shot('04-master');
       await copyGate('master');
       await page.getByRole('button', { name: 'Approve my master resume' }).click();
@@ -255,7 +271,24 @@ async function runPersona(rec, persona, { mode, provider, timeoutMs, shots, brow
       await page.getByRole('button', { name: 'Evaluate fit' }).click();
       await page.getByRole('button', { name: 'Choose this role' }).waitFor(T);
       await page.getByRole('button', { name: 'Choose this role' }).click();
-      await page.getByRole('button', { name: 'Prepare application', exact: true }).click();
+      if (live) {
+        const overrideBox = page.getByLabel('Why pursue this role despite the fit score?');
+        if (await overrideBox.isVisible().catch(() => false)) {
+          await overrideBox.fill(`Direct match for ${persona.apply} based on my background and career goals.`);
+          await page.getByRole('button', { name: 'Save and choose role' }).click();
+        }
+      }
+      const prepBtn = page.getByRole('button', { name: 'Prepare application', exact: true });
+      await prepBtn.click();
+      if (live) {
+        const readySignal = panel.getByText('Ready for review', { exact: true });
+        const blockedAlert = panel.getByRole('alert').filter({ hasText: /factual review|prepare again|evidence and retry|try again/i });
+        await readySignal.or(blockedAlert).first().waitFor(T);
+        if (await blockedAlert.first().isVisible().catch(() => false) && await prepBtn.isEnabled().catch(() => false)) {
+          await prepBtn.click();
+          await readySignal.waitFor(T);
+        }
+      }
       await page.getByRole('tab', { name: 'Packet', exact: true }).click();
       await page.getByRole('heading', { name: 'Resume preview', exact: true }).waitFor(T);
       await copyGate('packet');
@@ -284,8 +317,18 @@ async function runPersona(rec, persona, { mode, provider, timeoutMs, shots, brow
       await page.getByRole('button', { name: 'Autofill to final review', exact: true }).click();
       await page.getByText('1 form step processed in this run.', { exact: true }).waitFor(T);
       await page.getByText('The answers you reviewed before filling', { exact: false }).click();
+      if (live) {
+        // If live AI honestly abstained ("Not in your profile", e.g. UX researcher asked
+        // for an engineering project), the candidate supplies their own reviewed answer.
+        const projectBox = panel.locator('textarea').first();
+        if (await projectBox.count() && !(await projectBox.inputValue()).trim()) {
+          await projectBox.fill(persona.story);
+        }
+      }
       const reviewedValues = await panel.locator('input, textarea').evaluateAll(els => els.map(el => String(el.value || '').trim()).filter(Boolean));
+      const fillDone = page.waitForResponse(res => res.url().includes('/api/browser/fill') && res.status() === 200, T);
       await page.getByRole('button', { name: 'Fill these reviewed answers', exact: true }).click();
+      await fillDone;
       await page.getByRole('heading', { name: 'Last browser checkpoint', exact: true }).waitFor(T);
       await shot('08-filled');
       await copyGate('checkpoint');

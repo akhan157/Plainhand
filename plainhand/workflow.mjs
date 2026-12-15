@@ -83,7 +83,7 @@ const blankText = entry => typeof entry?.text === 'string' && !entry.text.trim()
 export const headingOnlyRow = entry => blankText(entry)
   && CREDENTIAL_SECTION.test(String(entry?.section ?? ''))
   && Boolean(entry?.heading && typeof entry.heading === 'object'
-    && String(entry.heading.org ?? '').trim() && String(entry.heading.title ?? '').trim() && String(entry.heading.dates ?? '').trim());
+    && String(entry.heading.title ?? '').trim() && String(entry.heading.dates ?? '').trim());
 // The master is the complete record, so a role its sources state appears even when no
 // line is attached to it yet: an Experience heading-only row is legal there only. A
 // packet may never ship one, because a sent resume must say what was done.
@@ -665,7 +665,7 @@ export class Workflow {
         // nobody asked. The question is kind and optional (career-gaps.mjs).
         if (openGaps.length && interviewEvidence(state.conversation).length <= 2) {
           const [gap] = openGaps;
-          const asksIt = question => new RegExp(`\\b(?:gap|break|time (?:off|away)|between (?:jobs|roles))\\b|${gap.fromYear}|${gap.toYear}`, 'i').test(String(question));
+          const asksIt = question => new RegExp(`\\b(?:gaps?|breaks?|time (?:off|away)|between (?:jobs|roles))\\b|${gap.fromYear}|${gap.toYear}`, 'i').test(String(question));
           if (!result.questions.some(asksIt)) result.questions = [gapQuestion(gap)];
         }
         await this.workspace.mutate(async latest => {

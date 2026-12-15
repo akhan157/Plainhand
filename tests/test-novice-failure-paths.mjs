@@ -146,6 +146,21 @@ test('a failed interview task stores the plain reason, ready to show next to the
   });
 });
 
+test('closing an idle app releases its shutdown timer immediately', async t => {
+  const root = await mkdtemp(path.join(tmpdir(), 'plainhand-idle-close-'));
+  try {
+    const app = await openApp(root);
+    const scheduled = t.mock.method(globalThis, 'setTimeout');
+    const cleared = t.mock.method(globalThis, 'clearTimeout');
+    await Promise.all([app.close(), app.close()]);
+    const deadlines = scheduled.mock.calls.filter(call => call.arguments[1] === 8000);
+    assert.equal(deadlines.length, 1);
+    assert.ok(cleared.mock.calls.some(call => call.arguments[0] === deadlines[0].result));
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 test('closing Plainhand mid-task records "Stopped when Plainhand closed", not "Task canceled"', async () => {
   await withFakeClaude('ok', async ({ dir }) => {
     await writeFile(path.join(dir, 'claude'), '#!/bin/sh\ncat >/dev/null\nsleep 30\n');

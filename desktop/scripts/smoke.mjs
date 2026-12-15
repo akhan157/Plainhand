@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process';
+import { existsSync } from 'node:fs';
 import { mkdtemp, readFile, access, rm, mkdir } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import path from 'node:path';
@@ -8,13 +9,16 @@ const desktop = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 await mkdir(path.join(homedir(), '.cache'), { recursive: true });
 const userData = await mkdtemp(path.join(homedir(), '.cache', 'ph-smoke-'));
 await mkdir(path.join(userData, 'temp'));
-const executable = process.env.PLAINHAND_SMOKE_BINARY || path.join(desktop, 'node_modules/electron/dist/electron');
+const devElectron = path.join(desktop, 'node_modules/electron/dist/electron');
+const unpackedLinux = path.join(desktop, 'dist/linux-unpacked/plainhand');
+const packagedBinary = process.env.PLAINHAND_SMOKE_BINARY || (!existsSync(devElectron) && existsSync(unpackedLinux) ? unpackedLinux : '');
+const executable = packagedBinary || devElectron;
 // Chromium cache can be reused across smoke runs; user/workspace always disposable.
 if (process.env.PLAINHAND_SMOKE_BROWSERS) {
   const { symlink } = await import('node:fs/promises');
   await symlink(path.resolve(process.env.PLAINHAND_SMOKE_BROWSERS), path.join(userData, 'browsers'), 'dir');
 }
-const args = process.env.PLAINHAND_SMOKE_BINARY ? ['--desktop-smoke', '--ozone-platform=x11'] : [desktop, '--desktop-smoke', '--ozone-platform=x11'];
+const args = packagedBinary ? ['--desktop-smoke', '--ozone-platform=x11'] : [desktop, '--desktop-smoke', '--ozone-platform=x11'];
 const env = { ...process.env, PLAINHAND_DESKTOP_TEST_DATA: userData };
 delete env.ELECTRON_RUN_AS_NODE;
 delete env.WAYLAND_DISPLAY;
@@ -33,10 +37,10 @@ const timer = setTimeout(() => child.kill('SIGKILL'), 12 * 60 * 1000);
 try {
   const code = await new Promise((resolve, reject) => { child.once('exit', resolve); child.once('error', reject); });
   if (code !== 0 || !ready) throw new Error(`Electron smoke failed (${code}): ${errors}`);
-  const workspace = process.env.PLAINHAND_SMOKE_BINARY ? path.join(env.XDG_CONFIG_HOME, 'Plainhand', 'workspace') : path.join(userData, 'workspace');
+  const workspace = packagedBinary ? path.join(env.XDG_CONFIG_HOME, 'Plainhand', 'workspace') : path.join(userData, 'workspace');
   // App name is from package metadata (plainhand-desktop unless productName is used).
   let actualWorkspace = workspace;
-  if (process.env.PLAINHAND_SMOKE_BINARY) {
+  if (packagedBinary) {
     const { readdir } = await import('node:fs/promises');
     const names = await readdir(env.XDG_CONFIG_HOME);
     actualWorkspace = path.join(env.XDG_CONFIG_HOME, names.find(name => /plainhand/i.test(name)), 'workspace');

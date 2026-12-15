@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.4.5 (2026-12-15)
+
+Release notes: [docs/releases/v1.4.5.md](docs/releases/v1.4.5.md).
+
+- Plainhand preserves more degrees and certificates when it builds your master résumé, including single-line qualifications and titles such as M.Sc. and B.Tech.
+- Evidence checks now recognize quotations that wrap across lines in a PDF. The words still have to match the source.
+- Plainhand recognizes more questions about employment gaps and gives clearer instructions for using the app on a phone.
+- The Indeed guide makes the final click yours. Mark a job as applied only after you submit it.
+
 ## 1.4.4 (2026-12-14)
 
 Release notes: [docs/releases/v1.4.4.md](docs/releases/v1.4.4.md).

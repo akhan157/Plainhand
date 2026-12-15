@@ -2,7 +2,7 @@
 
 Two sub-modes using the Claude Code Indeed MCP connector:
 - **`indeed-scan`** — discover new jobs on Indeed and add to pipeline
-- **`indeed-apply`** — apply to Indeed Easy Apply jobs via Playwright
+- **`indeed-apply`** — prepare Indeed Easy Apply drafts via Playwright
 
 ---
 
@@ -66,16 +66,16 @@ One row per new job (tab-separated):
 
 ---
 
-## indeed-apply — Apply via Indeed Easy Apply
+## indeed-apply — Prepare an Indeed Easy Apply draft
 
-After a job is evaluated (score ≥ 4.0/5), this mode automates the Indeed Easy Apply flow using Playwright.
+After a job is evaluated (score ≥ 4.0/5), this mode prepares a draft for manual submission using Playwright.
 
 ### Preconditions
 
 1. Job was sourced from Indeed scan (URL contains `indeed.com` or tagged `[Easy Apply]` in pipeline)
 2. Score ≥ 4.0/5 — or user explicitly overrides with a reason
 3. Report exists in `reports/` for this job (run auto-pipeline first if not)
-4. User must approve before submitting — non-negotiable
+4. Confirm the candidate approved draft preparation. Only the candidate submits.
 
 ### Workflow
 
@@ -88,9 +88,9 @@ After a job is evaluated (score ≥ 4.0/5), this mode automates the Indeed Easy 
 4. SNAPSHOT  → browser_snapshot to read all visible form fields
 5. FILL      → Generate responses from cv.md + report for each field (see apply.md Step 5)
 6. UPLOAD    → Upload tailored PDF if a resume upload field is present
-7. PAUSE     → Show filled-form summary → STOP — wait for user approval
-8. SUBMIT    → User confirms → click Submit/Apply button
-9. UPDATE    → applications.md: Evaluated → Applied; report Section G saved
+7. SAVE      → Verify safe draft persistence and record the state in data/application-drafts.md
+8. HANDOFF   → Show the summary and stop for manual submission by the candidate
+9. UPDATE    → Only after the candidate confirms submission, follow modes/apply.md Post-Submit Finalization
 ```
 
 ### Form Fill Logic
@@ -98,7 +98,7 @@ After a job is evaluated (score ≥ 4.0/5), this mode automates the Indeed Easy 
 Follow the same rules as `modes/apply.md` Step 5:
 - Free text: use report proof points (Block B) and STAR stories (Block F)
 - Dropdowns: use cv.md education/experience data
-- Work authorization: always "Yes, authorized to work in the US" (verify with user if visa situation changed)
+- Work authorization: use verified profile facts and leave uncertain answers for the candidate
 - Salary: use `comp.target_min` from `config/profile.yml` as floor
 - Resume upload: use tailored PDF from `output/` — generate via `/career-ops pdf` first if missing
 
@@ -109,20 +109,13 @@ If Playwright lands on a non-Indeed domain after navigating:
 2. Say: "This is a [Greenhouse/Ashby/Workday] application. Switching to `/career-ops apply` — I'll fill the form there."
 3. Continue in `apply` mode
 
-### CRITICAL: Never Submit Without User Confirmation
+### Manual submission only
 
-Before any Submit/Apply/Send click:
-1. Show summary of all filled fields
-2. Ask: "Ready to submit to **{Company}** for **{Role}**? (yes/no)"
-3. Proceed only on explicit "yes"
-
-This is non-negotiable per the ethical use policy.
+Never submit an application. Never click Submit, Apply, Send or any control that might finalize it, even after approval. Show the filled fields, unresolved questions and draft status. The candidate performs the final click.
 
 ### Post-Apply
 
-1. `applications.md`: status `Evaluated` → `Applied`
-2. Report Section G: save final submitted responses
-3. Suggest: `/career-ops contacto` for LinkedIn outreach to hiring manager
+Only after the candidate confirms submission may you mark the existing row in `data/applications.md` as `Applied`. Follow `modes/apply.md` for finalization. Approval to prepare a draft does not establish submission.
 
 ---
 

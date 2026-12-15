@@ -1,8 +1,8 @@
 // Regressions found by reading live Lever and Workday postings (2026-11-05).
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { chromium } from 'playwright';
-import { readFile, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { chromium, firefox } from 'playwright';
+import { readFile, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { ApplicationBrowser, defaultFieldAnswers, verifyJob, browserObservation, fieldsOn, titleMatches, canonicalChoice, plannedAnswer, redirectedPosting } from '../plainhand/jobs.mjs';
@@ -657,17 +657,19 @@ const WORKDAY_SIGN_IN = `<!doctype html><title>Create Account/Sign In</title>
   <label for="wd-email">Email Address</label><input id="wd-email" type="email" data-automation-id="email">
   <label for="wd-password">Password</label><input id="wd-password" type="password" data-automation-id="password">
   <button type="button" data-automation-id="signInSubmitButton">Sign In</button></main>`;
-const WORKDAY_MY_INFORMATION = `<!doctype html><title>Senior Engineer</title>
-  <header data-automation-id="header"><span data-automation-id="headerTitle">Acme Careers</span><button type="button" data-automation-id="utilityButtonSignOut">Sign Out</button></header>
-  <main><h1 data-automation-id="jobPostingHeader">Senior Engineer</h1>
-  <ol data-automation-id="progressBar"><li data-automation-id="progressBarActiveStep">My Information</li><li>My Experience</li><li>Application Questions</li><li>Review</li></ol>
-  <div data-automation-id="applyFlowMyInfoPage">
+const WORKDAY_CONTACT_FIELDS = `
     <label for="wd-country">Country<abbr title="required">*</abbr></label>
     <select id="wd-country" data-automation-id="countryDropdown" required aria-required="true"><option value="">Select One</option><option>United States of America</option><option>Canada</option></select>
     <label for="wd-first">Given Name(s)<abbr title="required">*</abbr></label><input id="wd-first" data-automation-id="legalNameSection_firstName" required aria-required="true">
     <label for="wd-last">Family Name<abbr title="required">*</abbr></label><input id="wd-last" data-automation-id="legalNameSection_lastName" required aria-required="true">
     <label for="wd-mail">Email Address</label><input id="wd-mail" type="email" data-automation-id="email">
-    <label for="wd-phone">Phone Number<abbr title="required">*</abbr></label><input id="wd-phone" type="tel" data-automation-id="phone-number" required aria-required="true">
+    <label for="wd-phone">Phone Number<abbr title="required">*</abbr></label><input id="wd-phone" type="tel" data-automation-id="phone-number" required aria-required="true">`;
+const WORKDAY_MY_INFORMATION = `<!doctype html><title>Senior Engineer</title>
+  <header data-automation-id="header"><span data-automation-id="headerTitle">Acme Careers</span><button type="button" data-automation-id="utilityButtonSignOut">Sign Out</button></header>
+  <main><h1 data-automation-id="jobPostingHeader">Senior Engineer</h1>
+  <ol data-automation-id="progressBar"><li data-automation-id="progressBarActiveStep">My Information</li><li>My Experience</li><li>Application Questions</li><li>Review</li></ol>
+  <div data-automation-id="applyFlowMyInfoPage">
+    ${WORKDAY_CONTACT_FIELDS}
   </div>
   <button type="button" data-automation-id="bottom-navigation-next-button">Save and Continue</button></main>`;
 const CLOUDFLARE_CHALLENGE = `<!doctype html><title>Just a moment...</title><div class="wdayLogo"></div><div id="loading">Loading</div>
@@ -677,10 +679,10 @@ const SIGNED_IN = 'wd-session=synthetic-signed-in';
 // A synthetic Workday host. Without its session cookie it shows the sign-in wall, with it
 // the signed-in form; `challenge: true` serves Cloudflare's page instead. Every request the
 // page lets out is recorded, so a test can show nothing but reads left the browser.
-async function workdayRuntime({ storage = null, challenge = false, watch = null } = {}) {
+async function workdayRuntime({ storage = null, challenge = false, watch = null, engine = chromium, fixturePage = null } = {}) {
   const requests = [];
   const launch = async options => {
-    const browser = await chromium.launch({ ...options, headless: true });
+    const browser = await engine.launch({ ...options, headless: true });
     const newContext = browser.newContext.bind(browser);
     browser.newContext = async contextOptions => {
       const context = await newContext(contextOptions);
@@ -694,7 +696,7 @@ async function workdayRuntime({ storage = null, challenge = false, watch = null 
         if (request.resourceType() !== 'document') return route.abort();
         if (challenge) return route.fulfill({ status: 429, headers: { 'content-type': 'text/html; charset=UTF-8', 'cf-mitigated': 'challenge', 'cf-ray': 'synthetic-EWR' }, body: CLOUDFLARE_CHALLENGE });
         const signedIn = String(request.headers().cookie || '').includes(SIGNED_IN);
-        return route.fulfill({ contentType: 'text/html; charset=utf-8', body: signedIn ? WORKDAY_MY_INFORMATION : WORKDAY_SIGN_IN });
+        return route.fulfill({ contentType: 'text/html; charset=utf-8', body: fixturePage ? fixturePage() : (signedIn ? WORKDAY_MY_INFORMATION : WORKDAY_SIGN_IN) });
       });
       return context;
     };
@@ -782,3 +784,160 @@ test('Workday signed-in recovery: an expired saved session stops at sign-in unto
     await rm(root, { recursive: true, force: true });
   }
 });
+
+// The seven labels match Intel's public progress bar. The controls after login
+// are synthetic. Every document is fulfilled locally, including the sign-in page.
+const WORKDAY_STEPS = [
+  ['My Information', WORKDAY_CONTACT_FIELDS],
+  ['My Experience', '<label>Job Title<input name="jobTitle" required></label><label>Resume/CV<input name="resume" type="file" required></label>'],
+  ['Application Questions', '<label>Will you need sponsorship?<select required><option value="">Select One</option><option>No</option></select></label>'],
+  ['Voluntary Disclosures', '<label>Gender<select><option value="">Select One</option><option>Decline to answer</option></select></label>'],
+  ['Self Identify', '<label>Disability status<select><option value="">Select One</option><option>Decline to answer</option></select></label>'],
+  ['Review', '<button type="submit">Submit Application</button>'],
+];
+const WORKDAY_REVIEW = `<!doctype html><title>Acme Careers</title>
+<main><h1>Senior Engineer</h1><form></form></main>
+<script>
+  const steps = ${JSON.stringify(WORKDAY_STEPS)};
+  const form = document.querySelector('form');
+  const saved = [];
+  window.submitClicks = 0;
+  form.onclick = event => { if (event.target.type === 'submit') window.submitClicks++; };
+  window.submissions = 0;
+  form.onsubmit = event => { event.preventDefault(); window.submissions++; };
+  function show(i) {
+    const [label, fields] = steps[i];
+    form.innerHTML = '<h2>' + label + '</h2>' + fields;
+    if (i === steps.length - 1) {
+      for (const value of saved) {
+        const item = document.createElement('p');
+        item.textContent = value;
+        form.append(item);
+      }
+      return;
+    }
+    const next = document.createElement('button');
+    next.type = 'button';
+    next.textContent = 'Save and Continue';
+    next.onclick = () => {
+      if (!form.checkValidity()) return;
+      for (const field of form.querySelectorAll('input,select')) {
+        saved.push(field.type === 'file' ? field.files[0].name : field.value);
+      }
+      show(i + 1);
+    };
+    form.append(next);
+  }
+  show(0);
+</script>`;
+
+for (const engine of process.env.PLAINHAND_CROSS_BROWSER === '1' ? [chromium, firefox] : [chromium]) {
+  test(`Workday fixture in ${engine.name()}: sign-in, profile, experience and manual decisions through unsent review`, async t => {
+    const root = await mkdtemp(path.join(tmpdir(), 'plainhand-workday-review-'));
+    const accounts = new Set();
+    const registration = WORKDAY_SIGN_IN + `
+      <button type="button" id="register">Create local test account</button>
+      <script>
+        document.querySelector('#register').onclick = async () => {
+          const email = document.querySelector('#wd-email');
+          if (email.value && email.checkValidity() && await window.registerFixture(email.value)) {
+            location.reload();
+          }
+        };
+      </script>`;
+    const { runtime, requests } = await workdayRuntime({
+      engine, fixturePage: () => accounts.has(dana.email) ? WORKDAY_REVIEW : registration,
+    });
+    t.after(async () => { await runtime.closeAll(); await rm(root, { recursive: true, force: true }); });
+    const job = { id: 'wd-review', url: WORKDAY_APPLY + '/applyManually' };
+    const pdf = path.join(root, 'fictional-resume.pdf');
+    const { textPdf } = await import('./helpers/hosted-onboarding.mjs');
+    await writeFile(pdf, textPdf({ text: 'Dana Whitfield - Customer Success Manager - Fictional QA resume' }));
+    await runtime.open(job, true);
+    const { page } = runtime.sessions.get(job.id);
+    assert.equal((await runtime.status(job.id)).state, 'login');
+    await assert.rejects(runtime.fill(job, {}, pdf));
+    assert.deepEqual(await page.locator('input').evaluateAll(nodes => nodes.map(n => n.value)), ['', '']);
+
+    // The test person registers locally. No identity provider or employer is contacted.
+    await page.exposeFunction('registerFixture', email => {
+      if (email !== dana.email || accounts.has(email)) return false;
+      accounts.add(email);
+      return true;
+    });
+    await page.locator('#wd-email').fill(dana.email);
+    await page.locator('#register').click();
+    await page.locator('h2').waitFor({ timeout: 5000 });
+    assert.deepEqual([...accounts], [dana.email]);
+    assert.equal(await page.locator('h2').innerText(), 'My Information');
+    const advance = async expected => {
+      const result = await runtime.advance(job);
+      assert.ok(result.advanced, JSON.stringify(result));
+      assert.equal(await page.locator('h2').innerText(), expected);
+    };
+    let fields = await runtime.inspect(job);
+    const answers = defaultFieldAnswers(fields, dana);
+    answers[fields.find(f => /Country/.test(f.label)).key] = 'United States of America';
+    await runtime.fill(job, answers, pdf);
+    assert.deepEqual(await page.locator('input').evaluateAll(nodes => nodes.map(n => n.value)),
+      ['Dana', 'Whitfield', dana.email, dana.phone]);
+    await advance('My Experience');
+    fields = await runtime.inspect(job);
+    const experience = defaultFieldAnswers(fields, dana);
+    experience[fields.find(f => f.label === 'Job Title').key] = 'Customer Success Manager';
+    await runtime.fill(job, experience, pdf);
+    assert.equal(await page.locator('[name=jobTitle]').inputValue(), 'Customer Success Manager');
+    assert.equal(await page.locator('[name=resume]').evaluate(el => el.files[0]?.name), path.basename(pdf));
+    assert.equal(await page.locator('[name=resume]').evaluate(el => el.files[0].text()), await readFile(pdf, 'utf8'));
+    await advance('Application Questions');
+    for (const [choice, next] of [['No', 'Voluntary Disclosures'], ['Decline to answer', 'Self Identify'], ['Decline to answer', 'Review']]) {
+      fields = await runtime.inspect(job);
+      const plan = defaultFieldAnswers(fields, dana);
+      assert.ok(!plan[fields[0].key]);
+      await runtime.fill(job, plan, pdf);
+      assert.equal(await page.locator('select').inputValue(), '');
+      if (next === 'Voluntary Disclosures') assert.equal((await runtime.advance(job)).state, 'needs-answers');
+      // Only the fictional person makes the sensitive choice.
+      await page.locator('select').selectOption({ label: choice });
+      await advance(next);
+    }
+    assert.equal((await runtime.status(job.id)).state, 'review');
+    const review = await page.locator('form p').allTextContents();
+    assert.deepEqual(review, [
+      'United States of America', 'Dana', 'Whitfield', dana.email, dana.phone,
+      'Customer Success Manager', path.basename(pdf), 'No', 'Decline to answer', 'Decline to answer',
+    ]);
+    assert.equal((await runtime.advance(job)).advanced, false);
+    await assert.rejects(runtime.fill(job, {}, pdf));
+    assert.equal(await page.evaluate(() => window.submissions), 0);
+    assert.equal(await page.evaluate(() => window.submitClicks), 0);
+    assert.deepEqual(requests.map(r => r.method), ['GET', 'GET']);
+    if (process.env.PLAINHAND_WORKDAY_REVIEW === '1' && engine === firefox) {
+      const out = path.resolve('output/workday-fixture');
+      await mkdir(out, { recursive: true });
+      const labels = ['Country', 'First name', 'Last name', 'Email', 'Phone', 'Job title',
+        'Résumé', 'Sponsorship needed', 'Gender', 'Disability status'];
+      const rows = review.map((value, i) => {
+        const safe = value.replaceAll('&', '&amp;').replaceAll('<', '&lt;');
+        const content = i === 6 ? `<a href="fictional-resume.pdf">${safe}</a>` : safe;
+        return `<tr><th scope="row">${labels[i]}</th><td>${content}</td></tr>`;
+      });
+      await writeFile(path.join(out, 'review.html'), `<!doctype html><html lang="en">
+        <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+        <title>Plainhand QA · Workday simulation · Review</title>
+        <style>
+          body{font:16px/1.5 system-ui;color:#192d39;background:#f4f7f8;margin:4vh auto;padding:0 5%;max-width:720px}
+          header{color:#136357;font-weight:700}h1{margin:12px 0 0}p{margin:6px 0 20px}
+          table{border-collapse:collapse;width:100%;background:white}
+          th,td{padding:10px 14px;text-align:left;border-bottom:1px solid #dce4e7;overflow-wrap:anywhere}
+          th{width:40%;font-weight:500;color:#435867}a{color:#00655a}footer{margin:18px 0}
+        </style>
+        <header>Plainhand QA · Local Workday simulation · Step 7 of 7</header>
+        <h1>Application review</h1><p>Fictional candidate · Firefox test · No employer received this information.</p>
+        <table>${rows.join('')}</table>
+        <footer><strong>Stopped before submission.</strong> The test simulated the candidate’s last three choices.
+        Plainhand left those fields blank for the candidate. This copy is read-only.</footer></html>`);
+      await writeFile(path.join(out, path.basename(pdf)), await readFile(pdf));
+    }
+  });
+}

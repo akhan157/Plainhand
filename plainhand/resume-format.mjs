@@ -592,7 +592,9 @@ function sourceRecords(sources) {
     let record = null, dated = false, orgHeader = null;
     const start = lines => { record = lines; records.push(record); dated = false; };
     // A right-aligned date the PDF text put on the line above its title reads with that title.
-    for (const rawLine of mergeDateLines(String(source.text ?? '')).split(/\r?\n|(?<!\b\p{Lu}\.)(?<=\.)\s+(?=\p{Lu})/u)) {
+    // Do not split inside degree, title, place-prefix, or abbreviated-month forms (M.Sc. Informatik,
+    // B.Tech. Mechanical Engineering, Sr. Engineer, St. Louis, Sept. 2021).
+    for (const rawLine of mergeDateLines(String(source.text ?? '')).split(/\r?\n|(?<!\b\p{Lu}\.)(?<!\b(?:Sc|Eng|Tech|Com|Ed|Arch|Des|Phil|Med|Mus|Dr|Mr|Mrs|Ms|Sr|Jr|St|Prof|Rev|Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)\.)(?<=\.)\s+(?=\p{Lu})/u)) {
       const line = rawLine.trim();
       if (!line) { record = null; orgHeader = null; continue; }
       if (SECTION_TITLE.test(line) || /^#{1,6}\s/.test(line)) { orgHeader = null; start([line]); continue; }

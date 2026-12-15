@@ -401,7 +401,14 @@ export function claimEvidenceProblem(item, context) {
     if (typeof entry.quote !== 'string' || entry.quote.trim().length < 8) return 'an exact source quote of at least 8 characters';
   }
   const sources = Array.isArray(context?.sources) ? context.sources : [];
-  if (!evidence.every(entry => sources.some(source => source.id === entry.sourceId && String(source.text).includes(entry.quote)))) return 'a quote that appears in the current source';
+  const collapseSpace = value => String(value ?? '').replace(/\s+/g, ' ').trim();
+  const sourceHasQuote = (sourceText, quote) => {
+    const text = String(sourceText ?? '');
+    if (text.includes(quote)) return true;
+    const normQuote = collapseSpace(quote);
+    return normQuote.length >= 8 && collapseSpace(text).includes(normQuote);
+  };
+  if (!evidence.every(entry => sources.some(source => source.id === entry.sourceId && sourceHasQuote(source.text, entry.quote)))) return 'a quote that appears in the current source';
   // Identity statements in an answer or form value need their own grounding; resume
   // lines keep their heading check (resume-format.mjs) and the reviewer.
   if (typeof item?.answer === 'string') {

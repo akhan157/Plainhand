@@ -858,7 +858,13 @@ export function credentialIndex(item, master) {
   const name = credentialNameTokens(item.text);
   return master.findIndex(entry => {
     const text = entryText(entry), have = new Set(identityTokens(text));
-    if (acronyms.length && acronyms.every(acronym => have.has(acronym))) return true;
+    if (acronyms.length && acronyms.every(acronym => have.has(acronym))) {
+      // A short acronym inside a longer credential name ("UX" in "Google UX Design
+      // Certificate") must not match an unrelated role title ("UX Research Fellow").
+      const acronymIsIdentity = need.length <= acronyms.length + 1;
+      const credentialEntry = CREDENTIAL_HINT.test(text) || /educat|certif|licen[cs]|credential/i.test(String(entry?.section ?? ''));
+      if (acronymIsIdentity || credentialEntry) return true;
+    }
     if (name.length >= 2 && name.every(token => have.has(token))) return true;
     return need.length ? need.filter(token => have.has(token)).length / need.length >= 0.7 : false;
   });
@@ -1044,24 +1050,29 @@ export function completeMasterResume(sources, master) {
         ? { section: 'Certifications', heading: { org: cleanName, title: noun, location: '', dates: named[3] }, text: '', evidence: [stated] }
         : { section: 'Certifications', heading: null, text: shortestClause(stated.quote), evidence: [stated] });
       added.push(entries.at(-1));
-    } else if (item.kind === 'degree' && item.core && item.org) {
-      // A degree the sources state, with its school, goes back in as its own Education row.
-      const quote = exactQuote(sources, item.sourceId, item.core);
+    } else if (item.kind === 'degree' && item.core) {
+      // A degree the sources state goes back in as its own Education row.
+      const quote = exactQuote(sources, item.sourceId, item.core) || exactQuote(sources, item.sourceId, item.text);
       if (!quote) continue;
-      // The school's lines already sit under a heading with its name and no degree: that heading
-      // gets the degree (and the date), so the school is printed once, degree first.
-      const sameSchool = entries.map((entry, index) => ({ entry, index })).filter(({ entry }) => /educat|training|school|university|college/i.test(String(entry?.section ?? ''))
-        && entry?.heading && typeof entry.heading === 'object' && fieldPresent(item.org, entry.heading.org) && !clean(entry.heading.title));
-      if (sameSchool.length) {
-        for (const { entry, index } of sameSchool) entries[index] = { ...entry, heading: { ...entry.heading, title: item.core, dates: clean(entry.heading.dates) || item.dates || '' } };
-        added.push(entries[sameSchool[0].index]);
-        continue;
+      if (item.org) {
+        // The school's lines already sit under a heading with its name and no degree: that heading
+        // gets the degree (and the date), so the school is printed once, degree first.
+        const sameSchool = entries.map((entry, index) => ({ entry, index })).filter(({ entry }) => /educat|training|school|university|college/i.test(String(entry?.section ?? ''))
+          && entry?.heading && typeof entry.heading === 'object' && fieldPresent(item.org, entry.heading.org) && !clean(entry.heading.title));
+        if (sameSchool.length) {
+          for (const { entry, index } of sameSchool) entries[index] = { ...entry, heading: { ...entry.heading, title: item.core, dates: clean(entry.heading.dates) || item.dates || '' } };
+          added.push(entries[sameSchool[0].index]);
+          continue;
+        }
+        const base = { section: 'Education', evidence: [quote] };
+        entries.push(item.dates
+          ? { ...base, heading: { org: item.org, title: item.core, location: '', dates: item.dates }, text: '' }
+          : { ...base, heading: { org: item.org, title: '', location: '', dates: '' }, text: item.core });
+        added.push(entries.at(-1));
+      } else {
+        entries.push({ section: 'Education', heading: null, text: item.core, evidence: [quote] });
+        added.push(entries.at(-1));
       }
-      const base = { section: 'Education', evidence: [quote] };
-      entries.push(item.dates
-        ? { ...base, heading: { org: item.org, title: item.core, location: '', dates: item.dates }, text: '' }
-        : { ...base, heading: { org: item.org, title: '', location: '', dates: '' }, text: item.core });
-      added.push(entries.at(-1));
     } else if (item.kind === 'result' && item.sectionTitle && RESUME_SOURCE_IDS.has(item.sourceId)) {
       // A line of the candidate's own publications, patents, awards or teaching list: the list is
       // part of the master, so a line the draft left out comes back word for word under its section.
