@@ -136,7 +136,7 @@ nothing was submitted.
 | Profile Step 4, current story, gap inputs, fact-check override (1.2.2) | PASS: 14/14 post-merge end-to-end checks on combined `main`, including 390px mobile | Unit and UI suites | — |
 | Workday board discovery (1.2.3) | PASS, read only: Firefly (100 of 191 roles, keyword search), NVIDIA (100 with `engineer`); posting URLs HTTP 200 | Discovery unit tests | — |
 | Clear searched roles (1.2.3) | — | Unit and UI suites (rules shared by server and screen, undo, backup, hosted mode) | Live use on a large real list |
-| Workday after sign-in | — | Fixture tests of the multi-step adapter | **NOT VERIFIED LIVE**: needs a real Workday account |
+| Workday after sign-in | — | Isolated Workday flow through Review in Chromium and Firefox | **NOT VERIFIED LIVE**: needs a real Workday account |
 | Real submission by a user (M7) | — | Submission guard tests | **NOT VERIFIED**: only the user submits |
 | Hosted encrypted backups | — | Backup → restore → compare every user's workspace against Postgres 17 and a local S3 store; wrong key, tampered, truncated and half-uploaded files refused; failed backup leaves the health record alone; one-person restore (CI job `backup-restore`) | **NOT ACTIVE in production**: `hosted-backup.yml` runs are all skipped; its variables, secrets and `hosted-backups` environment aren't configured (checked 8 December 2026), and no real bucket or Supabase connection has been tried. The hosted UI shows a beta note asking users to export until the owner follows `docs/HOSTED-BACKUPS.md` and sets `PLAINHAND_BACKUPS_CONFIRMED=yes` |
 | Chrome/Edge extension | — | Extension tests in the suite | Not in the Chrome Web Store or Edge Add-ons; developer preview loaded unpacked |
@@ -177,7 +177,7 @@ in Docker. The live AI runs used a fictional candidate and a local test employer
 | macOS installer | PASS | Same workflow on GitHub's macOS runner: `curl … install.sh \| sh`, `--check`, HTTP 200 |
 | Real employer sites, read only | PASS after fixes | The app's own `ApplicationBrowser` opened live postings without typing or submitting. Greenhouse (Figma: 19 fields), Lever (Spotify: 11, Palantir: 21), Ashby (Ramp: 13, Linear: 13) and Airbnb's careers site with an embedded Greenhouse form (19) were read as ready. Workday (NVIDIA, Salesforce) reached its sign-in step and handed off. |
 | Bugs found on live sites | FIXED | Lever's invisible preloaded hCaptcha frames counted as a challenge, so every Lever form stalled; hidden status text polluted Lever's resume label; Workday's sign-in wall rendered after the check and was reported as "review"; an embedded form whose Submit button painted first opened with 0 fields. Each has a test in `tests/test-plainhand-real-portal-regressions.mjs` that fails on the old code. |
-| Workday after sign-in | NOT VERIFIED LIVE | Needs a real Workday account; the multi-step Workday adapter is covered by fixture tests only |
+| Workday after sign-in | NOT VERIFIED LIVE | Intel showed sign-in at step 1 of 7. An authorized candidate account is needed. Run `PLAINHAND_CROSS_BROWSER=1 node --test tests/test-plainhand-real-portal-regressions.mjs` to check the local replica, including attachment, manual disclosures and stopping at Review. This does not verify employer-side saves. |
 | Real submission by a user | NOT VERIFIED | By design only a person submits |
 
 ## Local rerun, 3 November 2026

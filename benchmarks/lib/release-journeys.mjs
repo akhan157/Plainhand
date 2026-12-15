@@ -144,7 +144,7 @@ export const JOURNEYS = [
     id: 'J13', title: "Apply in Plainhand's browser (incl. Workday and custom sites)", owner: 'backend',
     requirements: [
       { text: 'Installed: the fixture Greenhouse form is filled from the approved packet and left unsent', checks: ['installed:journey'] },
-      { text: 'Greenhouse, Lever, Ashby, Workday (to sign-in) and unknown sites; uploads; stops before submit; take over and mark submitted', checks: ['node:test-u08-sites', 'node:test-greenhouse-lever-adapters', 'node:test-workday-ashby-adapters', 'node:test-apply-browser', 'node:test-post-submit-handoff', 'node:test-plainhand-real-portal-regressions', 'bench:portals'] },
+      { text: 'Greenhouse, Lever, Ashby, Workday (simulated through Review) and unknown sites; uploads; stops before submit; take over and mark submitted', checks: ['node:test-u08-sites', 'node:test-greenhouse-lever-adapters', 'node:test-workday-ashby-adapters', 'node:test-apply-browser', 'node:test-post-submit-handoff', 'node:test-plainhand-real-portal-regressions', 'bench:portals'] },
       { text: 'Workday steps after sign-in on a live tenant (documented as unverified end to end)', checks: ['live:workday-after-sign-in'] },
     ],
   },

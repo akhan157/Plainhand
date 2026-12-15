@@ -29,8 +29,10 @@ jobs:
           node-version: '22'
           cache: npm
       - run: npm ci
-      - run: bash scripts/ci-install-browsers.sh chromium
+      - run: bash scripts/ci-install-browsers.sh chromium firefox
       - name: Run real-portal regression suite
+        env:
+          PLAINHAND_CROSS_BROWSER: '1'
         run: node --test tests/test-plainhand-real-portal-regressions.mjs
       - name: QA Layer 2 — live read-only canaries (boards, careers pages, refusals, ATS forms)
         run: node qa/layer2-live-canaries.mjs --strict
