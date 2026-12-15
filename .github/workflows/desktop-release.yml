@@ -185,7 +185,7 @@ jobs:
         run: desktop/scripts/verify-signature.ps1 desktop/signed-app/Plainhand.exe
       - name: Extract NSIS uninstaller for signing
         working-directory: desktop
-        run: npx electron-builder --win nsis --prepackaged signed-app --publish never -c.win.signtoolOptions.sign=./scripts/nsis-sign.cjs
+        run: npx electron-builder --win nsis --prepackaged signed-app --publish never --config scripts/nsis-builder.cjs
         env:
           PLAINHAND_NSIS_PHASE: export
       - uses: actions/upload-artifact@v4
@@ -208,7 +208,7 @@ jobs:
         run: Remove-Item desktop/dist/*.exe
       - name: Package the signed application
         working-directory: desktop
-        run: npx electron-builder --win nsis --prepackaged signed-app --publish never -c.win.signtoolOptions.sign=./scripts/nsis-sign.cjs
+        run: npx electron-builder --win nsis --prepackaged signed-app --publish never --config scripts/nsis-builder.cjs
         env:
           PLAINHAND_NSIS_PHASE: embed
       - uses: actions/upload-artifact@v4

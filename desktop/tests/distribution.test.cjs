@@ -45,3 +45,14 @@ test('NSIS hook exports only the uninstaller and refuses an unknown signing phas
   await hook({ path: target });
   assert.equal(fs.readFileSync(path.join(root, 'unsigned-remove/Uninstall Plainhand.exe'), 'utf8'), 'fixture');
 });
+
+test('electron-builder loads the Windows signing hook without losing publisher checks', async () => {
+  const { getConfig, validateConfiguration } = require('app-builder-lib/out/util/config/config');
+  const root = path.resolve(__dirname, '..');
+  const config = await getConfig(root, 'scripts/nsis-builder.cjs', {});
+  await validateConfiguration(config);
+  assert.equal(config.win.verifyUpdateCodeSignature, true);
+  assert.equal(config.win.signtoolOptions.publisherName, 'SignPath Foundation');
+  assert.equal(require(path.resolve(root, config.win.signtoolOptions.sign)), require('../scripts/nsis-sign.cjs'));
+  assert.deepEqual(config.win.signtoolOptions.signingHashAlgorithms, ['sha256']);
+});

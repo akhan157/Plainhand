@@ -59,7 +59,7 @@ jobs:
         run: |
           npm run stage
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          npx electron-builder --win nsis --publish never -c.win.signtoolOptions.sign=./scripts/nsis-sign.cjs
+          npx electron-builder --win nsis --publish never --config scripts/nsis-builder.cjs
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           if (!(Test-Path 'unsigned-remove/Uninstall Plainhand.exe')) { throw 'Missing uninstaller' }
       - name: Install, launch, reinstall and uninstall on a disposable runner
