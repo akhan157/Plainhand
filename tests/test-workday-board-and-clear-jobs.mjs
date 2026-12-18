@@ -8,7 +8,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import path from 'node:path';
 import { tmpdir } from 'node:os';
 import { randomUUID } from 'node:crypto';
-import workday, { workdayBoard, isWorkdaySearchUrl, parseWorkdayResponse, WORKDAY_PAGE_SIZE } from '../providers/workday.mjs';
+import workday, { createWorkdayPacer, retryAfterMs, workdayBoard, isWorkdaySearchUrl, parseWorkdayResponse, WORKDAY_PAGE_SIZE } from '../providers/workday.mjs';
 import { boardProvider, boardUrl, discover, discoveryRequest, UNSUPPORTED_BOARD } from '../plainhand/jobs.mjs';
 import { createPlainhand } from '../plainhand-server.mjs';
 import { createCloudApp, SESSION_COOKIE } from '../plainhand/cloud/app.mjs';
@@ -116,7 +116,7 @@ function fakeCtx(respond) {
   const calls = [];
   return { calls, sleeps: [], ctx: {
     transport: 'http',
-    sleep: async ms => { calls.sleeps = (calls.sleeps || 0) + 1; return ms; },
+    schedule: createWorkdayPacer({ sleep: async () => {} }),
     fetchJson: async (url, options) => { const body = JSON.parse(options.body); calls.push({ url, options, body }); return respond(body, calls.length); },
   } };
 }
@@ -152,20 +152,42 @@ test('keyword filters search Workday server side, one bounded search per term, w
   assert.deepEqual(jobs.map(j => j.title), ['Role 0', 'Role 1', 'Role 2', 'Role 50']);
 });
 
-test('a missing career site says so; a busy board backs off, keeps pages it read, then says it is busy', async () => {
+test('a missing career site says so; a busy board stops immediately and keeps pages it read', async () => {
   const missing = fakeCtx(() => { throw Object.assign(new Error('No public board was found at that link.'), { status: 404 }); });
   await assert.rejects(workday.fetch({ name: 'Firefly', careers_url: 'https://fireflyspace.wd115.myworkdayjobs.com/en-US/NoSuchSite' }, missing.ctx), /no career site "NoSuchSite"/);
   const busy = Object.assign(new Error('HTTP 429'), { status: 429 });
   const always = fakeCtx(() => { throw busy; });
   await assert.rejects(workday.fetch({ name: 'Firefly', careers_url: FIREFLY }, always.ctx), /busy right now/);
-  assert.equal(always.calls.length, 4, 'three polite retries, then stop');
+  assert.equal(always.calls.length, 1, 'no retries');
   let n = 0;
   const later = fakeCtx(body => { if (body.offset === 20) throw busy; n++; return page(body.offset, 20, 60); });
   const kept = await workday.fetch({ name: 'Firefly', careers_url: FIREFLY }, later.ctx);
   assert.equal(kept.length, 20, 'the first page is kept');
   assert.equal(n, 1);
-  const recovers = fakeCtx((body, count) => { if (count === 1) throw busy; return page(0, 2, 2); });
-  assert.equal((await workday.fetch({ name: 'Firefly', careers_url: FIREFLY }, recovers.ctx)).length, 2);
+  assert.equal(later.calls.length, 2);
+});
+
+test('concurrent Workday scans respect server cooldowns and serialize after recovery', async () => {
+  let now = 0;
+  const times = [];
+  const schedule = createWorkdayPacer({ now: () => now, sleep: async ms => { now += ms; } });
+  const request = () => schedule(async () => { times.push(now); });
+  const denied = schedule(async () => { throw Object.assign(new Error(), { status: 429, retryAfter: '600' }); });
+  await Promise.all([assert.rejects(denied, { retryAt: 600000 }), assert.rejects(request(), { status: 429 })]);
+  now = 600000;
+  await Promise.all([request(), request(), request()]);
+  assert.deepEqual(times, [600000, 615000, 630000]);
+  assert.equal(retryAfterMs(new Date(900000).toUTCString(), now), 270000);
+  assert.equal(retryAfterMs('invalid'), 0);
+  await assert.rejects(schedule(async () => { throw Object.assign(new Error(), { status: 503 }); }), { retryAt: 945000 });
+});
+
+test('app discovery carries Retry-After into the shared queue', async () => {
+  const workdaySchedule = createWorkdayPacer({ now: () => 0 });
+  let calls = 0;
+  const fetcher = async () => { calls++; return new Response('', { status: 429, headers: { 'retry-after': '800' } }); };
+  for (let i = 0; i < 2; i++) await assert.rejects(discover({ name: 'Firefly', url: FIREFLY }, '', '', { workdaySchedule, fetcher, hostCheck: async () => false }), { retryAt: 800000 });
+  assert.equal(calls, 1);
 });
 
 // ── discover() boundary ───────────────────────────────────────────────────
@@ -182,7 +204,7 @@ test('discover() reads a Workday board with POST only to its search endpoint, fi
     return response({ total: 30, jobPostings: Array.from({ length: body.offset ? 10 : 20 }, (_, i) => posting(body.offset + i, { title: i % 2 ? `Propulsion Engineer ${body.offset + i}` : `Technician ${body.offset + i}`, locationsText: i % 3 ? 'Cedar Park, TX' : 'Vandenberg, CA' })) });
   };
   const hostCheck = async () => false;
-  const all = await discover({ name: 'Firefly', url: FIREFLY + '/job/X_JR1?utm_source=x' }, '', '', { fetcher, hostCheck });
+  const all = await discover({ name: 'Firefly', url: FIREFLY + '/job/X_JR1?utm_source=x' }, '', '', { fetcher, hostCheck, workdaySchedule: createWorkdayPacer({ sleep: async () => {} }) });
   assert.equal(all.length, 30);
   assert.ok(all.every(j => j.url.startsWith(FIREFLY + '/job/')));
   for (const { url, init } of seen) {
@@ -193,7 +215,7 @@ test('discover() reads a Workday board with POST only to its search endpoint, fi
     assert.match(init.headers['user-agent'], /Plainhand/);
   }
   seen.length = 0;
-  const engineers = await discover({ name: 'Firefly', url: FIREFLY }, 'engineer', 'cedar park', { fetcher, hostCheck });
+  const engineers = await discover({ name: 'Firefly', url: FIREFLY }, 'engineer', 'cedar park', { fetcher, hostCheck, workdaySchedule: createWorkdayPacer({ sleep: async () => {} }) });
   assert.ok(engineers.length > 0 && engineers.every(j => /Engineer/.test(j.title) && /Cedar Park/.test(j.location)));
   assert.equal(seen[0] && JSON.parse(seen[0].init.body).searchText, 'engineer');
 });
@@ -210,14 +232,14 @@ test('discover() refuses private tenant hosts, non-Workday POSTs and oversized b
   assert.ok([undefined, 'GET'].includes(lever[0].method));
   assert.equal(lever[0].body, undefined);
   // The Workday search never follows a redirect, and only its exact endpoint takes a POST.
-  await assert.rejects(discover({ name: 'Firefly', url: FIREFLY }, '', '', { hostCheck: async () => false, fetcher: async () => new Response(null, { status: 302, headers: { location: 'https://evil.example/' } }) }), /Unsupported discovery endpoint/);
+  await assert.rejects(discover({ name: 'Firefly', url: FIREFLY }, '', '', { workdaySchedule: createWorkdayPacer(), hostCheck: async () => false, fetcher: async () => new Response(null, { status: 302, headers: { location: 'https://evil.example/' } }) }), /Unsupported discovery endpoint/);
   await assert.rejects(discoveryRequest('https://api.lever.co/v0/postings/zoox', { method: 'POST', body: '{}', hostCheck: async () => false, fetcher: async () => response({}) }), /Unsupported discovery request/);
   await assert.rejects(discoveryRequest(FIREFLY_API, { method: 'POST', body: 'x'.repeat(3000), hostCheck: async () => false, fetcher: async () => response({}) }), /Unsupported discovery request/);
   await assert.rejects(discoveryRequest(FIREFLY_API, { method: 'DELETE', hostCheck: async () => false, fetcher: async () => response({}) }), /Unsupported discovery request/);
   // A huge declared body is refused before it is read.
-  await assert.rejects(discover({ name: 'Firefly', url: FIREFLY }, '', '', { hostCheck: async () => false, fetcher: async () => new Response('{}', { headers: { 'content-length': String(50 * 1024 * 1024) } }) }), /more data/);
+  await assert.rejects(discover({ name: 'Firefly', url: FIREFLY }, '', '', { workdaySchedule: createWorkdayPacer(), hostCheck: async () => false, fetcher: async () => new Response('{}', { headers: { 'content-length': String(50 * 1024 * 1024) } }) }), /more data/);
   // A 404 from Workday names the board problem, not a retry.
-  await assert.rejects(discover({ name: 'Firefly', url: 'https://fireflyspace.wd115.myworkdayjobs.com/en-US/Nope' }, '', '', { hostCheck: async () => false, fetcher: async () => response({ errorCode: 'S21', httpStatus: 404 }, { status: 404 }) }), /no career site "Nope"/);
+  await assert.rejects(discover({ name: 'Firefly', url: 'https://fireflyspace.wd115.myworkdayjobs.com/en-US/Nope' }, '', '', { workdaySchedule: createWorkdayPacer(), hostCheck: async () => false, fetcher: async () => response({ errorCode: 'S21', httpStatus: 404 }, { status: 404 }) }), /no career site "Nope"/);
 });
 
 // ── Clearing roles: the rules ─────────────────────────────────────────────

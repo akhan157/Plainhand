@@ -4,8 +4,7 @@
 # boards and private/SSRF addresses, and live ATS forms in the guarded inspection
 # browser. Every request is a public GET (plus Workday's public job-search POST):
 # nothing is ever typed, uploaded or submitted on any employer site, and no CAPTCHA
-# is touched. Network trouble and rate limits are reported as transient; only real
-# parser or extraction regressions fail the run.
+# is touched. Strict verification failures include blocked access and regressions.
 name: Real-sites check
 
 on:
@@ -17,6 +16,10 @@ permissions:
   contents: read
   actions: read
   issues: write
+
+concurrency:
+  group: real-sites-check
+  cancel-in-progress: false
 
 jobs:
   real-sites:
@@ -34,8 +37,21 @@ jobs:
         env:
           PLAINHAND_CROSS_BROWSER: '1'
         run: node --test tests/test-plainhand-real-portal-regressions.mjs
+      - uses: actions/cache/restore@v4
+        if: github.event_name == 'schedule'
+        with:
+          path: .workday-cadence.json
+          key: workday-v1-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: workday-v1-
       - name: QA Layer 2 — live read-only canaries (boards, careers pages, refusals, ATS forms)
+        env:
+          QA_WORKDAY_STATE: ${{ github.event_name == 'schedule' && '.workday-cadence.json' || '' }}
         run: node qa/layer2-live-canaries.mjs --strict
+      - uses: actions/cache/save@v4
+        if: "!cancelled() && github.event_name == 'schedule' && hashFiles('.workday-cadence.json') != ''"
+        with:
+          path: .workday-cadence.json
+          key: workday-v1-${{ github.run_id }}-${{ github.run_attempt }}
       - name: Canary summary
         if: ${{ !cancelled() }}
         run: test -f output/qa-layer2-canaries.md && cat output/qa-layer2-canaries.md >> "$GITHUB_STEP_SUMMARY" || true

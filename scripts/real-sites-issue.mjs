@@ -24,7 +24,7 @@ function trimSummary(summary) {
 function formatFailureBody({ runUrl, previousRunUrl, summary }) {
   const lines = [
     ISSUE_MARKER,
-    'The nightly **Real-sites check** workflow has failed **2+ consecutive scheduled runs**, which usually indicates an ATS markup, API, or extraction change rather than a one-day network blip.',
+    'The nightly **Real-sites check** workflow has failed **2+ consecutive checks**. Blocked access and transient errors leave coverage unverified. Only rows marked regression indicate a detected functional failure.',
     '',
     `- **Latest failing run:** ${runUrl}`,
   ];
@@ -52,8 +52,9 @@ function formatRecoveryBody({ runUrl }) {
   return `Nightly **Real-sites check** recovered and passed: ${runUrl}\n\nClosing automatically.`;
 }
 
-export function decideAction({ outcome, previousCompletedRuns = [], existingIssue = null, runUrl = '', summary = '' }) {
+export function decideAction({ outcome, previousCompletedRuns = [], existingIssue = null, runUrl = '', summary = '', report }) {
   if (outcome === 'success') {
+    if (report?.canaries?.some(c => c.id.endsWith('.workday') && !['pass', 'expected-gate'].includes(c.status))) return { action: 'noop', reason: 'workday-unverified' };
     if (!existingIssue) return { action: 'noop', reason: 'healthy' };
     return {
       action: 'close',
@@ -64,7 +65,9 @@ export function decideAction({ outcome, previousCompletedRuns = [], existingIssu
   if (outcome !== 'failure') {
     return { action: 'noop', reason: `ignored-outcome:${outcome || 'unknown'}` };
   }
-  const previous = previousCompletedRuns[0] || null;
+  const previous = report?.previousWorkdayFailure
+    ? { conclusion: 'failure', html_url: report.previousWorkdayFailure }
+    : previousCompletedRuns[0] || null;
   if (!previous || previous.conclusion !== 'failure') {
     return { action: 'noop', reason: 'first-failure' };
   }
@@ -121,6 +124,12 @@ export async function runRealSitesIssue({
     try { summary = await readFile(summaryPath, 'utf8'); } catch { /* summary optional if an earlier step failed */ }
   }
 
+  let report;
+  if (summaryPath.endsWith('.md')) {
+    try { report = JSON.parse(await readFile(summaryPath.slice(0, -3) + '.json', 'utf8')); }
+    catch (error) { if (error.code !== 'ENOENT') throw error; }
+  }
+
   const currentId = Number(runId) || 0;
   let previousCompletedRuns = [];
   if (outcome === 'failure') {
@@ -135,7 +144,7 @@ export async function runRealSitesIssue({
     issue => !issue.pull_request && (String(issue.body || '').includes(ISSUE_MARKER) || issue.title === ISSUE_TITLE),
   ) || null;
 
-  const decision = decideAction({ outcome, previousCompletedRuns, existingIssue, runUrl, summary });
+  const decision = decideAction({ outcome, previousCompletedRuns, existingIssue, runUrl, summary, report });
 
   if (decision.action === 'create') {
     const created = await gh('POST', `/repos/${repo}/issues`, { title: decision.title, body: decision.body });

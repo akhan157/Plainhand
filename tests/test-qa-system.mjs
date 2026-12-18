@@ -11,7 +11,7 @@ import { spawn } from 'node:child_process';
 import { chromium } from 'playwright';
 import { scanJargon, createRecorder, enforceMinChecks, LAYER_MIN_CHECKS } from '../qa/lib/common.mjs';
 import { importInvariants, contactInvariants, errorMessageInvariants, manifestInvariants, remoteCodeInvariants, contentScriptInvariants, workerInvariants, portalInvariants, postingReadProbe, postingReadInvariants, fillTrapProbe, fillTrapInvariants } from '../qa/layer1-corpus.mjs';
-import { classifyError, jobContractProblems, classifyReach, classifyFormRow, boardResult, recordCanary, summarize, postingFinderFindings, strictReachabilityFindings, strictFormChallengeFindings, postingProbe, reachPosting } from '../qa/layer2-live-canaries.mjs';
+import { boardCanary, nextWorkdayState, classifyError, jobContractProblems, classifyReach, classifyFormRow, boardResult, recordCanary, summarize, postingFinderFindings, strictReachabilityFindings, strictFormChallengeFindings, postingProbe, reachPosting } from '../qa/layer2-live-canaries.mjs';
 import { personaAgent, PERSONAS, iframeProbeChecks } from '../qa/layer3-e2e-personas.mjs';
 import { measurePage, uxFindings, parseVision, readVision, vision, visionFloor, SCREENS, SCREEN_HEADINGS, EXPECTED_SCREENS } from '../qa/layer4-ux-critic.mjs';
 import { scorecard, parseLayers, layerMinChecks, validateRunArgs } from '../qa/run-qa.mjs';
@@ -158,7 +158,7 @@ test('Layer 2: reachability and challenges are kept apart from extraction; only 
   assert.equal(rec.checks.find(c => c.id === 'a').ok, false);
   assert.match(rec.checks.find(c => c.id === 'b').detail, /probe only, not an extraction pass/);
   const summary = summarize([blockedBoard, eu, classifyFormRow({ ...workday, observation: 'login' }), classifyFormRow({ ...greenhouse, fields: 9 })]);
-  assert.deepEqual(summary, { pass: 1, 'expected-gate': 1, blocked: 1, probe: 1, transient: 0, regression: 0 });
+  assert.deepEqual(summary, { pass: 1, 'expected-gate': 1, blocked: 1, probe: 1, transient: 0, regression: 0, deferred: 0 });
 });
 
 test('Layer 3: the scripted persona agent only quotes sentences that are in that persona’s resume', () => {
@@ -443,22 +443,23 @@ test('Layer 2: a Workday posting is proven by its job-detail read, since every /
   assert.equal(postingProbe('workday', 'https://evil.example/en-US/Site/job/X').kind, 'page');
 });
 
-test('Layer 2: a rate-limited posting read waits as told and asks once more; a second 429 stays blocked', async () => {
+test('Layer 2: no Workday retries and no early retries for long Retry-After', async () => {
   const answer = (status, body = null, headers = {}) => ({ status, headers: new Headers(headers), body: { cancel: async () => {} }, json: async () => body });
   const waits = [];
   const sleep = async ms => { waits.push(ms); };
   let calls = [];
   const once = async (url, init) => { calls.push({ url, init }); return calls.length === 1 ? answer(429, null, { 'retry-after': '4' }) : answer(200, { jobPostingInfo: { title: 'Senior Engineer' } }); };
   const ok = await reachPosting('workday', 'https://acme.wd1.myworkdayjobs.com/en-US/External/job/X/Y_R1', { fetchImpl: once, sleep, userAgent: 'app-client' });
-  assert.deepEqual([ok.status, ok.retried, ok.title, ok.probe], [200, true, 'Senior Engineer', 'workday-detail']);
-  assert.deepEqual(waits, [4000]);
+  assert.deepEqual([ok.status, ok.retried, ok.title, ok.probe], [429, false, null, 'workday-detail']);
+  assert.deepEqual(waits, []);
+  assert.equal(calls.length, 1);
   assert.ok(calls.every(c => !c.init.method || c.init.method === 'GET'));
   assert.equal(calls[0].init.headers['user-agent'], 'app-client');
-  // Retry-After is capped at 10 seconds; a second 429 is returned as is (blocked, never a pass).
+
   waits.length = 0; calls = [];
   const twice = await reachPosting('greenhouse', 'https://job-boards.greenhouse.io/gitlab/jobs/1', { fetchImpl: async (url, init) => { calls.push({ url, init }); return answer(429, null, { 'retry-after': '120' }); }, sleep });
-  assert.deepEqual([twice.status, twice.retried, calls.length], [429, true, 2]);
-  assert.deepEqual(waits, [10000]);
+  assert.deepEqual([twice.status, twice.retried, calls.length], [429, false, 1]);
+  assert.deepEqual(waits, []);
   assert.equal(classifyReach({ status: twice.status }).reachability, 'blocked');
   // A Workday detail read that does not name the posting carries no title.
   const empty = await reachPosting('workday', 'https://acme.wd1.myworkdayjobs.com/External/job/X/Y_R1', { fetchImpl: async () => answer(200, { other: 1 }), sleep });
@@ -495,3 +496,45 @@ if (process.env.QA_SELFTEST_QUICK !== '1') {
     } finally { await rm(out, { recursive: true, force: true }); }
   });
 }
+
+test('Workday nightly reads one page and stops across candidates on search or detail throttling', async () => {
+  const { createWorkdayPacer } = await import('../providers/workday.mjs');
+  const { workdayApplication } = await import('../benchmarks/benchmark-real-sites.mjs');
+  const def = { id: 'workday', provider: 'workday', candidates: ['one', 'two'].map(name => [name, `https://${name}.wd1.myworkdayjobs.com/en-US/Jobs`]) };
+  for (const stage of ['search', 'detail', 'success']) {
+    const calls = [];
+    let now = 0;
+    const schedule = createWorkdayPacer({ now: () => now, sleep: async ms => { now += ms; } });
+    const http = { fetchJson: async () => {
+      calls.push(['search', now]);
+      if (stage === 'search') throw Object.assign(new Error('HTTP 429'), { status: 429, retryAfter: '300000' });
+      return { total: 100, jobPostings: Array.from({ length: 20 }, (_, i) => ({ title: 'Engineer', externalPath: '/job/Test/R' + i })) };
+    } };
+    const probe = async () => {
+      calls.push(['detail', now]);
+      return { status: stage === 'detail' ? 429 : 200, title: 'Engineer', probe: 'workday-detail' };
+    };
+    const row = await boardCanary(def, { schedule, http, probe });
+    assert.deepEqual(calls, stage === 'search' ? [['search', 0]] : [['search', 0], ['detail', 15000]]);
+    assert.equal(row.status, stage === 'success' ? 'pass' : 'blocked');
+    assert.equal(strictReachabilityFindings([row]).length, stage === 'success' ? 0 : 1);
+    const state = nextWorkdayState([row], 'run', 0);
+    assert.equal(state.nextAt, stage === 'search' ? 300000000 : 172800000);
+    if (stage === 'success') assert.equal(workdayApplication(row.sample.url).url, 'https://one.wd1.myworkdayjobs.com/en-US/Jobs/job/Test/R0/apply');
+  }
+  for (const url of ['https://example.org/Jobs/job/Test', 'https://one.wd1.myworkdayjobs.com/Jobs/job/../login', 'https://one.wd1.myworkdayjobs.com/Jobs/job/Test?redirect=1']) assert.throws(() => workdayApplication(url));
+});
+
+test('deferred nights are unverified and preserve Workday alert history', async () => {
+  const { decideAction } = await import('../scripts/real-sites-issue.mjs');
+  const limited = classifyFormRow({ portal: 'workday', opened: false, rateLimited: true, error: 'HTTP 429' });
+  assert.equal(strictFormChallengeFindings([limited]).length, 1);
+  const off = { id: 'board.workday', group: 'board', status: 'deferred' };
+  const rec = createRecorder(2, 'off');
+  recordCanary(rec, off);
+  assert.equal(rec.checks.length, 0);
+  assert.equal(strictReachabilityFindings([off]).length, 0);
+  assert.equal(summarize([off]).deferred, 1);
+  assert.equal(decideAction({ outcome: 'success', existingIssue: { number: 1 }, report: { canaries: [off] } }).action, 'noop');
+  assert.equal(decideAction({ outcome: 'failure', previousCompletedRuns: [{ conclusion: 'success' }], report: { previousWorkdayFailure: 'previous' } }).action, 'create');
+});

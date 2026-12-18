@@ -20,6 +20,8 @@ import { ApplicationBrowser, ATS_HOSTS } from '../plainhand/jobs.mjs';
 import { suggestFormAnswers } from '../plainhand/workflow.mjs';
 import { presubmitCheck } from '../plainhand/presubmit.mjs';
 import { candidate, fixtureAgent } from '../plainhand/test-fixtures.mjs';
+import { setTimeout as delay } from 'node:timers/promises';
+import { WORKDAY_GAP_MS, workdayBoard, workdayRestriction, retryAfterMs } from '../providers/workday.mjs';
 import { fetchJson } from '../providers/_http.mjs';
 
 // The same client the app's board scan uses. Workday's edge answers Node's bare default
@@ -52,15 +54,16 @@ const finders = {
   workday: findWorkdayPosting,
 };
 
-export async function findWorkdayPosting(fetchJson = getJson, diagnostics = null) {
+export async function findWorkdayPosting(fetchJson = getJson, diagnostics = null, sleep = delay) {
   const tenants = [
     ['nvidia', 'wd5', 'NVIDIAExternalCareerSite'],
     ['mastercard', 'wd1', 'CorporateCareers'],
     // Walmart's site answers its job search with HTTP 422 since 2026-12 (a stale tenant).
     ['intel', 'wd1', 'External'],
   ];
-  const query = { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ appliedFacets: {}, limit: 1, offset: 0, searchText: 'engineer' }) };
-  for (const [company, region, site] of tenants) {
+  const query = { method: 'POST', redirect: 'error', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ appliedFacets: {}, limit: 1, offset: 0, searchText: 'engineer' }) };
+  for (const [index, [company, region, site]] of tenants.entries()) {
+    if (index) await sleep(WORKDAY_GAP_MS);
     const origin = `https://${company}.${region}.myworkdayjobs.com`;
     try {
       const data = await fetchJson(`${origin}/wday/cxs/${company}/${site}/jobs`, query);
@@ -68,8 +71,21 @@ export async function findWorkdayPosting(fetchJson = getJson, diagnostics = null
       if (job?.title && job.externalPath?.startsWith('/job/')) return { company, title: job.title, url: `${origin}/en-US/${site}${job.externalPath}/apply` };
     } catch (error) {
       diagnostics?.errors?.push(error?.message || String(error));
+      const restriction = workdayRestriction(error);
+      if (restriction) {
+        if (diagnostics) diagnostics.httpStatus = restriction;
+        return;
+      }
     }
   }
+}
+
+// The nightly board check already found and verified a public posting.
+export function workdayApplication(url) {
+  const board = workdayBoard(url);
+  if (!board || !url.startsWith(board.root + '/job/') || new URL(url).href !== url ||
+      /[?#]/.test(url) || url.endsWith('/apply')) throw new Error('Invalid Workday posting');
+  return { company: board.tenant, title: 'Workday posting', url: url + '/apply' };
 }
 
 // The guarded browser's main-frame documents, recorded as they arrive (read-only: a response
@@ -89,7 +105,7 @@ export function watchDocuments(launch = options => chromium.launch(options)) {
           const request = response.request();
           if (!request.isNavigationRequest() || request.frame() !== request.frame().page().mainFrame()) return;
           const headers = response.headers();
-          documents.push({ url: response.url(), status: response.status(), mitigated: headers['cf-mitigated'] || '', ray: headers['cf-ray'] || '' });
+          documents.push({ ...(headers['retry-after'] ? { retryAt: Date.now() + retryAfterMs(headers['retry-after']) } : {}), url: response.url(), status: response.status(), mitigated: headers['cf-mitigated'] || '', ray: headers['cf-ray'] || '' });
         } catch {}
       });
       return context;
@@ -162,10 +178,14 @@ async function main() {
     const watched = watchDocuments();
     const browser = new ApplicationBrowser({ launch: watched.launch });
     try {
-      posting = portal === 'workday' ? await find(getJson, diagnostics) : await find();
+      if (portal === 'workday') {
+        const index = process.argv.indexOf('--workday-posting');
+        posting = index < 0 ? await find(getJson, diagnostics) : workdayApplication(process.argv[index + 1]);
+        if (posting) await delay(WORKDAY_GAP_MS);
+      } else posting = await find();
       if (!posting) {
-        const rateLimited = discoveryRateLimited(diagnostics.errors);
-        const err = new Error(rateLimited ? 'Public API rate-limited (HTTP 429).' : 'No live posting found through the public API.');
+        const rateLimited = diagnostics.httpStatus === 429 || discoveryRateLimited(diagnostics.errors);
+        const err = new Error(diagnostics.httpStatus ? `Public API unavailable (HTTP ${diagnostics.httpStatus}).` : 'No live posting found through the public API.');
         err.rateLimited = rateLimited;
         throw err;
       }
@@ -187,8 +207,14 @@ async function main() {
         sample: check.items.slice(0, 40).map(i => `${i.status}${i.reason ? '/' + i.reason : ''}${i.required ? '*' : ''}: ${i.label.slice(0, 70)}`), seconds: Math.round((Date.now() - started) / 100) / 10 });
     } catch (error) {
       const challenge = documentChallenge(watched.documents);
-      results.push({ portal, posting, opened: false, ...(error.rateLimited ? { rateLimited: true } : {}), ...(challenge ? { challenge } : {}), error: error.message.slice(0, 300), seconds: Math.round((Date.now() - started) / 100) / 10 });
-    } finally { await browser.close(`dry-${portal}`).catch(() => {}); }
+      results.push({ portal, posting, opened: false, httpStatus: diagnostics.httpStatus, ...(error.rateLimited ? { rateLimited: true } : {}), ...(challenge ? { challenge } : {}), error: error.message.slice(0, 300), seconds: Math.round((Date.now() - started) / 100) / 10 });
+    } finally {
+      const limited = watched.documents.find(d => [403, 429, 503].includes(d.status));
+      if (portal === 'workday' && limited) {
+        Object.assign(results.at(-1), { opened: false, rateLimited: limited.status === 429, retryAt: limited.retryAt, httpStatus: limited.status, error: `HTTP ${limited.status} on form navigation` });
+      }
+      await browser.close(`dry-${portal}`).catch(() => {});
+    }
     const r = results.at(-1);
     console.log(r.opened ? `${portal}: ${r.observation} · ${r.fields} fields (${r.required} required) · ${r.planned} proposed answers · ${r.flagged} flagged (${JSON.stringify(r.flaggedReasons)}) · ${r.seconds}s` : `${portal}: not opened${r.challenge ? ` (${r.challenge.vendor} ${r.challenge.mitigated}, HTTP ${r.challenge.httpStatus})` : ''}: ${r.error}`);
   }

@@ -90,6 +90,7 @@ findings are reported but don't fail it.
   | `pass` | Reachable, no challenge, and extraction verified | none |
   | `expected-gate` | A sign-in wall Plainhand correctly stops at | none |
   | `blocked` | A 403/429 or a bot check got in the way, so nothing was verified | P2 |
+  | `deferred` | Workday cooldown or no verified posting for form inspection | unverified, excluded from checks |
   | `probe` | Only an API host's response shape was checked | none, and not a pass |
   | `transient` | Network errors, 5xx responses and timeouts | P2 |
   | `regression` | The site answered, but Plainhand read it wrong | P1 |
@@ -97,6 +98,15 @@ findings are reported but don't fail it.
   With `--strict`, the exit code is 1 on any regression, or when no board's jobs could
   be read. Nightly runs go through `.github/workflows/real-sites-check.yml`, which
   uploads `output/qa-layer2-canaries.{json,md}`.
+- **Workday pacing.** Other providers run daily. Scheduled runs use an Actions cache
+  to wait at least 48 hours after a Workday check, longer if requested by the server.
+  A cache miss starts a fresh check. Manual runs bypass the schedule. A deferred run
+  cannot close an alert. Two consecutive failed Workday checks count across off days.
+  The canary reads one page per candidate, verifies a posting and reuses it for the
+  form. Workday searches in the app share a queue per process. Requests are spaced
+  by at least 15 seconds. A 403, 429 or 503 stops the scan, retaining jobs already
+  read. Without a usable Retry-After the app pauses searches for five minutes.
+  Strict board reachability still fails when access is blocked.
 - **Stale candidates.** When one candidate board no longer exists, but another
   candidate's jobs were read and only its posting link was blocked, the canary is
   `blocked`. The dead board stays listed in `attempts`, so it can be replaced.

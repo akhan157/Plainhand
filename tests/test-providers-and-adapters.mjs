@@ -259,14 +259,14 @@ test('recruitee provider: per-tenant host guard, location assembly and null offe
   ] }, 'X'), []);
 });
 
-test('real-site Workday discovery tries another tenant after a rate limit or empty board', async () => {
+test('real-site Workday discovery stops at a rate limit and spaces fallback after a stale or empty board', async () => {
   const calls = [];
   const posting = await findWorkdayPosting(async (url, init) => {
     calls.push({ url, init });
-    if (calls.length === 1) throw new Error('HTTP 429');
+    if (calls.length === 1) throw new Error('HTTP 422');
     if (calls.length === 2) return { jobPostings: [] };
     return { jobPostings: [{ title: 'Engineer', externalPath: '/job/Remote/Engineer_R1' }] };
-  });
+  }, null, async ms => assert.equal(ms, 15000));
   assert.deepEqual(calls.map(({ url }) => new URL(url).hostname.split('.')[0]), ['nvidia', 'mastercard', 'intel']);
   assert.ok(calls.every(({ init }) => init.method === 'POST'));
   assert.deepEqual(posting, { company: 'intel', title: 'Engineer', url: 'https://intel.wd1.myworkdayjobs.com/en-US/External/job/Remote/Engineer_R1/apply' });
@@ -274,7 +274,7 @@ test('real-site Workday discovery tries another tenant after a rate limit or emp
   const diagnostics = { errors: [] };
   const rateLimited = await findWorkdayPosting(async () => { throw new Error('https://example.myworkdayjobs.com → 429'); }, diagnostics);
   assert.equal(rateLimited, undefined);
-  assert.equal(diagnostics.errors.length, 3);
+  assert.equal(diagnostics.errors.length, 1);
   assert.ok(diagnostics.errors.every(message => /\b429\b/.test(message)));
 });
 

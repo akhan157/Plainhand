@@ -17,6 +17,7 @@
 //   blocked        a bot check or a 403/429 stood in the way, so extraction is NOT verified
 //   probe          only an API host's response shape was checked (Lever EU with no
 //                  QA_LEVER_EU_BOARDS configured); no board was read
+//   deferred       no Workday check due or no verified posting for the form
 //   transient      the network, a 5xx or a timeout got in the way
 //   regression     the site answered but Plainhand read it wrong (0 jobs, broken contract,
 //                  a refused source accepted, a 404 posting link, a form that opens with
@@ -29,8 +30,9 @@
 // requires every configured board canary's posting link to be verified reachable (P1). A
 // board that returned postings while the form canary's posting finder said "No live posting
 // found" is a finder regression: P1 in strict mode, P2 otherwise.
+import { createWorkdayPacer, retryAfterMs, workdayRestriction } from '../providers/workday.mjs';
 import { spawn } from 'node:child_process';
-import { readdir, readFile, stat } from 'node:fs/promises';
+import { readdir, readFile, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { createRecorder, parseArgs, isMain, writeJsonAndMarkdown, layerMarkdown, printSummary, OUTPUT, ROOT, scanJargon, LAYER_MIN_CHECKS } from './lib/common.mjs';
 
@@ -63,7 +65,8 @@ export const CHALLENGE_OBSERVATIONS = ['challenge', 'captcha', 'blocked', 'bot-c
 // One row of benchmark-real-sites results → a canary with separate reachability,
 // challenge and extraction statuses.
 export function classifyFormRow(row) {
-  const base = { id: `ats-form.${row.portal}`, group: 'ats-form', target: row.posting?.url || null, ms: Math.round((row.seconds || 0) * 1000), count: row.fields ?? null };
+  const base = { retryAt: row.retryAt, id: `ats-form.${row.portal}`, group: 'ats-form', target: row.posting?.url || null, ms: Math.round((row.seconds || 0) * 1000), count: row.fields ?? null };
+  if (!row.opened && row.httpStatus === 403 && !row.challenge) return { ...base, status: 'blocked', reachability: 'blocked', challenge: 'bot-check', extraction: 'not-verified', detail: row.error };
   if (!row.opened && row.challenge) {
     // The page in front of the form was a bot check (Cloudflare's cf-mitigated: challenge):
     // the site answered, so this is neither a parser regression nor network luck. It is
@@ -154,39 +157,46 @@ export function postingProbe(provider, postingUrl) {
   } catch { return { url: postingUrl, kind: 'page' }; }
 }
 
-// One read-only GET of a posting link, with the app's own client header. A 429 is asked
-// again once, after the Retry-After the site gave (capped at 10s): waiting as told is
-// what a polite client does; nothing is disguised and a second 429 stays blocked.
+// Never retry Workday. Other providers get one retry only within the time budget.
 export async function reachPosting(provider, postingUrl, { fetchImpl = fetch, sleep = ms => new Promise(r => setTimeout(r, ms)), userAgent } = {}) {
   const probe = postingProbe(provider, postingUrl);
   const headers = { 'user-agent': userAgent || 'Mozilla/5.0 (compatible; plainhand-qa-canary)', ...(probe.kind === 'workday-detail' ? { accept: 'application/json' } : {}) };
   let response, retried = false;
   for (let attempt = 0; attempt < 2; attempt++) {
     response = await fetchImpl(probe.url, { redirect: 'follow', signal: AbortSignal.timeout(15000), headers });
-    if (response.status !== 429 || attempt) break;
-    const wait = Math.min(10, Math.max(1, Number(response.headers?.get?.('retry-after')) || 3));
+    if (provider === 'workday' || response.status !== 429 || attempt) break;
+    const wait = retryAfterMs(response.headers?.get?.('retry-after')) || 3000;
+    if (wait > 10000) break;
     await response.body?.cancel?.();
     retried = true;
-    await sleep(wait * 1000);
+    await sleep(wait);
   }
   let title = null;
   if (probe.kind === 'workday-detail' && response.status === 200) {
     try { title = (await response.json())?.jobPostingInfo?.title || null; } catch { title = null; }
   } else await response.body?.cancel?.();
-  return { status: response.status, probe: probe.kind, probeUrl: probe.url, retried, title };
+  const after = retryAfterMs(response.headers?.get?.('retry-after'));
+  return { retryAt: after ? Date.now() + after : undefined, status: response.status, probe: probe.kind, probeUrl: probe.url, retried, title };
 }
 
 const timed = async fn => { const started = Date.now(); try { return { value: await fn(), ms: Date.now() - started }; } catch (error) { return { error, ms: Date.now() - started }; } };
 
-async function boardCanary(def) {
+export async function boardCanary(def, { schedule = createWorkdayPacer(), http, probe = reachPosting } = {}) {
   const { makeHttpCtx, DEFAULT_USER_AGENT } = await import('../providers/_http.mjs');
   const provider = (await import(`../providers/${def.provider}.mjs`)).default;
-  const ctx = makeHttpCtx();
+  const wd = def.provider === 'workday';
+  const ctx = { ...(http || makeHttpCtx()), ...(wd ? { schedule, firstPageOnly: true } : {}) };
   const attempts = [];
   for (const [name, url] of def.candidates) {
     const entry = { name, careers_url: url };
     if (!provider.detect(entry)) { attempts.push({ target: url, status: 'regression', extraction: 'regression', detail: `${def.provider} no longer claims ${url}` }); continue; }
     const run = await timed(() => provider.fetch(entry, ctx));
+    if (wd && workdayRestriction(run.error)) {
+      const code = run.error.status;
+      const { reachability, challenge } = classifyReach({ status: code });
+      attempts.push({ target: url, status: reachability, reachability, challenge, extraction: 'not-verified', retryAt: run.error.retryAt, detail: `Workday search HTTP ${code}, stopped without retry`, ms: run.ms });
+      break;
+    }
     if (run.error) { attempts.push({ target: url, status: classifyError(run.error), extraction: classifyError(run.error), detail: String(run.error.message).slice(0, 200), ms: run.ms }); continue; }
     const jobs = run.value || [];
     const problems = jobContractProblems(jobs);
@@ -196,7 +206,8 @@ async function boardCanary(def) {
     const posting = jobs[0].url;
     // Workday's edge answers a client it does not know with HTTP 429, so its posting is read
     // with the app's own client header, as the board itself just was.
-    const reach = await timed(() => reachPosting(def.provider, posting, def.provider === 'workday' ? { userAgent: DEFAULT_USER_AGENT } : {}));
+    const read = () => probe(def.provider, posting, wd ? { userAgent: DEFAULT_USER_AGENT } : {});
+    const reach = await timed(() => wd ? schedule(read) : read());
     const probed = reach.value;
     if (probed) reach.value = probed.status;
     let { reachability, challenge } = classifyReach({ status: reach.value, error: reach.error });
@@ -205,9 +216,9 @@ async function boardCanary(def) {
     const status = boardStatus({ extraction: 'pass', reachability });
     const why = reach.error ? `failed: ${reach.error.message}` : `returned HTTP ${reach.value}${probed?.probe === 'workday-detail' && reach.value === 200 && !probed.title ? ' without the posting' : ''}${probed?.retried ? ' (after one polite retry)' : ''}`;
     const via = probed?.probe === 'workday-detail' ? ' (Workday job-detail read)' : '';
-    attempts.push({ target: url, status, extraction: 'pass', reachability, challenge, count: jobs.length, sample: { title: jobs[0].title, url: posting, httpStatus: reach.value ?? null, probe: probed?.probe || null, probeUrl: probed?.probeUrl || null, probeTitle: probed?.title || null, retried: probed?.retried || false },
+    attempts.push({ target: url, status, retryAt: probed?.retryAt, extraction: 'pass', reachability, challenge, count: jobs.length, sample: { title: jobs[0].title, url: posting, httpStatus: reach.value ?? null, probe: probed?.probe || null, probeUrl: probed?.probeUrl || null, probeTitle: probed?.title || null, retried: probed?.retried || false },
       detail: status === 'pass' ? `${jobs.length} postings; first posting HTTP ${reach.value}${via}` : `${jobs.length} postings parsed, but the first posting link ${why}${reachability === 'blocked' ? ` (${challenge}; reachability not verified)` : ''}`, ms: run.ms + reach.ms });
-    if (status === 'pass') break;
+    if (status === 'pass' || (wd && workdayRestriction(probed))) break;
   }
   if (def.euProbe && !attempts.some(a => a.status === 'pass')) {
     // No EU board was read. The EU API host answering an unknown board in Lever's shape
@@ -260,10 +271,11 @@ async function refusalCanary([name, url, expected]) {
 }
 
 // The read-only form inspection, through the existing benchmark (its own process).
-async function formCanaries({ timeoutMs = 15 * 60 * 1000 } = {}) {
+async function formCanaries({ workdayUrl, timeoutMs = 15 * 60 * 1000 } = {}) {
   const started = Date.now();
   const before = new Set(await readdir(OUTPUT).catch(() => []));
-  const child = spawn(process.execPath, [path.join(ROOT, 'benchmarks/benchmark-real-sites.mjs')], { cwd: ROOT, stdio: ['ignore', 'pipe', 'pipe'] });
+  const args = workdayUrl ? ['--workday-posting', workdayUrl] : ['--only', 'greenhouse,lever,ashby'];
+  const child = spawn(process.execPath, [path.join(ROOT, 'benchmarks/benchmark-real-sites.mjs'), ...args], { cwd: ROOT, stdio: ['ignore', 'pipe', 'pipe'] });
   let log = '';
   child.stdout.on('data', d => { log += d; });
   child.stderr.on('data', d => { log += d; });
@@ -299,8 +311,8 @@ export function postingFinderFindings(canaries, { strict = false } = {}) {
 // A form canary that met a challenge, CAPTCHA or block: recordCanary files it as P2 (blocked);
 // --strict requires the form to be verified, so it is also a P1 there.
 export function strictFormChallengeFindings(canaries) {
-  return canaries.filter(c => c.group === 'ats-form' && c.status === 'blocked' && ['bot-check', 'captcha'].includes(c.challenge)).map(c => ({
-    severity: 'P1', id: `${c.id}.strict-challenge`, title: `${c.id}: a bot check blocked the form, so extraction is not verified (strict)`,
+  return canaries.filter(c => c.group === 'ats-form' && c.status === 'blocked' && ['bot-check', 'captcha', 'rate-limited'].includes(c.challenge)).map(c => ({
+    severity: 'P1', id: `${c.id}.strict-challenge`, title: `${c.id}: access blocked (${c.challenge}), so form extraction is not verified (strict)`,
     detail: `challenge ${c.challenge} · extraction ${c.extraction}: ${String(c.detail || '').slice(0, 240)}`,
   }));
 }
@@ -308,19 +320,39 @@ export function strictFormChallengeFindings(canaries) {
 // --strict requires every configured board canary's posting link to be verified reachable.
 // A probe-only canary (Lever EU with no boards configured) has nothing configured to reach.
 export function strictReachabilityFindings(canaries) {
-  return canaries.filter(c => c.group === 'board' && !['pass', 'probe', 'expected-gate'].includes(c.status)).map(c => ({
+  return canaries.filter(c => c.group === 'board' && !['pass', 'probe', 'expected-gate', 'deferred'].includes(c.status)).map(c => ({
     severity: 'P1', id: `${c.id}.strict-reachability`, title: `${c.id}: posting reachability not verified (strict)`,
     detail: `status ${c.status} · reachability ${c.reachability ?? 'n/a'} · challenge ${c.challenge ?? 'none'}: ${String(c.detail || '').slice(0, 240)}`,
   }));
 }
 
-export async function run({ strict = false, skipForms = false } = {}) {
+export const WORKDAY_INTERVAL = 48 * 60 * 60 * 1000;
+
+export function nextWorkdayState(canaries, runUrl, now = Date.now()) {
+  const rows = canaries.filter(c => c.id.endsWith('.workday'));
+  const nextAt = Math.max(now + WORKDAY_INTERVAL, ...rows.flatMap(c => [c, ...(c.attempts || [])]).map(c => c.retryAt || 0));
+  const failed = rows.some(c => !['pass', 'expected-gate'].includes(c.status));
+  return { nextAt, failedRun: failed ? runUrl : null };
+}
+
+export async function run({ strict = false, skipForms = false, deferUntil = 0 } = {}) {
   const rec = createRecorder(2, 'Live read-only board, careers & ATS canaries', strict ? 'live-strict' : 'live', { minChecks: LAYER_MIN_CHECKS[2] });
   const canaries = [];
-  // Forms first: the Workday board canary's search would otherwise use up the public API's
-  // rate limit right before the form canary needs it.
-  if (!skipForms) canaries.push(...(await rec.step('ats-form', () => formCanaries()) || []));
-  for (const def of BOARD_CANARIES) canaries.push(await rec.step(`board.${def.id}`, () => boardCanary(def)) || { id: `board.${def.id}`, group: 'board', status: 'regression', detail: 'canary crashed' });
+  const deferred = (group, detail) => ({ id: `${group}.workday`, group, status: 'deferred', extraction: 'not-run', detail });
+  for (const def of BOARD_CANARIES) {
+    if (def.id === 'workday' && deferUntil) {
+      canaries.push(deferred('board', `Next Workday check eligible ${new Date(deferUntil).toISOString()}`));
+      continue;
+    }
+    canaries.push(await rec.step(`board.${def.id}`, () => boardCanary(def)) || { id: `board.${def.id}`, group: 'board', status: 'regression', detail: 'canary crashed' });
+  }
+  if (!skipForms) {
+    const wd = canaries.find(c => c.id === 'board.workday');
+    const workdayUrl = wd.status === 'pass' ? wd.sample.url : null;
+    if (!workdayUrl) canaries.push(deferred('ats-form', `Workday board ${wd.status}, no verified posting`));
+    canaries.push(...(await rec.step('ats-form', () => formCanaries({ workdayUrl })) || []));
+    if (workdayUrl && !canaries.some(c => c.id === 'ats-form.workday')) canaries.push({ id: 'ats-form.workday', group: 'ats-form', status: 'regression', detail: 'missing form evidence' });
+  }
   for (const page of CAREERS_CANARIES) canaries.push(await careersCanary(page));
   for (const source of REFUSED_SOURCES) canaries.push(await refusalCanary(source));
   for (const c of canaries) recordCanary(rec, c);
@@ -340,7 +372,7 @@ export async function run({ strict = false, skipForms = false } = {}) {
   return rec.result({ canaries, summary, readOnly: 'GET-only discovery and guarded inspection; zero typing, uploads, submissions or CAPTCHA interaction.', notes: [Object.entries(summary).map(([k, v]) => `${v} ${k}`).join(' · ')] });
 }
 
-export const CANARY_STATUSES = ['pass', 'expected-gate', 'blocked', 'probe', 'transient', 'regression'];
+export const CANARY_STATUSES = ['pass', 'expected-gate', 'blocked', 'probe', 'transient', 'regression', 'deferred'];
 export function summarize(canaries) {
   const summary = Object.fromEntries(CANARY_STATUSES.map(k => [k, 0]));
   for (const c of canaries) summary[CANARY_STATUSES.includes(c.status) ? c.status : 'regression']++;
@@ -349,6 +381,7 @@ export function summarize(canaries) {
 
 // One canary → a check (and a finding unless it was verified or an expected gate).
 export function recordCanary(rec, c) {
+  if (c.status === 'deferred') return;
   const parts = `reachability ${c.reachability ?? 'n/a'} · challenge ${c.challenge ?? 'none'} · extraction ${c.extraction ?? 'n/a'}`;
   if (c.status === 'pass') rec.check(c.id, true, c.detail);
   else if (c.status === 'expected-gate') rec.check(c.id, true, `expected sign-in gate, nothing typed: ${c.detail}`);
@@ -360,14 +393,28 @@ export function recordCanary(rec, c) {
 
 export function canaryMarkdown(result) {
   const lines = ['# Plainhand QA — Layer 2 live canaries', '', `Checked ${new Date().toISOString()} · ${result.readOnly}`, '', layerMarkdown(result), '| Canary | Status | Reachability | Challenge | Extraction | Target | Detail |', '| --- | --- | --- | --- | --- | --- | --- |'];
-  const label = { pass: 'pass', 'expected-gate': 'expected gate', blocked: 'blocked ⚠', probe: 'probe only', transient: 'transient ⚠', regression: 'REGRESSION ✗' };
+  const label = { deferred: 'deferred (unverified)', pass: 'pass', 'expected-gate': 'expected gate', blocked: 'blocked ⚠', probe: 'probe only', transient: 'transient ⚠', regression: 'REGRESSION ✗' };
   for (const c of result.canaries) lines.push(`| ${c.id} | ${label[c.status] || 'REGRESSION ✗'} | ${c.reachability ?? ''} | ${c.challenge ?? ''} | ${c.extraction ?? ''} | ${c.target || ''} | ${String(c.detail || '').replace(/\\/g, '\\\\').replace(/\|/g, '\\|').slice(0, 200)} |`);
   return lines.join('\n') + '\n';
 }
 
 if (isMain(import.meta.url)) {
   const args = parseArgs();
-  const result = await run({ strict: Boolean(args.strict), skipForms: Boolean(args['skip-forms']) });
+  const marker = process.env.QA_WORKDAY_STATE;
+  const previous = marker ? JSON.parse(await readFile(marker, 'utf8').catch(error => {
+    if (error.code === 'ENOENT') return '{}';
+    throw error;
+  })) : {};
+  const deferUntil = previous.nextAt > Date.now() ? previous.nextAt : 0;
+  // Save an attempt even if a later canary crashes before writing its report.
+  if (marker && !deferUntil) await writeFile(marker, JSON.stringify({ ...previous, nextAt: Date.now() + WORKDAY_INTERVAL }));
+  const result = await run({ strict: Boolean(args.strict), skipForms: Boolean(args['skip-forms']), deferUntil });
+  if (marker && !deferUntil) {
+    const runUrl = `${process.env.GITHUB_SERVER_URL}/${process.env.GITHUB_REPOSITORY}/actions/runs/${process.env.GITHUB_RUN_ID}`;
+    const state = nextWorkdayState(result.canaries, runUrl);
+    if (state.failedRun) result.previousWorkdayFailure = previous.failedRun;
+    await writeFile(marker, JSON.stringify(state));
+  }
   const out = args.out ? path.resolve(args.out) : OUTPUT;
   await writeJsonAndMarkdown(path.join(out, 'qa-layer2-canaries'), result, canaryMarkdown(result));
   printSummary(result);
