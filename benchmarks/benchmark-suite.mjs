@@ -16,7 +16,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import {
-  coverageProblems, isRuntimeSource, mergeLcov, npmCommand, parseGoCoverProfile, parseMinLineCoverage, parseTap, skipProblem, summarizeCoverage,
+  coverageProblems, isRuntimeSource, mergeLcov, npmCommand, parseGoCoverProfile, parseMinLineCoverage, parseTap, playwrightReportEnv, skipProblem, summarizeCoverage,
 } from './lib/suite-tools.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
@@ -190,7 +190,10 @@ if (selected('cloud')) {
   nodeTests('cloud', cloudFiles.map(name => 'tests/' + name), { database: true });
   const cli = fileURLToPath(import.meta.resolve('@playwright/test/cli'));
   for (const [config, spec] of Object.entries(configs)) {
-    nodeJob(spec.replace(/^test-|\.spec\.mjs$/g, ''), [cli, 'test', '-c', 'tests/' + config, '--reporter=json', '--output', browser(spec)], { format: 'playwright' });
+    const id = spec.replace(/^test-|\.spec\.mjs$/g, '');
+    nodeJob(id, [cli, 'test', '-c', 'tests/' + config, '--reporter=json', '--output', browser(spec)], {
+      format: 'playwright', env: playwrightReportEnv(evidence, id),
+    });
   }
   // The hosted function: trace api/index.mjs with @vercel/nft exactly as the CI cloud
   // job does, copy the bundle outside the repository (so nothing resolves from the
@@ -282,7 +285,7 @@ async function run(job) {
   }
   if (job.format === 'playwright') {
     try {
-      const reportJson = JSON.parse(stdout);
+      const reportJson = JSON.parse(await readFile(job.env.PLAYWRIGHT_JSON_OUTPUT_FILE, 'utf8'));
       const { expected, unexpected, flaky, skipped } = reportJson.stats;
       row.counts = { tests: expected + unexpected + flaky + skipped, pass: expected, fail: unexpected, flaky, skipped };
       const walk = suite => [...(suite.specs || []).flatMap(spec => spec.tests.filter(t => t.status === 'skipped').map(t => ({

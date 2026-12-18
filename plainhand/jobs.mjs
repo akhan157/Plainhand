@@ -238,7 +238,7 @@ export async function discoveryRequest(target, { timeoutMs = 30000, fetcher = di
       next = new URL(location, next).href; continue;
     }
     if (response.status === 404 || response.status === 410) throw Object.assign(new Error('No public board was found at that link. Check the company name in the board link.'), { status: response.status });
-    if (!response.ok) throw Object.assign(new Error(`The job source returned HTTP ${response.status}. Retry later.`), { status: response.status });
+    if (!response.ok) throw Object.assign(new Error(`The job source returned HTTP ${response.status}. Retry later.`), { status: response.status, retryAfter: response.headers?.get?.('retry-after') });
     return response;
   }
   throw new Error('The job source redirected too many times.');
@@ -260,7 +260,7 @@ export async function discover(source, filter = '', location = '', options = {})
     fetchJson: async (target, options = {}) => JSON.parse(await read(target, options)),
     fetchText: async (target, options = {}) => read(target, options),
     // A provider that searches server side (Workday) looks up each keyword itself.
-    ...(provider.searchable ? { searchTerms: terms } : {}),
+    ...(provider.searchable ? { searchTerms: terms, schedule: options.workdaySchedule } : {}),
   });
   return jobs.filter(j => j.url && (!terms.length || terms.some(t => j.title.toLowerCase().includes(t))) && (!location || j.location.toLowerCase().includes(location.toLowerCase()))).slice(0, 100);
 }

@@ -21,14 +21,52 @@ export const WORKDAY_PAGE_SIZE = 20;     // Workday refuses a larger limit with 
 export const WORKDAY_MAX_JOBS = 100;     // postings read per search
 export const WORKDAY_MAX_SEARCHES = 5;   // keyword searches per board
 const MAX_REQUESTS = 25;                 // hard ceiling per board, whatever the inputs
-// Workday sits behind Cloudflare, which answers quick runs of requests with HTTP 429
-// and a browser challenge. Plainhand never tries to pass a challenge: it spaces its
-// requests, waits and asks again a few times, keeps the pages it already read, and
-// otherwise reports that the board is busy.
-const PAGE_GAP_MS = 750;
-const RETRY_DELAYS_MS = [2000, 5000, 10000];
-const busy = error => /** @type {any} */ (error)?.status === 429 || /\bHTTP (429|503)\b/.test(String(/** @type {any} */ (error)?.message || ''));
+// Serialize public searches across concurrent boards in this process. Long server
+// cooldowns fail fast instead of keeping a discovery task asleep for minutes.
+export const WORKDAY_GAP_MS = 15_000;
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
+
+export function retryAfterMs(value, now = Date.now()) {
+  const raw = String(value ?? '').trim();
+  if (/^\d+$/.test(raw)) {
+    const ms = Number(raw) * 1000;
+    return Number.isSafeInteger(ms) && ms + now <= 8.64e15 ? ms : 0;
+  }
+  const date = /GMT$/i.test(raw) ? Date.parse(raw) : NaN;
+  return Number.isFinite(date) ? Math.max(0, date - now) : 0;
+}
+
+export function workdayRestriction(error) {
+  return [403, 429, 503].find(status => error?.status === status ||
+    (!error?.status && new RegExp('(?:HTTP |→ )' + status + '\\b').test(error?.message)));
+}
+
+export function createWorkdayPacer({ now = Date.now, sleep = pause } = {}) {
+  let next = 0, blockedUntil = 0, status = 0;
+  let tail = Promise.resolve();
+  const busy = () => Object.assign(new Error(status === 403 ? 'workday: the board restricted access. Try again later.' : 'workday: the board is busy right now. Try again later.'), { status, retryAt: blockedUntil });
+  return function schedule(request) {
+    const task = tail.then(async () => {
+      if (blockedUntil > now()) throw busy();
+      const wait = next - now();
+      if (wait > 0) await sleep(wait);
+      try {
+        return await request();
+      } catch (error) {
+        const code = workdayRestriction(error);
+        if (!code) throw error;
+        status = code;
+        blockedUntil = now() + Math.max(WORKDAY_GAP_MS, retryAfterMs(/** @type {any} */ (error).retryAfter, now()) || 300_000);
+        throw busy();
+      } finally {
+        next = now() + WORKDAY_GAP_MS;
+      }
+    });
+    tail = task.then(() => {}, () => {});
+    return task;
+  };
+}
+const scheduleSearch = createWorkdayPacer();
 
 /**
  * The board a Workday link belongs to, or null. A single-posting link
@@ -133,7 +171,7 @@ export default {
 
   /**
    * @param {import('./_types.js').PortalEntry} entry
-   * @param {import('./_types.js').Context & { searchTerms?: string[], sleep?: (ms: number) => Promise<void> }} ctx
+   * @param {import('./_types.js').Context & { searchTerms?: string[], schedule?: typeof scheduleSearch, firstPageOnly?: boolean }} ctx
    */
   async fetch(entry, ctx) {
     const board = workdayBoard(typeof entry.careers_url === 'string' ? entry.careers_url : '');
@@ -142,33 +180,26 @@ export default {
     const terms = [...new Set((Array.isArray(ctx.searchTerms) ? ctx.searchTerms : []).map(t => String(t).trim().slice(0, 100)).filter(Boolean))].slice(0, WORKDAY_MAX_SEARCHES);
     const searches = terms.length ? terms : [''];
     const seen = new Set(), jobs = [];
-    const sleep = ctx.sleep || pause;
+    const schedule = ctx.schedule || scheduleSearch;
     let requests = 0;
     for (const searchText of searches) {
       let total = Infinity;
       for (let offset = 0; offset < Math.min(total, WORKDAY_MAX_JOBS) && requests < MAX_REQUESTS; offset += WORKDAY_PAGE_SIZE) {
-        if (requests++) await sleep(PAGE_GAP_MS);
+        requests++;
         const body = JSON.stringify({ appliedFacets: {}, limit: WORKDAY_PAGE_SIZE, offset, searchText });
         let json;
-        for (let attempt = 0; ; attempt++) {
-          try {
-            json = await ctx.fetchJson(board.api, { method: 'POST', redirect: 'error', headers: { accept: 'application/json', 'content-type': 'application/json' }, body });
-            break;
-          } catch (error) {
-            const message = String(/** @type {any} */ (error)?.message || error);
-            if (busy(error) && attempt < RETRY_DELAYS_MS.length) { await sleep(RETRY_DELAYS_MS[attempt]); continue; }
-            if ([404, 410, 422].includes(/** @type {any} */ (error)?.status) || /\bHTTP (404|410|422)\b/.test(message)) throw new Error(`workday: no career site "${board.site}" at ${board.host}. Copy the link from the company's Workday job list.`);
-            if (busy(error)) {
-              // Roles already read are still real postings; a busy board ends the read early.
-              if (jobs.length) return jobs;
-              throw new Error('workday: the board is busy right now. Check sources again in a few minutes.');
-            }
-            throw error;
-          }
+        try {
+          json = await schedule(() => ctx.fetchJson(board.api, { method: 'POST', redirect: 'error', headers: { accept: 'application/json', 'content-type': 'application/json' }, body }));
+        } catch (error) {
+          const message = String(/** @type {any} */ (error)?.message || error);
+          if ([404, 410, 422].includes(/** @type {any} */ (error)?.status) || /\bHTTP (404|410|422)\b/.test(message)) throw new Error(`workday: no career site "${board.site}" at ${board.host}. Copy the link from the company's Workday job list.`);
+          if (jobs.length && workdayRestriction(error)) return jobs;
+          throw error;
         }
         if (offset === 0 && Number.isFinite(json?.total)) total = json.total;
         const page = Array.isArray(json?.jobPostings) ? json.jobPostings.length : 0;
         for (const job of parseWorkdayResponse(json, entry.name, board)) if (!seen.has(job.url)) { seen.add(job.url); jobs.push(job); }
+        if (ctx.firstPageOnly) return jobs;
         if (page < WORKDAY_PAGE_SIZE) break;
       }
     }

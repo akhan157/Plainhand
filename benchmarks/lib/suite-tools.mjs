@@ -3,6 +3,11 @@
 import { existsSync } from 'node:fs';
 import path from 'node:path';
 
+// Playwright can print GitCommitInfo warnings to stdout before the JSON.
+export function playwrightReportEnv(evidence, id) {
+  return { PLAYWRIGHT_JSON_OUTPUT_FILE: path.join(evidence, id + '.json') };
+}
+
 // Reads Node's TAP reporter output. Only the final summary block counts toward
 // `counts`; nested files print their own subtotals first.
 //

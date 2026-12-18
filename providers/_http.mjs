@@ -25,6 +25,7 @@ async function fetchWithTimeout(url, { timeoutMs = DEFAULT_TIMEOUT_MS, headers =
       const snippet = responseText.replace(/\s+/g, ' ').trim().slice(0, 300);
       const err = new Error(snippet ? `HTTP ${res.status}: ${snippet}` : `HTTP ${res.status}`);
       err.status = res.status;
+      err.retryAfter = res.headers?.get?.('retry-after');
       err.body = responseText;
       throw err;
     }
