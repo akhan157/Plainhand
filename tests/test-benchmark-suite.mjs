@@ -2,13 +2,14 @@
 // read real TAP output; it never starts a suite lane.
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { fileURLToPath } from 'node:url';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { promisify } from 'node:util';
 import {
-  coverageArea, coverageProblems, isRuntimeSource, mergeLcov, npmCommand, parseGoCoverProfile, parseLcov, parseMinLineCoverage, parseTap, skipCountMatches, skipProblem, summarizeCoverage,
+  coverageArea, coverageProblems, isRuntimeSource, mergeLcov, npmCommand, parseGoCoverProfile, parseLcov, parseMinLineCoverage, parseTap, playwrightReportEnv, skipCountMatches, skipProblem, summarizeCoverage,
 } from '../benchmarks/lib/suite-tools.mjs';
 import { contentFallbackAllowed, entriesToLcov, lcovRecord, resolveSource, urlCandidates, v8ToLineCounts } from './helpers/browser-coverage.mjs';
 
@@ -274,4 +275,17 @@ test('benchmark-suite --list includes desktop runtime dependency audits in deskt
   assert.ok(all.jobs.some(job => job.id === 'dependencies' && job.lane === 'all'));
   assert.ok(all.jobs.some(job => job.id === 'dependencies-desktop' && job.lane === 'desktop'));
   assert.ok(all.jobs.some(job => job.id === 'dependencies-desktop-runtime' && job.lane === 'desktop'));
+});
+
+test('Playwright JSON stays readable when configuration prints a Git warning', async t => {
+  const dir = await mkdtemp(path.resolve('tests', 'report-fixture-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  await writeFile(path.join(dir, 'playwright.config.mjs'), "console.log('GitCommitInfo: timeout'); export default { captureGitInfo: { commit: false, diff: false } };");
+  await writeFile(path.join(dir, 'tiny.spec.mjs'), "import { test } from '@playwright/test'; test('tiny', () => {});");
+  const report = playwrightReportEnv(dir, 'cloud-onboarding');
+  const { stdout } = await promisify(execFile)(process.execPath, [fileURLToPath(import.meta.resolve('@playwright/test/cli')), 'test', '--reporter=json', '--output', path.join(dir, 'results')], {
+    cwd: dir, env: { ...process.env, ...report }, timeout: 30000,
+  });
+  assert.match(stdout, /GitCommitInfo: timeout/);
+  assert.equal(JSON.parse(await readFile(report.PLAYWRIGHT_JSON_OUTPUT_FILE, 'utf8')).stats.expected, 1);
 });
