@@ -190,6 +190,22 @@ test('app discovery carries Retry-After into the shared queue', async () => {
   assert.equal(calls, 1);
 });
 
+test('a Workday bot check says what to do; a plain rate limit still says the board is busy', async () => {
+  const refuse = headers => async () => new Response('', { status: 429, headers });
+  const search = (fetcher, workdaySchedule) => discover({ name: 'Firefly', url: FIREFLY }, '', '', { workdaySchedule, fetcher, hostCheck: async () => false });
+  let now = 0;
+  const schedule = createWorkdayPacer({ now: () => now, sleep: async ms => { now += ms; } });
+  // The second search is answered from the pause, and still names the bot check.
+  for (let i = 0; i < 2; i++) await assert.rejects(search(refuse({ 'cf-mitigated': 'challenge' }), schedule), error => {
+    assert.match(error.message, /bot check stopped this search.*usual browser.*link and description/);
+    assert.doesNotMatch(error.message, /busy/i);
+    assert.deepEqual([error.status, error.botCheck], [429, true]);
+    return true;
+  });
+  now = 300_000;
+  await assert.rejects(search(refuse({}), schedule), error => /busy right now/.test(error.message) && error.botCheck === false);
+});
+
 // ── discover() boundary ───────────────────────────────────────────────────
 
 function response(body, { status = 200 } = {}) {

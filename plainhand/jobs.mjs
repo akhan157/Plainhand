@@ -31,6 +31,7 @@ import ashby from '../providers/ashby.mjs';
 import workable from '../providers/workable.mjs';
 import smartrecruiters from '../providers/smartrecruiters.mjs';
 import recruitee from '../providers/recruitee.mjs';
+import { isBotCheck } from '../providers/_http.mjs';
 import workday, { isWorkdaySearchUrl, workdayBoard } from '../providers/workday.mjs';
 
 export const ATS_HOSTS = new Set(['boards.greenhouse.io', 'job-boards.greenhouse.io', 'job-boards.eu.greenhouse.io', 'jobs.lever.co', 'jobs.eu.lever.co', 'jobs.ashbyhq.com']);
@@ -142,7 +143,7 @@ const TENANT_HOST = /^[a-z0-9][a-z0-9-]*\.(?:recruitee\.com|wd\d{1,3}\.myworkday
 const DISCOVERY_MAX_BYTES = 20 * 1024 * 1024;
 // An honest client name. Node's default ("node") is refused by some boards' bot checks;
 // Plainhand names itself and never poses as a browser.
-const DISCOVERY_USER_AGENT = 'Mozilla/5.0 (compatible; Plainhand job discovery)';
+export const DISCOVERY_USER_AGENT = 'Mozilla/5.0 (compatible; Plainhand job discovery)';
 // Reads a response body up to a size cap, so a board cannot stream without end.
 async function cappedText(response, maxBytes = DISCOVERY_MAX_BYTES) {
   const tooLarge = () => new Error('The job source sent more data than Plainhand reads from one board.');
@@ -209,7 +210,7 @@ const MAX_DISCOVERY_REDIRECTS = 3;
 // addresses that passed the public check. CLI tests that run a script end to end hand it
 // their fake through this symbol, set by their --import preload.
 const TEST_DISCOVERY_FETCH = Symbol.for('plainhand.test.discoveryFetch');
-const discoveryFetch = (target, init) => (globalThis[TEST_DISCOVERY_FETCH] || pinnedFetch)(target, init);
+export const discoveryFetch = (target, init) => (globalThis[TEST_DISCOVERY_FETCH] || pinnedFetch)(target, init);
 // Board APIs are read with GET. A redirect is followed only to another board API
 // endpoint on a public address, checked again at every hop, so a board can move
 // without discovery ever reaching an arbitrary or private host. The one POST is a
@@ -238,7 +239,7 @@ export async function discoveryRequest(target, { timeoutMs = 30000, fetcher = di
       next = new URL(location, next).href; continue;
     }
     if (response.status === 404 || response.status === 410) throw Object.assign(new Error('No public board was found at that link. Check the company name in the board link.'), { status: response.status });
-    if (!response.ok) throw Object.assign(new Error(`The job source returned HTTP ${response.status}. Retry later.`), { status: response.status, retryAfter: response.headers?.get?.('retry-after') });
+    if (!response.ok) throw Object.assign(new Error(`The job source returned HTTP ${response.status}. Retry later.`), { status: response.status, retryAfter: response.headers?.get?.('retry-after'), botCheck: isBotCheck(response) });
     return response;
   }
   throw new Error('The job source redirected too many times.');

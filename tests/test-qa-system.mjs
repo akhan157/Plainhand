@@ -474,7 +474,9 @@ test('Layer 2: a form behind a Cloudflare challenge is blocked with its evidence
   assert.deepEqual(c.challengeEvidence, challenge);
   // Without the evidence the same message is still a regression (Plainhand read a real page wrong).
   assert.equal(classifyFormRow({ portal: 'workday', opened: false, error: 'No supported form fields were found on this page.' }).status, 'regression');
-  assert.deepEqual(strictFormChallengeFindings([c]).map(f => f.id), ['ats-form.workday.strict-challenge']);
+  // Strict mode fails any other portal's form behind a bot check; Workday's is a known block.
+  assert.deepEqual(strictFormChallengeFindings([c]), []);
+  assert.deepEqual(strictFormChallengeFindings([{ ...c, id: 'ats-form.lever' }]).map(f => f.id), ['ats-form.lever.strict-challenge']);
 });
 
 if (process.env.QA_SELFTEST_QUICK !== '1') {
@@ -523,6 +525,59 @@ test('Workday nightly reads one page and stops across candidates on search or de
     if (stage === 'success') assert.equal(workdayApplication(row.sample.url).url, 'https://one.wd1.myworkdayjobs.com/en-US/Jobs/job/Test/R0/apply');
   }
   for (const url of ['https://example.org/Jobs/job/Test', 'https://one.wd1.myworkdayjobs.com/Jobs/job/../login', 'https://one.wd1.myworkdayjobs.com/Jobs/job/Test?redirect=1']) assert.throws(() => workdayApplication(url));
+});
+
+test('the Workday canary reads the board and the posting with the client the app itself uses', async () => {
+  const seam = Symbol.for('plainhand.test.discoveryFetch'), previous = globalThis[seam], calls = [];
+  globalThis[seam] = async (url, init) => {
+    calls.push([init.method || 'GET', new URL(url).pathname, init.headers['user-agent']]);
+    return Response.json(init.method === 'POST' ? { total: 1, jobPostings: [{ title: 'Engineer', externalPath: '/job/Test/R1' }] } : { jobPostingInfo: { title: 'Engineer' } });
+  };
+  try {
+    const { DISCOVERY_USER_AGENT } = await import('../plainhand/jobs.mjs');
+    const def = { id: 'workday', provider: 'workday', candidates: [['NVIDIA', 'https://nvidia.wd5.myworkdayjobs.com/en-US/NVIDIAExternalCareerSite']] };
+    const row = await boardCanary(def, { schedule: request => request() });
+    assert.equal(row.status, 'pass', row.detail);
+    const base = '/wday/cxs/nvidia/NVIDIAExternalCareerSite/';
+    assert.deepEqual(calls, [['POST', base + 'jobs', DISCOVERY_USER_AGENT], ['GET', base + 'job/Test/R1', DISCOVERY_USER_AGENT]]);
+  } finally { if (previous) globalThis[seam] = previous; else delete globalThis[seam]; }
+});
+
+test('a named Workday bot check is reported as blocked without failing the run; anything unproven still fails', async () => {
+  const { createWorkdayPacer } = await import('../providers/workday.mjs');
+  const { decideAction } = await import('../scripts/real-sites-issue.mjs');
+  const def = { id: 'workday', provider: 'workday', candidates: [['one', 'https://one.wd1.myworkdayjobs.com/en-US/Jobs']] };
+  const passes = rows => {
+    const rec = createRecorder(2, 'workday', 'live-strict', { minChecks: 0 });
+    for (const row of rows) recordCanary(rec, row);
+    for (const f of [...strictReachabilityFindings(rows), ...strictFormChallengeFindings(rows)]) rec.check(f.id, false, f.detail, { severity: f.severity });
+    return rec.result().passed;
+  };
+  for (const stage of ['search', 'detail']) for (const botCheck of [true, false]) for (const status of [403, 429]) {
+    let now = 0;
+    const schedule = createWorkdayPacer({ now: () => now, sleep: async ms => { now += ms; } });
+    const http = { fetchJson: async () => {
+      if (stage === 'search') throw Object.assign(new Error('refused'), { status, botCheck });
+      return { total: 1, jobPostings: [{ title: 'Engineer', externalPath: '/job/Test/R1' }] };
+    } };
+    const row = await boardCanary(def, { schedule, http, probe: async () => ({ status, botCheck, probe: 'workday-detail' }) });
+    const label = `${stage} HTTP ${status}, named ${botCheck}`;
+    assert.equal(row.status, 'blocked', label);
+    if (botCheck) assert.equal(row.challenge, 'bot-check', label);
+    assert.equal(passes([row]), botCheck, label);
+    assert.equal(nextWorkdayState([row], 'run', 0).failedRun, botCheck ? null : 'run', label);
+    // The coverage is still missing, so a green run never closes the alert.
+    assert.equal(decideAction({ outcome: 'success', existingIssue: { number: 1 }, report: { canaries: [row] } }).action, 'noop', label);
+  }
+  const challenge = { vendor: 'cloudflare', httpStatus: 429, mitigated: 'challenge' };
+  const form = portal => classifyFormRow({ portal, opened: false, challenge });
+  assert.equal(passes([form('workday')]), true);
+  assert.equal(passes([form('lever')]), false, 'only Workday has the exception');
+  assert.equal(passes([classifyFormRow({ portal: 'workday', opened: false, httpStatus: 403, error: 'HTTP 403' })]), false);
+  const answer = headers => async () => ({ status: 429, headers: new Headers(headers), body: { cancel: async () => {} } });
+  const link = 'https://one.wd1.myworkdayjobs.com/en-US/Jobs/job/Test/R1';
+  assert.equal((await reachPosting('workday', link, { fetchImpl: answer({ 'cf-mitigated': 'challenge' }) })).botCheck, true);
+  assert.equal((await reachPosting('workday', link, { fetchImpl: answer({}) })).botCheck, false);
 });
 
 test('deferred nights are unverified and preserve Workday alert history', async () => {

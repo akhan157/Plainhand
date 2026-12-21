@@ -730,7 +730,9 @@ test('Workday behind Cloudflare: the challenge is recorded as a bot check and it
   const canary = classifyFormRow(row);
   assert.deepEqual([canary.status, canary.challenge, canary.extraction, canary.reachability], ['blocked', 'bot-check', 'not-verified', 'blocked']);
   assert.match(canary.detail, /cf-mitigated: challenge/);
-  assert.deepEqual(strictFormChallengeFindings([canary]).map(f => f.severity), ['P1']);
+  // Workday's named bot check is a known block; the same wall on another portal fails strict mode.
+  assert.deepEqual(strictFormChallengeFindings([canary]), []);
+  assert.deepEqual(strictFormChallengeFindings([{ ...canary, id: 'ats-form.lever' }]).map(f => f.severity), ['P1']);
   const report = evaluateRealSiteResults([{ portal: 'greenhouse', opened: true, observation: 'ready', fields: 9 }, row]);
   assert.equal(report.passed, true);
   assert.match(report.warnings.join(' '), /cloudflare bot check \(HTTP 429, cf-mitigated: challenge\)/);

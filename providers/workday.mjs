@@ -41,10 +41,13 @@ export function workdayRestriction(error) {
     (!error?.status && new RegExp('(?:HTTP |→ )' + status + '\\b').test(error?.message)));
 }
 
+// Workday's bot check comes and goes, so a later search may work. Adding the job by hand does not need it.
+const BOT_CHECK_MESSAGE = 'workday: a bot check stopped this search. Try again later, or open the company’s job page in your usual browser and add the job here with its link and description.';
+
 export function createWorkdayPacer({ now = Date.now, sleep = pause } = {}) {
-  let next = 0, blockedUntil = 0, status = 0;
+  let next = 0, blockedUntil = 0, status = 0, botCheck = false;
   let tail = Promise.resolve();
-  const busy = () => Object.assign(new Error(status === 403 ? 'workday: the board restricted access. Try again later.' : 'workday: the board is busy right now. Try again later.'), { status, retryAt: blockedUntil });
+  const busy = () => Object.assign(new Error(botCheck ? BOT_CHECK_MESSAGE : status === 403 ? 'workday: the board restricted access. Try again later.' : 'workday: the board is busy right now. Try again later.'), { status, botCheck, retryAt: blockedUntil });
   return function schedule(request) {
     const task = tail.then(async () => {
       if (blockedUntil > now()) throw busy();
@@ -56,6 +59,7 @@ export function createWorkdayPacer({ now = Date.now, sleep = pause } = {}) {
         const code = workdayRestriction(error);
         if (!code) throw error;
         status = code;
+        botCheck = /** @type {any} */ (error).botCheck === true;
         blockedUntil = now() + Math.max(WORKDAY_GAP_MS, retryAfterMs(/** @type {any} */ (error).retryAfter, now()) || 300_000);
         throw busy();
       } finally {
