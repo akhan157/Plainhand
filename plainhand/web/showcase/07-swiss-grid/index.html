@@ -1,0 +1,243 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Plainhand · Swiss Grid Edition</title>
+  <meta name="description" content="Evidence-scored job applications with honest outcome tracking. Plainhand runs locally with your AI account and leaves final submission to you.">
+  <link rel="icon" href="../../favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="./style.css">
+  <script defer src="./app.js"></script>
+</head>
+<body>
+  <header class="sw-header">
+    <div class="sw-bar">
+      <a class="sw-brand" href="#top">
+        <img src="../../favicon.svg" width="30" height="30" alt="Plainhand mark">
+        <span>Plainhand</span>
+      </a>
+      <nav class="sw-nav" aria-label="Primary navigation">
+        <a href="#evaluator">01 Fit &amp; Insights</a>
+        <a href="#method">02 Method</a>
+        <a href="#matrix">03 Matrix</a>
+        <a href="#install">04 Install</a>
+        <a class="sw-gallery" href="../index.html">Gallery</a>
+      </nav>
+    </div>
+  </header>
+
+  <main id="top" class="sw-grid-page">
+    <section class="sw-hero" aria-labelledby="sw-h1">
+      <div class="hero-index">
+        <span class="big-idx">00</span>
+        <span class="idx-caption">LOCAL ASSISTANT<br>127.0.0.1:3210<br>MIT LICENSE</span>
+      </div>
+      <div class="hero-main">
+        <h1 id="sw-h1">Fewer, better applications backed by your own evidence.</h1>
+        <p class="hero-lead">Plainhand runs on your computer with your own Claude, ChatGPT, or Google Antigravity subscription. It scores roles out of 5 from your resume and stories, checks every drafted claim against your sources, fills supported forms, and stops before submit so you make the final call.</p>
+        <div class="hero-ctas">
+          <a class="sw-btn-red" href="#evaluator">Test fit scoring and insights</a>
+          <a class="sw-btn-black" href="#install">Install in one command</a>
+        </div>
+      </div>
+      <div class="hero-facts">
+        <div class="hf-cell">
+          <span class="hf-num">4.0/5</span>
+          <span class="hf-label">Threshold below which Plainhand asks for a written override reason</span>
+        </div>
+        <div class="hf-cell">
+          <span class="hf-num">5 / 20</span>
+          <span class="hf-label">Minimum observed outcomes per band and overall before Insights states a trend</span>
+        </div>
+        <div class="hf-cell">
+          <span class="hf-num">21d</span>
+          <span class="hf-label">Silence window kept separate from rejections in outcome statistics</span>
+        </div>
+      </div>
+    </section>
+
+    <section id="evaluator" class="sw-section" aria-labelledby="eval-h2">
+      <div class="sec-head">
+        <span class="sec-num">01</span>
+        <div>
+          <h2 id="eval-h2">Fit scoring and outcome insights, tested live.</h2>
+          <p>Switch roles to inspect evidence quotes and the sub-4.0 override gate. Below, add simulated application outcomes to watch Plainhand's statistical honesty rules in action.</p>
+        </div>
+      </div>
+
+      <div class="eval-grid">
+        <div class="eval-panel">
+          <span class="mono-label">A. ROLE FIT EVALUATOR</span>
+          <div class="role-tabs" role="tablist" aria-label="Sample evaluated roles">
+            <button type="button" class="role-tab is-active" role="tab" aria-selected="true" data-role="northbank">Northbank · 4.6</button>
+            <button type="button" class="role-tab" role="tab" aria-selected="false" data-role="greenline">Greenline · 4.4</button>
+            <button type="button" class="role-tab" role="tab" aria-selected="false" data-role="cedar">Cedar · 3.7</button>
+            <button type="button" class="role-tab" role="tab" aria-selected="false" data-role="beacon">Beacon · 2.8</button>
+          </div>
+
+          <div class="role-detail" aria-live="polite">
+            <div class="rd-top">
+              <div>
+                <h3 id="rd-company">Northbank Financial</h3>
+                <p class="rd-title" id="rd-title">Financial Analyst, Rotational Program · Boston, MA</p>
+              </div>
+              <div class="score-box" id="rd-score-box">
+                <span class="score-val" id="rd-score">4.6</span>
+                <span class="score-max">/ 5.0</span>
+              </div>
+            </div>
+            <p class="rd-summary" id="rd-summary"></p>
+            <div class="rd-cols">
+              <div>
+                <span class="sub-label">Evidence match</span>
+                <p class="rd-quote" id="rd-evidence"></p>
+              </div>
+              <div>
+                <span class="sub-label">Documented gap</span>
+                <p class="rd-gap" id="rd-gap"></p>
+              </div>
+            </div>
+
+            <div class="override-box is-hidden" id="override-box">
+              <label for="override-input">Score is under 4.0/5. Record why you still want to apply:</label>
+              <input id="override-input" type="text" placeholder="Example: Strong alumni referral on the risk team">
+            </div>
+
+            <div class="rd-actions">
+              <button type="button" class="sw-btn-black" id="select-role-btn">Choose this role</button>
+              <span class="select-status" id="select-status"></span>
+            </div>
+          </div>
+        </div>
+
+        <div class="insights-panel">
+          <div class="ins-top">
+            <div>
+              <span class="mono-label">B. INSIGHTS SCORE-BAND EXPLORER</span>
+              <p class="ins-note" id="ins-banner" aria-live="polite">Provisional: 14 of 20 observed outcomes recorded.</p>
+            </div>
+            <label class="silence-toggle">
+              <input type="checkbox" id="silence-toggle">
+              <span>Show "if silence means no"</span>
+            </label>
+          </div>
+
+          <div class="ins-table-wrap">
+            <table class="ins-table">
+              <thead>
+                <tr>
+                  <th>Score band</th>
+                  <th>Observed</th>
+                  <th>Interviews</th>
+                  <th>Silent (21d)</th>
+                  <th>Interview rate</th>
+                  <th class="col-silence is-hidden" id="th-silence">If silence = no</th>
+                  <th>Simulate outcome</th>
+                </tr>
+              </thead>
+              <tbody id="ins-tbody"></tbody>
+            </table>
+          </div>
+          <div class="ins-foot">
+            <p>Bands need 5 observed outcomes before showing a percentage. Below 5 they show "Not enough data", never 0%.</p>
+            <button type="button" class="reset-ins-btn" id="reset-ins-btn">Reset counts</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="method" class="sw-section" aria-labelledby="method-h2">
+      <div class="sec-head">
+        <span class="sec-num">02</span>
+        <div>
+          <h2 id="method-h2">How Plainhand works, step by step.</h2>
+        </div>
+      </div>
+      <div class="sw-four">
+        <article class="sw-cell">
+          <span class="cell-idx">02.1</span>
+          <h3>Connect your AI account</h3>
+          <p>Use your existing Claude, ChatGPT, or Google Antigravity plan. Connections downloads the local connector and verifies it with zero candidate context.</p>
+        </article>
+        <article class="sw-cell">
+          <span class="cell-idx">02.2</span>
+          <h3>Build your evidence base</h3>
+          <p>Import your resume PDF, talk through projects you built, and supply writing samples. Approve "How your agent sees you" before generating packets.</p>
+        </article>
+        <article class="sw-cell">
+          <span class="cell-idx">02.3</span>
+          <h3>Keep your resume layout</h3>
+          <p>Approve one master resume rendered in your original PDF's fonts, margins, headings, and date placement. Every line runs through a humanizer pass and claim calibration.</p>
+        </article>
+        <article class="sw-cell">
+          <span class="cell-idx">02.4</span>
+          <h3>Review, fill, submit yourself</h3>
+          <p>Plainhand fills supported forms, uploads your hash-checked resume, flags sensitive questions, and stops before submit so you take over the browser.</p>
+        </article>
+      </div>
+    </section>
+
+    <section id="matrix" class="sw-section" aria-labelledby="matrix-h2">
+      <div class="sec-head">
+        <span class="sec-num">03</span>
+        <div>
+          <h2 id="matrix-h2">Supported job sites and strict operating boundaries.</h2>
+        </div>
+      </div>
+      <div class="matrix-grid">
+        <div class="matrix-col">
+          <h3>Supported portals</h3>
+          <ul class="sw-list">
+            <li><strong>Greenhouse, Lever, Ashby, Recruitee, Workable:</strong> Inspect fields, fill evidence-backed answers, upload approved resume PDF, list flagged gaps.</li>
+            <li><strong>Workday:</strong> Opens the portal and pauses at sign-in so you log in manually, then reads each form step.</li>
+            <li><strong>Company careers sites:</strong> Works on direct employer pages including embedded Greenhouse frames.</li>
+            <li><strong>LinkedIn and Indeed:</strong> Never opened in Plainhand's browser because their terms prohibit automation. Save the posting and provide the employer link.</li>
+          </ul>
+        </div>
+        <div class="matrix-col">
+          <h3>Hard boundaries</h3>
+          <ul class="sw-list">
+            <li><strong>No silent submission:</strong> Outbound writes and submit controls stay locked until explicit human takeover.</li>
+            <li><strong>No invented credentials:</strong> Official titles, employers, dates, degrees, and numbers stay exact.</li>
+            <li><strong>No sensitive autofill:</strong> Work authorization, compensation, demographic, and legal fields are always left to you.</li>
+            <li><strong>Local ownership:</strong> Workspace files live in <code>~/.plainhand/workspace</code>. Optional Vercel remote view stays off until you enable it.</li>
+          </ul>
+        </div>
+      </div>
+    </section>
+
+    <section id="install" class="sw-section sw-install" aria-labelledby="install-h2">
+      <div class="sec-head">
+        <span class="sec-num">04</span>
+        <div>
+          <h2 id="install-h2">Install Plainhand on Mac, Windows, or Linux.</h2>
+          <p>Requires Node.js 22+ and a desktop browser. MIT licensed. Opens at <code>http://127.0.0.1:3210</code>.</p>
+        </div>
+      </div>
+      <div class="install-box">
+        <div class="os-tabs" role="tablist" aria-label="Operating system">
+          <button type="button" class="os-tab is-active" role="tab" aria-selected="true" data-os="unix">macOS / Linux</button>
+          <button type="button" class="os-tab" role="tab" aria-selected="false" data-os="win">Windows PowerShell</button>
+          <button type="button" class="os-tab" role="tab" aria-selected="false" data-os="clone">Manual clone</button>
+        </div>
+        <div class="cmd-row">
+          <pre id="sw-cmd"><code>curl -fsSL https://raw.githubusercontent.com/akhan157/Plainhand/main/install.sh | sh</code></pre>
+          <button type="button" class="sw-btn-red" id="sw-copy">Copy</button>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="sw-footer">
+    <div class="sw-foot-brand">
+      <img src="../../favicon.svg" width="22" height="22" alt="Plainhand mark">
+      <span>Plainhand · MIT License · Local-first job application workspace</span>
+    </div>
+    <nav class="sw-foot-links" aria-label="Edition links">
+      <a href="../06-night-shift/index.html">Prev: 06 Night Shift</a>
+      <a href="../index.html">Gallery</a>
+      <a href="../08-field-manual/index.html">Next: 08 Field Manual</a>
+    </nav>
+  </footer>
+</body>
+</html>

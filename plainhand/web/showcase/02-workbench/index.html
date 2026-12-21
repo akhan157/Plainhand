@@ -1,0 +1,244 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Plainhand · Localhost 3210 Workbench</title>
+  <meta name="description" content="Plainhand runs locally at 127.0.0.1:3210 with Node.js 22 and your own AI subscription. Inspect files, verify claims, fill forms, and submit yourself.">
+  <link rel="icon" href="../../favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="./style.css">
+  <script defer src="./app.js"></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="topbar-left">
+        <a class="brand" href="#top">
+          <img src="../../favicon.svg" width="28" height="28" alt="Plainhand mark">
+          <span>plainhand</span>
+        </a>
+        <span class="host-pill">127.0.0.1:3210</span>
+      </div>
+      <nav class="topbar-nav" aria-label="Primary navigation">
+        <a href="#workbench">Workbench</a>
+        <a href="#pipeline">Pipeline</a>
+        <a href="#architecture">Architecture</a>
+        <a href="#install">Install</a>
+        <a class="gallery-pill" href="../index.html">Gallery</a>
+      </nav>
+    </div>
+  </header>
+
+  <main id="top" class="shell">
+    <section class="hero" aria-labelledby="hero-title">
+      <div class="hero-copy">
+        <p class="eyebrow">Node.js 22+ · Local workspace · MIT license</p>
+        <h1 id="hero-title">A job-application workspace that stays on your machine.</h1>
+        <p class="hero-lead">Plainhand binds to <code>127.0.0.1:3210</code> and uses your existing Claude, ChatGPT, or Google Antigravity account. Your resume, stories, job reports, and PDFs stay in <code>~/.plainhand/workspace</code>. Every filled form stops before submission so you review and send it yourself.</p>
+        <div class="hero-cta-row">
+          <a class="btn-solid" href="#install">Get the one-line install</a>
+          <a class="btn-ghost" href="#workbench">Run commands below</a>
+        </div>
+      </div>
+      <div class="hero-metrics" aria-label="Runtime summary">
+        <div class="metric-row">
+          <span class="metric-k">Bind address</span>
+          <span class="metric-v">127.0.0.1:3210 (loopback only)</span>
+        </div>
+        <div class="metric-row">
+          <span class="metric-k">Connectors</span>
+          <span class="metric-v">Claude Code · Codex · Antigravity</span>
+        </div>
+        <div class="metric-row">
+          <span class="metric-k">External CDNs</span>
+          <span class="metric-v">None (vendored Preact + htm)</span>
+        </div>
+        <div class="metric-row">
+          <span class="metric-k">Final submit</span>
+          <span class="metric-v">Blocked until manual takeover</span>
+        </div>
+      </div>
+    </section>
+
+    <section id="workbench" class="workbench-section" aria-labelledby="wb-heading">
+      <div class="section-head">
+        <span class="code-tag">01 / INTERACTIVE WORKBENCH</span>
+        <h2 id="wb-heading">Try the local shell and inspect what stays on disk.</h2>
+        <p>Click a command or type one in the terminal on the left. Click any file in the workspace tree on the right to see what Plainhand stores and what a task sends to your connected AI provider.</p>
+      </div>
+
+      <div class="workbench-grid">
+        <div class="pane terminal-pane">
+          <div class="pane-bar">
+            <span class="pane-label">terminal · plainhand-cli</span>
+            <span class="pane-meta">workspace: ~/.plainhand/workspace</span>
+          </div>
+          <div class="cmd-chips" aria-label="Example commands">
+            <button type="button" class="cmd-chip" data-cmd="plainhand --check">plainhand --check</button>
+            <button type="button" class="cmd-chip" data-cmd="plainhand evaluate northbank">evaluate northbank</button>
+            <button type="button" class="cmd-chip" data-cmd="plainhand calibrate">calibrate</button>
+            <button type="button" class="cmd-chip" data-cmd="plainhand presubmit">presubmit</button>
+            <button type="button" class="cmd-chip" data-cmd="plainhand providers">providers</button>
+            <button type="button" class="cmd-chip" data-cmd="clear">clear</button>
+          </div>
+          <div class="terminal-output" id="terminal-output" aria-live="polite"></div>
+          <form class="terminal-form" id="terminal-form">
+            <label for="terminal-input" class="prompt-label">$</label>
+            <input id="terminal-input" class="terminal-input" type="text" autocomplete="off" spellcheck="false" placeholder="Type help, plainhand --check, evaluate northbank, calibrate, presubmit">
+            <button type="submit" class="run-btn">Run</button>
+          </form>
+        </div>
+
+        <div class="pane inspector-pane">
+          <div class="pane-bar">
+            <span class="pane-label">explorer · ~/.plainhand/workspace</span>
+            <span class="boundary-badge" id="file-boundary">Local only</span>
+          </div>
+          <div class="explorer-body">
+            <ul class="file-tree" id="file-tree" role="listbox" aria-label="Workspace files">
+              <li><button type="button" class="tree-btn is-active" data-file="profile">config/profile.yml</button></li>
+              <li><button type="button" class="tree-btn" data-file="cv">cv.md</button></li>
+              <li><button type="button" class="tree-btn" data-file="tracker">data/applications.md</button></li>
+              <li><button type="button" class="tree-btn" data-file="report">reports/01-northbank.md</button></li>
+              <li><button type="button" class="tree-btn" data-file="usage">data/plainhand/usage/receipt.json</button></li>
+              <li><button type="button" class="tree-btn" data-file="cookies">data/plainhand/browser/greenhouse.json</button></li>
+            </ul>
+            <div class="file-viewer">
+              <div class="file-path" id="file-path">config/profile.yml</div>
+              <pre class="file-content" id="file-content"></pre>
+              <p class="file-policy" id="file-policy"></p>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="pipeline" class="pipeline-section" aria-labelledby="pipe-heading">
+      <div class="section-head">
+        <span class="code-tag">02 / HOW IT WORKS</span>
+        <h2 id="pipe-heading">Every stage has an explicit approval gate.</h2>
+      </div>
+      <div class="pipe-grid">
+        <div class="pipe-step">
+          <span class="pipe-num">01</span>
+          <h3>Connect provider</h3>
+          <p>Download the Codex or Claude Code connector locally or link Google Antigravity. Check and use sends one minimal request with zero candidate data.</p>
+        </div>
+        <div class="pipe-step">
+          <span class="pipe-num">02</span>
+          <h3>Build candidate brain</h3>
+          <p>Import a PDF resume, answer follow-up questions about real projects, and supply writing samples. Approve "How your agent sees you" before drafting.</p>
+        </div>
+        <div class="pipe-step">
+          <span class="pipe-num">03</span>
+          <h3>Approve master resume</h3>
+          <p>Generate one master resume in your original PDF layout. Plainhand selects and orders entries per role from that approved document.</p>
+        </div>
+        <div class="pipe-step">
+          <span class="pipe-num">04</span>
+          <h3>Score and calibrate</h3>
+          <p>Evaluate postings out of 5 with exact source quotes and legitimacy checks. Roles under 4.0 require a written reason before you proceed.</p>
+        </div>
+        <div class="pipe-step">
+          <span class="pipe-num">05</span>
+          <h3>Fill, verify, take over</h3>
+          <p>Autofill stops before any submit control. Inspect the pre-submit list, take over the visible Chromium window, and confirm submission afterward.</p>
+        </div>
+      </div>
+    </section>
+
+    <section id="architecture" class="arch-section" aria-labelledby="arch-heading">
+      <div class="section-head">
+        <span class="code-tag">03 / SYSTEM GUARANTEES</span>
+        <h2 id="arch-heading">Built with hard guardrails in code.</h2>
+      </div>
+      <div class="arch-grid">
+        <article class="arch-card">
+          <h3>Provider separation</h3>
+          <p>ChatGPT runs through <code>codex exec</code> in an ephemeral read-only workspace. Claude runs via <code>claude -p</code> with tools disabled and an empty MCP config. Antigravity runs in plan mode with its sandbox enabled.</p>
+        </article>
+        <article class="arch-card">
+          <h3>DOM and network write guard</h3>
+          <p>During inspection and filling, outbound application writes and off-allowlist requests are blocked, and a DOM interlock catches submit handlers including <code>requestSubmit()</code>. Explicit human takeover releases the guard.</p>
+        </article>
+        <article class="arch-card">
+          <h3>Fingerprint-bound approvals</h3>
+          <p>Every packet approval binds to the role hash, context hash, and resume PDF file bytes. Edit your profile or job description and Plainhand marks the packet stale until you review it again.</p>
+        </article>
+        <article class="arch-card">
+          <h3>Metered AI receipts</h3>
+          <p>Each call writes an atomic owner-only receipt with duration, status, and provider-reported token counts when available. Prompts, answers, and credentials are never written to usage receipts.</p>
+        </article>
+        <article class="arch-card">
+          <h3>Campaigns and exports</h3>
+          <p>Run scheduled searches over Greenhouse, Lever, and Ashby company boards while Plainhand is open. Export your tracker to UTF-8 CSV or interview deadlines to an RFC 5545 <code>.ics</code> calendar file.</p>
+        </article>
+        <article class="arch-card">
+          <h3>Optional read-only remote view</h3>
+          <p>Publish a password-protected static copy of your dashboard to your own Vercel account only if you turn it on. The local server, browser sessions, and conversation history stay on your computer.</p>
+        </article>
+      </div>
+    </section>
+
+    <section class="proof-section" aria-labelledby="proof-heading">
+      <div class="section-head">
+        <span class="code-tag">04 / VERIFIED PORTAL COVERAGE</span>
+        <h2 id="proof-heading">Read-only form reader checked on live employer postings.</h2>
+        <p>On 5 November 2026, Plainhand's form reader was verified read-only on live postings at Figma, Airbnb, Spotify, Palantir, Ramp, Linear, NVIDIA, and Salesforce. Nothing was typed or submitted.</p>
+      </div>
+      <div class="ats-strip">
+        <div class="ats-cell">
+          <span class="ats-name">Greenhouse / Lever / Ashby</span>
+          <span class="ats-mode">Full inspect + fill + PDF upload + pre-submit list</span>
+        </div>
+        <div class="ats-cell">
+          <span class="ats-name">Recruitee / Workable</span>
+          <span class="ats-mode">Measured end-to-end form assistance without submit</span>
+        </div>
+        <div class="ats-cell">
+          <span class="ats-name">Workday</span>
+          <span class="ats-mode">Pauses at sign-in wall; reads each step after you sign in</span>
+        </div>
+        <div class="ats-cell">
+          <span class="ats-name">LinkedIn / Indeed</span>
+          <span class="ats-mode">Never opened by browser automation; paste employer URL</span>
+        </div>
+      </div>
+    </section>
+
+    <section id="install" class="install-section" aria-labelledby="install-heading">
+      <div class="install-card">
+        <div>
+          <span class="code-tag">05 / INSTALL</span>
+          <h2 id="install-heading">Start on your desktop in under two minutes.</h2>
+          <p>First run downloads Chromium, sets up the <code>plainhand</code> command, and opens your browser. Pass <code>--port 3211</code> if 3210 is busy, or <code>--data-root /path</code> to point at another folder.</p>
+        </div>
+        <div class="install-console">
+          <div class="os-bar" role="tablist" aria-label="Install method">
+            <button type="button" class="os-btn is-active" role="tab" aria-selected="true" data-os="unix">macOS / Linux</button>
+            <button type="button" class="os-btn" role="tab" aria-selected="false" data-os="win">Windows PowerShell</button>
+            <button type="button" class="os-btn" role="tab" aria-selected="false" data-os="clone">Development clone</button>
+          </div>
+          <div class="console-line">
+            <pre id="install-pre"><code>curl -fsSL https://raw.githubusercontent.com/akhan157/Plainhand/main/install.sh | sh</code></pre>
+            <button type="button" class="copy-chip" id="copy-btn">Copy</button>
+          </div>
+          <p class="console-note" id="install-note">Re-run the same command later to upgrade; ~/.plainhand/workspace is preserved.</p>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="wb-footer">
+    <div class="wb-footer-left">
+      <img src="../../favicon.svg" width="20" height="20" alt="Plainhand mark">
+      <span>Plainhand · MIT License · Local-first job application workspace</span>
+    </div>
+    <div class="wb-footer-links">
+      <a href="../01-broadsheet/index.html">Prev: 01 Broadsheet</a>
+      <a href="../index.html">Gallery</a>
+      <a href="../03-desk-folio/index.html">Next: 03 Desk Folio</a>
+    </div>
+  </footer>
+</body>
+</html>

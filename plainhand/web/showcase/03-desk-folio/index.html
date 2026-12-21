@@ -1,0 +1,246 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Plainhand · Desk Folio Edition</title>
+  <meta name="description" content="Plainhand reads the layout of your own resume PDF, approves one master resume, and tailors each role without changing your formatting or facts.">
+  <link rel="icon" href="../../favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="./style.css">
+  <script defer src="./app.js"></script>
+</head>
+<body>
+  <header class="folio-header">
+    <div class="folio-bar">
+      <a class="folio-brand" href="#top">
+        <img src="../../favicon.svg" width="34" height="34" alt="Plainhand mark">
+        <span>Plainhand</span>
+      </a>
+      <nav class="folio-nav" aria-label="Page sections">
+        <a href="#studio">Format studio</a>
+        <a href="#steps">How it works</a>
+        <a href="#details">Capabilities</a>
+        <a href="#start">Install</a>
+        <a class="back-tab" href="../index.html">Back to gallery</a>
+      </nav>
+    </div>
+  </header>
+
+  <main id="top" class="desk">
+    <section class="hero-card" aria-labelledby="hero-heading">
+      <div class="hero-text">
+        <p class="stamp-tag">One master resume · Your own layout</p>
+        <h1 id="hero-heading">Keep the resume layout you already trust, and tailor the work inside it for each role.</h1>
+        <p class="hero-sub">Plainhand runs on your computer with your own Claude, ChatGPT, or Google Antigravity account. It reads the fonts, margins, headings, section order, and bullet style of your existing resume PDF, builds one master resume you approve once, and selects the right entries for each application.</p>
+        <div class="hero-buttons">
+          <a class="btn-terracotta" href="#studio">Try the live format cloner</a>
+          <a class="btn-ink" href="#start">Install locally</a>
+        </div>
+      </div>
+      <aside class="sticky-note" aria-label="Plainhand principles">
+        <p class="note-head">Rules kept on every sheet</p>
+        <ul>
+          <li>Official titles, employers, dates, and degrees stay exact.</li>
+          <li>Every bullet traces back to something you wrote or told Plainhand.</li>
+          <li>Every line passes a humanizer check without altering numbers.</li>
+          <li>You review the rendered PDF and submit the application yourself.</li>
+        </ul>
+      </aside>
+    </section>
+
+    <section id="studio" class="studio-section" aria-labelledby="studio-heading">
+      <div class="folder-tabs" aria-hidden="true">
+        <span class="folder-tab is-front">01 · Format cloner</span>
+        <span class="folder-tab">Master resume pool</span>
+        <span class="folder-tab">ATS layout check</span>
+      </div>
+      <div class="folder-body">
+        <div class="studio-header">
+          <h2 id="studio-heading">Preview your layout rules and role-based bullet selection.</h2>
+          <p>Change the derived layout settings and pick a target role or plain-English revision command. The sample sheet below (fictional candidate Riley Example) re-typesets immediately using only source-backed entries.</p>
+        </div>
+
+        <div class="studio-grid">
+          <div class="control-stack">
+            <fieldset class="ctrl-group">
+              <legend>1. Layout cloned from your resume PDF</legend>
+              <div class="chip-row" id="layout-chips">
+                <button type="button" class="choice-chip is-selected" data-layout="classic">Classic serif</button>
+                <button type="button" class="choice-chip" data-layout="compact">Compact engineering</button>
+                <button type="button" class="choice-chip" data-layout="modern">Clean sans</button>
+              </div>
+            </fieldset>
+
+            <fieldset class="ctrl-group">
+              <legend>2. Margins and section order</legend>
+              <div class="chip-row" id="margin-chips">
+                <button type="button" class="choice-chip is-selected" data-margin="standard">Standard margins</button>
+                <button type="button" class="choice-chip" data-margin="tight">Tight margins</button>
+              </div>
+              <div class="chip-row" id="order-chips">
+                <button type="button" class="choice-chip is-selected" data-order="exp-first">Experience first</button>
+                <button type="button" class="choice-chip" data-order="proj-first">Projects first</button>
+              </div>
+            </fieldset>
+
+            <fieldset class="ctrl-group">
+              <legend>3. Target role (selects from master resume)</legend>
+              <div class="chip-row" id="role-chips">
+                <button type="button" class="choice-chip is-selected" data-role="pumps">Test Engineer, Fluid Systems</button>
+                <button type="button" class="choice-chip" data-role="chassis">Mechanical Design Engineer</button>
+                <button type="button" class="choice-chip" data-role="mfg">Manufacturing Quality Engineer</button>
+              </div>
+            </fieldset>
+
+            <fieldset class="ctrl-group">
+              <legend>4. Plain-English revision request</legend>
+              <div class="chip-row" id="rev-chips">
+                <button type="button" class="choice-chip is-selected" data-rev="default">Default selection</button>
+                <button type="button" class="choice-chip" data-rev="shorter">Make it shorter</button>
+                <button type="button" class="choice-chip" data-rev="pump">Lead with the pump project</button>
+              </div>
+            </fieldset>
+
+            <div class="ats-card" aria-live="polite">
+              <p class="ats-title">Document check (advisory)</p>
+              <div class="ats-row">
+                <span>Selected bullets</span>
+                <strong id="bullet-count">5 of 6</strong>
+              </div>
+              <div class="ats-row">
+                <span>Page estimate</span>
+                <strong id="page-fit">1 page (standard)</strong>
+              </div>
+              <div class="ats-row">
+                <span>Text selectability</span>
+                <strong>Single column, clean PDF</strong>
+              </div>
+              <div class="ats-row">
+                <span>Packet hash</span>
+                <strong class="mono-hash" id="packet-hash">sha256:8f2c...b41e</strong>
+              </div>
+            </div>
+          </div>
+
+          <div class="paper-stage">
+            <article class="resume-sheet layout-classic margin-standard" id="resume-sheet" aria-live="polite">
+              <header class="rs-head">
+                <h3 class="rs-name">Riley Example</h3>
+                <p class="rs-contact">Boston, MA · riley@example.invalid · +1 617 555 0100</p>
+              </header>
+              <div class="rs-body" id="resume-body"></div>
+            </article>
+            <p class="paper-caption" id="paper-caption">Tailored from approved master resume for Test Engineer, Fluid Systems. Zero unsupported claims added.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="steps" class="steps-section" aria-labelledby="steps-heading">
+      <div class="section-intro-block">
+        <p class="stamp-tag">How Plainhand works</p>
+        <h2 id="steps-heading">A calm desk workflow from your first chat to final handoff.</h2>
+      </div>
+      <div class="recipe-grid">
+        <article class="recipe-card">
+          <span class="recipe-num">1</span>
+          <h3>Share your real experience</h3>
+          <p>Paste or import your resume PDF, then talk to Plainhand about projects you built or ran. Add two or three short writing samples so drafts match your natural sentence length and tone.</p>
+        </article>
+        <article class="recipe-card">
+          <span class="recipe-num">2</span>
+          <h3>Approve your master resume</h3>
+          <p>Plainhand reads your PDF layout and drafts a master resume with every verified accomplishment. Read it, ask for changes, and approve it once.</p>
+        </article>
+        <article class="recipe-card">
+          <span class="recipe-num">3</span>
+          <h3>Evaluate fit with evidence</h3>
+          <p>Save a job link or scan company Greenhouse, Lever, and Ashby boards. Plainhand scores fit out of 5, quotes matching evidence, lists gaps, and checks whether the posting is open.</p>
+        </article>
+        <article class="recipe-card">
+          <span class="recipe-num">4</span>
+          <h3>Review, fill, and send</h3>
+          <p>Approve the tailored resume, cover letter, and answers. Plainhand fills supported forms, uploads your verified PDF, lists sensitive questions left for you, and hands over the visible browser so you submit.</p>
+        </article>
+      </div>
+    </section>
+
+    <section id="details" class="details-section" aria-labelledby="details-heading">
+      <div class="section-intro-block">
+        <p class="stamp-tag">Details that matter</p>
+        <h2 id="details-heading">Built to save hours of copy-paste without losing control.</h2>
+      </div>
+      <div class="bento-folio">
+        <article class="folio-tile tile-wide">
+          <h3>Claim calibration learns your standard</h3>
+          <p>Every resume line, cover letter sentence, and form answer is rated undersold, balanced, stretched, or unsupported. If a draft upgrades "helped present" to "presented myself", Plainhand flags it. Your decisions teach it where you draw the line on ownership and numbers.</p>
+        </article>
+        <article class="folio-tile">
+          <h3>Humanizer pass on every draft</h3>
+          <p>Drafts run through blader/humanizer rules to remove stock AI phrasing while keeping your numbers, dates, and writing register intact.</p>
+        </article>
+        <article class="folio-tile">
+          <h3>Grounded follow-up drafts</h3>
+          <p>After you confirm a submission, Plainhand drafts thank-you notes, check-ins, and replies using only your frozen submitted packet and your notes. It never sends email for you.</p>
+        </article>
+        <article class="folio-tile tile-wide">
+          <h3>One workspace on your disk</h3>
+          <p>Everything lives in <code>~/.plainhand/workspace</code>. Your AI provider only sees the context needed for the active task, and you can exclude any source. Export your applications to CSV, export interview schedules to an ICS calendar file, or turn on the optional password-protected Vercel remote view if you want read-only access from your phone.</p>
+        </article>
+      </div>
+    </section>
+
+    <section class="proof-band" aria-labelledby="proof-heading">
+      <div class="proof-inner">
+        <div>
+          <p class="stamp-tag">Built-in sample workspace</p>
+          <h2 id="proof-heading">Explore the interface before connecting an AI account.</h2>
+          <p>Click "Take a look around" on the Home screen to open a browser-only sample workspace for fictional finance graduate Alex Morgan, complete with five roles, a calibrated packet for Northbank Financial, and an overdue recruiter follow-up for Riverside Analytics.</p>
+        </div>
+        <div class="proof-list">
+          <div class="proof-item">
+            <strong>Greenhouse, Lever, Ashby</strong>
+            <span>Reads fields, fills approved answers, uploads exact PDF, flags gaps.</span>
+          </div>
+          <div class="proof-item">
+            <strong>Workday</strong>
+            <span>Stops at Workday sign-in so you log in, then reads each step.</span>
+          </div>
+          <div class="proof-item">
+            <strong>LinkedIn &amp; Indeed</strong>
+            <span>Never opened in automation; save the posting and paste the employer link.</span>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="start" class="start-section" aria-labelledby="start-heading">
+      <div class="start-card">
+        <p class="stamp-tag">Free &amp; MIT licensed</p>
+        <h2 id="start-heading">Run Plainhand on your computer today.</h2>
+        <p class="start-desc">Needs Node.js 22+, a desktop browser, and your own Claude, ChatGPT, or Google Antigravity account.</p>
+        <div class="os-switch" role="tablist" aria-label="Operating system">
+          <button type="button" class="os-pill is-active" role="tab" aria-selected="true" data-os="unix">macOS / Linux</button>
+          <button type="button" class="os-pill" role="tab" aria-selected="false" data-os="win">Windows PowerShell</button>
+        </div>
+        <div class="cmd-strip">
+          <pre id="desk-cmd"><code>curl -fsSL https://raw.githubusercontent.com/akhan157/Plainhand/main/install.sh | sh</code></pre>
+          <button type="button" class="copy-action" id="desk-copy">Copy command</button>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="folio-footer">
+    <div class="footer-left">
+      <img src="../../favicon.svg" width="22" height="22" alt="Plainhand mark">
+      <span>Plainhand · Your job applications, in your own words · MIT License</span>
+    </div>
+    <nav class="footer-nav" aria-label="Edition links">
+      <a href="../02-workbench/index.html">Prev: 02 Workbench</a>
+      <a href="../index.html">Gallery</a>
+      <a href="../04-schematic/index.html">Next: 04 Schematic</a>
+    </nav>
+  </footer>
+</body>
+</html>

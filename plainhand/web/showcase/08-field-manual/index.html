@@ -1,0 +1,241 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Plainhand · Field Manual Edition</title>
+  <meta name="description" content="Pre-submit inspection checklist and manual browser takeover. Plainhand fills evidence-backed form fields, flags sensitive questions, and stops before submit.">
+  <link rel="icon" href="../../favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="./style.css">
+  <script defer src="./app.js"></script>
+</head>
+<body>
+  <header class="fm-header">
+    <div class="fm-bar">
+      <div class="fm-id">
+        <img src="../../favicon.svg" width="32" height="32" alt="Plainhand mark">
+        <div>
+          <span class="fm-code">PLAINHAND FIELD MANUAL · DOC PH-08</span>
+          <span class="fm-sub">PRE-SUBMIT INSPECTION &amp; TAKEOVER PROCEDURE</span>
+        </div>
+      </div>
+      <nav class="fm-nav" aria-label="Primary navigation">
+        <a href="#checklist">Pre-submit drill</a>
+        <a href="#sop">Procedure</a>
+        <a href="#specs">Field specs</a>
+        <a href="#install">Install</a>
+        <a class="fm-gallery" href="../index.html">GALLERY</a>
+      </nav>
+    </div>
+  </header>
+
+  <main class="fm-page">
+    <section class="fm-cover" aria-labelledby="fm-h1">
+      <div class="cover-left">
+        <span class="stencil-tag">OPERATOR IN COMMAND · LOCALHOST 3210</span>
+        <h1 id="fm-h1">Forms filled from your approved packet, gaps flagged, final submit locked until you take over.</h1>
+        <p class="cover-lead">Plainhand runs on your computer with your own Claude, ChatGPT, or Google Antigravity account. It fills standard inputs, selects, and approved PDF uploads on supported employer sites, lists every field it left for you, and releases the submit button only after you take control of the visible browser.</p>
+        <div class="cover-btns">
+          <a class="fm-btn-primary" href="#checklist">Run the pre-submit simulation</a>
+          <a class="fm-btn-secondary" href="#install">Install on your computer</a>
+        </div>
+      </div>
+      <aside class="cover-card" aria-label="Pre-flight summary">
+        <p class="card-stamp">PRE-SUBMIT CHECKLIST SUMMARY</p>
+        <dl class="check-dl">
+          <div>
+            <dt>Filled automatically</dt>
+            <dd>Contact fields, approved resume &amp; cover letter PDFs, evidence-backed open answers.</dd>
+          </div>
+          <div>
+            <dt>Always flagged for you</dt>
+            <dd>Work authorization, compensation, demographic EEO, legal attestations, unknown fields.</dd>
+          </div>
+          <div>
+            <dt>Stopped automatically</dt>
+            <dd>Workday sign-in walls, CAPTCHAs, verification codes, and every final Submit button.</dd>
+          </div>
+        </dl>
+      </aside>
+    </section>
+
+    <section id="checklist" class="fm-section" aria-labelledby="drill-h2">
+      <div class="fm-sec-head">
+        <span class="sec-badge">SECTION 01 · LIVE DRILL</span>
+        <h2 id="drill-h2">Walk through autofill, flagged sensitive fields, and browser takeover.</h2>
+        <p>Pick an employer portal below, run Autofill to final review, complete the sensitive questions yourself, take over the browser, and submit manually.</p>
+      </div>
+
+      <div class="portal-bar" role="tablist" aria-label="Portal simulator">
+        <button type="button" class="portal-btn is-active" role="tab" aria-selected="true" data-portal="greenhouse">Greenhouse (Northbank)</button>
+        <button type="button" class="portal-btn" role="tab" aria-selected="false" data-portal="lever">Lever (Greenline)</button>
+        <button type="button" class="portal-btn" role="tab" aria-selected="false" data-portal="workday">Workday (Cedar, sign-in wall)</button>
+      </div>
+
+      <div class="drill-grid">
+        <div class="mock-browser">
+          <div class="browser-chrome">
+            <span class="url-bar" id="mock-url">https://boards.greenhouse.io/northbank/jobs/4821</span>
+            <span class="guard-stamp is-locked" id="browser-guard">WRITE GUARD ON</span>
+          </div>
+
+          <div class="workday-wall is-hidden" id="workday-wall">
+            <strong>Workday sign-in pause</strong>
+            <p>Plainhand stopped at Workday's account screen so you can sign in or create an account in the visible browser.</p>
+            <button type="button" class="fm-btn-primary" id="workday-resume-btn">I signed in: Resume inspection</button>
+          </div>
+
+          <form class="mock-form" id="mock-form">
+            <div class="form-row">
+              <label for="f-name">Full name *</label>
+              <input id="f-name" type="text" readonly value="">
+            </div>
+            <div class="form-row">
+              <label for="f-email">Email *</label>
+              <input id="f-email" type="email" readonly value="">
+            </div>
+            <div class="form-row">
+              <label for="f-resume">Resume PDF *</label>
+              <input id="f-resume" type="text" readonly value="No file attached">
+            </div>
+            <div class="form-row">
+              <label for="f-project">Describe a project you are proud of *</label>
+              <textarea id="f-project" rows="3" readonly></textarea>
+            </div>
+            <div class="form-row is-sensitive">
+              <label for="f-auth">Are you legally authorized to work in the United States? * (Sensitive)</label>
+              <select id="f-auth">
+                <option value="">Choose an option</option>
+                <option value="yes">Yes</option>
+                <option value="no">No</option>
+              </select>
+            </div>
+            <div class="form-row is-sensitive">
+              <label for="f-comp">Desired compensation range (Sensitive)</label>
+              <input id="f-comp" type="text" placeholder="Plainhand leaves this blank for you">
+            </div>
+            <div class="form-submit-row">
+              <button type="submit" class="submit-sim-btn" id="mock-submit" disabled>Submit application (locked by guard)</button>
+            </div>
+          </form>
+        </div>
+
+        <aside class="inspector-sheet" aria-label="Pre-submit inspection panel">
+          <div class="sheet-top">
+            <span class="card-stamp">PLAINHAND PRE-SUBMIT LIST</span>
+            <button type="button" class="reset-drill-btn" id="reset-drill-btn">Reset drill</button>
+          </div>
+
+          <div class="drill-steps">
+            <button type="button" class="fm-btn-primary" id="run-autofill-btn">1. Autofill to final review</button>
+            <button type="button" class="fm-btn-secondary" id="takeover-btn" disabled>2. Take over visible browser</button>
+          </div>
+
+          <div class="summary-strip" aria-live="polite">
+            <div class="sum-box"><span>Filled</span><strong id="sum-filled">0</strong></div>
+            <div class="sum-box"><span>Flagged</span><strong id="sum-flagged">6</strong></div>
+            <div class="sum-box"><span>Mismatched</span><strong id="sum-mismatch">0</strong></div>
+          </div>
+
+          <ul class="presubmit-list" id="presubmit-list" aria-live="polite"></ul>
+
+          <div class="confirm-applied is-hidden" id="confirm-applied">
+            <strong>Manual submission complete on employer site.</strong>
+            <p>Confirm in Plainhand to freeze the packet and update your tracker status to Applied.</p>
+            <button type="button" class="fm-btn-primary" id="confirm-applied-btn">Confirm: Record as Applied</button>
+          </div>
+          <p class="drill-log" id="drill-log" aria-live="polite">Step 1: Press Autofill to final review to inspect and fill verified fields.</p>
+        </aside>
+      </div>
+    </section>
+
+    <section id="sop" class="fm-section" aria-labelledby="sop-h2">
+      <div class="fm-sec-head">
+        <span class="sec-badge">SECTION 02 · STANDARD OPERATING PROCEDURE</span>
+        <h2 id="sop-h2">Five steps from setup to tracked follow-up.</h2>
+      </div>
+      <div class="sop-grid">
+        <article class="sop-card">
+          <span class="sop-no">OP-01</span>
+          <h3>Connect provider</h3>
+          <p>Choose Claude, ChatGPT, or Google Antigravity in Connections and run Check and use with zero candidate data.</p>
+        </article>
+        <article class="sop-card">
+          <span class="sop-no">OP-02</span>
+          <h3>Build profile and voice</h3>
+          <p>Import your resume PDF, talk through projects, add writing samples, and approve how your agent sees you.</p>
+        </article>
+        <article class="sop-card">
+          <span class="sop-no">OP-03</span>
+          <h3>Approve master resume</h3>
+          <p>Plainhand derives your resume's layout and writes one master document. Every role draws from that approved base.</p>
+        </article>
+        <article class="sop-card">
+          <span class="sop-no">OP-04</span>
+          <h3>Evaluate and calibrate</h3>
+          <p>Score postings out of 5, strip AI writing patterns with the humanizer pass, and check every claim against your sources.</p>
+        </article>
+        <article class="sop-card">
+          <span class="sop-no">OP-05</span>
+          <h3>Inspect, take over, record</h3>
+          <p>Autofill stops before submit. Complete flagged fields yourself, submit on the employer's site, then log Applied and track interviews.</p>
+        </article>
+      </div>
+    </section>
+
+    <section id="specs" class="fm-section" aria-labelledby="specs-h2">
+      <div class="fm-sec-head">
+        <span class="sec-badge">SECTION 03 · FIELD CAPABILITIES</span>
+        <h2 id="specs-h2">Built for real employer forms and multi-step portals.</h2>
+      </div>
+      <div class="spec-cards">
+        <article class="spec-card">
+          <h3>Readback and file hash checks</h3>
+          <p>Plainhand checks uploaded resume bytes against your approved PDF and reads back filled field values to flag any control the employer page reset.</p>
+        </article>
+        <article class="spec-card">
+          <h3>Multi-step forms up to six pages</h3>
+          <p>Autofill advances through explicit next-step buttons up to six pages per run while pausing on login walls, CAPTCHAs, ambiguous steps, or missing required facts.</p>
+        </article>
+        <article class="spec-card">
+          <h3>Zero hidden cloud storage</h3>
+          <p>Your workspace lives in <code>~/.plainhand/workspace</code>. Portal cookies stay owner-only under <code>data/plainhand/browser/</code> and never enter exports or AI prompts.</p>
+        </article>
+      </div>
+    </section>
+
+    <section id="install" class="fm-install" aria-labelledby="inst-h2">
+      <div class="inst-wrap">
+        <div>
+          <span class="sec-badge">SECTION 04 · DEPLOY LOCALLY</span>
+          <h2 id="inst-h2">Install Plainhand on your desktop.</h2>
+          <p>Requires Node.js 22+ and a graphical desktop so the visible application browser can open on screen. MIT license.</p>
+        </div>
+        <div class="inst-box">
+          <div class="os-tabs" role="tablist" aria-label="Operating system">
+            <button type="button" class="portal-btn is-active" role="tab" aria-selected="true" data-os="unix">macOS / Linux</button>
+            <button type="button" class="portal-btn" role="tab" aria-selected="false" data-os="win">Windows PowerShell</button>
+          </div>
+          <div class="fm-cmd">
+            <pre id="fm-cmd-pre"><code>curl -fsSL https://raw.githubusercontent.com/akhan157/Plainhand/main/install.sh | sh</code></pre>
+            <button type="button" class="fm-btn-primary" id="fm-copy">Copy</button>
+          </div>
+          <p class="fm-cmd-note">Run <code>plainhand --check</code> to inspect your environment without starting the server.</p>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="fm-footer">
+    <div class="fm-foot-left">
+      <img src="../../favicon.svg" width="22" height="22" alt="Plainhand mark">
+      <span>PLAINHAND · DOC PH-08 · MIT LICENSE</span>
+    </div>
+    <nav class="fm-foot-nav" aria-label="Edition navigation">
+      <a href="../07-swiss-grid/index.html">Prev: 07 Swiss Grid</a>
+      <a href="../index.html">Gallery</a>
+      <a href="../09-atelier/index.html">Next: 09 Atelier</a>
+    </nav>
+  </footer>
+</body>
+</html>

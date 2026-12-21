@@ -1,0 +1,205 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Plainhand · Redline Calibration Edition</title>
+  <meta name="description" content="Plainhand grades every resume bullet, cover letter line, and form answer against your real sources: undersold, balanced, stretched, or unsupported.">
+  <link rel="icon" href="../../favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="./style.css">
+  <script defer src="./app.js"></script>
+</head>
+<body>
+  <header class="rl-header">
+    <div class="rl-header-inner">
+      <a class="rl-brand" href="#top">
+        <img src="../../favicon.svg" width="32" height="32" alt="Plainhand mark">
+        <span>PLAINHAND</span>
+      </a>
+      <nav class="rl-nav" aria-label="Primary navigation">
+        <a href="#lab">Calibration lab</a>
+        <a href="#how">Workflow</a>
+        <a href="#rules">Hard rules</a>
+        <a href="#install">Install</a>
+        <a class="rl-gallery-btn" href="../index.html">GALLERY</a>
+      </nav>
+    </div>
+  </header>
+
+  <main id="top" class="rl-main">
+    <section class="rl-hero" aria-labelledby="rl-h1">
+      <div class="rl-hero-left">
+        <div class="rl-stamp-row">
+          <span class="stamp stamp-under">UNDERSOLD</span>
+          <span class="stamp stamp-ok">BALANCED</span>
+          <span class="stamp stamp-stretch">STRETCHED</span>
+          <span class="stamp stamp-bad">UNSUPPORTED</span>
+        </div>
+        <h1 id="rl-h1">Every claim checked against your own words before it leaves your desk.</h1>
+        <p class="rl-lead">Plainhand runs on your computer with your own Claude, ChatGPT, or Google Antigravity account. It compares every drafted line against your resume and stories, flags anything modest or overstated, learns where you draw the line, and leaves the final submit button to you.</p>
+        <div class="rl-actions">
+          <a class="rl-btn-solid" href="#lab">Calibrate a sample packet</a>
+          <a class="rl-btn-line" href="#install">Get the installer</a>
+        </div>
+      </div>
+      <div class="rl-hero-right">
+        <div class="proof-slab">
+          <span class="slab-tag">VERB TIER GUARD</span>
+          <p class="slab-example"><del>Led the investment committee presentation</del></p>
+          <p class="slab-fix">Helped present valuation models to the investment committee</p>
+          <p class="slab-note">Ownership verbs are checked by tier. A draft can reword inside a tier, never climb from "helped" to "led" without evidence.</p>
+        </div>
+        <div class="proof-slab">
+          <span class="slab-tag">EXACT FACTS LOCKED</span>
+          <p class="slab-note">Official job titles, employers, dates, degrees, and seniority levels stay untouched. Unsupported claims block packet approval until removed.</p>
+        </div>
+      </div>
+    </section>
+
+    <section id="lab" class="lab-section" aria-labelledby="lab-title">
+      <div class="section-bar">
+        <span class="bar-num">01</span>
+        <div>
+          <h2 id="lab-title">Interactive claim calibration: draw your line on a live packet.</h2>
+          <p>Resolve the flagged claims below for fictional candidate Alex Morgan (Northbank Financial). Watch Plainhand update your personal line rules and unlock packet approval once zero unsupported claims remain.</p>
+        </div>
+      </div>
+
+      <div class="lab-grid">
+        <div class="claims-col" id="claims-list" aria-live="polite"></div>
+
+        <aside class="line-panel" aria-label="Packet calibration status">
+          <div class="line-box">
+            <span class="panel-kicker">PACKET GATE</span>
+            <div class="gate-stats">
+              <div class="g-stat">
+                <span>Balanced</span>
+                <strong id="cnt-balanced">0</strong>
+              </div>
+              <div class="g-stat">
+                <span>Undersold</span>
+                <strong id="cnt-undersold">0</strong>
+              </div>
+              <div class="g-stat">
+                <span>Stretched</span>
+                <strong id="cnt-stretched">0</strong>
+              </div>
+              <div class="g-stat">
+                <span>Unsupported</span>
+                <strong id="cnt-unsupported">0</strong>
+              </div>
+            </div>
+            <button type="button" class="approve-btn" id="approve-packet-btn">Approve packet</button>
+            <p class="gate-msg" id="gate-msg" aria-live="polite"></p>
+          </div>
+
+          <div class="line-box">
+            <span class="panel-kicker">HOW PLAINHAND LEARNS YOUR LINE</span>
+            <ul class="learned-list" id="learned-list"></ul>
+            <button type="button" class="reset-lab-btn" id="reset-lab-btn">Reset calibration sample</button>
+          </div>
+        </aside>
+      </div>
+    </section>
+
+    <section id="how" class="how-section" aria-labelledby="how-title">
+      <div class="section-bar">
+        <span class="bar-num">02</span>
+        <div>
+          <h2 id="how-title">Four stages from conversation to manual submission.</h2>
+        </div>
+      </div>
+      <div class="brutal-steps">
+        <article class="b-step">
+          <span class="b-idx">STEP 01</span>
+          <h3>Talk through your work</h3>
+          <p>Paste your resume, describe projects you built or owned, and share two or three writing samples. Plainhand builds a summary of how it sees you for you to edit and approve.</p>
+        </article>
+        <article class="b-step">
+          <span class="b-idx">STEP 02</span>
+          <h3>Approve one master resume</h3>
+          <p>Plainhand reads the fonts, margins, and headings of your own PDF and drafts one master resume. Future applications pick and order lines from that single source.</p>
+        </article>
+        <article class="b-step">
+          <span class="b-idx">STEP 03</span>
+          <h3>Humanize and calibrate</h3>
+          <p>Every draft goes through a humanizer pass (blader/humanizer, MIT) to strip AI phrasing while preserving every number, followed by factual review against your sources.</p>
+        </article>
+        <article class="b-step">
+          <span class="b-idx">STEP 04</span>
+          <h3>Fill, inspect, submit</h3>
+          <p>Plainhand fills supported portals (Greenhouse, Lever, Ashby, Recruitee, Workable, and employer sites), flags sensitive fields, and stops before submit so you finish.</p>
+        </article>
+      </div>
+    </section>
+
+    <section id="rules" class="rules-section" aria-labelledby="rules-title">
+      <div class="section-bar">
+        <span class="bar-num">03</span>
+        <div>
+          <h2 id="rules-title">What Plainhand refuses to do.</h2>
+        </div>
+      </div>
+      <div class="rules-grid">
+        <div class="rule-cell">
+          <strong>Never clicks submit</strong>
+          <p>Autofill blocks outbound application writes and submit buttons until you explicitly take over the visible browser.</p>
+        </div>
+        <div class="rule-cell">
+          <strong>Never guesses sensitive answers</strong>
+          <p>Work authorization, compensation targets, demographic disclosures, and legal questions are always flagged for you.</p>
+        </div>
+        <div class="rule-cell">
+          <strong>Never opens job boards in automation</strong>
+          <p>LinkedIn and Indeed prohibit automated browsers in their terms. Save the posting and pass the employer link instead.</p>
+        </div>
+        <div class="rule-cell">
+          <strong>Never hides low-fit roles</strong>
+          <p>Any posting scored under 4.0 out of 5 requires a written override reason before Plainhand prepares a packet.</p>
+        </div>
+        <div class="rule-cell">
+          <strong>Never sends your whole disk</strong>
+          <p>Your workspace stays in ~/.plainhand/workspace. Your AI account receives only the context needed for the current task.</p>
+        </div>
+        <div class="rule-cell">
+          <strong>Never sends follow-up email</strong>
+          <p>Thank-you notes and check-ins are drafted from your frozen submitted packet for you to copy, edit, and send yourself.</p>
+        </div>
+      </div>
+    </section>
+
+    <section id="install" class="rl-install" aria-labelledby="install-title">
+      <div class="install-grid">
+        <div>
+          <span class="bar-num">04</span>
+          <h2 id="install-title">Run it on your own machine.</h2>
+          <p>MIT licensed. Needs Node.js 22+, a desktop, and your own Claude, ChatGPT, or Google Antigravity subscription.</p>
+        </div>
+        <div class="install-right">
+          <div class="os-row" role="tablist" aria-label="Operating system">
+            <button type="button" class="os-chip is-active" role="tab" aria-selected="true" data-os="unix">macOS / Linux</button>
+            <button type="button" class="os-chip" role="tab" aria-selected="false" data-os="win">Windows PowerShell</button>
+          </div>
+          <div class="cmd-frame">
+            <pre id="rl-cmd"><code>curl -fsSL https://raw.githubusercontent.com/akhan157/Plainhand/main/install.sh | sh</code></pre>
+            <button type="button" class="rl-copy" id="rl-copy">COPY</button>
+          </div>
+          <p class="cmd-sub">Opens http://127.0.0.1:3210. Try "Take a look around" on Home to inspect the fictional sample workspace first.</p>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="rl-footer">
+    <div class="rl-foot-brand">
+      <img src="../../favicon.svg" width="22" height="22" alt="Plainhand mark">
+      <span>PLAINHAND · MIT LICENSE · RUNS LOCALLY</span>
+    </div>
+    <nav class="rl-foot-nav" aria-label="Edition links">
+      <a href="../04-schematic/index.html">Prev: 04 Schematic</a>
+      <a href="../index.html">Gallery</a>
+      <a href="../06-night-shift/index.html">Next: 06 Night Shift</a>
+    </nav>
+  </footer>
+</body>
+</html>

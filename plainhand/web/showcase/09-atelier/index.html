@@ -1,0 +1,208 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Plainhand · Botanical Atelier Edition</title>
+  <meta name="description" content="Plainhand learns how you write from your own samples, builds an understanding you approve, and drafts tailored applications in your voice.">
+  <link rel="icon" href="../../favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="./style.css">
+  <script defer src="./app.js"></script>
+</head>
+<body>
+  <header class="at-header">
+    <div class="at-bar">
+      <a class="at-brand" href="#top">
+        <img src="../../favicon.svg" width="32" height="32" alt="Plainhand mark">
+        <span>Plainhand</span>
+      </a>
+      <nav class="at-nav" aria-label="Primary navigation">
+        <a href="#voice-studio">Voice studio</a>
+        <a href="#rhythm">How it works</a>
+        <a href="#craft">Capabilities</a>
+        <a href="#install">Install</a>
+        <a class="at-gallery" href="../index.html">Back to gallery</a>
+      </nav>
+    </div>
+  </header>
+
+  <main id="top" class="at-main">
+    <section class="at-hero" aria-labelledby="at-h1">
+      <p class="at-kicker">Your job applications, in your own words</p>
+      <h1 id="at-h1">An application assistant that keeps <em>your voice</em> and lets you make every decision.</h1>
+      <p class="at-lead">Plainhand runs locally on your computer with your own Claude, ChatGPT, or Google Antigravity account. You talk through your projects and share two or three samples of your writing. Plainhand matches your sentence length and register, grades every claim against your sources, and leaves submission to you.</p>
+      <div class="at-hero-actions">
+        <a class="at-btn-forest" href="#voice-studio">Open the voice calibrator</a>
+        <a class="at-btn-soft" href="#install">Install with one command</a>
+      </div>
+    </section>
+
+    <section id="voice-studio" class="studio-wrap" aria-labelledby="studio-h2">
+      <div class="studio-intro">
+        <span class="at-kicker">Interactive candidate brain</span>
+        <h2 id="studio-h2">See how your stories and writing samples shape "How your agent sees you".</h2>
+        <p>Select which project stories are active and choose a writing-sample register. Watch Plainhand measure sentence length and contractions, preserve formal phrasing when your samples are formal, and invalidate approval whenever you change an input.</p>
+      </div>
+
+      <div class="studio-split">
+        <div class="studio-left">
+          <div class="panel-block">
+            <h3>1. Choose a writing-sample voice</h3>
+            <div class="voice-tabs" role="tablist" aria-label="Writing sample styles">
+              <button type="button" class="v-tab is-active" role="tab" aria-selected="true" data-voice="direct">Direct and technical</button>
+              <button type="button" class="v-tab" role="tab" aria-selected="false" data-voice="formal">Formal and measured</button>
+              <button type="button" class="v-tab" role="tab" aria-selected="false" data-voice="plain">Plain and conversational</button>
+            </div>
+            <blockquote class="sample-quote" id="sample-quote"></blockquote>
+          </div>
+
+          <div class="panel-block">
+            <h3>2. Toggle conversation stories</h3>
+            <p class="mini-desc">Only candidate messages become factual evidence. Uncheck a story to see the understanding and draft update.</p>
+            <div class="story-checks" id="story-checks">
+              <label class="story-toggle">
+                <input type="checkbox" data-story="models" checked>
+                <span>Built valuation models behind 3 of 12 student investment fund holdings.</span>
+              </label>
+              <label class="story-toggle">
+                <input type="checkbox" data-story="team" checked>
+                <span>Led the industrials coverage team of four analysts.</span>
+              </label>
+              <label class="story-toggle">
+                <input type="checkbox" data-story="assumptions" checked>
+                <span>Documented every model assumption so teammates could challenge them before committee pitch.</span>
+              </label>
+            </div>
+            <div class="custom-note-wrap">
+              <label for="custom-story">Add a project detail (optional)</label>
+              <input id="custom-story" type="text" maxlength="120" placeholder="Example: Built an Excel sensitivity table for energy holdings">
+            </div>
+          </div>
+        </div>
+
+        <div class="studio-right" aria-live="polite">
+          <div class="understanding-card">
+            <div class="u-head">
+              <div>
+                <span class="at-kicker">How your agent sees you</span>
+                <h3>Candidate understanding</h3>
+              </div>
+              <span class="status-pill" id="approval-pill">Needs review</span>
+            </div>
+
+            <p class="u-summary" id="u-summary"></p>
+
+            <div class="metrics-row">
+              <div class="m-pill">
+                <span>Target sentence length</span>
+                <strong id="m-len">16 words</strong>
+              </div>
+              <div class="m-pill">
+                <span>Contractions</span>
+                <strong id="m-contr">Occasional</strong>
+              </div>
+              <div class="m-pill">
+                <span>Voice drift check</span>
+                <strong id="m-drift">0% drift (kept)</strong>
+              </div>
+            </div>
+
+            <div class="draft-preview">
+              <span class="preview-label">Cover letter opening (humanized + voice-matched)</span>
+              <p id="u-letter"></p>
+            </div>
+
+            <div class="u-footer">
+              <button type="button" class="at-btn-forest" id="approve-u-btn">Approve understanding</button>
+              <span class="hash-readout" id="u-hash">context: 4a81c2</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="rhythm" class="rhythm-section" aria-labelledby="rhythm-h2">
+      <div class="centered-head">
+        <span class="at-kicker">The first hour</span>
+        <h2 id="rhythm-h2">Calm preparation before you open a single employer portal.</h2>
+      </div>
+      <div class="vignette-grid">
+        <article class="vignette">
+          <span class="v-num">I</span>
+          <h3>Connect your own AI plan</h3>
+          <p>Sign into Claude, ChatGPT, or Google Antigravity through Connections. Plainhand sets up the connector locally and checks it with one minimal request containing zero candidate data.</p>
+        </article>
+        <article class="vignette">
+          <span class="v-num">II</span>
+          <h3>Approve your profile and master resume</h3>
+          <p>Plainhand reads the fonts, margins, headings, and bullet style of your existing resume PDF. It writes one master resume from your verified stories and keeps your format on every packet.</p>
+        </article>
+        <article class="vignette">
+          <span class="v-num">III</span>
+          <h3>Calibrate every claim</h3>
+          <p>Each drafted line is rated undersold, balanced, stretched, or unsupported. Plainhand strips AI writing tells while checking that your writing register stays intact and every number matches your sources.</p>
+        </article>
+        <article class="vignette">
+          <span class="v-num">IV</span>
+          <h3>Inspect, take over, and submit</h3>
+          <p>On Greenhouse, Lever, Ashby, Workday, and company sites, Plainhand fills what your packet supports, lists sensitive questions left for you, and hands over the visible browser for your final click.</p>
+        </article>
+      </div>
+    </section>
+
+    <section id="craft" class="craft-section" aria-labelledby="craft-h2">
+      <div class="craft-grid">
+        <div class="craft-lead">
+          <span class="at-kicker">Voice preservation</span>
+          <h2 id="craft-h2">Built for candidates who read every word they send.</h2>
+          <p>If your writing samples are formal, Plainhand keeps them formal. Formal prose is respected and never flattened into casual chatter, while stock AI phrases and unsupported claims are removed.</p>
+        </div>
+        <div class="craft-cards">
+          <article class="craft-card">
+            <h3>Exact titles and dates</h3>
+            <p>Job titles, employers, dates, degrees, and seniority stay verbatim from your sources.</p>
+          </article>
+          <article class="craft-card">
+            <h3>Grounded follow-ups</h3>
+            <p>Draft thank-you notes, check-ins, and recruiter replies tied to the exact frozen packet you submitted.</p>
+          </article>
+          <article class="craft-card">
+            <h3>Sample workspace built in</h3>
+            <p>Press "Take a look around" on Home to explore Alex Morgan's fictional workspace before connecting an AI account.</p>
+          </article>
+          <article class="craft-card">
+            <h3>Local files, optional remote view</h3>
+            <p>Everything stays in <code>~/.plainhand/workspace</code>. Publish a password-gated read-only Vercel view only if you opt in.</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section id="install" class="at-cta" aria-labelledby="at-cta-h2">
+      <span class="at-kicker">Start locally · MIT license</span>
+      <h2 id="at-cta-h2">Install Plainhand with one command.</h2>
+      <p class="cta-sub">Needs Node.js 22+, a desktop browser, and your own Claude, ChatGPT, or Google Antigravity account. Opens at <code>http://127.0.0.1:3210</code>.</p>
+      <div class="os-group" role="tablist" aria-label="Operating system">
+        <button type="button" class="v-tab is-active" role="tab" aria-selected="true" data-os="unix">macOS / Linux</button>
+        <button type="button" class="v-tab" role="tab" aria-selected="false" data-os="win">Windows PowerShell</button>
+      </div>
+      <div class="at-cmd-bar">
+        <pre id="at-cmd"><code>curl -fsSL https://raw.githubusercontent.com/akhan157/Plainhand/main/install.sh | sh</code></pre>
+        <button type="button" class="at-btn-forest" id="at-copy">Copy</button>
+      </div>
+    </section>
+  </main>
+
+  <footer class="at-footer">
+    <div class="at-foot-left">
+      <img src="../../favicon.svg" width="22" height="22" alt="Plainhand mark">
+      <span>Plainhand · MIT License · Your job applications, in your own words</span>
+    </div>
+    <nav class="at-foot-links" aria-label="Edition links">
+      <a href="../08-field-manual/index.html">Prev: 08 Field Manual</a>
+      <a href="../index.html">Gallery</a>
+      <a href="../10-gatehouse/index.html">Next: 10 Gatehouse</a>
+    </nav>
+  </footer>
+</body>
+</html>

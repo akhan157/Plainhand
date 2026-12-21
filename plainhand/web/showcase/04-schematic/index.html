@@ -1,0 +1,261 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Plainhand · Blueprint Schematic Edition</title>
+  <meta name="description" content="Technical architecture of Plainhand: local workspace boundaries, AI provider isolation, write-guarded form autofill, and human takeover.">
+  <link rel="icon" href="../../favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="./style.css">
+  <script defer src="./app.js"></script>
+</head>
+<body>
+  <header class="bp-header">
+    <div class="bp-bar">
+      <div class="bp-brand-wrap">
+        <img src="../../favicon.svg" width="32" height="32" alt="Plainhand mark">
+        <div>
+          <span class="bp-title">PLAINHAND // SPEC 04</span>
+          <span class="bp-rev">LOCAL EXECUTION &amp; DATA BOUNDARY SHEET</span>
+        </div>
+      </div>
+      <nav class="bp-nav" aria-label="Primary navigation">
+        <a href="#schematic">Fig 01: Flow</a>
+        <a href="#stages">Fig 02: Stages</a>
+        <a href="#guards">Fig 03: Guards</a>
+        <a href="#deploy">Fig 04: Install</a>
+        <a class="bp-gallery" href="../index.html">Gallery</a>
+      </nav>
+    </div>
+  </header>
+
+  <main class="canvas">
+    <section class="bp-hero" aria-labelledby="bp-h1">
+      <div class="hero-left">
+        <p class="fig-label">DWG NO. PH-3210 · REV 2026.11</p>
+        <h1 id="bp-h1">Local-first job applications with inspectable boundaries at every step.</h1>
+        <p class="hero-copy">Plainhand runs on your desktop with Node.js 22 and your existing Claude, ChatGPT, or Google Antigravity subscription. Every claim traces to a local source quote, outbound writes stay blocked during autofill, and final submission happens only after you take over the browser.</p>
+        <div class="hero-actions">
+          <a class="bp-btn-primary" href="#schematic">Inspect data-flow schematic</a>
+          <a class="bp-btn-ghost" href="#deploy">Copy install command</a>
+        </div>
+      </div>
+      <div class="spec-box" aria-label="Technical specifications">
+        <div class="spec-row"><span>RUNTIME</span><strong>Node.js 22+ · 127.0.0.1:3210</strong></div>
+        <div class="spec-row"><span>WORKSPACE</span><strong>~/.plainhand/workspace</strong></div>
+        <div class="spec-row"><span>BROWSER</span><strong>Visible local Playwright Chromium</strong></div>
+        <div class="spec-row"><span>PROVIDERS</span><strong>Claude · ChatGPT · Antigravity</strong></div>
+        <div class="spec-row"><span>LICENSE</span><strong>MIT (no telemetry, no CDN)</strong></div>
+      </div>
+    </section>
+
+    <section id="schematic" class="fig-panel" aria-labelledby="fig1-title">
+      <div class="fig-header">
+        <div>
+          <span class="fig-label">FIG 01 · INTERACTIVE BOUNDARY SIMULATOR</span>
+          <h2 id="fig1-title">Trace what moves, what stays local, and what the write guard blocks.</h2>
+        </div>
+        <span class="guard-pill" id="guard-status">WRITE GUARD: STANDBY</span>
+      </div>
+
+      <div class="scenario-bar" role="tablist" aria-label="Operating scenarios">
+        <button type="button" class="scen-btn is-active" role="tab" aria-selected="true" data-scen="draft">1. Draft tailored packet</button>
+        <button type="button" class="scen-btn" role="tab" aria-selected="false" data-scen="autofill">2. Autofill Greenhouse</button>
+        <button type="button" class="scen-btn" role="tab" aria-selected="false" data-scen="workday">3. Workday sign-in wall</button>
+        <button type="button" class="scen-btn" role="tab" aria-selected="false" data-scen="linkedin">4. LinkedIn posting link</button>
+        <button type="button" class="scen-btn" role="tab" aria-selected="false" data-scen="takeover">5. Human takeover &amp; submit</button>
+        <button type="button" class="scen-btn" role="tab" aria-selected="false" data-scen="remote">6. Optional Vercel view</button>
+      </div>
+
+      <div class="node-diagram" aria-label="System zones">
+        <article class="zone-node" id="zone-disk">
+          <span class="zone-id">ZONE A · LOCAL DISK</span>
+          <h3>Workspace files</h3>
+          <p id="zone-disk-text">cv.md, profile.yml, stories, approved PDFs, usage receipts.</p>
+          <span class="zone-state" id="zone-disk-state">SOURCE</span>
+        </article>
+        <article class="zone-node" id="zone-ai">
+          <span class="zone-id">ZONE B · YOUR AI ACCOUNT</span>
+          <h3>Model subprocess</h3>
+          <p id="zone-ai-text">Claude, Codex, or Antigravity via your own plan.</p>
+          <span class="zone-state" id="zone-ai-state">IDLE</span>
+        </article>
+        <article class="zone-node" id="zone-browser">
+          <span class="zone-id">ZONE C · APPLICATION BROWSER</span>
+          <h3>Visible Chromium + guard</h3>
+          <p id="zone-browser-text">Playwright session with outbound write interlock.</p>
+          <span class="zone-state" id="zone-browser-state">IDLE</span>
+        </article>
+        <article class="zone-node" id="zone-external">
+          <span class="zone-id">ZONE D · EXTERNAL TARGET</span>
+          <h3>Employer portal / remote</h3>
+          <p id="zone-external-text">ATS page or optional password-gated snapshot.</p>
+          <span class="zone-state" id="zone-external-state">IDLE</span>
+        </article>
+      </div>
+
+      <div class="telemetry-grid" aria-live="polite">
+        <div class="tele-card">
+          <span class="tele-head">ACTIVE ROUTE SUMMARY</span>
+          <p id="scen-summary"></p>
+        </div>
+        <div class="tele-card">
+          <span class="tele-head">DATA ALLOWED ACROSS BOUNDARY</span>
+          <ul id="scen-allowed"></ul>
+        </div>
+        <div class="tele-card">
+          <span class="tele-head">BLOCKED OR KEPT LOCAL</span>
+          <ul id="scen-blocked"></ul>
+        </div>
+      </div>
+    </section>
+
+    <section id="stages" class="fig-panel" aria-labelledby="fig2-title">
+      <div class="fig-header">
+        <div>
+          <span class="fig-label">FIG 02 · OPERATING SEQUENCE</span>
+          <h2 id="fig2-title">How a role moves from link to recorded submission.</h2>
+        </div>
+      </div>
+      <div class="stage-strip">
+        <div class="stage-box">
+          <span class="stage-no">STG 01</span>
+          <h3>Connect &amp; build brain</h3>
+          <p>Sign into your AI account through Connections. Import your resume, talk through projects, and add writing samples. Approve the understanding summary.</p>
+        </div>
+        <div class="stage-box">
+          <span class="stage-no">STG 02</span>
+          <h3>Derive layout &amp; master</h3>
+          <p>Plainhand reads fonts, margins, headings, and dates from your PDF and drafts one master resume. Approve it once to anchor future tailoring.</p>
+        </div>
+        <div class="stage-box">
+          <span class="stage-no">STG 03</span>
+          <h3>Score, calibrate, humanize</h3>
+          <p>Evaluate postings out of 5 with legitimacy checks. Draft packets pass humanizer cleanup and claim calibration before you approve them.</p>
+        </div>
+        <div class="stage-box">
+          <span class="stage-no">STG 04</span>
+          <h3>Fill, verify, take over</h3>
+          <p>Autofill enters evidence-backed answers and uploads the hash-checked PDF, stops before submission, and hands you the browser window.</p>
+        </div>
+      </div>
+    </section>
+
+    <section id="guards" class="fig-panel" aria-labelledby="fig3-title">
+      <div class="fig-header">
+        <div>
+          <span class="fig-label">FIG 03 · ENGINEERING SAFEGUARDS</span>
+          <h2 id="fig3-title">Six mechanisms that prevent silent mistakes.</h2>
+        </div>
+      </div>
+      <div class="guard-grid">
+        <article class="guard-item">
+          <h3>Exact resume byte verification</h3>
+          <p>Before uploading a resume to an ATS form, Plainhand checks the file hash against the exact PDF you approved for that role. Any mismatch flags immediately.</p>
+        </article>
+        <article class="guard-item">
+          <h3>Context fingerprint invalidation</h3>
+          <p>Edit your resume, story, or job description and Plainhand invalidates the old packet approval via its context hash so stale material cannot be used silently.</p>
+        </article>
+        <article class="guard-item">
+          <h3>Sensitive field exclusion</h3>
+          <p>Work authorization, compensation expectations, demographic EEO disclosures, and legal attestations are always flagged for manual entry.</p>
+        </article>
+        <article class="guard-item">
+          <h3>Readback verification</h3>
+          <p>After filling standard inputs and ARIA comboboxes, Plainhand reads back what the page kept and flags any field that dropped or altered your answer.</p>
+        </article>
+        <article class="guard-item">
+          <h3>DOM + network write interlock</h3>
+          <p>Outbound application POSTs and submit controls (including next-looking buttons calling <code>requestSubmit()</code>) remain blocked until explicit takeover.</p>
+        </article>
+        <article class="guard-item">
+          <h3>Owner-only session storage</h3>
+          <p>Portal cookies rest under <code>data/plainhand/browser/</code> with owner-only file permissions and are excluded from Git, exports, and AI context.</p>
+        </article>
+      </div>
+    </section>
+
+    <section class="fig-panel" aria-labelledby="fig-proof">
+      <div class="fig-header">
+        <div>
+          <span class="fig-label">FIG 04 · VERIFICATION MATRIX SNAPSHOT</span>
+          <h2 id="fig-proof">Read-only form inspection verified on live postings.</h2>
+        </div>
+      </div>
+      <div class="proof-table-wrap">
+        <table class="bp-table">
+          <thead>
+            <tr>
+              <th>Portal / Board</th>
+              <th>Automated inspection</th>
+              <th>Form filling</th>
+              <th>Submission boundary</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td>Greenhouse, Lever, Ashby</td>
+              <td>Supported (read-only verified Nov 2026)</td>
+              <td>Answers + approved PDF upload</td>
+              <td>Paused before submit; human takeover</td>
+            </tr>
+            <tr>
+              <td>Recruitee, Workable</td>
+              <td>Measured end-to-end</td>
+              <td>Answers + approved PDF upload</td>
+              <td>Paused before submit; human takeover</td>
+            </tr>
+            <tr>
+              <td>Workday</td>
+              <td>Pauses at account sign-in</td>
+              <td>Reads each step after you sign in</td>
+              <td>Paused before submit; human takeover</td>
+            </tr>
+            <tr>
+              <td>LinkedIn, Indeed</td>
+              <td>Blocked by policy (terms prohibit automation)</td>
+              <td>Manual posting save + employer link</td>
+              <td>Employer portal only</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <section id="deploy" class="fig-panel deploy-panel" aria-labelledby="deploy-title">
+      <div class="deploy-grid">
+        <div>
+          <span class="fig-label">FIG 05 · DEPLOYMENT COMMAND</span>
+          <h2 id="deploy-title">Install on macOS, Linux, or Windows.</h2>
+          <p class="deploy-sub">Requires Node.js 22+ and a graphical desktop. Re-run the installer later to upgrade while keeping <code>~/.plainhand/workspace</code> intact.</p>
+        </div>
+        <div>
+          <div class="os-tabs" role="tablist" aria-label="Install platform">
+            <button type="button" class="os-tab is-active" role="tab" aria-selected="true" data-os="unix">macOS / Linux</button>
+            <button type="button" class="os-tab" role="tab" aria-selected="false" data-os="win">Windows PowerShell</button>
+            <button type="button" class="os-tab" role="tab" aria-selected="false" data-os="clone">Manual clone</button>
+          </div>
+          <div class="bp-cmd-box">
+            <pre id="bp-cmd"><code>curl -fsSL https://raw.githubusercontent.com/akhan157/Plainhand/main/install.sh | sh</code></pre>
+            <button type="button" class="bp-copy" id="bp-copy">COPY</button>
+          </div>
+          <p class="bp-cmd-note">Flags: <code>plainhand --port 3211</code> · <code>plainhand --data-root /path</code> · <code>plainhand --check</code></p>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="bp-footer">
+    <div class="bp-foot-left">
+      <img src="../../favicon.svg" width="20" height="20" alt="Plainhand mark">
+      <span>PLAINHAND // MIT LICENSE // LOCAL WORKSPACE</span>
+    </div>
+    <nav class="bp-foot-nav" aria-label="Edition links">
+      <a href="../03-desk-folio/index.html">Prev: 03 Desk Folio</a>
+      <a href="../index.html">Gallery</a>
+      <a href="../05-redline/index.html">Next: 05 Redline</a>
+    </nav>
+  </footer>
+</body>
+</html>

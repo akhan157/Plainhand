@@ -1,0 +1,218 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Plainhand · Gatehouse Split Edition</title>
+  <meta name="description" content="A clear boundary between what Plainhand prepares for you and what stays strictly in your hands. Local-first, evidence-checked, MIT licensed.">
+  <link rel="icon" href="../../favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="./style.css">
+  <script defer src="./app.js"></script>
+</head>
+<body>
+  <header class="gh-header">
+    <div class="gh-bar">
+      <a class="gh-brand" href="#top">
+        <img src="../../favicon.svg" width="32" height="32" alt="Plainhand mark">
+        <span>Plainhand</span>
+      </a>
+      <nav class="gh-nav" aria-label="Primary navigation">
+        <a href="#tester">Policy tester</a>
+        <a href="#ledger">What it does / never does</a>
+        <a href="#sequence">First hour</a>
+        <a href="#install">Install</a>
+        <a class="gh-gallery" href="../index.html">Back to gallery</a>
+      </nav>
+    </div>
+  </header>
+
+  <main id="top">
+    <section class="split-hero" aria-labelledby="gh-h1">
+      <div class="split-left">
+        <span class="gh-tag">What Plainhand handles</span>
+        <h1 id="gh-h1">The drafting, formatting, and form filling that drain your week.</h1>
+        <p class="split-copy">Plainhand runs on your computer with your own Claude, ChatGPT, or Google Antigravity account. It builds a profile from your stories, renders every resume in your own PDF layout, scores job fit from real quotes, and fills supported employer forms.</p>
+        <div class="split-actions">
+          <a class="gh-btn-dark" href="#tester">Test portal and action rules</a>
+          <a class="gh-btn-line" href="#install">Install locally</a>
+        </div>
+      </div>
+
+      <div class="split-right">
+        <span class="gh-tag tag-brass">What stays strictly yours</span>
+        <h2>Every approval, sensitive answer, and final submit click.</h2>
+        <ul class="never-list">
+          <li>Plainhand never presses a final Submit button or marks a role Applied without your confirmation.</li>
+          <li>It never answers work authorization, compensation, demographic, or legal questions for you.</li>
+          <li>It never invents experience or alters an official title, employer, date, or degree.</li>
+          <li>It never opens LinkedIn or Indeed in its browser because their terms prohibit automation.</li>
+        </ul>
+      </div>
+    </section>
+
+    <section id="tester" class="tester-section" aria-labelledby="tester-h2">
+      <div class="gh-container">
+        <div class="sec-intro">
+          <span class="gh-tag">Interactive gatehouse</span>
+          <h2 id="tester-h2">Test how Plainhand handles any job URL or assistant request.</h2>
+          <p>Switch between the Job Site Policy Tester and the Ask Plainhand Action Gate to see exact rules in practice.</p>
+        </div>
+
+        <div class="mode-switch" role="tablist" aria-label="Tester mode">
+          <button type="button" class="mode-btn is-active" role="tab" aria-selected="true" data-mode="url">A. Job site URL tester</button>
+          <button type="button" class="mode-btn" role="tab" aria-selected="false" data-mode="action">B. Ask Plainhand action gate</button>
+        </div>
+
+        <div class="tester-panel" id="panel-url">
+          <div class="preset-row" aria-label="Example job URLs">
+            <button type="button" class="url-chip is-active" data-url="https://boards.greenhouse.io/northbank/jobs/4821">Greenhouse</button>
+            <button type="button" class="url-chip" data-url="https://jobs.lever.co/greenline/7730">Lever</button>
+            <button type="button" class="url-chip" data-url="https://jobs.ashbyhq.com/ramp/software-eng">Ashby</button>
+            <button type="button" class="url-chip" data-url="https://cedar.wd5.myworkdayjobs.com/en-US/Careers/job/Risk-Analyst">Workday</button>
+            <button type="button" class="url-chip" data-url="https://www.linkedin.com/jobs/view/398412200">LinkedIn</button>
+            <button type="button" class="url-chip" data-url="https://www.indeed.com/viewjob?jk=89ab12cd">Indeed</button>
+            <button type="button" class="url-chip" data-url="https://careers.acme-pumps.example/apply">Company careers site</button>
+          </div>
+
+          <form class="url-form" id="url-form">
+            <label for="url-input" class="sr-only">Job posting URL</label>
+            <input id="url-input" type="url" value="https://boards.greenhouse.io/northbank/jobs/4821" placeholder="Paste any https:// job posting URL">
+            <button type="submit" class="gh-btn-dark">Check policy</button>
+          </form>
+
+          <div class="policy-result" id="policy-result" aria-live="polite">
+            <div class="pr-head">
+              <strong id="pr-site">Greenhouse portal</strong>
+              <span class="pr-badge" id="pr-badge">SUPPORTED FORM ASSIST</span>
+            </div>
+            <div class="pr-grid">
+              <div>
+                <span class="pr-k">Browser behavior</span>
+                <p id="pr-browser"></p>
+              </div>
+              <div>
+                <span class="pr-k">What Plainhand fills</span>
+                <p id="pr-fill"></p>
+              </div>
+              <div>
+                <span class="pr-k">Your responsibility</span>
+                <p id="pr-human"></p>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="tester-panel is-hidden" id="panel-action">
+          <p class="action-intro">When you chat with Ask Plainhand on Home, write proposals arrive as confirmation cards with 10-minute Undo. High-stakes actions are refused and pointed to the right panel for you to perform directly.</p>
+          <div class="preset-row">
+            <button type="button" class="act-chip is-active" data-act="save-role">"Save this Northbank posting"</button>
+            <button type="button" class="act-chip" data-act="add-interview">"Add a case interview for Friday"</button>
+            <button type="button" class="act-chip" data-act="approve-packet">"Approve my Northbank packet"</button>
+            <button type="button" class="act-chip" data-act="mark-applied">"Mark Riverside as Applied"</button>
+            <button type="button" class="act-chip" data-act="submit-form">"Submit the Greenhouse form"</button>
+          </div>
+
+          <div class="action-card" id="action-card" aria-live="polite">
+            <div class="pr-head">
+              <strong id="act-title">Proposal card: jobs.add</strong>
+              <span class="pr-badge" id="act-badge">REQUIRES YOUR SAVE CLICK</span>
+            </div>
+            <p class="act-body" id="act-body"></p>
+            <div class="act-controls" id="act-controls">
+              <button type="button" class="gh-btn-dark" id="act-save-btn">Save change</button>
+              <button type="button" class="gh-btn-line" id="act-decline-btn">Decline</button>
+              <button type="button" class="gh-btn-line is-hidden" id="act-undo-btn">Undo (10m window)</button>
+            </div>
+            <p class="act-status" id="act-status"></p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="ledger" class="ledger-section" aria-labelledby="ledger-h2">
+      <div class="gh-container">
+        <div class="sec-intro">
+          <span class="gh-tag">Side by side</span>
+          <h2 id="ledger-h2">The full division of labor in Plainhand.</h2>
+        </div>
+        <div class="ledger-split">
+          <div class="ledger-col col-light">
+            <h3>What Plainhand does</h3>
+            <ul>
+              <li>Builds a profile in your voice from conversation and writing samples.</li>
+              <li>Grades every claim as undersold, balanced, stretched, or unsupported.</li>
+              <li>Clones your resume PDF layout (fonts, margins, headings, dates, bullets).</li>
+              <li>Removes AI phrasing through blader/humanizer without changing numbers.</li>
+              <li>Evaluates fit out of 5, checks liveness, and runs scheduled board campaigns.</li>
+              <li>Fills supported forms, uploads your verified PDF, and builds a pre-submit list.</li>
+              <li>Tracks stages in Table or Kanban Board, drafts grounded follow-ups, and exports CSV/ICS.</li>
+            </ul>
+          </div>
+          <div class="ledger-col col-dark">
+            <h3>What Plainhand never does</h3>
+            <ul>
+              <li>Never submits an application or clicks a final submit button.</li>
+              <li>Never marks an application Applied without your explicit confirmation.</li>
+              <li>Never claims anything unsupported by your resume or conversation sources.</li>
+              <li>Never changes an official title, employer, date, degree, or seniority.</li>
+              <li>Never answers work authorization, compensation, demographic, or legal fields.</li>
+              <li>Never opens LinkedIn, Indeed, or other job boards in browser automation.</li>
+              <li>Never sends your workspace to a remote server unless you enable optional Vercel view.</li>
+            </ul>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="sequence" class="seq-section" aria-labelledby="seq-h2">
+      <div class="gh-container">
+        <div class="sec-intro">
+          <span class="gh-tag">First hour</span>
+          <h2 id="seq-h2">Five clear checkpoints to your first reviewed application.</h2>
+        </div>
+        <ol class="seq-list">
+          <li><strong>Connections:</strong> Choose Claude, ChatGPT, or Google Antigravity, follow the three steps, and press Check and use.</li>
+          <li><strong>Profile &amp; brain:</strong> Import your resume, talk about projects you built, add writing samples, and approve "How your agent sees you".</li>
+          <li><strong>Master resume:</strong> Review your single master resume in your own layout, request plain edits, and approve it once.</li>
+          <li><strong>Jobs:</strong> Paste a posting link (or add Greenhouse, Lever, and Ashby boards), review the fit score and gaps, and prepare the packet.</li>
+          <li><strong>Apply:</strong> Approve the packet, run Autofill to final review, check the pre-submit list, take over the browser, and submit yourself.</li>
+        </ol>
+      </div>
+    </section>
+
+    <section id="install" class="gh-install" aria-labelledby="gh-inst-h2">
+      <div class="gh-container install-split">
+        <div>
+          <span class="gh-tag tag-brass">MIT licensed · Local workspace</span>
+          <h2 id="gh-inst-h2">Install Plainhand on your computer.</h2>
+          <p>Requires Node.js 22+ and a desktop browser. Your data stays in <code>~/.plainhand/workspace</code>. Prefer to inspect first? Choose "Take a look around" on Home to open the fictional sample workspace.</p>
+        </div>
+        <div class="gh-cmd-panel">
+          <div class="os-tabs" role="tablist" aria-label="Operating system">
+            <button type="button" class="os-btn is-active" role="tab" aria-selected="true" data-os="unix">macOS / Linux</button>
+            <button type="button" class="os-btn" role="tab" aria-selected="false" data-os="win">Windows PowerShell</button>
+          </div>
+          <div class="gh-cmd-row">
+            <pre id="gh-cmd"><code>curl -fsSL https://raw.githubusercontent.com/akhan157/Plainhand/main/install.sh | sh</code></pre>
+            <button type="button" class="gh-copy-btn" id="gh-copy">Copy</button>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="gh-footer">
+    <div class="gh-container gh-foot-inner">
+      <div class="gh-foot-brand">
+        <img src="../../favicon.svg" width="22" height="22" alt="Plainhand mark">
+        <span>Plainhand · MIT License · You review and submit every application</span>
+      </div>
+      <nav class="gh-foot-links" aria-label="Edition links">
+        <a href="../09-atelier/index.html">Prev: 09 Atelier</a>
+        <a href="../index.html">All 10 editions</a>
+        <a href="../01-broadsheet/index.html">Start: 01 Broadsheet</a>
+      </nav>
+    </div>
+  </footer>
+</body>
+</html>

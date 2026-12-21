@@ -1,0 +1,200 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Plainhand · Night Shift Edition</title>
+  <meta name="description" content="A calm local workspace for your job search: Kanban tracking, 21-day silence cadence, and grounded follow-up drafts that never send without you.">
+  <link rel="icon" href="../../favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="./style.css">
+  <script defer src="./app.js"></script>
+</head>
+<body>
+  <header class="ns-header">
+    <nav class="ns-pill" aria-label="Primary navigation">
+      <a class="ns-brand" href="#top">
+        <img src="../../favicon.svg" width="26" height="26" alt="Plainhand mark">
+        <span>Plainhand</span>
+      </a>
+      <div class="ns-links">
+        <a href="#studio">Pipeline &amp; follow-ups</a>
+        <a href="#workflow">How it works</a>
+        <a href="#features">Workspace</a>
+        <a href="#start">Install</a>
+        <a class="ns-gallery" href="../index.html">Gallery</a>
+      </div>
+    </nav>
+  </header>
+
+  <main id="top" class="ns-wrap">
+    <section class="ns-hero" aria-labelledby="ns-title">
+      <p class="ns-eyebrow">Quiet local workspace · Your AI account · Your final click</p>
+      <h1 id="ns-title">A calm workspace for late-evening job search focus.</h1>
+      <p class="ns-lead">Plainhand runs on your computer with your own Claude, ChatGPT, or Google Antigravity plan. It remembers what you actually submitted to each employer, tracks overdue check-ins and 21-day silence separately from rejections, and drafts grounded follow-ups for you to send yourself.</p>
+      <div class="ns-hero-cta">
+        <a class="ns-btn-amber" href="#studio">Try the pipeline and follow-up studio</a>
+        <a class="ns-btn-muted" href="#start">Install locally</a>
+      </div>
+    </section>
+
+    <section id="studio" class="studio-card" aria-labelledby="studio-title">
+      <div class="studio-head">
+        <div>
+          <span class="mono-kicker">INTERACTIVE PIPELINE &amp; FOLLOW-UP CADENCE</span>
+          <h2 id="studio-title">Move roles across stages and test the submission gate.</h2>
+          <p>Try moving Northbank Financial into Applied to see Plainhand's manual confirmation gate. Then adjust the silence clock and draft a grounded follow-up from the frozen submitted packet.</p>
+        </div>
+      </div>
+
+      <div class="board-grid" id="board-grid" aria-live="polite"></div>
+
+      <div class="confirm-banner is-hidden" id="confirm-banner" role="dialog" aria-labelledby="confirm-title">
+        <div>
+          <strong id="confirm-title">Did you personally submit this application on the employer's site?</strong>
+          <p id="confirm-desc">Plainhand freezes your approved packet hash when you confirm submission. Nothing is recorded as Applied without your confirmation.</p>
+        </div>
+        <div class="confirm-actions">
+          <button type="button" class="ns-btn-amber" id="confirm-yes">Yes, I submitted it</button>
+          <button type="button" class="ns-btn-muted" id="confirm-no">Cancel</button>
+        </div>
+      </div>
+
+      <div class="followup-grid">
+        <div class="cadence-panel">
+          <span class="mono-kicker">SILENCE &amp; CADENCE MONITOR</span>
+          <h3>Days since last activity on Riverside Analytics</h3>
+          <div class="slider-row">
+            <label for="days-range">Elapsed days: <strong id="days-readout">8 days</strong></label>
+            <input id="days-range" type="range" min="1" max="28" value="8">
+          </div>
+          <div class="cadence-status" id="cadence-status" aria-live="polite"></div>
+
+          <div class="draft-controls">
+            <span class="ctrl-label">Follow-up type</span>
+            <div class="chip-set" role="tablist" aria-label="Follow-up message type">
+              <button type="button" class="ns-chip is-active" role="tab" aria-selected="true" data-kind="thankyou">Thank-you</button>
+              <button type="button" class="ns-chip" role="tab" aria-selected="false" data-kind="checkin">Check-in</button>
+              <button type="button" class="ns-chip" role="tab" aria-selected="false" data-kind="reply">Recruiter reply</button>
+            </div>
+            <span class="ctrl-label">Recipient</span>
+            <div class="chip-set" role="group" aria-label="Recipient">
+              <button type="button" class="ns-chip is-active" data-to="dana">Dana Lee (University recruiter)</button>
+              <button type="button" class="ns-chip" data-to="team">Hiring team</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="draft-panel">
+          <div class="draft-top">
+            <span class="mono-kicker">3-PASS HUMANIZED DRAFT (FROZEN PACKET #12F8)</span>
+            <span class="audit-pill">Rule check passed</span>
+          </div>
+          <div class="draft-body" id="followup-text" aria-live="polite"></div>
+          <p class="draft-cite" id="followup-cite"></p>
+          <div class="draft-foot">
+            <button type="button" class="ns-btn-amber" id="copy-draft-btn">Copy message</button>
+            <button type="button" class="ns-btn-muted" id="mark-sent-btn">I sent this</button>
+            <span class="sent-note" id="sent-note" aria-live="polite"></span>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="workflow" class="ns-section" aria-labelledby="wf-title">
+      <div class="ns-sec-head">
+        <span class="mono-kicker">HOW IT WORKS</span>
+        <h2 id="wf-title">Built around your evidence, your layout, and your pace.</h2>
+      </div>
+      <div class="timeline-list">
+        <article class="tl-item">
+          <span class="tl-step">01</span>
+          <div>
+            <h3>Connect Claude, ChatGPT, or Antigravity</h3>
+            <p>Plainhand uses your own AI account through local connectors. Your Home screen opens on a workspace briefing built locally with zero model calls.</p>
+          </div>
+        </article>
+        <article class="tl-item">
+          <span class="tl-step">02</span>
+          <div>
+            <h3>Capture your stories and writing samples</h3>
+            <p>Paste your resume, talk through projects you care about, and share writing samples. Plainhand learns your sentence length and register, then asks you to approve its summary of you.</p>
+          </div>
+        </article>
+        <article class="tl-item">
+          <span class="tl-step">03</span>
+          <div>
+            <h3>Tailor packets in your own PDF layout</h3>
+            <p>Approve one master resume. For each role, Plainhand scores fit out of 5, checks posting legitimacy, selects matching entries, runs a humanizer pass, and grades every claim for overstatement.</p>
+          </div>
+        </article>
+        <article class="tl-item">
+          <span class="tl-step">04</span>
+          <div>
+            <h3>Autofill to final review, then submit yourself</h3>
+            <p>On Greenhouse, Lever, Ashby, Recruitee, Workable, and employer sites, Plainhand fills verified fields and uploads your exact approved PDF. Sensitive questions stay flagged and submit stays locked until you take over.</p>
+          </div>
+        </article>
+      </div>
+    </section>
+
+    <section id="features" class="ns-section" aria-labelledby="feat-title">
+      <div class="ns-sec-head">
+        <span class="mono-kicker">EVERYDAY TRACKING</span>
+        <h2 id="feat-title">One record per role, from first link to final decision.</h2>
+      </div>
+      <div class="feat-grid">
+        <article class="feat-card">
+          <h3>People roll-up</h3>
+          <p>Every recruiter, hiring manager, interviewer, and referral you log on a role rolls up into one read-only directory grouped by company.</p>
+        </article>
+        <article class="feat-card">
+          <h3>Calendar and CSV exports</h3>
+          <p>Download <code>plainhand-calendar.ics</code> for scheduled interview rounds and next actions, or <code>plainhand-applications.csv</code> with UTF-8 BOM for spreadsheets.</p>
+        </article>
+        <article class="feat-card">
+          <h3>Scheduled board campaigns</h3>
+          <p>Follow company Greenhouse, Lever, and Ashby boards on a schedule while Plainhand is open. New matching postings are checked for liveness and saved to your inbox without ever starting an application.</p>
+        </article>
+        <article class="feat-card">
+          <h3>Honest outcome insights</h3>
+          <p>Compare fit score bands against real interview rates. Bands below 5 observed outcomes show "Not enough data", and 21-day silent roles stay separate from rejections.</p>
+        </article>
+        <article class="feat-card">
+          <h3>Three-pass follow-up audit</h3>
+          <p>Each follow-up runs draft, independent factual and style audit, and final rewrite. Every claim must cite your frozen submitted packet, and wrong company names or invented dates are blocked.</p>
+        </article>
+        <article class="feat-card">
+          <h3>Optional read-only phone view</h3>
+          <p>Your data lives in <code>~/.plainhand/workspace</code>. If you want to check interviews from your phone, opt into deploying a password-gated static copy to your own Vercel account.</p>
+        </article>
+      </div>
+    </section>
+
+    <section id="start" class="ns-cta" aria-labelledby="cta-title">
+      <span class="mono-kicker">GET STARTED LOCALLY</span>
+      <h2 id="cta-title">Install Plainhand on Mac, Windows, or Linux.</h2>
+      <p>Requires Node.js 22 or newer and a desktop browser. MIT licensed. Re-run the installer anytime to upgrade while keeping your workspace intact.</p>
+      <div class="os-tabs" role="tablist" aria-label="Operating system">
+        <button type="button" class="ns-chip is-active" role="tab" aria-selected="true" data-os="unix">macOS / Linux</button>
+        <button type="button" class="ns-chip" role="tab" aria-selected="false" data-os="win">Windows PowerShell</button>
+      </div>
+      <div class="ns-cmd">
+        <pre id="ns-cmd-text"><code>curl -fsSL https://raw.githubusercontent.com/akhan157/Plainhand/main/install.sh | sh</code></pre>
+        <button type="button" class="ns-btn-amber" id="ns-copy">Copy</button>
+      </div>
+    </section>
+  </main>
+
+  <footer class="ns-footer">
+    <div class="ns-foot-left">
+      <img src="../../favicon.svg" width="20" height="20" alt="Plainhand mark">
+      <span>Plainhand · MIT License · You review and submit every application</span>
+    </div>
+    <nav class="ns-foot-links" aria-label="Edition links">
+      <a href="../05-redline/index.html">Prev: 05 Redline</a>
+      <a href="../index.html">Gallery</a>
+      <a href="../07-swiss-grid/index.html">Next: 07 Swiss Grid</a>
+    </nav>
+  </footer>
+</body>
+</html>
