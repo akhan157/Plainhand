@@ -1,0 +1,115 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Plainhand · Landing page designs</title>
+<link rel="icon" href="../favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="gallery.css">
+<script src="gallery.js" defer></script>
+</head>
+<body>
+<header class="top">
+  <svg class="mark" viewBox="0 0 48 48" aria-hidden="true"><rect width="48" height="48" rx="14" fill="#183d32"/><path d="M17 37V13h8a8 8 0 0 1 0 16h-8" fill="none" stroke="#d6f0bd" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+  <div>
+    <h1>Ten landing pages for Plainhand</h1>
+    <p>Each one has its own layout, type and a working demo of one part of the product. Open a preview to see the full page.</p>
+  </div>
+</header>
+
+<div class="filter" role="group" aria-label="Show">
+  <button type="button" class="filter-btn" aria-pressed="true" data-filter="all">All</button>
+  <button type="button" class="filter-btn" aria-pressed="false" data-filter="light">Light</button>
+  <button type="button" class="filter-btn" aria-pressed="false" data-filter="dark">Dark</button>
+</div>
+
+<main>
+  <ol class="grid" id="grid">
+    <li class="card" data-tone="light">
+      <a href="01-broadsheet/index.html">
+        <img src="shots/01-broadsheet.png" alt="Preview of the Broadsheet page" width="640" height="400" loading="lazy">
+        <span class="num">01</span>
+        <h2>Broadsheet</h2>
+        <p>A newspaper front page in Newsreader. The evidence desk grades a claim you edit as undersold, balanced, stretched or unsupported.</p>
+      </a>
+    </li>
+    <li class="card" data-tone="dark">
+      <a href="02-console/index.html">
+        <img src="shots/02-console.png" alt="Preview of the Run log page" width="640" height="400" loading="lazy">
+        <span class="num">02</span>
+        <h2>Run log</h2>
+        <p>A dark log viewer in JetBrains Mono. Watch an application form fill field by field and stop where you have to answer.</p>
+      </a>
+    </li>
+    <li class="card" data-tone="light">
+      <a href="03-margins/index.html">
+        <img src="shots/03-margins.png" alt="Preview of the Margin notes page" width="640" height="400" loading="lazy">
+        <span class="num">03</span>
+        <h2>Margin notes</h2>
+        <p>An editor's red pencil on warm paper. Click the marked tells in a cover letter and accept or keep each fix.</p>
+      </a>
+    </li>
+    <li class="card" data-tone="light">
+      <a href="04-cutting-table/index.html">
+        <img src="shots/04-cutting-table.png" alt="Preview of the Cutting table page" width="640" height="400" loading="lazy">
+        <span class="num">04</span>
+        <h2>Cutting table</h2>
+        <p>A Swiss poster grid. Pick a role and the master resume is cut down and reordered for it.</p>
+      </a>
+    </li>
+    <li class="card" data-tone="light">
+      <a href="05-instrument/index.html">
+        <img src="shots/05-instrument.png" alt="Preview of the Bench instrument page" width="640" height="400" loading="lazy">
+        <span class="num">05</span>
+        <h2>Bench instrument</h2>
+        <p>A lab datasheet in IBM Plex. Toggle your evidence and a dial reads out the fit score and the gaps.</p>
+      </a>
+    </li>
+    <li class="card" data-tone="light">
+      <a href="06-specimen/index.html">
+        <img src="shots/06-specimen.png" alt="Preview of the Type specimen page" width="640" height="400" loading="lazy">
+        <span class="num">06</span>
+        <h2>Type specimen</h2>
+        <p>A foundry specimen book in EB Garamond. Change the format Plainhand reads from your PDF and watch the resume reset.</p>
+      </a>
+    </li>
+    <li class="card" data-tone="light">
+      <a href="07-workspace/index.html">
+        <img src="shots/07-workspace.png" alt="Preview of the Your folder page" width="640" height="400" loading="lazy">
+        <span class="num">07</span>
+        <h2>Your folder</h2>
+        <p>A quiet file manager. Browse the workspace and see what each task would send to the AI provider.</p>
+      </a>
+    </li>
+    <li class="card" data-tone="light">
+      <a href="08-interview/index.html">
+        <img src="shots/08-interview.png" alt="Preview of the Conversation page" width="640" height="400" loading="lazy">
+        <span class="num">08</span>
+        <h2>Conversation</h2>
+        <p>Soft, large Bricolage Grotesque. Answer a few questions and see the profile it builds from your own words.</p>
+      </a>
+    </li>
+    <li class="card" data-tone="light">
+      <a href="09-hard-lines/index.html">
+        <img src="shots/09-hard-lines.png" alt="Preview of the Hard lines page" width="640" height="400" loading="lazy">
+        <span class="num">09</span>
+        <h2>Hard lines</h2>
+        <p>Brutalist Archivo at extreme widths. Send requests to a switchboard and see which ones Plainhand does and which it leaves to you.</p>
+      </a>
+    </li>
+    <li class="card" data-tone="light">
+      <a href="10-pipeline/index.html">
+        <img src="shots/10-pipeline.png" alt="Preview of the Pipeline page" width="640" height="400" loading="lazy">
+        <span class="num">10</span>
+        <h2>Pipeline</h2>
+        <p>An editorial planner in Instrument Serif. Drag applications across a board that won't let anything skip your review.</p>
+      </a>
+    </li>
+  </ol>
+</main>
+
+<footer class="foot">
+  <p>Fonts are self-hosted under the SIL Open Font License; licence files sit beside them in <code>fonts/</code>. Plainhand is MIT licensed. <a href="https://github.com/akhan157/plainhand">GitHub</a></p>
+</footer>
+</body>
+</html>

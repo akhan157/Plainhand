@@ -1,0 +1,325 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Plainhand: every application on one board</title>
+<meta name="description" content="Plainhand is an open source job-application assistant that runs on your own computer. It prepares the packet. You approve it, submit the application yourself, and tell it when you have.">
+<link rel="icon" href="../../favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="style.css">
+<script src="app.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#board">Skip to the board</a>
+
+<header class="top">
+  <a class="back" href="../index.html"><span aria-hidden="true">&larr;</span> All designs</a>
+  <a class="brand" href="#top" aria-label="Plainhand home">
+    <svg class="mark" viewBox="0 0 48 48" width="32" height="32" aria-hidden="true" focusable="false"><rect width="48" height="48" rx="14" fill="#1d2230"/><path d="M17 37V13h8a8 8 0 0 1 0 16h-8" fill="none" stroke="#f4efe0" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+    <span>Plainhand</span>
+  </a>
+  <nav class="nav" aria-label="Page sections">
+    <a href="#board">Board</a>
+    <a href="#how">How it works</a>
+    <a href="#features">Features</a>
+    <a href="#example">Example</a>
+    <a class="nav-cta" href="#install">Install</a>
+  </nav>
+</header>
+
+<main id="top">
+  <section class="hero" aria-labelledby="hero-h">
+    <p class="eyebrow">Job-application assistant · Open source · MIT</p>
+    <h1 id="hero-h">Every application, <em>on one board.</em></h1>
+    <p class="lede">Plainhand evaluates jobs and prepares packets on your own computer, using your own AI subscription. You review the claims, you submit the application yourself, and you tell it when you have. The board below works the same way, with made-up jobs.</p>
+    <div class="hero-cta">
+      <a class="btn btn-ink" href="#board">Try the board</a>
+      <a class="btn btn-quiet" href="#install">Install</a>
+    </div>
+
+    <ol class="ribbon" aria-label="The six stages">
+      <li class="s-saved"><span class="r-n">1</span><span class="r-name">Saved</span><span class="r-who">You paste a link</span></li>
+      <li class="s-evaluated"><span class="r-n">2</span><span class="r-name">Evaluated</span><span class="r-who">Plainhand scores the fit</span></li>
+      <li class="s-packet"><span class="r-n">3</span><span class="r-name">Packet ready</span><span class="r-who">Plainhand drafts it</span></li>
+      <li class="s-approved"><span class="r-n">4</span><span class="r-name">Approved</span><span class="r-who">You review the claims</span></li>
+      <li class="s-submitted"><span class="r-n">5</span><span class="r-name">Submitted by you</span><span class="r-who">You submit it</span></li>
+      <li class="s-followup"><span class="r-n">6</span><span class="r-name">Follow-up</span><span class="r-who">Plainhand drafts, you send</span></li>
+    </ol>
+  </section>
+
+  <section class="boardsec" id="board" aria-labelledby="board-h">
+    <div class="board-head">
+      <div>
+        <h2 id="board-h">Move a <em>card.</em></h2>
+        <p class="board-sub">Drag a card, use its arrow buttons, or press its main action. The four rules below are the ones Plainhand follows. All companies and roles on this board are made up, and the candidate is Riley Example.</p>
+      </div>
+      <ol class="rules" aria-label="Rules this board enforces">
+        <li>A fit score under 4.0 gets a warning before a card moves to Packet ready.</li>
+        <li>A card reaches Approved only after you review its packet and settle each graded claim.</li>
+        <li>A card moves to Submitted by you only after you confirm "I submitted this application". Plainhand never moves it there.</li>
+        <li>Follow-ups are drafted for applications you submitted. You send them and press "Mark sent".</li>
+      </ol>
+    </div>
+
+    <div class="toolbar">
+      <button class="btn btn-ink" type="button" id="queue-start">Work through your queue <span class="pill" id="queue-count">0</span></button>
+      <button class="btn btn-quiet" type="button" id="reset">Reset board</button>
+      <p class="saved-note" id="saved-note">Your board is kept in this browser.</p>
+    </div>
+    <p class="kbd-note">With a card focused, the left and right arrow keys move it one stage. With a mouse, drag the card. On a touch screen, drag the grip on the card's left edge, or use the arrow buttons.</p>
+
+    <section class="queue" id="queue" aria-labelledby="queue-h" hidden>
+      <div class="queue-inner" id="queue-body"></div>
+    </section>
+
+    <p class="status" id="status" role="status" aria-live="polite">Nothing moved yet.</p>
+
+    <div class="board-scroll" id="board-scroll" tabindex="-1">
+      <div class="board" id="columns">
+        <section class="col" data-col="saved" aria-labelledby="h-saved">
+          <header class="col-head"><h3 id="h-saved">Saved</h3><span class="count" data-count>0</span></header>
+          <p class="col-note">Postings you saved. Not scored yet.</p>
+          <ol class="cards" data-cards></ol>
+        </section>
+        <section class="col" data-col="evaluated" aria-labelledby="h-evaluated">
+          <header class="col-head"><h3 id="h-evaluated">Evaluated</h3><span class="count" data-count>0</span></header>
+          <p class="col-note">Posting checked, fit scored out of 5.</p>
+          <ol class="cards" data-cards></ol>
+        </section>
+        <section class="col" data-col="packet" aria-labelledby="h-packet">
+          <header class="col-head"><h3 id="h-packet">Packet ready</h3><span class="count" data-count>0</span></header>
+          <p class="col-note">Resume and letter drafted. Waiting for your review.</p>
+          <ol class="cards" data-cards></ol>
+        </section>
+        <section class="col" data-col="approved" aria-labelledby="h-approved">
+          <header class="col-head"><h3 id="h-approved">Approved</h3><span class="count" data-count>0</span></header>
+          <p class="col-note">You reviewed every claim.</p>
+          <ol class="cards" data-cards></ol>
+        </section>
+        <section class="col" data-col="submitted" aria-labelledby="h-submitted">
+          <header class="col-head"><h3 id="h-submitted">Submitted by you</h3><span class="count" data-count>0</span></header>
+          <p class="col-note">Only you move cards here.</p>
+          <ol class="cards" data-cards></ol>
+        </section>
+        <section class="col" data-col="followup" aria-labelledby="h-followup">
+          <header class="col-head"><h3 id="h-followup">Follow-up</h3><span class="count" data-count>0</span></header>
+          <p class="col-note">Drafted from what you submitted.</p>
+          <ol class="cards" data-cards></ol>
+        </section>
+      </div>
+    </div>
+
+    <details class="history" id="history-box">
+      <summary>Board history</summary>
+      <ol id="history"></ol>
+    </details>
+  </section>
+
+  <section class="how" id="how" aria-labelledby="how-h">
+    <h2 id="how-h">How it <em>works.</em></h2>
+    <ol class="how-list">
+      <li>
+        <span class="num" aria-hidden="true">i.</span>
+        <div>
+          <h3>Tell it your story</h3>
+          <p>Talk about your projects and jobs. Plainhand asks one question at a time and saves each answer exactly as you said it. Add two or three things you have written. It sums up your strengths and voice as "How your agent sees you", and you approve that only if it is right.</p>
+        </div>
+      </li>
+      <li>
+        <span class="num" aria-hidden="true">ii.</span>
+        <div>
+          <h3>Save a job</h3>
+          <p>Paste a link from a company careers page, Greenhouse, Lever, Ashby, Workday, Workable or SmartRecruiters. Evaluate checks the posting is still live and scores the fit out of 5, with the evidence for each match and the gaps.</p>
+        </div>
+      </li>
+      <li>
+        <span class="num" aria-hidden="true">iii.</span>
+        <div>
+          <h3>Review the packet</h3>
+          <p>Every resume line, answer and cover-letter claim is graded against your sources. For each one you choose "Use suggested wording" or "Keep mine".</p>
+        </div>
+      </li>
+      <li>
+        <span class="num" aria-hidden="true">iv.</span>
+        <div>
+          <h3>Submit it yourself</h3>
+          <p>Plainhand fills the form in a separate browser on your screen and lists every field. You check the page, submit it, and press "I submitted this application". Follow-ups are drafted from what you submitted.</p>
+        </div>
+      </li>
+    </ol>
+  </section>
+
+  <section class="features" id="features" aria-labelledby="feat-h">
+    <h2 id="feat-h">What is <em>inside.</em></h2>
+    <div class="feat-grid">
+      <article class="feat f-saved">
+        <h3>Claims graded against evidence</h3>
+        <p>Each claim is rated undersold (you can say more), balanced, stretched or unsupported. Stretched means stronger than your evidence, such as "led" where the evidence says "helped", or a rounded or invented number. Nothing in your sources backs an unsupported claim, so it can never be kept. A separate reviewer model checks every claim against your sources.</p>
+      </article>
+      <article class="feat f-evaluated">
+        <h3>Exact where it counts</h3>
+        <p>Titles, employers, dates and degrees are always exact. Stock phrases such as "results-driven", "passionate about" and "proven track record" are flagged as generic.</p>
+      </article>
+      <article class="feat f-packet">
+        <h3>Your resume's format</h3>
+        <p>It reads the layout of your own resume PDF (page size, margins, fonts and sizes, heading style, section order, where dates go, bullet style) and renders every resume and cover letter in it. Only the format is kept, not the PDF's text.</p>
+      </article>
+      <article class="feat f-approved">
+        <h3>A humanizer pass</h3>
+        <p>Every line it writes goes through a humanizer pass that removes AI writing patterns without changing a fact or number. A rewrite that would change a number keeps your original line.</p>
+      </article>
+      <article class="feat f-submitted">
+        <h3>One master resume</h3>
+        <p>Everything you have done, in wording you approve once, with no length limit because it is never sent as is. Each application picks the lines that fit the job and puts the most relevant first. A base cover letter with {company} and {role} slots comes with it. Revise in plain words: "make it shorter", "lead with the pump project", "keep the letter under 200 words".</p>
+      </article>
+      <article class="feat f-followup">
+        <h3>Fewer, better applications</h3>
+        <p>Plainhand discourages applying below 4.0 out of 5. Campaigns can check company boards on a schedule while Plainhand is open. "Work through your queue" steps through several packets in a row and asks per application by default. You can let it prepare strong matches on its own (fit 4/5 or more, from your approved master resume, up to a daily limit). It still never submits.</p>
+      </article>
+      <article class="feat f-saved">
+        <h3>Forms filled, gaps flagged</h3>
+        <p>On Greenhouse, Lever, Ashby and employers' own careers sites it fills what your approved packet and profile cover, uploads your approved resume and cover letter, and continues through form steps. On Workday it opens the application and stops at Workday's sign-in. A captcha or verification code pauses it until you deal with it. "Before you submit" lists every field as filled, needs you, or not kept by the page.</p>
+      </article>
+      <article class="feat f-evaluated">
+        <h3>After you apply</h3>
+        <p>The Record tab tracks contacts, interviews and the next action. It drafts follow-ups from what you actually submitted; you send them and mark them sent. Insights shows which kinds of roles lead to interviews once there is enough data, and suggests changes you accept or reject.</p>
+      </article>
+      <article class="feat f-packet">
+        <h3>Your data stays with you</h3>
+        <p>Everything lives in your workspace folder, <code>~/.plainhand/workspace</code> with the one-command install. The AI provider sees only what a task needs, and you can turn off any source or profile field under "What your agent sees". A password-protected read-only remote view on your own Vercel account is optional and off until you turn it on.</p>
+      </article>
+      <article class="feat f-approved">
+        <h3>Talk or click</h3>
+        <p>Everything works on the screens or by telling the assistant on Home ("save this job", "make the cover letter shorter", "what's due this week?"). It shows changes and waits for you to confirm. You can also use it from your own agent over MCP.</p>
+      </article>
+    </div>
+
+    <aside class="never" aria-labelledby="never-h">
+      <h3 id="never-h">What it <em>never</em> does</h3>
+      <ul>
+        <li>Submit an application or press a final submit button.</li>
+        <li>Mark something applied without your confirmation.</li>
+        <li>Claim anything your sources don't support.</li>
+        <li>Change an official title, employer, date, degree or seniority.</li>
+        <li>Answer work authorization, compensation, demographic or legal questions for you.</li>
+        <li>Open LinkedIn, Indeed or other job boards in its browser, because their terms prohibit automation. Save the posting and give it the employer's application link.</li>
+        <li>Send your data anywhere by default.</li>
+      </ul>
+    </aside>
+    <p class="runs-on">It runs on your own subscription to Claude, ChatGPT, or Gemini through Google Antigravity. Your plan's usage limits apply. Plainhand needs a Mac, Windows or Linux computer with a desktop.</p>
+  </section>
+
+  <section class="example" id="example" aria-labelledby="ex-h">
+    <div class="ex-head">
+      <h2 id="ex-h">A packet for <em>Riley Example.</em></h2>
+      <p>Riley is a made-up mechanical engineering student. Here are the draft lines for one application, each with its grade and the words Riley used. The review on the board above works the same way.</p>
+    </div>
+
+    <div class="paper">
+      <div class="paper-doc">
+        <p class="doc-label">Draft resume lines</p>
+        <ol class="doc-lines">
+          <li class="dl g-stretched"><span class="mk">1</span>Cut rear upright weight by 20% at the same load rating.</li>
+          <li class="dl g-undersold"><span class="mk">2</span>Ran a few bench tests.</li>
+          <li class="dl g-stretched"><span class="mk">3</span>Led the lab's testing programme.</li>
+          <li class="dl g-balanced"><span class="mk">4</span>Added a clearance check every 10 hours that caught two bad batches.</li>
+          <li class="dl g-unsupported"><span class="mk">5</span>Won a national design award.</li>
+          <li class="dl g-generic"><span class="mk">6</span>Results-driven engineering student with a proven track record.</li>
+        </ol>
+      </div>
+      <ol class="margin" aria-label="Notes on each line">
+        <li><span class="mk">1</span><span class="pill p-stretched">Stretched</span><p>Riley said "18% lighter at the same load rating". Suggested: "Cut rear upright weight by 18% at the same load rating."</p></li>
+        <li><span class="mk">2</span><span class="pill p-undersold">Undersold</span><p>Riley said "I ran 40 bench tests on the procedure I wrote". Suggested: "Ran 40 bench tests on an impeller-wear test procedure."</p></li>
+        <li><span class="mk">3</span><span class="pill p-stretched">Stretched</span><p>Riley wrote the procedure and the lab still uses it. Suggested: "Wrote the impeller-wear test procedure the lab still uses."</p></li>
+        <li><span class="mk">4</span><span class="pill p-balanced">Balanced</span><p>Matches what Riley said. Kept as written.</p></li>
+        <li><span class="mk">5</span><span class="pill p-unsupported">Unsupported</span><p>Nothing in Riley's sources mentions an award. It can never be kept.</p></li>
+        <li><span class="mk">6</span><span class="pill p-generic">Generic</span><p>Stock phrases. Suggested: "Mechanical engineering student. Suspension lead, Formula SAE, 2024–2026."</p></li>
+      </ol>
+    </div>
+
+    <div class="proof">
+      <h3>Checked read-only on live postings</h3>
+      <p>On 5 November 2026 the form reader was checked on live postings at Figma, Airbnb, Spotify, Palantir, Ramp, Linear, NVIDIA and Salesforce. Nothing was typed or submitted. "Take a look around" on Home opens a sample workspace with a fictional candidate.</p>
+    </div>
+  </section>
+
+  <section class="install" id="install" aria-labelledby="inst-h">
+    <div class="install-inner">
+      <h2 id="inst-h">Install it <em>in one command.</em></h2>
+      <p class="install-sub">You need Node.js 22 or newer. The first run installs Chromium and opens Plainhand at <code>http://127.0.0.1:3210</code>. Run the command again to upgrade; your workspace is kept.</p>
+
+      <div class="cmd">
+        <p class="cmd-label" id="cmd-mac-l">Mac and Linux</p>
+        <div class="cmd-row">
+          <pre class="cmd-code" id="cmd-mac" tabindex="0" aria-labelledby="cmd-mac-l"><code>curl -fsSL https://raw.githubusercontent.com/akhan157/Plainhand/main/install.sh | sh</code></pre>
+          <button class="btn btn-ink copy" type="button" data-copy="cmd-mac" data-status="copy-status-mac">Copy</button>
+        </div>
+        <p class="copy-status" id="copy-status-mac" role="status"></p>
+      </div>
+      <div class="cmd">
+        <p class="cmd-label" id="cmd-win-l">Windows PowerShell</p>
+        <div class="cmd-row">
+          <pre class="cmd-code" id="cmd-win" tabindex="0" aria-labelledby="cmd-win-l"><code>irm https://raw.githubusercontent.com/akhan157/Plainhand/main/install.ps1 | iex</code></pre>
+          <button class="btn btn-ink copy" type="button" data-copy="cmd-win" data-status="copy-status-win">Copy</button>
+        </div>
+        <p class="copy-status" id="copy-status-win" role="status"></p>
+      </div>
+    </div>
+  </section>
+</main>
+
+<footer class="foot">
+  <div class="foot-inner">
+    <p class="foot-brand">Plainhand</p>
+    <p>Open source under the MIT licence. Built on career-ops by Santiago Fernández de Valderrama (MIT).</p>
+    <ul class="foot-links">
+      <li><a href="https://github.com/akhan157/plainhand">GitHub</a></li>
+      <li><a href="https://github.com/akhan157/plainhand/blob/main/docs/INSTALL.md">Install guide</a></li>
+      <li><a href="https://github.com/akhan157/plainhand/blob/main/docs/USER-GUIDE.md">User guide</a></li>
+      <li><a href="https://github.com/akhan157/plainhand/blob/main/SECURITY.md">Security</a></li>
+      <li><a href="../index.html">All designs</a></li>
+    </ul>
+  </div>
+</footer>
+
+<!-- Dialogs -->
+<dialog class="dlg" id="dlg-confirm" aria-labelledby="confirm-h">
+  <form method="dialog" class="dlg-form" id="confirm-form">
+    <h2 id="confirm-h"></h2>
+    <p id="confirm-body"></p>
+    <div class="dlg-actions">
+      <button class="btn btn-quiet" type="button" id="confirm-cancel"></button>
+      <button class="btn btn-ink" type="button" id="confirm-ok"></button>
+    </div>
+  </form>
+</dialog>
+
+<dialog class="dlg dlg-wide" id="dlg-review" aria-labelledby="review-h">
+  <div class="dlg-form">
+    <h2 id="review-h"></h2>
+    <p class="dlg-intro" id="review-intro">Each claim is graded against Riley Example's sources. Settle every claim to approve the packet.</p>
+    <div id="review-claims" class="claims"></div>
+    <div class="dlg-actions">
+      <p class="dlg-count" id="review-count" role="status"></p>
+      <button class="btn btn-quiet" type="button" id="review-cancel">Cancel</button>
+      <button class="btn btn-ink" type="button" id="review-ok" disabled>Approve packet</button>
+    </div>
+  </div>
+</dialog>
+
+<dialog class="dlg" id="dlg-submit" aria-labelledby="submit-h">
+  <div class="dlg-form">
+    <h2 id="submit-h">Did you submit this application?</h2>
+    <p id="submit-body"></p>
+    <label class="check"><input type="checkbox" id="submit-check"> <span>I submitted this application</span></label>
+    <label class="date-label" for="submit-date">Date you submitted</label>
+    <input type="date" id="submit-date" class="date">
+    <p class="dlg-note">Plainhand never submits for you and never moves a card here by itself.</p>
+    <div class="dlg-actions">
+      <button class="btn btn-quiet" type="button" id="submit-cancel">Not yet</button>
+      <button class="btn btn-ink" type="button" id="submit-ok" disabled>Move to Submitted by you</button>
+    </div>
+  </div>
+</dialog>
+</body>
+</html>

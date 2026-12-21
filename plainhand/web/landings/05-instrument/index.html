@@ -1,0 +1,413 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Plainhand: bench instrument</title>
+<meta name="description" content="Plainhand scores a job against your own evidence, out of 5, and discourages applying below 4.0. Try the fit evaluator.">
+<link rel="icon" href="../../favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="style.css">
+<script src="app.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#evaluator">Skip to the evaluator</a>
+
+<div class="topbar">
+  <div class="wrap topbar-in">
+    <a class="back" href="../index.html"><span aria-hidden="true">&larr;</span> All designs</a>
+    <span class="topbar-note">Design 05 &middot; Bench instrument</span>
+  </div>
+</div>
+
+<header class="head">
+  <div class="wrap head-in">
+    <a class="brand" href="#top" aria-label="Plainhand, top of page">
+      <svg class="mark" viewBox="0 0 48 48" aria-hidden="true" focusable="false"><rect width="48" height="48" rx="10" class="mark-bg"/><path d="M17 37V13h8a8 8 0 0 1 0 16h-8" class="mark-p"/></svg>
+      <span class="brand-name">Plainhand</span>
+    </a>
+    <nav class="nav" aria-label="Page sections">
+      <a href="#evaluator">Evaluator</a>
+      <a href="#procedure">Procedure</a>
+      <a href="#grades">Grading</a>
+      <a href="#specs">Specifications</a>
+      <a href="#record">Record</a>
+    </nav>
+    <a class="btn btn-sm" href="#install">Install</a>
+  </div>
+</header>
+
+<main id="top">
+
+<!-- HERO -->
+<section class="hero">
+  <div class="wrap hero-grid">
+    <div class="hero-copy">
+      <p class="eyebrow">Datasheet &middot; job-application assistant</p>
+      <h1>Score a job against what you can prove.</h1>
+      <p class="lede">Plainhand runs on your own computer and uses your own Claude, ChatGPT or Gemini subscription. Paste a job link. It checks that the posting is still live, then scores your fit out of 5 with the evidence behind each match and a list of the gaps.</p>
+      <p class="lede lede-2">It discourages applying below 4.0. The evaluator further down shows how evidence moves the score.</p>
+      <div class="cta-row">
+        <a class="btn" href="#evaluator">Try the evaluator</a>
+        <a class="btn btn-ghost" href="#install">Install</a>
+      </div>
+    </div>
+    <figure class="hero-fig">
+      <div class="panel panel-dial">
+        <div class="panel-head"><span>FIT</span><span>0&ndash;5 scale</span></div>
+        <svg class="dial" id="heroDial" viewBox="0 34 320 156" role="img" aria-label="Dial reading 4.3 out of 5"></svg>
+        <div class="hero-readout"><span class="digits" id="heroDigits">0.0</span><span class="unit">/ 5.0</span></div>
+      </div>
+      <figcaption>Fig. 1 &nbsp;Sample reading on a fictional posting, Test Engineering Intern at Northwind Fluidics, for Riley Example.</figcaption>
+    </figure>
+  </div>
+  <div class="wrap">
+    <dl class="specrow" aria-label="Quick specification">
+      <div><dt>Runs on</dt><dd>Mac, Windows or Linux with a desktop</dd></div>
+      <div><dt>Requires</dt><dd>Node.js 22 or newer</dd></div>
+      <div><dt>AI provider</dt><dd>Your own Claude, ChatGPT or Gemini (via Google Antigravity) subscription; your plan's usage limits apply</dd></div>
+      <div><dt>Licence</dt><dd>MIT, open source</dd></div>
+      <div><dt>Submits applications</dt><dd>Never. You press submit.</dd></div>
+      <div><dt>Sends your data</dt><dd>Nowhere by default</dd></div>
+    </dl>
+  </div>
+</section>
+
+<!-- EVALUATOR -->
+<section class="sec" id="evaluator" aria-labelledby="evalTitle">
+  <div class="wrap">
+    <header class="sec-head">
+      <p class="sec-no">02 / Evaluator</p>
+      <div class="ruler" aria-hidden="true"></div>
+      <h2 id="evalTitle">Fit evaluator</h2>
+      <p class="sec-lede">Pick a posting, then switch on the evidence you could point to. The needle moves as requirements get covered. Posting 2 starts blocked on a hard requirement, and posting 3 lands under 4.0 until you add the extra items.</p>
+    </header>
+
+    <div class="eval" id="eval">
+      <div class="eval-inputs">
+        <fieldset class="step" id="postingSet">
+          <legend><span class="step-no">1</span> Posting</legend>
+          <div class="postings" id="postings"></div>
+        </fieldset>
+
+        <fieldset class="step" id="evidenceSet">
+          <legend><span class="step-no">2</span> Evidence you have</legend>
+          <div class="quick" role="group" aria-label="Quick selections">
+            <button type="button" class="chipbtn" id="selRiley">Riley's whole profile</button>
+            <button type="button" class="chipbtn" id="selExtras">Add the extra items</button>
+            <button type="button" class="chipbtn" id="selNone">Clear</button>
+          </div>
+          <div id="evidence"></div>
+        </fieldset>
+
+        <fieldset class="step" id="checkSet">
+          <legend><span class="step-no">3</span> Posting check <span class="sim">simulated</span></legend>
+          <div class="seg" role="radiogroup" aria-label="Posting status">
+            <label><input type="radio" name="live" value="live" checked><span>Posting is live</span></label>
+            <label><input type="radio" name="live" value="closed"><span>Posting is closed</span></label>
+          </div>
+        </fieldset>
+      </div>
+
+      <div class="eval-read" aria-label="Reading">
+        <div class="panel panel-dial" id="readPanel" data-state="apply">
+          <div class="panel-head"><span id="postingTag">FIT</span><span>0&ndash;5 scale</span></div>
+          <svg class="dial" id="mainDial" viewBox="0 34 320 156" role="img" aria-label="Dial"></svg>
+          <div class="readout">
+            <div class="readout-main"><span class="digits" id="digits">0.0</span><span class="unit">/ 5.0</span></div>
+            <ol class="gates" aria-label="Checks">
+              <li id="gate1"><span class="lamp" aria-hidden="true"></span><span class="gate-t">Posting live</span><span class="gate-v" id="gate1v"></span></li>
+              <li id="gate2"><span class="lamp" aria-hidden="true"></span><span class="gate-t">Hard requirements covered</span><span class="gate-v" id="gate2v"></span></li>
+              <li id="gate3"><span class="lamp" aria-hidden="true"></span><span class="gate-t">Fit at least 4.0</span><span class="gate-v" id="gate3v"></span></li>
+            </ol>
+          </div>
+        </div>
+
+        <div class="verdict" id="verdict" aria-live="polite" data-state="apply">
+          <p class="verdict-label" id="verdictLabel">Apply</p>
+          <p class="verdict-text" id="verdictText"></p>
+        </div>
+      </div>
+
+      <div class="eval-detail">
+        <div class="detail-head">
+          <h3>Requirements and matched evidence</h3>
+          <p class="legend"><span class="k k-full"></span>covered <span class="k k-half"></span>in part <span class="k k-none"></span>gap</p>
+        </div>
+        <div class="coverage" id="coverage" aria-hidden="true"></div>
+        <ul class="reqs" id="reqs"></ul>
+        <div class="gaps" id="gaps"></div>
+        <details class="method">
+          <summary>How the score is computed</summary>
+          <div class="method-body">
+            <p>Each requirement has a weight from 1 to 3. Evidence that matches directly counts 1.0 and evidence that matches in part counts 0.5. A requirement takes its best match, not a sum.</p>
+            <p class="formula">fit = 5 &times; &Sigma;(weight &times; coverage) &divide; &Sigma;(weight)</p>
+            <p>A hard requirement with no evidence blocks the reading, and the score shows as a dash. At 4.0 or above the recommendation is to apply. Below that it is to investigate or skip, because Plainhand discourages applying below 4.0/5.</p>
+            <p>This is a simplified model with fixed weights, so the same inputs always give the same score. Plainhand's own evaluation reads the actual posting against your own sources.</p>
+          </div>
+        </details>
+      </div>
+    </div>
+
+    <div class="minibar" id="minibar" data-state="apply" aria-hidden="true">
+      <span class="lamp"></span>
+      <span class="mini-score" id="miniScore">0.0</span>
+      <span class="mini-text" id="miniText"></span>
+    </div>
+  </div>
+</section>
+
+<!-- PROCEDURE -->
+<section class="sec" id="procedure" aria-labelledby="procTitle">
+  <div class="wrap">
+    <header class="sec-head">
+      <p class="sec-no">03 / Procedure</p>
+      <div class="ruler" aria-hidden="true"></div>
+      <h2 id="procTitle">How it works</h2>
+      <p class="sec-lede">Plainhand does the preparation and stops where a decision is yours.</p>
+    </header>
+    <ol class="steps">
+      <li>
+        <span class="step-tick" aria-hidden="true">01</span>
+        <h3>Install</h3>
+        <p>One command installs it. The first run installs Chromium and opens Plainhand at <code>http://127.0.0.1:3210</code>.</p>
+      </li>
+      <li>
+        <span class="step-tick" aria-hidden="true">02</span>
+        <h3>Describe your work</h3>
+        <p>You talk to it about projects and jobs. It asks one question at a time and saves what you say exactly as you said it.</p>
+      </li>
+      <li>
+        <span class="step-tick" aria-hidden="true">03</span>
+        <h3>Paste a job link</h3>
+        <p>Company career pages, Greenhouse, Lever, Ashby, Workday, Workable and SmartRecruiters links work. Evaluate checks the posting is live and scores fit.</p>
+      </li>
+      <li>
+        <span class="step-tick" aria-hidden="true">04</span>
+        <h3>Check the claims</h3>
+        <p>Every resume line, answer and cover-letter claim is graded against your evidence. You use the suggested wording or keep yours.</p>
+      </li>
+      <li>
+        <span class="step-tick" aria-hidden="true">05</span>
+        <h3>Review and submit</h3>
+        <p>It fills the form in a separate browser on your screen and lists every field. You take over, check the page and submit it yourself.</p>
+      </li>
+    </ol>
+  </div>
+</section>
+
+<!-- GRADING -->
+<section class="sec" id="grades" aria-labelledby="gradeTitle">
+  <div class="wrap">
+    <header class="sec-head">
+      <p class="sec-no">04 / Grading</p>
+      <div class="ruler" aria-hidden="true"></div>
+      <h2 id="gradeTitle">Claim grading scale</h2>
+      <p class="sec-lede">Every resume line, answer and cover-letter claim is rated against your sources. Pick a line from Riley Example's draft to see where it lands.</p>
+    </header>
+
+    <div class="grader">
+      <fieldset class="claims">
+        <legend class="sr">Sample claims</legend>
+        <div id="claimList"></div>
+      </fieldset>
+      <div class="grader-read">
+        <div class="scale" id="gradeScale" aria-hidden="true">
+          <div class="scale-zones">
+            <span class="z z1">Undersold</span>
+            <span class="z z2">Balanced</span>
+            <span class="z z3">Stretched</span>
+            <span class="z z4">Unsupported</span>
+          </div>
+          <div class="scale-track"><span class="scale-marker" id="gradeMarker"></span></div>
+        </div>
+        <p class="zone-note" id="zoneNote"></p>
+        <dl class="claim-card" aria-live="polite">
+          <div><dt>Your line</dt><dd id="gClaim"></dd></div>
+          <div><dt>Your evidence</dt><dd id="gEvidence"></dd></div>
+          <div><dt>Grade</dt><dd id="gGrade" class="grade-name"></dd></div>
+          <div><dt>Suggested wording</dt><dd id="gSuggest"></dd></div>
+        </dl>
+        <div class="grade-actions">
+          <button type="button" class="btn btn-sm" id="gUse">Use suggested wording</button>
+          <button type="button" class="btn btn-sm btn-ghost" id="gKeep">Keep mine</button>
+        </div>
+        <p class="grade-result" id="gResult" aria-live="polite"></p>
+        <p class="fineprint">Titles, employers, dates and degrees are always exact. Stock phrases such as "results-driven", "team player" and "proven track record" are flagged as generic. A separate reviewer model checks every claim against your sources. Your choices teach Plainhand where you draw the line.</p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- SPECS -->
+<section class="sec" id="specs" aria-labelledby="specTitle">
+  <div class="wrap">
+    <header class="sec-head">
+      <p class="sec-no">05 / Specifications</p>
+      <div class="ruler" aria-hidden="true"></div>
+      <h2 id="specTitle">What it does</h2>
+      <p class="sec-lede">Nine functions, listed by what you get.</p>
+    </header>
+    <div class="specgrid">
+      <article>
+        <p class="code">A1</p>
+        <h3>Profile in your words</h3>
+        <p>Add two or three things you've written. It sums up your strengths and voice under "How your agent sees you". You approve the summary only if it's right.</p>
+      </article>
+      <article>
+        <p class="code">A2</p>
+        <h3>Your format</h3>
+        <p>It reads the layout of your own resume PDF (page size, margins, fonts and sizes, heading style, section order, where dates go, bullet style) and renders every resume and cover letter in it. Only the format is kept, not the PDF's text.</p>
+      </article>
+      <article>
+        <p class="code">A3</p>
+        <h3>Humanizer pass</h3>
+        <p>Every line it writes goes through a humanizer pass that removes AI writing patterns without changing a fact or number. If a rewrite would change a number, your original line stays.</p>
+      </article>
+      <article>
+        <p class="code">A4</p>
+        <h3>Master resume</h3>
+        <p>Everything you've done, in wording you approve once. It has no length limit because it is never sent as is: each application picks the lines that fit that job and puts the most relevant first. A base cover letter with {company} and {role} slots comes with it. Revise in plain words, such as "make it shorter" or "lead with the pump project".</p>
+      </article>
+      <article>
+        <p class="code">A5</p>
+        <h3>Forms filled, gaps flagged</h3>
+        <p>On Greenhouse, Lever, Ashby and employers' own careers sites it uploads your approved resume and cover letter and continues through form steps. On Workday it opens the application and stops at Workday's sign-in. A captcha or verification code pauses it until you deal with it.</p>
+      </article>
+      <article>
+        <p class="code">A6</p>
+        <h3>Queues</h3>
+        <p>"Work through your queue" steps through several packets in a row. By default it asks per application. You can let it prepare strong matches on its own (fit 4/5 or more, from your approved master resume, up to a daily limit). It still never submits.</p>
+      </article>
+      <article>
+        <p class="code">A7</p>
+        <h3>After applying</h3>
+        <p>The Record tab tracks contacts, interviews and the next action. It drafts follow-ups from what you actually submitted; you send them and mark them sent. Insights shows which kinds of roles lead to interviews once there's enough data.</p>
+      </article>
+      <article>
+        <p class="code">A8</p>
+        <h3>Talk or click</h3>
+        <p>Everything works on the screens or by telling the assistant on Home ("save this job", "what's due this week?"). It shows changes and waits for you to confirm. You can also use it from your own agent over MCP.</p>
+      </article>
+      <article>
+        <p class="code">A9</p>
+        <h3>Your data stays with you</h3>
+        <p>Everything lives in your workspace folder, <code>~/.plainhand/workspace</code> with the one-command install. The AI provider sees only what a task needs, and you can turn off any source or profile field. A password-protected read-only remote view on your own Vercel account exists only if you turn it on.</p>
+      </article>
+    </div>
+
+    <div class="stops">
+      <div class="stops-head">
+        <p class="code">Hard stops</p>
+        <h3>What Plainhand never does</h3>
+      </div>
+      <ul>
+        <li><span class="lamp" aria-hidden="true"></span>Submits an application or presses a final submit button.</li>
+        <li><span class="lamp" aria-hidden="true"></span>Marks something applied without your confirmation.</li>
+        <li><span class="lamp" aria-hidden="true"></span>Claims anything your sources don't support.</li>
+        <li><span class="lamp" aria-hidden="true"></span>Changes an official title, employer, date, degree or seniority.</li>
+        <li><span class="lamp" aria-hidden="true"></span>Answers work authorization, compensation, demographic or legal questions for you.</li>
+        <li><span class="lamp" aria-hidden="true"></span>Opens LinkedIn, Indeed or other job boards in its browser, because their terms prohibit automation. Save the posting and give it the employer's application link.</li>
+      </ul>
+    </div>
+  </div>
+</section>
+
+<!-- RECORD -->
+<section class="sec" id="record" aria-labelledby="recTitle">
+  <div class="wrap">
+    <header class="sec-head">
+      <p class="sec-no">06 / Record</p>
+      <div class="ruler" aria-hidden="true"></div>
+      <h2 id="recTitle">Checked on live postings</h2>
+      <p class="sec-lede">On 5 November 2026 the form reader was checked read-only on live postings at the eight employers below. Nothing was typed or submitted.</p>
+    </header>
+
+    <div class="record-grid">
+      <div class="cert">
+        <p class="cert-head">Read-only check &middot; 5 November 2026</p>
+        <ul class="cert-list">
+          <li><span>Figma</span><i>read only</i></li>
+          <li><span>Airbnb</span><i>read only</i></li>
+          <li><span>Spotify</span><i>read only</i></li>
+          <li><span>Palantir</span><i>read only</i></li>
+          <li><span>Ramp</span><i>read only</i></li>
+          <li><span>Linear</span><i>read only</i></li>
+          <li><span>NVIDIA</span><i>read only</i></li>
+          <li><span>Salesforce</span><i>read only</i></li>
+        </ul>
+        <p class="cert-foot">"Take a look around" on Home opens a sample workspace with a fictional candidate.</p>
+      </div>
+
+      <div class="worked">
+        <h3>A "Before you submit" readout</h3>
+        <p class="worked-lede">Plainhand lists every field before you submit. This one is a made-up form for Riley Example at Northwind Fluidics. Pick a filter to read it.</p>
+        <div class="seg seg-sm" role="radiogroup" aria-label="Filter fields">
+          <label><input type="radio" name="ffilter" value="all" checked><span>All 9</span></label>
+          <label><input type="radio" name="ffilter" value="filled"><span>Filled 4</span></label>
+          <label><input type="radio" name="ffilter" value="needs"><span>Needs you 4</span></label>
+          <label><input type="radio" name="ffilter" value="dropped"><span>Not kept 1</span></label>
+        </div>
+        <table class="ftable">
+          <caption class="sr">Fields on the sample form</caption>
+          <thead><tr><th scope="col">Field</th><th scope="col">Status</th><th scope="col">Source or reason</th></tr></thead>
+          <tbody>
+            <tr data-s="filled"><th scope="row">Full name</th><td><span class="tag tag-filled">Filled</span></td><td>Your profile</td></tr>
+            <tr data-s="filled"><th scope="row">Email</th><td><span class="tag tag-filled">Filled</span></td><td>Your profile</td></tr>
+            <tr data-s="filled"><th scope="row">Resume</th><td><span class="tag tag-filled">Filled</span></td><td>Approved resume, uploaded</td></tr>
+            <tr data-s="filled"><th scope="row">Cover letter</th><td><span class="tag tag-filled">Filled</span></td><td>Approved cover letter, uploaded</td></tr>
+            <tr data-s="needs"><th scope="row">Work authorization</th><td><span class="tag tag-needs">Needs you</span></td><td>Personal or legal</td></tr>
+            <tr data-s="needs"><th scope="row">Salary expectation</th><td><span class="tag tag-needs">Needs you</span></td><td>Personal or legal</td></tr>
+            <tr data-s="needs"><th scope="row">Portfolio link</th><td><span class="tag tag-needs">Needs you</span></td><td>Not in your profile</td></tr>
+            <tr data-s="needs"><th scope="row">Start date</th><td><span class="tag tag-needs">Needs you</span></td><td>A choice</td></tr>
+            <tr data-s="dropped"><th scope="row">Referral source</th><td><span class="tag tag-drop">Not kept</span></td><td>The page didn't keep it</td></tr>
+          </tbody>
+        </table>
+        <p class="fineprint">Then you take over the browser, check the page and submit it yourself. Press "I submitted this application" afterwards.</p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- INSTALL -->
+<section class="sec sec-install" id="install" aria-labelledby="instTitle">
+  <div class="wrap install-grid">
+    <div>
+      <p class="sec-no">07 / Install</p>
+      <div class="ruler" aria-hidden="true"></div>
+      <h2 id="instTitle">Install it</h2>
+      <p class="sec-lede">Needs Node.js 22 or newer and a Mac, Windows or Linux computer with a desktop. The first run installs Chromium and opens Plainhand at <code>http://127.0.0.1:3210</code>. Run the command again to upgrade; your workspace is kept.</p>
+    </div>
+    <div class="install-box">
+      <div class="seg seg-sm" role="radiogroup" aria-label="Operating system">
+        <label><input type="radio" name="os" value="unix" checked><span>Mac or Linux</span></label>
+        <label><input type="radio" name="os" value="win"><span>Windows PowerShell</span></label>
+      </div>
+      <div class="cmd">
+        <code id="cmdText" tabindex="0">curl -fsSL https://raw.githubusercontent.com/akhan157/Plainhand/main/install.sh | sh</code>
+        <button type="button" class="btn btn-sm" id="copyBtn">Copy</button>
+      </div>
+      <p class="copy-msg" id="copyMsg" role="status"></p>
+    </div>
+  </div>
+</section>
+
+</main>
+
+<footer class="foot">
+  <div class="wrap foot-in">
+    <div class="foot-brand">
+      <svg class="mark" viewBox="0 0 48 48" aria-hidden="true" focusable="false"><rect width="48" height="48" rx="10" class="mark-bg"/><path d="M17 37V13h8a8 8 0 0 1 0 16h-8" class="mark-p"/></svg>
+      <span>Plainhand</span>
+    </div>
+    <p class="foot-text">Open source under the MIT licence. Built on career-ops by Santiago Fern&aacute;ndez de Valderrama (MIT).</p>
+    <ul class="foot-links">
+      <li><a href="https://github.com/akhan157/plainhand">GitHub</a></li>
+      <li><a href="https://github.com/akhan157/plainhand/blob/main/docs/INSTALL.md">Install guide</a></li>
+      <li><a href="https://github.com/akhan157/plainhand/blob/main/docs/USER-GUIDE.md">User guide</a></li>
+      <li><a href="https://github.com/akhan157/plainhand/blob/main/SECURITY.md">Security</a></li>
+      <li><a href="../index.html">All designs</a></li>
+    </ul>
+  </div>
+</footer>
+</body>
+</html>

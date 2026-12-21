@@ -1,0 +1,395 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Plainhand: your folder</title>
+<meta name="description" content="Plainhand keeps your profile, resume, reports and tracker in a folder on your own computer. Browse it and see what your AI provider would receive for each task.">
+<link rel="icon" href="../../favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="style.css">
+<script src="app.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#folder">Skip to the folder demo</a>
+
+<div class="strip">
+  <div class="wrap strip-in">
+    <a href="../index.html"><span aria-hidden="true">&larr;</span> All designs</a>
+    <span>Design 07 &middot; Your folder</span>
+  </div>
+</div>
+
+<header class="head">
+  <div class="wrap head-in">
+    <a class="brand" href="#top" aria-label="Plainhand, top of page">
+      <svg class="mark" viewBox="0 0 48 48" aria-hidden="true" focusable="false"><rect width="48" height="48" rx="6" class="mark-bg"/><path d="M17 37V13h8a8 8 0 0 1 0 16h-8" class="mark-p"/></svg>
+      <span>Plainhand</span>
+    </a>
+    <nav aria-label="Page sections">
+      <a href="#folder">Your folder</a>
+      <a href="#how">How it works</a>
+      <a href="#features">Features</a>
+      <a href="#proof">Checks</a>
+      <a class="nav-cta" href="#install">Install</a>
+    </nav>
+  </div>
+</header>
+
+<main id="top">
+
+<!-- HERO -->
+<section class="hero">
+  <div class="wrap hero-grid">
+    <div class="hero-copy">
+      <p class="eyebrow"><span class="pathchip">~/.plainhand/workspace</span></p>
+      <h1>Everything lives in one folder you can open.</h1>
+      <p class="lede">Plainhand is a job-application assistant that runs on your own computer and uses your own Claude, ChatGPT or Gemini subscription. Your profile, resume, reports and tracker sit in a workspace folder, <code>~/.plainhand/workspace</code> with the one-command install.</p>
+      <p class="lede">The AI provider sees only what a task needs. You can turn off any source or profile field, and the demo below shows what that changes.</p>
+      <p class="cta-row"><a class="btn" href="#folder">Browse the folder</a> <a class="btn btn-line" href="#install">Install</a></p>
+    </div>
+
+    <div class="win hero-win" aria-label="Where your data is">
+      <div class="win-bar"><span class="win-title">~/.plainhand/workspace</span><span class="win-ctl" aria-hidden="true"><i></i><i></i><i class="on"></i></span></div>
+      <div class="win-body">
+        <table class="where">
+          <caption class="sr">Where your data is</caption>
+          <thead><tr><th scope="col">What</th><th scope="col">Where</th></tr></thead>
+          <tbody>
+            <tr><td>Profile, conversation, applications, settings</td><td><code>data/plainhand/workspace.json</code></td></tr>
+            <tr><td>Identity and targets</td><td><code>config/profile.yml</code></td></tr>
+            <tr><td>Resume text</td><td><code>cv.md</code></td></tr>
+            <tr><td>Generated PDFs and packets</td><td><code>output/</code></td></tr>
+            <tr><td>Tracker</td><td><code>data/applications.md</code></td></tr>
+            <tr><td>Evaluation reports</td><td><code>reports/</code></td></tr>
+          </tbody>
+        </table>
+      </div>
+      <div class="win-status"><span>6 locations</span><span>none are part of the Plainhand code</span></div>
+    </div>
+  </div>
+  <div class="wrap">
+    <dl class="facts" aria-label="Quick facts">
+      <div><dt>Runs on</dt><dd>Mac, Windows or Linux with a desktop</dd></div>
+      <div><dt>Needs</dt><dd>Node.js 22 or newer</dd></div>
+      <div><dt>Licence</dt><dd>MIT, open source</dd></div>
+      <div><dt>Sends data</dt><dd>Nowhere by default</dd></div>
+      <div><dt>Submits</dt><dd>Never. You do.</dd></div>
+    </dl>
+  </div>
+</section>
+
+<!-- FOLDER DEMO -->
+<section class="sec" id="folder" aria-labelledby="folderTitle">
+  <div class="wrap">
+    <header class="sec-head">
+      <p class="sec-no">01</p>
+      <h2 id="folderTitle">Browse the folder, then choose what your agent sees</h2>
+      <p class="sec-lede">The tree is the layout from the user guide, filled with fictional contents for Riley Example. Open a file, turn sources off, and pick a task to see which pieces would go to your AI provider and what stays on disk. The task map is simplified for this demo.</p>
+    </header>
+
+    <!-- tree + viewer -->
+    <div class="win browser" aria-label="Workspace browser">
+      <div class="win-bar"><span class="win-title">~/.plainhand/workspace</span><span class="win-ctl" aria-hidden="true"><i></i><i></i><i class="on"></i></span></div>
+      <div class="browser-body">
+        <div class="tree-col">
+          <p class="col-h" id="treeLabel">Folders</p>
+          <div class="tree" id="tree" role="tree" aria-labelledby="treeLabel"></div>
+          <p class="col-note">Arrow keys move, Right and Left open and close folders.</p>
+        </div>
+        <div class="view-col">
+          <div class="crumb" id="crumb"></div>
+          <div class="chips" id="chips"></div>
+          <div class="viewer" id="viewer" tabindex="0" aria-label="File contents"></div>
+          <p class="col-note" id="viewNote"></p>
+        </div>
+      </div>
+      <div class="win-status"><span id="statusSel">1 item selected</span><span id="statusRemote">Remote view off</span></div>
+    </div>
+
+    <div class="agent">
+      <!-- sources -->
+      <div class="win">
+        <div class="win-bar"><span class="win-title">What your agent sees</span><span class="win-ctl" aria-hidden="true"><i></i><i></i><i class="on"></i></span></div>
+        <div class="win-body pad">
+          <div class="quick">
+            <button type="button" class="mini" id="allOn">Everything on</button>
+            <button type="button" class="mini" id="allOff">Everything off</button>
+          </div>
+          <div class="sources" id="sources"></div>
+        </div>
+      </div>
+
+      <!-- tasks + result -->
+      <div class="win result-win">
+        <div class="win-bar"><span class="win-title">Sent for this task</span><span class="win-ctl" aria-hidden="true"><i></i><i></i><i class="on"></i></span></div>
+        <div class="win-body pad">
+          <fieldset class="tasks">
+            <legend>Choose a task</legend>
+            <div class="task-grid" id="tasks"></div>
+          </fieldset>
+          <p class="task-blurb" id="taskBlurb"></p>
+
+          <div class="meter" aria-live="polite">
+            <div class="meter-top">
+              <p class="meter-num"><span id="tokNum">0</span><small>tokens, approximately</small></p>
+              <p class="meter-sub" id="tokSub"></p>
+            </div>
+            <div class="bar" id="bar" aria-hidden="true"></div>
+          </div>
+
+          <div class="block" id="blockMsg" role="status" hidden></div>
+
+          <div class="two">
+            <div>
+              <h3>Sent to your AI provider</h3>
+              <ul class="pieces" id="sentList"></ul>
+            </div>
+            <div>
+              <h3>Stays on disk</h3>
+              <ul class="pieces" id="diskList"></ul>
+            </div>
+          </div>
+          <p class="fine">Sizes are rough: about one token per four characters of the sample files.</p>
+        </div>
+      </div>
+    </div>
+
+    <!-- remote -->
+    <div class="win remote" id="remote">
+      <div class="win-bar"><span class="win-title">Optional: remote view on your own Vercel account</span><span class="win-ctl" aria-hidden="true"><i></i><i></i><i class="on"></i></span></div>
+      <div class="remote-body">
+        <div class="remote-ctl">
+          <label class="switch" for="remoteSw">
+            <input type="checkbox" role="switch" id="remoteSw">
+            <span class="track" aria-hidden="true"><span class="knob"></span></span>
+            <span class="sw-label">Remote view <b id="remoteState">off</b></span>
+          </label>
+          <p id="remoteText">Off by default. Nothing leaves this computer and no Vercel project is created.</p>
+          <ul class="remote-facts">
+            <li>Read-only: a snapshot of the tracker, reports and <code>output/</code> files</li>
+            <li>Password-protected when on</li>
+            <li>Lives in your Vercel project, not ours</li>
+          </ul>
+        </div>
+        <div class="remote-demo" id="remoteDemo" aria-live="polite">
+          <div class="rd-off" id="rdOff"><p>Nothing to open. Turn the switch on to preview what a visitor to your remote view would see.</p></div>
+          <div class="rd-on" id="rdOn" hidden>
+            <p class="rd-label">Sample visitor screen</p>
+            <form class="gate" id="gate" autocomplete="off">
+              <label for="pw">Password</label>
+              <div class="gate-row">
+                <input type="password" id="pw" placeholder="Try the sample password">
+                <button type="submit" class="mini mini-solid">Open</button>
+              </div>
+              <p class="gate-hint">Sample password for this demo: <code>tide-pine-4821</code>. Yours is saved in <code>data/plainhand/remote.json</code>.</p>
+              <p class="gate-msg" id="gateMsg" role="alert"></p>
+            </form>
+            <div class="snap" id="snap" hidden>
+              <p class="snap-bar"><span>example-plainhand.vercel.app</span><span class="ro">Read-only</span></p>
+              <table>
+                <thead><tr><th scope="col">Company</th><th scope="col">Role</th><th scope="col">Status</th></tr></thead>
+                <tbody>
+                  <tr><td>Northwind Fluidics</td><td>Test Engineering Intern</td><td>Evaluated 4.3/5</td></tr>
+                  <tr><td>Example Corp</td><td>Manufacturing Process Co-op</td><td>Saved</td></tr>
+                </tbody>
+              </table>
+              <p class="snap-note">No edit buttons. Changes are made on your computer.</p>
+              <button type="button" class="mini" id="lock">Lock again</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- HOW -->
+<section class="sec" id="how" aria-labelledby="howTitle">
+  <div class="wrap">
+    <header class="sec-head">
+      <p class="sec-no">02</p>
+      <h2 id="howTitle">How it works</h2>
+      <p class="sec-lede">Four steps from install to a submitted application. Each one ends with something you can open in the folder.</p>
+    </header>
+    <ol class="steps">
+      <li>
+        <p class="step-path">step-1</p>
+        <h3>Install it</h3>
+        <p>One command installs it. It needs Node.js 22 or newer. The first run installs Chromium and opens Plainhand at <code>http://127.0.0.1:3210</code>.</p>
+      </li>
+      <li>
+        <p class="step-path">step-2</p>
+        <h3>Tell it about your work</h3>
+        <p>You talk to it about projects and jobs. It asks one question at a time and saves what you say exactly as you said it. Add two or three things you've written, and it sums up your strengths and voice. You approve that summary only if it's right.</p>
+      </li>
+      <li>
+        <p class="step-path">step-3</p>
+        <h3>Paste a job link</h3>
+        <p>Evaluate checks that the posting is still live and scores fit out of 5, with the evidence for each match and the gaps. Plainhand discourages applying below 4.0/5.</p>
+      </li>
+      <li>
+        <p class="step-path">step-4</p>
+        <h3>Review, then submit yourself</h3>
+        <p>It fills the form in a separate browser on your screen and lists every field under "Before you submit". You take over the browser, check the page, submit it, and press "I submitted this application".</p>
+      </li>
+    </ol>
+  </div>
+</section>
+
+<!-- FEATURES -->
+<section class="sec" id="features" aria-labelledby="featTitle">
+  <div class="wrap">
+    <header class="sec-head">
+      <p class="sec-no">03</p>
+      <h2 id="featTitle">What it does with your folder</h2>
+      <p class="sec-lede">Ten things, grouped by where they show up.</p>
+    </header>
+    <div class="bento">
+      <article class="card card-wide">
+        <p class="tag">Claims</p>
+        <h3>Graded against your evidence</h3>
+        <p>Every resume line, answer and cover-letter claim is rated undersold, balanced, stretched or unsupported. Stretched means stronger than your evidence: "led" where the evidence says "helped", or a rounded or invented number. You choose "Use suggested wording" or "Keep mine", and your choices teach it where you draw the line.</p>
+        <p>Unsupported claims can never be kept. Titles, employers, dates and degrees are always exact. Stock phrases such as "results-driven" and "team player" are flagged as generic, and a separate reviewer model checks every claim against your sources.</p>
+      </article>
+      <article class="card">
+        <p class="tag">Profile</p>
+        <h3>In your own words</h3>
+        <p>It saves what you say as you said it, then shows how your agent sees you. Nothing is approved until you say so.</p>
+      </article>
+      <article class="card">
+        <p class="tag">Format</p>
+        <h3>Your own layout</h3>
+        <p>It reads your resume PDF for page size, margins, fonts and sizes, heading style and names, section order, date position and bullet style, and renders every resume and cover letter in it. Only the format is kept, not the PDF's text.</p>
+      </article>
+      <article class="card">
+        <p class="tag">Writing</p>
+        <h3>Humanizer pass</h3>
+        <p>Every line it writes goes through a humanizer pass that removes AI writing patterns without changing a fact or number. A rewrite that would change a number keeps your original line.</p>
+      </article>
+      <article class="card">
+        <p class="tag">Resume</p>
+        <h3>One master, many versions</h3>
+        <p>The master resume holds everything you've done in wording you approve once. It has no length limit because it is never sent as is: each application picks the lines that fit and puts the most relevant first. A base cover letter with {company} and {role} slots comes with it. Ask in plain words: "make it shorter", "lead with the pump project", "keep the letter under 200 words".</p>
+      </article>
+      <article class="card">
+        <p class="tag">Forms</p>
+        <h3>Filled, with gaps flagged</h3>
+        <p>On Greenhouse, Lever, Ashby and employers' own careers sites it uploads your approved resume and cover letter and continues through form steps. On Workday it opens the application and stops at the sign-in. A captcha or verification code pauses it until you deal with it. "Before you submit" lists each field as filled, needs you, or not kept by the page.</p>
+      </article>
+      <article class="card">
+        <p class="tag">Jobs</p>
+        <h3>Queues and schedules</h3>
+        <p>"Work through your queue" steps through several packets in a row and asks per application by default. You can let it prepare strong matches on its own: fit 4/5 or more, from your approved master resume, up to a daily limit. It still never submits. Campaigns can check company boards on a schedule while Plainhand is open.</p>
+      </article>
+      <article class="card">
+        <p class="tag">Record</p>
+        <h3>After you apply</h3>
+        <p>The Record tab tracks contacts, interviews and the next action. It drafts follow-ups from what you actually submitted; you send them and mark them sent. Insights shows which kinds of roles lead to interviews once there's enough data, and suggests changes you accept or reject.</p>
+      </article>
+      <article class="card">
+        <p class="tag">Assistant</p>
+        <h3>Talk or click</h3>
+        <p>Everything works on the screens, or by telling the assistant on Home: "save this job", "make the cover letter shorter", "what's due this week?". It shows changes and waits for you to confirm. You can also use it from your own agent over MCP.</p>
+      </article>
+      <article class="card card-wide">
+        <p class="tag">Backup</p>
+        <h3>Workspace export</h3>
+        <p>Because everything is files in one folder, backing up is exporting the workspace. Updates don't touch your data: running the install command again upgrades Plainhand and keeps the workspace.</p>
+      </article>
+    </div>
+  </div>
+</section>
+
+<!-- PROOF -->
+<section class="sec" id="proof" aria-labelledby="proofTitle">
+  <div class="wrap">
+    <header class="sec-head">
+      <p class="sec-no">04</p>
+      <h2 id="proofTitle">Checks and limits</h2>
+      <p class="sec-lede">One test on live postings, and the things Plainhand will not do.</p>
+    </header>
+    <div class="proof-grid">
+      <div class="win">
+        <div class="win-bar"><span class="win-title">form-reader-check, 5 November 2026</span><span class="win-ctl" aria-hidden="true"><i></i><i></i><i class="on"></i></span></div>
+        <div class="win-body pad">
+          <p class="proof-lede">The form reader was checked read-only on live postings at these eight employers. Nothing was typed or submitted.</p>
+          <ul class="rolls">
+            <li><span class="dot" aria-hidden="true"></span>Figma<em>read only</em></li>
+            <li><span class="dot" aria-hidden="true"></span>Airbnb<em>read only</em></li>
+            <li><span class="dot" aria-hidden="true"></span>Spotify<em>read only</em></li>
+            <li><span class="dot" aria-hidden="true"></span>Palantir<em>read only</em></li>
+            <li><span class="dot" aria-hidden="true"></span>Ramp<em>read only</em></li>
+            <li><span class="dot" aria-hidden="true"></span>Linear<em>read only</em></li>
+            <li><span class="dot" aria-hidden="true"></span>NVIDIA<em>read only</em></li>
+            <li><span class="dot" aria-hidden="true"></span>Salesforce<em>read only</em></li>
+          </ul>
+        </div>
+        <div class="win-status"><span>8 postings</span><span>0 fields typed</span></div>
+      </div>
+
+      <div class="win">
+        <div class="win-bar"><span class="win-title">What Plainhand never does</span><span class="win-ctl" aria-hidden="true"><i></i><i></i><i class="on"></i></span></div>
+        <div class="win-body pad">
+          <ul class="nevers">
+            <li>Submits an application or presses a final submit button.</li>
+            <li>Marks something applied without your confirmation.</li>
+            <li>Claims anything your sources don't support.</li>
+            <li>Changes an official title, employer, date, degree or seniority.</li>
+            <li>Answers work authorization, compensation, demographic or legal questions for you.</li>
+            <li>Opens LinkedIn, Indeed or other job boards in its browser, because their terms prohibit automation. Save the posting and give it the employer's application link.</li>
+            <li>Sends your data anywhere by default.</li>
+          </ul>
+        </div>
+      </div>
+    </div>
+    <p class="look">"Take a look around" on Home opens a sample workspace with a fictional candidate, so you can see the screens before you add anything of your own.</p>
+  </div>
+</section>
+
+<!-- INSTALL -->
+<section class="sec sec-install" id="install" aria-labelledby="instTitle">
+  <div class="wrap">
+    <div class="win install-win">
+      <div class="win-bar"><span class="win-title">Install</span><span class="win-ctl" aria-hidden="true"><i></i><i></i><i class="on"></i></span></div>
+      <div class="install-body">
+        <div>
+          <p class="sec-no">05</p>
+          <h2 id="instTitle">Put the folder on your computer</h2>
+          <p class="sec-lede">Needs Node.js 22 or newer and a Mac, Windows or Linux computer with a desktop. The first run installs Chromium and opens Plainhand at <code>http://127.0.0.1:3210</code>. Run the command again to upgrade; your workspace is kept.</p>
+        </div>
+        <div class="install-box">
+          <div class="seg" role="radiogroup" aria-label="Operating system">
+            <label><input type="radio" name="os" value="unix" checked><span>Mac or Linux</span></label>
+            <label><input type="radio" name="os" value="win"><span>Windows PowerShell</span></label>
+          </div>
+          <div class="cmd">
+            <code id="cmdText" tabindex="0">curl -fsSL https://raw.githubusercontent.com/akhan157/Plainhand/main/install.sh | sh</code>
+            <button type="button" class="btn" id="copyBtn">Copy</button>
+          </div>
+          <p class="copy-msg" id="copyMsg" role="status"></p>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
+</main>
+
+<footer class="foot">
+  <div class="wrap foot-in">
+    <div class="foot-brand">
+      <svg class="mark" viewBox="0 0 48 48" aria-hidden="true" focusable="false"><rect width="48" height="48" rx="6" class="mark-bg"/><path d="M17 37V13h8a8 8 0 0 1 0 16h-8" class="mark-p"/></svg>
+      <span>Plainhand</span>
+    </div>
+    <p>Open source under the MIT licence. Built on career-ops by Santiago Fern&aacute;ndez de Valderrama (MIT).</p>
+    <ul>
+      <li><a href="https://github.com/akhan157/plainhand">GitHub</a></li>
+      <li><a href="https://github.com/akhan157/plainhand/blob/main/docs/INSTALL.md">Install guide</a></li>
+      <li><a href="https://github.com/akhan157/plainhand/blob/main/docs/USER-GUIDE.md">User guide</a></li>
+      <li><a href="https://github.com/akhan157/plainhand/blob/main/SECURITY.md">Security</a></li>
+      <li><a href="../index.html">All designs</a></li>
+    </ul>
+  </div>
+</footer>
+</body>
+</html>

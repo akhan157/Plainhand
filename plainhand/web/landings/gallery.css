@@ -1,0 +1,29 @@
+@font-face { font-family: "Instrument Sans"; src: url("fonts/InstrumentSans.woff2") format("woff2"); font-weight: 400 700; font-stretch: 75% 100%; font-display: swap; }
+
+:root { --bg: #f5f6f1; --card: #fff; --ink: #172e24; --ink-2: #4b5d52; --line: #dfe4d8; --brand: #183d32; --pale: #d6f0bd; }
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--ink); font: 16px/1.5 "Instrument Sans", system-ui, sans-serif; -webkit-font-smoothing: antialiased; }
+a { color: inherit; }
+:focus-visible { outline: 3px solid #4f8a3a; outline-offset: 3px; }
+
+.top { max-width: 1240px; margin: 0 auto; padding: 48px 20px 20px; display: flex; gap: 20px; align-items: flex-start; }
+.top .mark { width: 56px; height: 56px; flex: none; }
+.top h1 { margin: 0 0 6px; font-size: clamp(28px, 4vw, 44px); line-height: 1.05; letter-spacing: -0.02em; font-weight: 700; }
+.top p { margin: 0; color: var(--ink-2); max-width: 44em; }
+
+.filter { max-width: 1240px; margin: 0 auto; padding: 8px 20px 0; display: flex; gap: 8px; }
+.filter-btn { font: 600 14px/1 inherit; font-family: inherit; padding: 9px 14px; border-radius: 999px; border: 1px solid var(--line); background: var(--card); color: var(--ink); cursor: pointer; }
+.filter-btn[aria-pressed="true"] { background: var(--brand); border-color: var(--brand); color: var(--pale); }
+
+main { max-width: 1240px; margin: 0 auto; padding: 24px 20px 40px; }
+.grid { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 340px), 1fr)); gap: 24px; }
+.card[hidden] { display: none; }
+.card a { display: block; height: 100%; text-decoration: none; background: var(--card); border: 1px solid var(--line); border-radius: 14px; overflow: hidden; transition: transform .18s ease, box-shadow .18s ease, border-color .18s; position: relative; }
+.card a:hover { transform: translateY(-3px); box-shadow: 0 14px 30px -18px rgb(23 46 36 / 0.45); border-color: #c6d0bc; }
+.card img { display: block; width: 100%; height: auto; aspect-ratio: 16 / 10; object-fit: cover; object-position: top; border-bottom: 1px solid var(--line); background: #e7ecdf; }
+.num { position: absolute; top: 10px; left: 10px; font-weight: 700; font-size: 13px; background: var(--brand); color: var(--pale); padding: 3px 8px; border-radius: 6px; }
+.card h2 { margin: 16px 18px 4px; font-size: 21px; letter-spacing: -0.01em; }
+.card p { margin: 0 18px 20px; color: var(--ink-2); font-size: 15px; }
+
+.foot { max-width: 1240px; margin: 0 auto; padding: 20px 20px 48px; color: var(--ink-2); font-size: 14px; border-top: 1px solid var(--line); }
+@media (prefers-reduced-motion: reduce) { .card a { transition: none; } .card a:hover { transform: none; } }

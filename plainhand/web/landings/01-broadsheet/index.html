@@ -1,0 +1,228 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Plainhand · The evidence desk</title>
+<meta name="description" content="Plainhand is a job-application assistant that runs on your computer, grades every claim against your evidence and leaves the submit button to you.">
+<link rel="icon" href="../../favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="style.css">
+<script src="app.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#desk">Skip to the demo</a>
+
+<header class="mast" id="top">
+  <div class="mast-strip">
+    <a href="../index.html" class="back">&larr; All designs</a>
+    <span class="dateline" id="dateline">Runs on your computer</span>
+    <span class="edition">MIT licence &middot; Free</span>
+  </div>
+  <div class="nameplate">
+    <svg class="mark" viewBox="0 0 48 48" aria-hidden="true"><rect width="48" height="48" rx="14" fill="#183d32"/><path d="M17 37V13h8a8 8 0 0 1 0 16h-8" fill="none" stroke="#d6f0bd" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+    <span class="name">Plainhand</span>
+  </div>
+  <nav class="sections" aria-label="Sections">
+    <a href="#lead">Front page</a>
+    <a href="#desk">The evidence desk</a>
+    <a href="#how">How it works</a>
+    <a href="#features">Features</a>
+    <a href="#record">On the record</a>
+    <a href="#install">Install</a>
+  </nav>
+</header>
+
+<main>
+  <section class="lead" id="lead" aria-labelledby="lead-h">
+    <div class="lead-main">
+      <p class="kicker">Job applications</p>
+      <h1 id="lead-h">Job applications that say what you can back&nbsp;up</h1>
+      <p class="deck">Plainhand runs on your computer and uses your own Claude, ChatGPT or Gemini account. It writes from what you told it, grades every claim against your evidence and fills the application forms it can. You read each one and press submit yourself.</p>
+      <div class="lead-actions">
+        <a class="btn btn-ink" href="#install">Install Plainhand</a>
+        <a class="btn btn-line" href="#desk">Try the evidence desk</a>
+      </div>
+    </div>
+    <aside class="lead-side" aria-label="In brief">
+      <h2 class="side-h">In brief</h2>
+      <ul class="brief">
+        <li>Works with your Claude, ChatGPT or Google Antigravity account, within your plan's limits.</li>
+        <li>Saves what you say about your work exactly as you said it.</li>
+        <li>Renders documents in the layout of your own resume PDF.</li>
+        <li>Stops before every final submit button.</li>
+      </ul>
+      <p class="side-note">Open source, built on career-ops. Your workspace stays in a folder on your computer.</p>
+    </aside>
+  </section>
+
+  <section class="desk" id="desk" aria-labelledby="desk-h">
+    <header class="desk-head">
+      <p class="kicker">Try it</p>
+      <h2 id="desk-h">The evidence desk</h2>
+      <p class="desk-intro">Plainhand rates each line it writes against your sources: undersold, balanced, stretched or unsupported. Try it on a claim of your own. Pick a source, then edit the claim.</p>
+    </header>
+
+    <div class="desk-grid">
+      <div class="desk-col desk-source">
+        <h3 class="col-h">1. The source</h3>
+        <div class="source-tabs" role="tablist" aria-label="Sample sources">
+          <button role="tab" class="tab" id="tab-pumps" aria-selected="true" aria-controls="source-panel" data-source="pumps">Internship</button>
+          <button role="tab" class="tab" id="tab-fsae" aria-selected="false" aria-controls="source-panel" data-source="fsae" tabindex="-1">Formula SAE</button>
+          <button role="tab" class="tab" id="tab-check" aria-selected="false" aria-controls="source-panel" data-source="check" tabindex="-1">Quality check</button>
+        </div>
+        <figure class="source" id="source-panel" role="tabpanel" aria-labelledby="tab-pumps">
+          <blockquote id="source-text"></blockquote>
+          <figcaption id="source-cite"></figcaption>
+        </figure>
+        <p class="fine">From the sample workspace. Riley Example is a fictional candidate.</p>
+      </div>
+
+      <div class="desk-col desk-claim">
+        <h3 class="col-h"><label for="claim">2. The claim</label></h3>
+        <textarea id="claim" rows="4" spellcheck="false" aria-describedby="claim-help"></textarea>
+        <p class="fine" id="claim-help">Edit freely. Try "helped" for "led", or change a number.</p>
+        <div class="presets" aria-label="Sample claims">
+          <span class="presets-label">Or try:</span>
+          <span id="presets"></span>
+        </div>
+      </div>
+
+      <div class="desk-col desk-ruling" aria-live="polite">
+        <h3 class="col-h">3. The ruling</h3>
+        <div class="stamp" id="stamp" data-rating="balanced"><span id="stamp-text">Balanced</span></div>
+        <ul class="signals" id="signals"></ul>
+        <div class="suggest" id="suggest">
+          <p class="suggest-label">Suggested wording</p>
+          <p class="suggest-text" id="suggest-text"></p>
+        </div>
+        <div class="decide">
+          <button type="button" class="btn btn-ink" id="use-suggested">Use suggested wording</button>
+          <button type="button" class="btn btn-line" id="keep-mine">Keep mine</button>
+        </div>
+        <p class="decide-note" id="decide-note"></p>
+      </div>
+    </div>
+
+    <aside class="line" aria-labelledby="line-h">
+      <h3 id="line-h">Where you draw the line</h3>
+      <p class="fine">Each choice you make here is how Plainhand learns how far you are willing to go. Nothing below leaves this page.</p>
+      <ol class="ledger" id="ledger"><li class="empty">No choices yet.</li></ol>
+      <p class="line-summary" id="line-summary"></p>
+    </aside>
+  </section>
+
+  <section class="how" id="how" aria-labelledby="how-h">
+    <header class="sec-head">
+      <h2 id="how-h">How it works</h2>
+      <p>The first hour, in the order Plainhand asks for it.</p>
+    </header>
+    <ol class="steps">
+      <li>
+        <h3>Connect your AI account</h3>
+        <p>Pick Claude, ChatGPT or Google Antigravity. Plainhand sets up the connector and opens the provider's sign-in in your browser. Press <em>Check and use</em>.</p>
+      </li>
+      <li>
+        <h3>Tell it about your work</h3>
+        <p>Paste your resume, then talk about a project you're proud of. It asks one question at a time and keeps your answers word for word. Add two or three things you've written.</p>
+      </li>
+      <li>
+        <h3>Approve a master resume</h3>
+        <p>One long document with everything your sources support. You ask for changes in plain words, such as "add the audit automation project", and approve it once.</p>
+      </li>
+      <li>
+        <h3>Evaluate a role</h3>
+        <p>Paste a job link. Plainhand checks the posting is still live and scores your fit out of 5, with the evidence for each match and the gaps.</p>
+      </li>
+      <li>
+        <h3>Review, fill, submit</h3>
+        <p>Read the packet and approve it. Plainhand fills the form in a browser on your screen and lists what still needs you. You submit it on the employer's site.</p>
+      </li>
+    </ol>
+  </section>
+
+  <section class="features" id="features" aria-labelledby="features-h">
+    <header class="sec-head">
+      <h2 id="features-h">What it does</h2>
+    </header>
+    <div class="feature-grid">
+      <article class="feature feature-wide">
+        <h3>Each application picks from one master resume</h3>
+        <p>The master resume has no length limit because it is never sent as it is. For each job Plainhand picks the lines that fit and puts the most relevant first. It comes with a base cover letter that has {company} and {role} slots. Ask for "make it shorter" or "lead with the pump project" and it revises only that.</p>
+      </article>
+      <article class="feature">
+        <h3>Your own layout</h3>
+        <p>Give it a PDF of your current resume. It reads the page size, margins, fonts, heading style, section order, where dates go and your bullets, then renders every resume and cover letter that way. It keeps the format and discards the text.</p>
+      </article>
+      <article class="feature">
+        <h3>A humanizer pass on every line</h3>
+        <p>Drafts go through a pass based on blader/humanizer that removes the patterns readers recognise as AI writing. If a rewrite would change a number, your original line stays.</p>
+      </article>
+      <article class="feature">
+        <h3>Forms filled, gaps listed</h3>
+        <p>On Greenhouse, Lever, Ashby and employers' own careers sites it fills what your approved packet covers and uploads your resume and cover letter. Workday stops at its sign-in. A captcha or a code pauses everything until you deal with it.</p>
+      </article>
+      <article class="feature">
+        <h3>A folder on your computer</h3>
+        <p>Your workspace lives in <code>~/.plainhand</code>. The AI provider sees only what a task needs, and you can switch off any source. A read-only remote view on your own Vercel account exists if you want it, and it's off until you turn it on.</p>
+      </article>
+    </div>
+  </section>
+
+  <section class="record" id="record" aria-labelledby="record-h">
+    <div class="record-main">
+      <h2 id="record-h">On the record</h2>
+      <p class="record-lede">On 5 November 2026 the form reader was checked read-only on live postings at Figma, Airbnb, Spotify, Palantir, Ramp, Linear, NVIDIA and Salesforce. Nothing was typed or submitted.</p>
+      <p>The details, site by site, are in the <a href="https://github.com/akhan157/plainhand/blob/main/docs/VERIFICATION-MATRIX.md">verification matrix</a>. To look around before connecting anything, open Plainhand and press <em>Take a look around</em> on Home. It loads a sample workspace with a fictional candidate.</p>
+      <figure class="clip">
+        <p class="clip-label">From the sample packet</p>
+        <dl class="clip-rows">
+          <div><dt>Wrote an impeller-wear test procedure the lab still uses; ran 40 bench tests on it</dt><dd data-rating="balanced">Balanced</dd></div>
+          <div><dt>Redesigned the rear upright in SolidWorks, cutting its weight 18% at the same load rating</dt><dd data-rating="balanced">Balanced</dd></div>
+          <div><dt>Helped with quality checks on the line</dt><dd data-rating="undersold">Undersold</dd></div>
+        </dl>
+      </figure>
+    </div>
+    <aside class="never" aria-labelledby="never-h">
+      <h2 id="never-h">Plainhand never</h2>
+      <ul>
+        <li>submits an application or presses a final submit button</li>
+        <li>marks a job applied without your confirmation</li>
+        <li>changes an official title, employer, date, degree or seniority</li>
+        <li>answers work authorization, compensation, demographic or legal questions for you</li>
+        <li>opens LinkedIn, Indeed or other job boards in its browser, because their terms prohibit automation</li>
+        <li>sends your data anywhere by default</li>
+      </ul>
+    </aside>
+  </section>
+
+  <section class="install" id="install" aria-labelledby="install-h">
+    <h2 id="install-h">Install with one command</h2>
+    <p>It needs <a href="https://nodejs.org">Node.js 22 or newer</a> and a Mac, Windows or Linux computer with a desktop. The first run installs Chromium and opens Plainhand in your browser. Run it again later to upgrade; your workspace is kept.</p>
+    <div class="os-tabs" role="tablist" aria-label="Operating system">
+      <button role="tab" class="tab" id="os-unix" aria-selected="true" aria-controls="cmd-box" data-os="unix">macOS and Linux</button>
+      <button role="tab" class="tab" id="os-win" aria-selected="false" aria-controls="cmd-box" data-os="win" tabindex="-1">Windows PowerShell</button>
+    </div>
+    <div class="cmd" id="cmd-box" role="tabpanel" aria-labelledby="os-unix">
+      <code id="cmd-text">curl -fsSL https://raw.githubusercontent.com/akhan157/Plainhand/main/install.sh | sh</code>
+      <button type="button" class="btn btn-ink copy" id="copy">Copy</button>
+    </div>
+    <p class="copy-status" id="copy-status" aria-live="polite"></p>
+  </section>
+</main>
+
+<footer class="foot">
+  <div class="foot-name">
+    <svg class="mark" viewBox="0 0 48 48" aria-hidden="true"><rect width="48" height="48" rx="14" fill="#183d32"/><path d="M17 37V13h8a8 8 0 0 1 0 16h-8" fill="none" stroke="#d6f0bd" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+    Plainhand
+  </div>
+  <nav class="foot-links" aria-label="Documentation">
+    <a href="https://github.com/akhan157/plainhand">GitHub</a>
+    <a href="https://github.com/akhan157/plainhand/blob/main/docs/INSTALL.md">Install guide</a>
+    <a href="https://github.com/akhan157/plainhand/blob/main/docs/USER-GUIDE.md">User guide</a>
+    <a href="https://github.com/akhan157/plainhand/blob/main/SECURITY.md">Security</a>
+    <a href="../index.html">All designs</a>
+  </nav>
+  <p class="foot-fine">MIT licence. Plainhand builds on <a href="https://github.com/santifer/career-ops">career-ops</a> by Santiago Fernández de Valderrama (MIT). Type set in Newsreader (SIL Open Font License).</p>
+</footer>
+</body>
+</html>

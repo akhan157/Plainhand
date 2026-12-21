@@ -1,0 +1,274 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Plainhand: tell it what you did</title>
+<meta name="description" content="Plainhand is an open source job-application assistant that runs on your own computer. It interviews you one question at a time and saves your answers exactly as you said them.">
+<link rel="icon" href="../../favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="style.css">
+<script src="app.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#talk">Skip to the interview</a>
+
+<header class="top">
+  <a class="back" href="../index.html"><span aria-hidden="true">&larr;</span> All designs</a>
+  <a class="brand" href="#top" aria-label="Plainhand home">
+    <svg class="mark" viewBox="0 0 48 48" width="34" height="34" aria-hidden="true" focusable="false"><rect width="48" height="48" rx="14" fill="#3b1a3a"/><path d="M17 37V13h8a8 8 0 0 1 0 16h-8" fill="none" stroke="#ffcfae" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+    <span>Plainhand</span>
+  </a>
+  <nav class="nav" aria-label="Page sections">
+    <a href="#talk">Interview</a>
+    <a href="#how">How it works</a>
+    <a href="#features">Features</a>
+    <a href="#example">Example</a>
+    <a class="nav-cta" href="#install">Install</a>
+  </nav>
+</header>
+
+<main id="top">
+  <section class="hero" aria-labelledby="hero-h">
+    <div class="blob blob-a" aria-hidden="true"></div>
+    <div class="blob blob-b" aria-hidden="true"></div>
+    <p class="eyebrow">A job-application assistant on your own computer</p>
+    <h1 id="hero-h"><span class="w-cond">Tell it</span> <span class="w-wide">what you did</span><span class="w-cond">,</span> <span class="w-soft">in your own words.</span></h1>
+    <p class="lede">Plainhand asks one question at a time and saves each answer exactly as you gave it. Every resume line and cover-letter claim it writes later is checked against those words.</p>
+    <p class="hero-hint">Try it below. Pick a suggested answer or type your own.</p>
+    <a class="down" href="#talk" aria-label="Go to the interview"><svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true" focusable="false"><path d="M12 5v14m0 0-6-6m6 6 6-6" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg></a>
+  </section>
+
+  <section class="talk" id="talk" aria-labelledby="talk-h">
+    <div class="talk-head">
+      <h2 id="talk-h">A short interview about one project</h2>
+      <p>The suggested answers belong to Riley Example, a made-up engineering student. Type anything you like instead.</p>
+    </div>
+
+    <nav class="stepper" aria-label="Tell your story: five steps">
+      <p class="stepper-title">Tell your story</p>
+      <ol class="steps" id="steps">
+        <li data-step="1"><span class="num">1</span><span class="lbl">Talk about a project</span></li>
+        <li data-step="2"><span class="num">2</span><span class="lbl">Answer one at a time</span></li>
+        <li data-step="3"><span class="num">3</span><span class="lbl">Add your writing <em>(optional)</em></span></li>
+        <li data-step="4"><span class="num">4</span><span class="lbl">See how it sees you</span></li>
+        <li data-step="5"><span class="num">5</span><span class="lbl">Approve if it's right</span></li>
+      </ol>
+    </nav>
+
+    <div class="talk-grid">
+      <div class="convo" id="convo">
+        <div class="log" id="log" aria-live="polite"></div>
+
+        <div class="stage" id="stage">
+          <p class="q-count" id="q-count">Question 1 of 6</p>
+          <p class="q-text" id="q-text" tabindex="-1"></p>
+          <div class="chips" id="chips" role="group" aria-label="Suggested answers"></div>
+          <form class="answer-form" id="answer-form" novalidate>
+            <label for="answer">Or type your own answer</label>
+            <textarea id="answer" name="answer" rows="3" maxlength="600" placeholder="Say it the way you would out loud."></textarea>
+            <div class="form-row">
+              <button class="btn btn-primary" type="submit">Save this answer</button>
+              <span class="hint" id="hint" role="status"></span>
+            </div>
+          </form>
+        </div>
+
+        <section class="summary" id="summary" aria-labelledby="sum-h" hidden>
+          <p class="q-count">Built from your own words</p>
+          <h3 id="sum-h" tabindex="-1">How your agent sees you</h3>
+          <p class="sum-intro" id="sum-intro">Everything here comes from what you said. Approve it only if it's right.</p>
+          <div class="sum-body" id="sum-body"></div>
+          <div class="sum-actions">
+            <button class="btn btn-primary" type="button" id="approve">Approve</button>
+            <button class="btn btn-soft" type="button" id="keep">Keep talking</button>
+          </div>
+          <p class="sum-note" id="sum-note" role="status"></p>
+        </section>
+      </div>
+
+      <aside class="stack" aria-labelledby="stack-h">
+        <h3 id="stack-h">What you said</h3>
+        <p class="stack-sub">Saved word for word. Plainhand never rewrites these.</p>
+        <p class="stack-empty" id="stack-empty">Nothing yet. Your first answer will show up here, quoted exactly.</p>
+        <ol class="statements" id="statements"></ol>
+        <details class="writing" id="writing">
+          <summary>Add something you've written</summary>
+          <form id="writing-form" novalidate>
+            <label for="writing-text">Paste a paragraph from a report, email or cover letter</label>
+            <textarea id="writing-text" rows="4" maxlength="900"></textarea>
+            <div class="form-row">
+              <button class="btn btn-soft" type="submit">Save as written</button>
+              <span class="hint" id="writing-hint" role="status"></span>
+            </div>
+          </form>
+        </details>
+      </aside>
+    </div>
+  </section>
+
+  <section class="how" id="how" aria-labelledby="how-h">
+    <h2 id="how-h">How it works</h2>
+    <ol class="how-list">
+      <li>
+        <span class="big-n" aria-hidden="true">1</span>
+        <h3>Tell your story</h3>
+        <p>Talk about your projects and jobs. Add two or three things you've written. Plainhand sums up your strengths and voice, and you approve the summary only if it's right.</p>
+      </li>
+      <li>
+        <span class="big-n" aria-hidden="true">2</span>
+        <h3>Paste a job link</h3>
+        <p>It checks that the posting is still live, then scores your fit out of 5 with the evidence for each match and the gaps. It discourages applying below 4.0.</p>
+      </li>
+      <li>
+        <span class="big-n" aria-hidden="true">3</span>
+        <h3>Check the claims</h3>
+        <p>Each resume line, answer and cover-letter claim is graded against your sources. For each one you pick the suggested wording or keep yours.</p>
+      </li>
+      <li>
+        <span class="big-n" aria-hidden="true">4</span>
+        <h3>Submit it yourself</h3>
+        <p>Plainhand fills the form in a separate browser on your screen and lists every field. You check the page, submit it, and press "I submitted this application".</p>
+      </li>
+    </ol>
+  </section>
+
+  <section class="features" id="features" aria-labelledby="feat-h">
+    <h2 id="feat-h">What is inside</h2>
+    <div class="bento">
+      <article class="card c-wide">
+        <h3>Claims graded against evidence</h3>
+        <p>Every claim is rated undersold, balanced, stretched or unsupported. Stretched means stronger than your evidence, such as "led" where you said "helped", or a rounded or invented number. Unsupported claims can never be kept. Titles, employers, dates and degrees are always exact.</p>
+        <p>A separate reviewer model checks every claim against your sources. Stock phrases such as "results-driven" and "proven track record" are flagged as generic.</p>
+      </article>
+      <article class="card c-peach">
+        <h3>Your resume's format</h3>
+        <p>It reads the layout of your own resume PDF (page size, margins, fonts, heading style, section order, bullet style) and renders every resume and cover letter in it. Only the format is kept, not the PDF's text.</p>
+      </article>
+      <article class="card c-never" aria-labelledby="never-h">
+        <h3 id="never-h">What it never does</h3>
+        <ul>
+          <li>Submit an application or press a final submit button</li>
+          <li>Mark something applied without your confirmation</li>
+          <li>Claim anything your sources don't support</li>
+          <li>Change an official title, employer, date, degree or seniority</li>
+          <li>Answer work authorization, compensation, demographic or legal questions for you</li>
+          <li>Open LinkedIn, Indeed or other job boards in its browser</li>
+          <li>Send your data anywhere by default</li>
+        </ul>
+      </article>
+      <article class="card c-forms">
+        <h3>Forms filled, gaps flagged</h3>
+        <p>On Greenhouse, Lever, Ashby and employers' own careers sites it fills what your approved packet and profile cover and uploads your approved documents. "Before you submit" lists each field as filled, needs you, or not kept by the page. Workday stops at its sign-in; a captcha pauses it until you deal with it.</p>
+      </article>
+      <article class="card c-cream c-right">
+        <h3>Your data stays with you</h3>
+        <p>Everything lives in your workspace folder, <code>~/.plainhand/workspace</code> with the one-command install. The AI provider sees only what a task needs, and you can turn off any source or profile field.</p>
+      </article>
+      <article class="card c-half">
+        <h3>A humanizer pass</h3>
+        <p>Every line it writes goes through a pass that removes AI writing patterns without changing a fact or number. A rewrite that would change a number keeps your original line.</p>
+      </article>
+      <article class="card c-half">
+        <h3>One master resume</h3>
+        <p>Everything you've done, in wording you approve once. Each application picks the lines that fit the job and puts the most relevant first. Revise in plain words: "make it shorter", "lead with the pump project", "keep the letter under 200 words".</p>
+      </article>
+      <article class="card c-half">
+        <h3>Work through your queue</h3>
+        <p>Step through several packets in a row. By default it asks per application. You can let it prepare strong matches on its own (fit 4/5 or more, up to a daily limit). It still never submits.</p>
+      </article>
+      <article class="card c-half">
+        <h3>After you apply</h3>
+        <p>The Record tab tracks contacts, interviews and the next action. It drafts follow-ups from what you actually submitted; you send them and mark them sent.</p>
+      </article>
+    </div>
+    <p class="runs-on">It runs on your own AI subscription: Claude, ChatGPT, or Gemini through Google Antigravity. Your plan's usage limits apply. You can talk to it on Home ("save this job", "what's due this week?") or click through the screens; it shows changes and waits for you to confirm.</p>
+  </section>
+
+  <section class="example" id="example" aria-labelledby="ex-h">
+    <div class="example-inner">
+      <div class="example-copy">
+        <h2 id="ex-h">A worked example with Riley Example</h2>
+        <p>Riley is a made-up mechanical engineering student. Below are five draft lines, each graded against what Riley said. Choose for each one, as you would in the packet review.</p>
+        <p class="tally" id="tally" role="status">No choices yet.</p>
+        <h3 class="proof-h">Checked on live postings</h3>
+        <p class="proof">On 5 November 2026 the form reader was checked read-only on live postings at Figma, Airbnb, Spotify, Palantir, Ramp, Linear, NVIDIA and Salesforce. Nothing was typed or submitted. "Take a look around" on Home opens a sample workspace with a fictional candidate.</p>
+      </div>
+
+      <ol class="claims" id="claims">
+        <li class="claim" data-grade="stretched" data-mine="Cut rear upright weight by 20% at the same load rating." data-suggested="Cut rear upright weight by 18% at the same load rating.">
+          <div class="claim-top"><span class="grade g-stretched">Stretched</span><span class="why">Rounded number</span></div>
+          <p class="line" data-line>Cut rear upright weight by 20% at the same load rating.</p>
+          <p class="evidence"><span>Riley said</span> "I redesigned the rear upright in SolidWorks and it came out 18% lighter at the same load rating."</p>
+          <div class="claim-actions"><button class="btn btn-soft" type="button" data-choice="suggested">Use suggested wording</button><button class="btn btn-ghost" type="button" data-choice="mine">Keep mine</button></div>
+          <p class="result" data-result role="status"></p>
+        </li>
+        <li class="claim" data-grade="undersold" data-mine="Ran a few bench tests." data-suggested="Ran 40 bench tests on an impeller-wear test procedure.">
+          <div class="claim-top"><span class="grade g-undersold">Undersold</span><span class="why">You can say more</span></div>
+          <p class="line" data-line>Ran a few bench tests.</p>
+          <p class="evidence"><span>Riley said</span> "I ran 40 bench tests on the procedure I wrote."</p>
+          <div class="claim-actions"><button class="btn btn-soft" type="button" data-choice="suggested">Use suggested wording</button><button class="btn btn-ghost" type="button" data-choice="mine">Keep mine</button></div>
+          <p class="result" data-result role="status"></p>
+        </li>
+        <li class="claim" data-grade="stretched" data-mine="Led the lab's testing programme." data-suggested="Wrote the impeller-wear test procedure the lab still uses.">
+          <div class="claim-top"><span class="grade g-stretched">Stretched</span><span class="why">Stronger than the evidence</span></div>
+          <p class="line" data-line>Led the lab's testing programme.</p>
+          <p class="evidence"><span>Riley said</span> "I wrote the impeller-wear test procedure and the lab still uses it."</p>
+          <div class="claim-actions"><button class="btn btn-soft" type="button" data-choice="suggested">Use suggested wording</button><button class="btn btn-ghost" type="button" data-choice="mine">Keep mine</button></div>
+          <p class="result" data-result role="status"></p>
+        </li>
+        <li class="claim" data-grade="balanced" data-mine="Added a clearance check every 10 hours that caught two bad batches." data-suggested="Added a clearance check every 10 hours that caught two bad batches.">
+          <div class="claim-top"><span class="grade g-balanced">Balanced</span><span class="why">Matches the evidence</span></div>
+          <p class="line" data-line>Added a clearance check every 10 hours that caught two bad batches.</p>
+          <p class="evidence"><span>Riley said</span> "I added a clearance check every 10 hours and it caught two bad batches."</p>
+          <div class="claim-actions"><button class="btn btn-soft" type="button" data-choice="mine">Keep this line</button></div>
+          <p class="result" data-result role="status"></p>
+        </li>
+        <li class="claim" data-grade="unsupported" data-mine="Won a national design award.">
+          <div class="claim-top"><span class="grade g-unsupported">Unsupported</span><span class="why">Nothing in the sources backs it</span></div>
+          <p class="line" data-line>Won a national design award.</p>
+          <p class="evidence"><span>Riley said</span> Nothing about an award.</p>
+          <div class="claim-actions"><button class="btn btn-soft" type="button" data-choice="remove">Remove this line</button><button class="btn btn-ghost" type="button" data-choice="keep-blocked">Keep mine</button></div>
+          <p class="result" data-result role="status"></p>
+        </li>
+      </ol>
+    </div>
+  </section>
+
+  <section class="install" id="install" aria-labelledby="inst-h">
+    <h2 id="inst-h">Install it in one command</h2>
+    <p class="install-sub">You need Node.js 22 or newer and a Mac, Windows or Linux computer with a desktop. The first run installs Chromium and opens Plainhand at <code>http://127.0.0.1:3210</code>. Run the command again to upgrade; your workspace is kept.</p>
+
+    <div class="cmd">
+      <p class="cmd-label" id="cmd-mac-l">Mac and Linux</p>
+      <div class="cmd-row">
+        <pre class="cmd-code" id="cmd-mac" tabindex="0" aria-labelledby="cmd-mac-l"><code>curl -fsSL https://raw.githubusercontent.com/akhan157/Plainhand/main/install.sh | sh</code></pre>
+        <button class="btn btn-primary copy" type="button" data-copy="cmd-mac" data-status="copy-status-mac">Copy</button>
+      </div>
+      <p class="copy-status" id="copy-status-mac" role="status"></p>
+    </div>
+    <div class="cmd">
+      <p class="cmd-label" id="cmd-win-l">Windows PowerShell</p>
+      <div class="cmd-row">
+        <pre class="cmd-code" id="cmd-win" tabindex="0" aria-labelledby="cmd-win-l"><code>irm https://raw.githubusercontent.com/akhan157/Plainhand/main/install.ps1 | iex</code></pre>
+        <button class="btn btn-primary copy" type="button" data-copy="cmd-win" data-status="copy-status-win">Copy</button>
+      </div>
+      <p class="copy-status" id="copy-status-win" role="status"></p>
+    </div>
+  </section>
+</main>
+
+<footer class="foot">
+  <div class="foot-inner">
+    <p class="foot-brand">Plainhand</p>
+    <p>Open source under the MIT licence. Built on career-ops by Santiago Fernández de Valderrama (MIT).</p>
+    <ul class="foot-links">
+      <li><a href="https://github.com/akhan157/plainhand">GitHub</a></li>
+      <li><a href="https://github.com/akhan157/plainhand/blob/main/docs/INSTALL.md">Install guide</a></li>
+      <li><a href="https://github.com/akhan157/plainhand/blob/main/docs/USER-GUIDE.md">User guide</a></li>
+      <li><a href="https://github.com/akhan157/plainhand/blob/main/SECURITY.md">Security</a></li>
+      <li><a href="../index.html">All designs</a></li>
+    </ul>
+  </div>
+</footer>
+</body>
+</html>

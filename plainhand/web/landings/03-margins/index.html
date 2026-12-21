@@ -1,0 +1,304 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Plainhand: margin notes</title>
+  <meta name="description" content="Plainhand grades every claim against your evidence and runs a humanizer pass on every line it writes. Mark up a stock cover-letter paragraph and see what changes.">
+  <link rel="icon" href="../../favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="style.css">
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <a class="skip" href="#demo">Skip to the marked-up letter</a>
+
+  <header class="top">
+    <div class="wrap top-in">
+      <a class="back" href="../index.html">Back to the gallery</a>
+      <a class="brand" href="#top" aria-label="Plainhand, top of page">
+        <svg class="mark-svg" viewBox="0 0 48 48" width="28" height="28" aria-hidden="true" focusable="false"><rect width="48" height="48" rx="14" fill="#2a2320"/><path d="M17 37V13h8a8 8 0 0 1 0 16h-8" fill="none" stroke="#f6efdd" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        <span>Plainhand</span>
+      </a>
+      <nav class="nav" aria-label="Page sections">
+        <a href="#demo">Mark up a letter</a>
+        <a href="#how">How it works</a>
+        <a href="#features">Features</a>
+        <a href="#proof">Proof</a>
+        <a class="nav-cta" href="#install">Install</a>
+      </nav>
+    </div>
+  </header>
+
+  <main id="top">
+    <section class="hero">
+      <div class="wrap hero-grid">
+        <div class="hero-copy">
+          <p class="kicker">Open source, MIT licence</p>
+          <h1>Plainhand edits its <span class="circled">own drafts</span> before you read them.</h1>
+          <p class="lead">Every resume line, answer and cover-letter claim is graded against your evidence, and every line it writes goes through a humanizer pass. You see the marks and choose what stays.</p>
+          <div class="hero-cta">
+            <a class="btn btn-red" href="#demo">Mark up a sample letter</a>
+            <a class="btn btn-plain" href="#install">Install</a>
+          </div>
+        </div>
+        <ul class="hero-notes" aria-label="Margin notes about Plainhand">
+          <li>
+            <svg class="arrow" viewBox="0 0 70 30" width="70" height="30" aria-hidden="true" focusable="false"><path d="M68 16C50 6 30 4 8 14M8 14l11-9M8 14l12 6"/></svg>
+            <span>runs on your own computer</span>
+          </li>
+          <li>
+            <svg class="arrow" viewBox="0 0 70 30" width="70" height="30" aria-hidden="true" focusable="false"><path d="M68 12C50 22 30 24 8 16M8 16l11-9M8 16l12 6"/></svg>
+            <span>uses your own AI subscription: Claude, ChatGPT or Gemini</span>
+          </li>
+          <li>
+            <svg class="arrow" viewBox="0 0 70 30" width="70" height="30" aria-hidden="true" focusable="false"><path d="M68 16C50 6 30 4 8 14M8 14l11-9M8 14l12 6"/></svg>
+            <span>never presses the final submit button</span>
+          </li>
+        </ul>
+      </div>
+    </section>
+
+    <section class="demo" id="demo" aria-labelledby="demo-h">
+      <div class="wrap">
+        <div class="sec-head">
+          <p class="kicker">Worked example</p>
+          <h2 id="demo-h">Mark up a stock paragraph</h2>
+          <p class="lead">This is a stock cover-letter paragraph for a fictional role: Test Engineer I at Northwind Fluidics, written for Riley Example. Eight spots are underlined. Select one to read the note, then use the suggested wording or keep your own. Riley's evidence is under the letter.</p>
+        </div>
+
+        <div class="bench" role="group" aria-label="Editing controls">
+          <dl class="tally">
+            <div><dt>Fixes made</dt><dd><span id="n-fixed">0</span> of 8</dd></div>
+            <div><dt>Kept as written</dt><dd id="n-kept">0</dd></div>
+            <div><dt>Still marked</dt><dd id="n-open">8</dd></div>
+          </dl>
+          <div class="bench-actions">
+            <div class="views" role="group" aria-label="View">
+              <button type="button" class="view-btn" data-view="marked" aria-pressed="true">Marked up</button>
+              <button type="button" class="view-btn" data-view="before" aria-pressed="false">Original</button>
+              <button type="button" class="view-btn" data-view="after" aria-pressed="false">After your choices</button>
+            </div>
+            <button type="button" class="btn btn-red" id="pass">Humanizer pass</button>
+            <button type="button" class="btn btn-plain" id="again">Start over</button>
+          </div>
+        </div>
+        <p id="msg" class="msg" role="status">Nothing changed yet. The humanizer pass applies every fix you have not decided on.</p>
+
+        <div class="sheet" id="sheet" data-view="marked">
+          <p class="sheet-head"><span>Re: Test Engineer I, Northwind Fluidics</span><span>Riley Example</span></p>
+          <p class="salute">Dear hiring team,</p>
+
+          <div class="row">
+            <p class="para">I am a <span role="button" tabindex="0" class="mark" data-id="g1" data-n="1" data-state="marked" aria-expanded="false" aria-controls="body-g1"><span class="orig">results-driven</span><span class="new"></span></span> mechanical engineering student, and I <span role="button" tabindex="0" class="mark" data-id="g3" data-n="2" data-state="marked" aria-expanded="false" aria-controls="body-g3"><span class="orig">am passionate about</span><span class="new">am applying for</span></span> the Test Engineer I role at Northwind Fluidics.</p>
+            <ul class="margin" aria-label="Margin notes for the first paragraph"></ul>
+          </div>
+
+          <div class="row">
+            <p class="para">At Example Pumps I <span role="button" tabindex="0" class="mark" data-id="g2" data-n="3" data-state="marked" aria-expanded="false" aria-controls="body-g2"><span class="orig">leveraged my skills to write</span><span class="new">wrote</span></span> an impeller-wear test procedure <span role="button" tabindex="0" class="mark" data-id="contrast" data-n="4" data-state="marked" aria-expanded="false" aria-controls="body-contrast"><span class="orig">that is not just a document but a foundation the whole lab builds on</span><span class="new">that the lab still uses</span></span>, and I ran <span role="button" tabindex="0" class="mark" data-id="num" data-n="5" data-state="marked" aria-expanded="false" aria-controls="body-num"><span class="orig">62</span><span class="new">40</span></span> bench tests on it. I added a clearance check every 10 <span role="button" tabindex="0" class="mark" data-id="dash" data-n="6" data-state="marked" aria-expanded="false" aria-controls="body-dash"><span class="orig">hours —</span><span class="new">hours,</span></span> and it caught two bad batches<span role="button" tabindex="0" class="mark" data-id="triad" data-n="7" data-state="marked" aria-expanded="false" aria-controls="body-triad"><span class="orig">, showing my care, rigor, and curiosity</span><span class="new"></span></span>.</p>
+            <ul class="margin" aria-label="Margin notes for the second paragraph"></ul>
+          </div>
+
+          <div class="row">
+            <p class="para">As Formula SAE suspension lead I <span role="button" tabindex="0" class="mark" data-id="big" data-n="8" data-state="marked" aria-expanded="false" aria-controls="body-big"><span class="orig">single-handedly revolutionized</span><span class="new">redesigned</span></span> the rear upright, cutting its weight 18% at the same load rating.</p>
+            <ul class="margin" aria-label="Margin notes for the third paragraph"></ul>
+          </div>
+
+          <p class="signoff">Sincerely,<br><span class="sig">Riley Example</span></p>
+        </div>
+
+        <div class="evidence">
+          <div class="ev-card">
+            <h3>What Riley's sources say</h3>
+            <ul>
+              <li>Wrote the impeller-wear test procedure at Example Pumps. The lab still uses it.</li>
+              <li>Ran 40 bench tests on that procedure.</li>
+              <li>Added a clearance check every 10 hours. It caught two bad batches.</li>
+              <li>Formula SAE suspension lead, 2024–2026.</li>
+              <li>Redesigned the rear upright in SolidWorks, cutting its weight 18% at the same load rating.</li>
+            </ul>
+          </div>
+          <div class="ev-card">
+            <h3>Numbers in the letter</h3>
+            <ul id="nums" class="nums" aria-live="polite"></ul>
+            <p class="ev-note">The humanizer pass changes wording only. The fix for the number comes from the claim check, which puts back the figure in your sources.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="how" id="how" aria-labelledby="how-h">
+      <div class="wrap">
+        <div class="sec-head">
+          <p class="kicker">How it works</p>
+          <h2 id="how-h">From what you did to a letter you can send</h2>
+        </div>
+        <ol class="steps">
+          <li>
+            <span class="step-n" aria-hidden="true">1</span>
+            <div class="step-main">
+              <h3>Tell it what you have done</h3>
+              <p>You talk to it about projects and jobs. It asks one question at a time and saves what you say exactly as you said it. Add two or three things you have written and it sums up your strengths and voice under "How your agent sees you". You approve that summary only if it is right.</p>
+            </div>
+            <p class="step-note">your words, as you said them</p>
+          </li>
+          <li>
+            <span class="step-n" aria-hidden="true">2</span>
+            <div class="step-main">
+              <h3>It grades every claim</h3>
+              <p>Each resume line, answer and cover-letter claim is rated against your evidence. Titles, employers, dates and degrees are always exact. Stock phrases such as "results-driven", "passionate about" and "proven track record" are flagged as generic, and a separate reviewer model checks every claim against your sources.</p>
+            </div>
+            <p class="step-note">a second model reads it too</p>
+          </li>
+          <li>
+            <span class="step-n" aria-hidden="true">3</span>
+            <div class="step-main">
+              <h3>The humanizer pass runs</h3>
+              <p>Every line it writes goes through a humanizer pass (blader/humanizer) that removes AI writing patterns without changing a fact or number. A rewrite that would change a number keeps your original line.</p>
+            </div>
+            <p class="step-note">facts stay put</p>
+          </li>
+          <li>
+            <span class="step-n" aria-hidden="true">4</span>
+            <div class="step-main">
+              <h3>You choose, then you submit</h3>
+              <p>For each flagged item you pick "Use suggested wording" or "Keep mine", and your choices teach it where you draw the line. Unsupported claims can never be kept. When the form is filled you check the page and press submit yourself.</p>
+            </div>
+            <p class="step-note">the last click is yours</p>
+          </li>
+        </ol>
+      </div>
+    </section>
+
+    <section class="features" id="features" aria-labelledby="feat-h">
+      <div class="wrap">
+        <div class="sec-head">
+          <p class="kicker">Features</p>
+          <h2 id="feat-h">What else is on the page</h2>
+        </div>
+
+        <div class="grades">
+          <h3>How claims are rated</h3>
+          <p class="grades-lead">The four ratings, with a made-up line for each.</p>
+          <table class="gt">
+            <thead><tr><th scope="col">Rating</th><th scope="col">What it means</th><th scope="col">Example line</th></tr></thead>
+            <tbody>
+              <tr><th scope="row">Undersold</th><td>You can say more.</td><td>"Helped with a test procedure" when your notes say you wrote it.</td></tr>
+              <tr><th scope="row">Balanced</th><td>The line matches the evidence.</td><td>"Ran 40 bench tests" when your notes say 40.</td></tr>
+              <tr><th scope="row">Stretched</th><td>Stronger than the evidence.</td><td>"Led the fixture build" when your notes say "helped".</td></tr>
+              <tr><th scope="row">Unsupported</th><td>Nothing in your sources backs it. It can never be kept.</td><td>"Cut scrap by 30%" with no source for the figure.</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <dl class="index">
+          <div class="item">
+            <dt>Your format</dt>
+            <dd>It reads the layout of your own resume PDF (page size, margins, fonts and sizes, heading style and names, section order, where dates go, bullet style) and renders every resume and cover letter in it. Only the format is kept, not the text.</dd>
+          </div>
+          <div class="item">
+            <dt>Master resume</dt>
+            <dd>Everything you have done, in wording you approve once. It has no length limit because it is never sent as is. Each application picks the lines that fit that job and puts the most relevant first. A base cover letter with {company} and {role} slots comes with it. Revisions are plain words: "make it shorter", "lead with the pump project", "keep the letter under 200 words".</dd>
+          </div>
+          <div class="item">
+            <dt>Jobs</dt>
+            <dd>Paste a job link from a company career page, Greenhouse, Lever, Ashby, Workday, Workable, SmartRecruiters and similar. Evaluate checks the posting is still live and scores fit out of 5, with the evidence for each match and the gaps. It discourages applying below 4.0 out of 5. Campaigns can check company boards on a schedule while Plainhand is open.</dd>
+          </div>
+          <div class="item">
+            <dt>Forms</dt>
+            <dd>On Greenhouse, Lever, Ashby and employers' own careers sites it opens the form in a separate browser on your screen, fills what your approved packet and profile cover, uploads your approved resume and cover letter, and continues through form steps. On Workday it opens the application and stops at the sign-in. A captcha or verification code pauses it until you deal with it. "Before you submit" lists every field: what was filled and from what, what needs you and why, and anything the page did not keep.</dd>
+          </div>
+          <div class="item">
+            <dt>Your data</dt>
+            <dd>Everything lives in your workspace folder, <code>~/.plainhand/workspace</code> with the one-command install. The AI provider sees only what a task needs, and you can turn off any source or profile field under "What your agent sees". Optionally, a password-protected read-only remote view runs on your own Vercel account, and only if you turn it on. Workspace export covers backups.</dd>
+          </div>
+          <div class="item">
+            <dt>Queues</dt>
+            <dd>"Work through your queue" steps through several packets in a row. By default it asks per application. You can let it prepare strong matches on its own (fit 4/5 or more, from your approved master resume, up to a daily limit). It still never submits.</dd>
+          </div>
+          <div class="item">
+            <dt>After applying</dt>
+            <dd>The Record tab tracks contacts, interviews and the next action. It drafts follow-ups from what you actually submitted, and you send them and mark them sent. Insights shows which kinds of roles lead to interviews once there is enough data, and suggests changes you accept or reject.</dd>
+          </div>
+          <div class="item">
+            <dt>Talk or click</dt>
+            <dd>Everything works on the screens or by telling the assistant on Home: "save this job", "make the cover letter shorter", "what's due this week?" It shows changes and waits for you to confirm. You can also use it from your own agent over MCP.</dd>
+          </div>
+        </dl>
+
+        <div class="never">
+          <h3>What it never does</h3>
+          <ol>
+            <li>Submit an application or press a final submit button.</li>
+            <li>Mark something applied without your confirmation.</li>
+            <li>Claim anything your sources do not support.</li>
+            <li>Change an official title, employer, date, degree or seniority.</li>
+            <li>Answer work authorization, compensation, demographic or legal questions for you.</li>
+            <li>Open LinkedIn, Indeed or other job boards in its browser, because their terms prohibit automation. Save the posting and give it the employer's application link.</li>
+            <li>Send your data anywhere by default.</li>
+          </ol>
+        </div>
+      </div>
+    </section>
+
+    <section class="proof" id="proof" aria-labelledby="proof-h">
+      <div class="wrap proof-grid">
+        <div>
+          <p class="kicker">Proof</p>
+          <h2 id="proof-h">Checked on live postings, read-only</h2>
+          <p class="lead">On 5 November 2026 the form reader was checked on live postings at the companies listed here. Nothing was typed or submitted.</p>
+          <p class="lead">"Take a look around" on Home opens a sample workspace with a fictional candidate, so you can see the screens before you add anything of your own.</p>
+        </div>
+        <ul class="checked" aria-label="Companies the form reader was checked on">
+          <li>Figma</li>
+          <li>Airbnb</li>
+          <li>Spotify</li>
+          <li>Palantir</li>
+          <li>Ramp</li>
+          <li>Linear</li>
+          <li>NVIDIA</li>
+          <li>Salesforce</li>
+        </ul>
+      </div>
+    </section>
+
+    <section class="install" id="install" aria-labelledby="install-h">
+      <div class="wrap">
+        <div class="sec-head">
+          <p class="kicker">Install</p>
+          <h2 id="install-h">One command</h2>
+          <p class="lead">You need Node.js 22 or newer and a Mac, Windows or Linux computer with a desktop. The first run installs Chromium and opens Plainhand at http://127.0.0.1:3210. Run the command again to upgrade. Your workspace is kept.</p>
+        </div>
+        <div class="cmds">
+          <div class="cmd">
+            <p class="cmd-k" id="k-sh">macOS and Linux</p>
+            <div class="cmd-row">
+              <code id="cmd-sh" class="cmd-text" tabindex="0" aria-labelledby="k-sh">curl -fsSL https://raw.githubusercontent.com/akhan157/Plainhand/main/install.sh | sh</code>
+              <button type="button" class="btn btn-red copy" data-target="cmd-sh">Copy</button>
+            </div>
+          </div>
+          <div class="cmd">
+            <p class="cmd-k" id="k-ps">Windows PowerShell</p>
+            <div class="cmd-row">
+              <code id="cmd-ps" class="cmd-text" tabindex="0" aria-labelledby="k-ps">irm https://raw.githubusercontent.com/akhan157/Plainhand/main/install.ps1 | iex</code>
+              <button type="button" class="btn btn-red copy" data-target="cmd-ps">Copy</button>
+            </div>
+          </div>
+        </div>
+        <p id="copy-status" class="copy-status" role="status"></p>
+      </div>
+    </section>
+  </main>
+
+  <footer class="foot">
+    <div class="wrap foot-in">
+      <p>Plainhand is open source under the MIT licence. It is built on career-ops by Santiago Fernández de Valderrama (MIT).</p>
+      <ul class="foot-links">
+        <li><a href="https://github.com/akhan157/plainhand">GitHub</a></li>
+        <li><a href="https://github.com/akhan157/plainhand/blob/main/docs/INSTALL.md">Install guide</a></li>
+        <li><a href="https://github.com/akhan157/plainhand/blob/main/docs/USER-GUIDE.md">User guide</a></li>
+        <li><a href="https://github.com/akhan157/plainhand/blob/main/SECURITY.md">Security</a></li>
+      </ul>
+    </div>
+  </footer>
+</body>
+</html>

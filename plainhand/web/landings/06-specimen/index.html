@@ -1,0 +1,375 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Plainhand: type specimen</title>
+<meta name="description" content="Plainhand reads the layout of your own resume PDF and sets every resume and cover letter in it. Try the format reader.">
+<link rel="icon" href="../../favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="style.css">
+<script src="app.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#reader">Skip to the format reader</a>
+
+<div class="strip">
+  <div class="wrap strip-in">
+    <a href="../index.html"><span aria-hidden="true">&larr;</span> All designs</a>
+    <span>Design 06 &middot; Type specimen</span>
+  </div>
+</div>
+
+<header class="mast">
+  <div class="wrap mast-in">
+    <a class="brand" href="#top" aria-label="Plainhand, top of page">
+      <svg class="mark" viewBox="0 0 48 48" aria-hidden="true" focusable="false"><rect width="48" height="48" rx="12" class="mark-bg"/><path d="M17 37V13h8a8 8 0 0 1 0 16h-8" class="mark-p"/></svg>
+      <span>Plainhand</span>
+    </a>
+    <nav aria-label="Page sections">
+      <a href="#reader">Format reader</a>
+      <a href="#method">Method</a>
+      <a href="#particulars">Particulars</a>
+      <a href="#record">Record</a>
+      <a href="#install">Install</a>
+    </nav>
+  </div>
+</header>
+
+<main id="top">
+
+<section class="title">
+  <div class="wrap">
+    <div class="titlepage">
+      <p class="kicker">A specimen book for job applications</p>
+      <div class="rule-d" aria-hidden="true"></div>
+      <h1>Your resume has a format. <em>Plainhand reads it.</em></h1>
+      <div class="rule-d" aria-hidden="true"></div>
+      <p class="lede">Plainhand is a job-application assistant that runs on your own computer and uses your own Claude, ChatGPT or Gemini subscription. It reads the layout of your resume PDF and sets every resume and cover letter in it. Only the format is kept, not the PDF's text.</p>
+      <p class="cta-row"><a class="btn" href="#reader">Try the format reader</a> <a class="btn btn-quiet" href="#install">Install</a></p>
+      <p class="fleuron" aria-hidden="true">&#x2766;</p>
+      <dl class="imprint">
+        <div><dt>Runs on</dt><dd>Mac, Windows or Linux</dd></div>
+        <div><dt>Needs</dt><dd>Node.js 22 or newer</dd></div>
+        <div><dt>Licence</dt><dd>MIT</dd></div>
+        <div><dt>Submits for you</dt><dd>Never</dd></div>
+      </dl>
+    </div>
+  </div>
+</section>
+
+<!-- READER -->
+<section class="plate" id="reader" aria-labelledby="readerTitle">
+  <div class="wrap">
+    <header class="plate-head">
+      <p class="plate-no">Plate I</p>
+      <h2 id="readerTitle">The format reader</h2>
+      <p class="plate-lede">Pick a sample resume file and watch Plainhand read its page size, margins, fonts, heading style, section order, date position and bullet style. Or set each control yourself. The page on the right is Riley Example's fictional sample, set in whatever you choose.</p>
+    </header>
+
+    <div class="files" role="group" aria-label="Sample resume files">
+      <p class="files-t">Read format from my resume PDF <span>Three fictional sample files</span></p>
+      <div class="files-grid" id="files"></div>
+    </div>
+
+    <div class="reader" id="readerBox">
+      <div class="stage">
+        <div class="stage-bar">
+          <div class="seg" role="radiogroup" aria-label="Preview">
+            <label><input type="radio" name="doc" value="resume" checked><span>Resume</span></label>
+            <label><input type="radio" name="doc" value="letter"><span>Cover letter</span></label>
+          </div>
+          <div class="seg" role="radiogroup" aria-label="Zoom">
+            <label><input type="radio" name="zoom" value="fit" checked><span>Fit</span></label>
+            <label><input type="radio" name="zoom" value="full"><span>Full size</span></label>
+          </div>
+          <p class="fitnote" id="fitNote" role="status"></p>
+        </div>
+        <div class="table" id="table">
+          <div class="sheet-wrap" id="sheetWrap" tabindex="0" aria-label="Page preview">
+            <div class="sheet-scale" id="sheetScale">
+              <article class="paper" id="paper"><div class="paper-in" id="paperIn"></div><div class="scanline" aria-hidden="true"></div></article>
+            </div>
+          </div>
+        </div>
+        <p class="caption" id="caption"></p>
+      </div>
+
+      <aside class="panel" aria-label="What Plainhand reads from your PDF">
+        <div class="panel-top">
+          <h3>What Plainhand reads</h3>
+          <p class="panel-sub" id="srcLabel">No file read yet. Defaults shown.</p>
+        </div>
+        <fieldset class="ctl-set" id="ctls">
+          <legend class="sr">Format controls</legend>
+
+          <div class="ctl" data-k="size">
+            <p class="ctl-l" id="l-size">Page size</p>
+            <div class="seg" role="radiogroup" aria-labelledby="l-size">
+              <label><input type="radio" name="size" value="letter" checked><span>Letter</span></label>
+              <label><input type="radio" name="size" value="a4"><span>A4</span></label>
+            </div>
+          </div>
+
+          <div class="ctl" data-k="margin">
+            <label class="ctl-l" for="margin">Margins <output id="marginOut" for="margin">0.75 in</output></label>
+            <input type="range" id="margin" min="0.5" max="1.25" step="0.05" value="0.75">
+          </div>
+
+          <div class="ctl" data-k="font">
+            <label class="ctl-l" for="font">Body font</label>
+            <select id="font">
+              <optgroup label="Self-hosted with Plainhand">
+                <option value="garamond">EB Garamond</option>
+                <option value="literata">Literata</option>
+                <option value="newsreader">Newsreader</option>
+                <option value="atkinson">Atkinson Hyperlegible</option>
+                <option value="plex">IBM Plex Sans</option>
+              </optgroup>
+              <optgroup label="System stacks">
+                <option value="georgia">Georgia, Times New Roman</option>
+                <option value="times">Times New Roman, Times</option>
+                <option value="helvetica">Helvetica, Arial</option>
+                <option value="calibri">Calibri, Carlito, Segoe UI</option>
+              </optgroup>
+            </select>
+          </div>
+
+          <div class="ctl" data-k="fs">
+            <label class="ctl-l" for="fs">Font size <output id="fsOut" for="fs">10.5 pt</output></label>
+            <input type="range" id="fs" min="9" max="12" step="0.5" value="10.5">
+          </div>
+
+          <div class="ctl" data-k="head">
+            <p class="ctl-l" id="l-head">Heading style</p>
+            <div class="seg seg-wrap" role="radiogroup" aria-labelledby="l-head">
+              <label><input type="radio" name="head" value="caps"><span>CAPS</span></label>
+              <label><input type="radio" name="head" value="smallcaps" checked><span class="sc">Small caps</span></label>
+              <label><input type="radio" name="head" value="bold"><span class="bd">Bold</span></label>
+              <label><input type="radio" name="head" value="rule"><span>Rule below</span></label>
+            </div>
+          </div>
+
+          <div class="ctl" data-k="order">
+            <p class="ctl-l" id="l-order">Section order</p>
+            <ol class="order" id="order" aria-labelledby="l-order"></ol>
+            <p class="hint">Drag a row, or use the arrow buttons.</p>
+          </div>
+
+          <div class="ctl" data-k="date">
+            <p class="ctl-l" id="l-date">Date position</p>
+            <div class="seg" role="radiogroup" aria-labelledby="l-date">
+              <label><input type="radio" name="date" value="right" checked><span>Right-aligned</span></label>
+              <label><input type="radio" name="date" value="after"><span>After the title</span></label>
+            </div>
+          </div>
+
+          <div class="ctl" data-k="bullet">
+            <p class="ctl-l" id="l-bullet">Bullet style</p>
+            <div class="seg" role="radiogroup" aria-labelledby="l-bullet">
+              <label><input type="radio" name="bullet" value="dot" checked><span>&bull; Dot</span></label>
+              <label><input type="radio" name="bullet" value="dash"><span>&ndash; Dash</span></label>
+              <label><input type="radio" name="bullet" value="none"><span>None</span></label>
+            </div>
+          </div>
+        </fieldset>
+
+        <div class="readlog-wrap">
+          <p class="ctl-l">Reading log</p>
+          <ol class="readlog" id="readlog" aria-live="polite"><li class="idle">Waiting for a file.</li></ol>
+        </div>
+
+        <div class="save">
+          <button type="button" class="btn" id="saveBtn">Save format</button>
+          <p class="save-note">Only the format is kept, not the text. Names, employers, dates and bullet wording in your PDF are discarded after the layout is read.</p>
+          <div class="saved" id="saved" role="status" hidden></div>
+        </div>
+      </aside>
+    </div>
+  </div>
+  <p class="folio" aria-hidden="true"><span>1</span></p>
+</section>
+
+<!-- METHOD -->
+<section class="plate" id="method" aria-labelledby="methodTitle">
+  <div class="wrap narrow">
+    <header class="plate-head">
+      <p class="plate-no">Plate II</p>
+      <h2 id="methodTitle">Method</h2>
+      <p class="plate-lede">From installing it to the moment you press submit on the employer's page.</p>
+    </header>
+    <ol class="toc">
+      <li>
+        <span class="toc-n">i.</span>
+        <div><h3>Install it</h3><p>One command installs it. The first run installs Chromium and opens Plainhand at <code>http://127.0.0.1:3210</code>.</p></div>
+        <span class="toc-f" aria-hidden="true">Plate V</span>
+      </li>
+      <li>
+        <span class="toc-n">ii.</span>
+        <div><h3>Describe your work</h3><p>You talk to it about projects and jobs. It asks one question at a time and saves what you say exactly as you said it. Add two or three things you've written, and it sums up your strengths and voice under "How your agent sees you". You approve that only if it's right.</p></div>
+        <span class="toc-f" aria-hidden="true">Plate III</span>
+      </li>
+      <li>
+        <span class="toc-n">iii.</span>
+        <div><h3>Give it your format</h3><p>It reads your resume PDF for layout and keeps nothing else from the file.</p></div>
+        <span class="toc-f" aria-hidden="true">Plate I</span>
+      </li>
+      <li>
+        <span class="toc-n">iv.</span>
+        <div><h3>Paste a job link</h3><p>Company career pages, Greenhouse, Lever, Ashby, Workday, Workable and SmartRecruiters links work. Evaluate checks the posting is still live and scores fit out of 5, with the evidence for each match and the gaps.</p></div>
+        <span class="toc-f" aria-hidden="true">Plate III</span>
+      </li>
+      <li>
+        <span class="toc-n">v.</span>
+        <div><h3>Review and submit</h3><p>It opens the form in a separate browser on your screen and fills what your approved packet and profile cover. Then you take over the browser, check the page and submit it yourself.</p></div>
+        <span class="toc-f" aria-hidden="true">Plate III</span>
+      </li>
+    </ol>
+  </div>
+  <p class="folio" aria-hidden="true"><span>2</span></p>
+</section>
+
+<!-- PARTICULARS -->
+<section class="plate" id="particulars" aria-labelledby="partTitle">
+  <div class="wrap">
+    <header class="plate-head">
+      <p class="plate-no">Plate III</p>
+      <h2 id="partTitle">Particulars</h2>
+      <p class="plate-lede">What it does once your profile and format are in place.</p>
+    </header>
+
+    <div class="cols">
+      <article class="item dropcap">
+        <h3>Claims graded against evidence</h3>
+        <p>Every resume line, answer and cover-letter claim is rated against what your sources say. You choose "Use suggested wording" or "Keep mine", and your choices teach it where you draw the line. Titles, employers, dates and degrees are always exact. Stock phrases such as "results-driven" or "team player" are flagged as generic, and a separate reviewer model checks every claim against your sources.</p>
+      </article>
+      <article class="item">
+        <h3>Humanizer pass</h3>
+        <p>Every line it writes goes through a humanizer pass that removes AI writing patterns without changing a fact or number. A rewrite that would change a number keeps your original line.</p>
+      </article>
+      <article class="item">
+        <h3>Master resume</h3>
+        <p>Everything you've done, in wording you approve once. It has no length limit because it is never sent as is: each application picks the lines that fit that job and puts the most relevant first. A base cover letter with {company} and {role} slots comes with it. You revise in plain words: "make it shorter", "lead with the pump project", "keep the letter under 200 words".</p>
+      </article>
+      <article class="item">
+        <h3>Forms filled, gaps flagged</h3>
+        <p>On Greenhouse, Lever, Ashby and employers' own careers sites it fills what your approved packet and profile cover, uploads your approved resume and cover letter, and continues through form steps. Workday it opens and leaves at Workday's sign-in. A captcha or verification code pauses it until you deal with it.</p>
+      </article>
+      <article class="item">
+        <h3>Before you submit</h3>
+        <p>A list of every field: filled (and from what), needs you (with the reason: personal or legal, not in your profile, a document, a choice), and anything the page didn't keep. You press "I submitted this application" yourself.</p>
+      </article>
+      <article class="item">
+        <h3>Fewer, better applications</h3>
+        <p>Plainhand discourages applying below 4.0 out of 5. Campaigns can check company boards on a schedule while Plainhand is open.</p>
+      </article>
+      <article class="item">
+        <h3>Queues and autonomy</h3>
+        <p>"Work through your queue" steps through several packets in a row. By default it asks per application. You can let it prepare strong matches on its own (fit 4/5 or more, from your approved master resume, up to a daily limit). It still never submits.</p>
+      </article>
+      <article class="item">
+        <h3>After applying</h3>
+        <p>The Record tab tracks contacts, interviews and the next action. It drafts follow-ups from what you actually submitted; you send them and mark them sent. Insights shows which kinds of roles lead to interviews once there's enough data, and suggests changes you accept or reject.</p>
+      </article>
+      <article class="item">
+        <h3>Talk or click</h3>
+        <p>Everything works on the screens, or by telling the assistant on Home: "save this job", "make the cover letter shorter", "what's due this week?". It shows changes and waits for you to confirm. You can also use it from your own agent over MCP.</p>
+      </article>
+      <article class="item">
+        <h3>Your data stays with you</h3>
+        <p>Everything lives in your workspace folder, <code>~/.plainhand/workspace</code> with the one-command install. The AI provider sees only what a task needs, and you can turn off any source or profile field under "What your agent sees". A password-protected read-only remote view on your own Vercel account exists only if you turn it on. You can export the workspace for backup.</p>
+      </article>
+    </div>
+
+    <figure class="grades" aria-label="The four grades">
+      <figcaption>The four grades, set against Riley Example's draft lines</figcaption>
+      <dl>
+        <div class="g g1"><dt>Undersold</dt><dd><q>Wrote a test procedure.</q> You can say more: it is the procedure the lab still uses, with 40 bench tests behind it.</dd></div>
+        <div class="g g2"><dt>Balanced</dt><dd><q>Redesigned the rear upright, cutting its weight 18% at the same load rating.</q> The evidence says the same thing.</dd></div>
+        <div class="g g3"><dt>Stretched</dt><dd><q>Cut bad batches by half.</q> The evidence says a clearance check caught two bad batches. The "half" is invented.</dd></div>
+        <div class="g g4"><dt>Unsupported</dt><dd><q>Managed 12 engineers.</q> Nothing in the sources backs it, so it can never be kept.</dd></div>
+      </dl>
+    </figure>
+
+    <div class="rules">
+      <div class="rules-head">
+        <p class="plate-no">Rules of the house</p>
+        <h3>What Plainhand never does</h3>
+      </div>
+      <ul>
+        <li>Submits an application or presses a final submit button.</li>
+        <li>Marks something applied without your confirmation.</li>
+        <li>Claims anything your sources don't support.</li>
+        <li>Changes an official title, employer, date, degree or seniority.</li>
+        <li>Answers work authorization, compensation, demographic or legal questions for you.</li>
+        <li>Opens LinkedIn, Indeed or other job boards in its browser, because their terms prohibit automation. Save the posting and give it the employer's application link.</li>
+        <li>Sends your data anywhere by default.</li>
+      </ul>
+    </div>
+  </div>
+  <p class="folio" aria-hidden="true"><span>3</span></p>
+</section>
+
+<!-- RECORD -->
+<section class="plate" id="record" aria-labelledby="recTitle">
+  <div class="wrap narrow">
+    <header class="plate-head">
+      <p class="plate-no">Plate IV</p>
+      <h2 id="recTitle">Proof of reading</h2>
+      <p class="plate-lede">On 5 November 2026 the form reader was checked read-only on live postings at these eight employers. Nothing was typed or submitted.</p>
+    </header>
+    <p class="roll" aria-label="Employers checked">
+      <span>Figma</span><i aria-hidden="true">&#x2767;</i>
+      <span>Airbnb</span><i aria-hidden="true">&#x2767;</i>
+      <span>Spotify</span><i aria-hidden="true">&#x2767;</i>
+      <span>Palantir</span><i aria-hidden="true">&#x2767;</i>
+      <span>Ramp</span><i aria-hidden="true">&#x2767;</i>
+      <span>Linear</span><i aria-hidden="true">&#x2767;</i>
+      <span>NVIDIA</span><i aria-hidden="true">&#x2767;</i>
+      <span>Salesforce</span>
+    </p>
+    <p class="aside-p">"Take a look around" on Home opens a sample workspace with a fictional candidate, so you can see the screens before you add anything of your own.</p>
+  </div>
+  <p class="folio" aria-hidden="true"><span>4</span></p>
+</section>
+
+<!-- INSTALL -->
+<section class="plate plate-install" id="install" aria-labelledby="instTitle">
+  <div class="wrap narrow">
+    <header class="plate-head plate-head-c">
+      <p class="plate-no">Plate V</p>
+      <h2 id="instTitle">Set it up</h2>
+      <p class="plate-lede">Needs Node.js 22 or newer and a Mac, Windows or Linux computer with a desktop. The first run installs Chromium and opens Plainhand at <code>http://127.0.0.1:3210</code>. Run the command again to upgrade; your workspace is kept.</p>
+    </header>
+    <div class="install">
+      <div class="seg seg-c" role="radiogroup" aria-label="Operating system">
+        <label><input type="radio" name="os" value="unix" checked><span>Mac or Linux</span></label>
+        <label><input type="radio" name="os" value="win"><span>Windows PowerShell</span></label>
+      </div>
+      <div class="cmd">
+        <code id="cmdText" tabindex="0">curl -fsSL https://raw.githubusercontent.com/akhan157/Plainhand/main/install.sh | sh</code>
+        <button type="button" class="btn" id="copyBtn">Copy</button>
+      </div>
+      <p class="copy-msg" id="copyMsg" role="status"></p>
+    </div>
+    <p class="fleuron" aria-hidden="true">&#x2766;</p>
+  </div>
+  <p class="folio" aria-hidden="true"><span>5</span></p>
+</section>
+
+</main>
+
+<footer class="colophon">
+  <div class="wrap">
+    <p class="colo-title">Colophon</p>
+    <p>Plainhand is open source under the MIT licence. It is built on career-ops by Santiago Fern&aacute;ndez de Valderrama (MIT). This page is set in EB Garamond.</p>
+    <ul>
+      <li><a href="https://github.com/akhan157/plainhand">GitHub</a></li>
+      <li><a href="https://github.com/akhan157/plainhand/blob/main/docs/INSTALL.md">Install guide</a></li>
+      <li><a href="https://github.com/akhan157/plainhand/blob/main/docs/USER-GUIDE.md">User guide</a></li>
+      <li><a href="https://github.com/akhan157/plainhand/blob/main/SECURITY.md">Security</a></li>
+      <li><a href="../index.html">All designs</a></li>
+    </ul>
+  </div>
+</footer>
+</body>
+</html>
