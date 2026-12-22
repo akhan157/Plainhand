@@ -102,11 +102,15 @@ findings are reported but don't fail it.
   to wait at least 48 hours after a Workday check, longer if requested by the server.
   A cache miss starts a fresh check. Manual runs bypass the schedule. A deferred run
   cannot close an alert. Two consecutive failed Workday checks count across off days.
-  The canary reads one page per candidate, verifies a posting and reuses it for the
-  form. Workday searches in the app share a queue per process. Requests are spaced
+  The canary uses the app's own discovery client. It reads one page per candidate,
+  verifies a posting and reuses it for the form. Workday searches in the app share a queue per process. Requests are spaced
   by at least 15 seconds. A 403, 429 or 503 stops the scan, retaining jobs already
   read. Without a usable Retry-After the app pauses searches for five minutes.
-  Strict board reachability still fails when access is blocked.
+  Strict board reachability still fails when access is blocked, with one exception:
+  when Workday's answer names a Cloudflare bot check (`cf-mitigated: challenge`), the
+  row stays `blocked` (P2) without failing the run, because it is not a
+  Plainhand fault. The coverage is still unverified, so an open alert stays open until a
+  Workday check passes.
 - **Stale candidates.** When one candidate board no longer exists, but another
   candidate's jobs were read and only its posting link was blocked, the canary is
   `blocked`. The dead board stays listed in `attempts`, so it can be replaced.
