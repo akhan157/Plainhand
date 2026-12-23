@@ -6,6 +6,7 @@ import { confirmationOf, headingText } from '../documents/model.mjs';
 import { factById, factStanding, isPrivate, roleById } from './facts.mjs';
 import { checkClaim } from './claims.mjs';
 
+const PLACEHOLDER = /^New (?:line|paragraph)$/;
 export const BADGES = { verified: 'Verified', you: 'Edited by you', check: 'Needs check', reworded: 'Reworded' };
 
 // Everything the candidate has on record that may leave this computer, as plain text.
@@ -31,6 +32,7 @@ export function assessNode(state, job, node, { letter = false } = {}) {
   });
   const found = [...signals];
   if (exact && factStanding(state, exact) === 'unmatched') found.push({ kind: 'source-changed', rating: 'unsupported', detail: 'The document this came from no longer says this.' });
+  if (PLACEHOLDER.test(node.text)) found.push({ kind: 'placeholder', rating: 'unsupported', detail: 'This is still a placeholder. Write over it or delete it.', firm: true });
   if (missing && !facts.length) found.push({ kind: 'record-removed', rating: 'unsupported', detail: 'The record this line rested on was deleted.' });
   if (facts.some(f => isPrivate(state, f))) found.push({ kind: 'private', rating: 'unsupported', detail: 'This rests on something you marked private.', firm: true });
   const worst = found.some(s => s.rating === 'unsupported') ? 'unsupported' : found.some(s => s.rating === 'stretched') ? 'stretched' : rating;

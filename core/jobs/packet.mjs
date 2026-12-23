@@ -27,6 +27,10 @@ export function filesCurrent(state, job) {
 export async function renderPacket(state, job, { render, storage }) {
   if (!job.resume) throw new UserError('Write the application first.');
   const one = async (doc, kind) => {
+    // A document that would look the same keeps its file and its hash: editing the letter
+    // must not change the resume.
+    const same = job.files?.[kind], now = renderHash(doc, state.profile), kept = same?.render === now ? await storage.read(same.path) : null;
+    if (kept && digest(kept) === same.hash) return { ...same, text: (await measurePdf(kept)).text };
     const bytes = Buffer.from(await render(documentHtml(doc, state.profile))), hash = digest(bytes), path = `documents/${job.id}/${kind}-${hash.slice(0, 20)}.pdf`;
     const { pages, overflow, text } = await measurePdf(bytes);
     await storage.write(path, bytes);

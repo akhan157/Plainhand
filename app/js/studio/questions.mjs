@@ -1,0 +1,23 @@
+// The employer's own questions, answered before approval. Every answer says who wrote it.
+import { html, useState } from '../../vendor/preact-htm.mjs';
+import { call, finished } from '../api.mjs';
+import { ago, Button, Field, Icon, notify, plural, SavedInput } from '../ui.mjs';
+
+const FROM = { profile: ['verified', 'From your profile'], record: ['verified', 'From your record'], bank: ['you', 'From your saved answers'], ai: ['reworded', 'Drafted for you'], you: ['you', 'Written by you'] };
+export function Questions({ jobId, view, locked, home, reload }) {
+  const [adding, set] = useState(''), open = view.answers.filter(a => !a.answer && !a.sensitive), unread = view.answers.filter(a => a.origin === 'ai' && a.answer && !a.reviewed);
+  const draft = async () => { const out = await finished(await call('form.draft', { jobId })); await reload(); notify(out.drafted ? `Drafted ${plural(out.drafted, 'answer')}. Read each one before you approve.` : 'Your record does not answer these yet. Plainhand has left a question for you on each.'); };
+  return html`<main class="questions"><div class="page"><header class="page-head"><div><h1>Questions</h1><p>${view.form ? `${plural(view.answers.length, 'question')} read from the employer’s form ${ago(view.form.at)}.` : 'Open the employer’s form in Chrome or Edge, click the extension and choose “Capture this form”. Its questions appear here, so you can answer and approve them with everything else. You can also paste them in.'}</p></div>
+      ${!locked && open.length > 0 && home?.ai && html`<${Button} onClick=${draft}>Draft ${plural(open.length, 'open answer')}</${Button}>`}</header>
+    ${unread.length > 0 && html`<div class="notice"><p>${plural(unread.length, 'answer was', 'answers were')} drafted by AI. Read each one; nothing drafted is used until you do.</p></div>`}
+    <ul class="answers">${view.answers.map(a => html`<${Answer} key=${a.id} jobId=${jobId} item=${a} locked=${locked} reload=${reload} />`)}</ul>
+    ${!locked && html`<section class="panel"><${Field} label="Add a question"><input value=${adding} onInput=${e => set(e.target.value)} placeholder="Paste it as the employer wrote it" /></${Field}><div class="row"><${Button} disabled=${adding.trim().length < 3} onClick=${async () => { await call('form.add', { jobId, question: adding }); set(''); await reload(); }}>Add question</${Button}></div></section>`}</div></main>`;
+}
+function Answer({ jobId, item, locked, reload }) {
+  const [remember, setRemember] = useState(false), from = item.answer && FROM[item.origin], save = async answer => { await call('form.answer', { jobId, answerId: item.id, answer, remember }); await reload(); };
+  const options = (item.options || []).map(o => o.label ?? o);
+  return html`<li class="panel"><header><h3>${item.question.replace(/\s*[*✱]\s*$/, '')}${item.required && html`<span class="muted"> (required)</span>`}</h3>${from && html`<span class=${`badge ${from[0]}`}>${from[1]}</span>`}</header>
+    ${item.sensitive ? html`<p class="muted">Only you can answer this. Plainhand never drafts, stores or fills it.</p>` : html`${options.length ? html`<select disabled=${locked} aria-label="Answer" onChange=${e => save(e.target.value).catch(x => notify(x.message, { error: true }))}><option value="">Choose</option>${options.map(o => html`<option value=${o} selected=${item.answer === o}>${o}</option>`)}</select>` : html`<${SavedInput} multiline readonly=${locked} aria-label="Answer" rows=${item.type === 'textarea' ? 4 : 1} maxlength=${item.maxLength || undefined} value=${item.answer} placeholder=${item.missing || ''} onSave=${save} />`}
+      ${item.maxLength && html`<p class="hint">${item.answer.length} of ${item.maxLength} characters</p>`}${item.missing && !item.answer && html`<p class="bad-text">${item.missing}</p>`}${item.check && item.origin === 'ai' && html`<p class="bad-text">${item.check}</p>`}
+      ${!locked && html`<div class="row">${item.origin === 'ai' && !item.reviewed && html`<${Button} kind="primary tiny" onClick=${async () => { await call('form.review', { jobId, answerId: item.id }); await reload(); }}>I read this, it is right</${Button}>`}<label class="row small"><input type="checkbox" checked=${remember} onChange=${e => { setRemember(e.target.checked); if (e.target.checked && item.answer) call('form.answer', { jobId, answerId: item.id, answer: item.answer, remember: true }).then(() => notify('Remembered for other applications.')); }} />Remember for other applications</label>${item.added && html`<button class="link small" onClick=${() => call('form.remove', { jobId, answerId: item.id }).then(reload)}>Remove</button>`}</div>`}`}</li>`;
+}

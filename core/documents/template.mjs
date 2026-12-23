@@ -25,7 +25,7 @@ h2{font-size:${f.headings.size}pt;font-weight:700;margin:${gap(8)} 0 ${gap(3)};b
 ul{list-style:none;margin:${gap(1)} 0 ${gap(2)}}
 li{padding-left:${f.bullet === 'none' ? 0 : 12}pt;position:relative;break-inside:avoid;margin-bottom:${gap(1)}}
 ${f.bullet === 'none' ? '' : `li::before{content:${JSON.stringify(f.bullet)};position:absolute;left:2pt}`}
-p.line{margin:${gap(1)} 0}.group{font-weight:700}
+p{break-inside:avoid}p.line{margin:${gap(1)} 0}.group{font-weight:700}
 .letter p{margin:0 0 ${gap(9)}}.letter .contact{margin-bottom:${gap(18)}}.letter .sign{white-space:pre-line;margin-bottom:0}
 @media print{html,body{background:#fff}}
 @media screen{html{background:transparent}.page{width:${w}in;min-height:${h}in;padding:${box};background:#fff;position:relative}}`;

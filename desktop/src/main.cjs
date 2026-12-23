@@ -113,7 +113,8 @@ async function start() {
   main.webContents.on('did-fail-load', (_event, code, _description, _url, isMainFrame) => { if (isMainFrame && code !== -3) failure('The Plainhand window could not load.').catch(() => {}); });
   await main.loadURL(connection.origin);
   if (quitting) return;
-  if (!smoke) main.show();
+  // The smoke check runs on a headless display, where a shown window appears nowhere.
+  if (smoke) main.showInactive(); else main.show();
   status?.destroy(); status = null;
   if (smoke) return runSmoke();
   const { autoUpdater } = require('electron-updater');
