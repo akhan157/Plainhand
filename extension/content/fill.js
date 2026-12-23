@@ -384,7 +384,7 @@
   // The page the plan was made for. A plain fragment (#apply, #section-2) is a place on
   // the page and is ignored. A routed fragment (#/jobs/1, #!/jobs/1) is how a single-page
   // careers site names its posting, so it is part of the page: /careers#/jobs/1 is not
-  // /careers#/jobs/2. Same rule as hashRoute in plainhand/cloud/extension-api.mjs.
+  // /careers#/jobs/2. See postingKey in Desktop.
   function hashRoute(href) {
     let hash;
     try { hash = new URL(href).hash; } catch { return null; }

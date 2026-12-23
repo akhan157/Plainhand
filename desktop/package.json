@@ -1,22 +1,21 @@
 {
   "name": "plainhand-desktop",
-  "version": "1.4.5",
+  "version": "2.0.0",
   "private": true,
   "description": "Plainhand desktop — review and prepare applications locally",
   "author": "Plainhand contributors",
   "license": "MIT",
-  "main": "src/main.cjs",
+  "main": "src/main.mjs",
   "scripts": {
-    "start": "npm run stage && electron .",
-    "test": "node --test tests/*.test.cjs",
-    "stage": "node scripts/stage-runtime.mjs",
-    "pack:linux": "npm run stage && electron-builder --linux --dir --publish never",
-    "build:linux": "npm run stage && electron-builder --linux AppImage --publish never",
-    "build:win": "npm run stage && electron-builder --win nsis --publish never",
-    "smoke": "node scripts/smoke.mjs"
+    "start": "node run.cjs .",
+    "test": "node --test tests/*.test.mjs",
+    "smoke": "node run.cjs tests/smoke.mjs",
+    "pack": "electron-builder --dir --publish never",
+    "build": "electron-builder --publish never"
   },
   "dependencies": {
-    "electron-updater": "6.8.11"
+    "electron-updater": "6.8.11",
+    "tar": "8.1.5"
   },
   "devDependencies": {
     "electron": "45.2.3",
@@ -35,15 +34,8 @@
     ],
     "extraResources": [
       {
-        "from": "build/runtime",
-        "to": "runtime",
-        "filter": [
-          "**/*"
-        ]
-      },
-      {
-        "from": "build/runtime/node_modules",
-        "to": "runtime/node_modules",
+        "from": "../extension",
+        "to": "extension",
         "filter": [
           "**/*"
         ]
@@ -92,8 +84,7 @@
       "deleteAppDataOnUninstall": false,
       "differentialPackage": false
     },
-    "artifactName": "Plainhand-${version}-${os}-${arch}.${ext}",
-    "afterPack": "scripts/verify-package.cjs"
+    "artifactName": "Plainhand-${version}-${os}-${arch}.${ext}"
   },
   "desktopName": "org.plainhand.desktop",
   "overrides": {

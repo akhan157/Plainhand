@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.0.0 (unreleased)
+
+Desktop and a paired Chrome or Edge extension replace the former web, hosted and command-line workflows. The new local workspace starts empty. See [the guide](README.md) for Studio, connections, delivery and tracking.
+
+Earlier release notes below refer to files and workflows in the corresponding historical tags.
+
 ## 1.4.5 (2026-12-15)
 
 Release notes: [docs/releases/v1.4.5.md](docs/releases/v1.4.5.md).

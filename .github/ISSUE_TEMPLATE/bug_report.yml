@@ -20,7 +20,7 @@ body:
       placeholder: |
         1. Open Jobs
         2. Add https://jobs.lever.co/...
-        3. Press Evaluate
+        3. Review requirements
     validations:
       required: true
   - type: dropdown
@@ -34,7 +34,7 @@ body:
         - Standard application or packet
         - Applying (form filling)
         - Jobs, campaigns or evaluation
-        - Assistant conversation
+        - Studio
         - Something else
     validations:
       required: true
@@ -42,7 +42,7 @@ body:
     id: provider
     attributes:
       label: AI account
-      options: [Claude, ChatGPT (Codex), Google Antigravity, Not connected]
+      options: [Claude, ChatGPT, Anthropic, OpenAI, Gemini, Codex, Not connected]
   - type: input
     id: env
     attributes:
@@ -53,7 +53,7 @@ body:
   - type: textarea
     id: check
     attributes:
-      label: Output of npm run setup -- --check
+      label: Steps already tried
       render: text
   - type: textarea
     id: logs
