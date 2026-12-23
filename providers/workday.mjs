@@ -158,7 +158,9 @@ export function parseWorkdayResponse(json, companyName, board) {
     const several = /^(\d+)\s+locations?$/i.exec(text);
     const primary = pathLocation(path);
     const location = several ? (primary ? `${primary} and ${Number(several[1]) - 1} other location${Number(several[1]) - 1 === 1 ? '' : 's'}` : text) : text;
-    return { title, url, location, company: companyName };
+    // Workday ends a posting path with its requisition: /job/City/Title_JR-10293.
+    const requisition = url ? /_([A-Za-z]{0,6}-?\d[\w-]*)$/.exec(new URL(url).pathname)?.[1] : '';
+    return { title, url, location, company: companyName, ...(requisition ? { postingId: `workday:${board.host.split('.')[0]}:${requisition.toLowerCase()}`, requisitionId: requisition } : {}) };
   }).filter(job => job.title && job.url);
 }
 
@@ -175,7 +177,7 @@ export default {
 
   /**
    * @param {import('./_types.js').PortalEntry} entry
-   * @param {import('./_types.js').Context & { searchTerms?: string[], schedule?: typeof scheduleSearch, firstPageOnly?: boolean }} ctx
+   * @param {import('./_types.js').Context & { searchTerms?: string[], schedule?: typeof scheduleSearch, disclose?: (limit: { kind: string, message: string }) => void, firstPageOnly?: boolean }} ctx
    */
   async fetch(entry, ctx) {
     const board = workdayBoard(typeof entry.careers_url === 'string' ? entry.careers_url : '');
@@ -183,6 +185,7 @@ export default {
     assertWorkdayUrl(board.api);
     const terms = [...new Set((Array.isArray(ctx.searchTerms) ? ctx.searchTerms : []).map(t => String(t).trim().slice(0, 100)).filter(Boolean))].slice(0, WORKDAY_MAX_SEARCHES);
     const searches = terms.length ? terms : [''];
+    if (terms.length) ctx.disclose?.({ kind: 'search', message: 'Workday returned only roles matching your titles, not the whole board.' });
     const seen = new Set(), jobs = [];
     const schedule = ctx.schedule || scheduleSearch;
     let requests = 0;
@@ -197,10 +200,14 @@ export default {
         } catch (error) {
           const message = String(/** @type {any} */ (error)?.message || error);
           if ([404, 410, 422].includes(/** @type {any} */ (error)?.status) || /\bHTTP (404|410|422)\b/.test(message)) throw new Error(`workday: no career site "${board.site}" at ${board.host}. Copy the link from the company's Workday job list.`);
-          if (jobs.length && workdayRestriction(error)) return jobs;
+          if (jobs.length && workdayRestriction(error)) {
+            ctx.disclose?.({ kind: 'interrupted', message: 'Workday stopped the search part way, so some roles are missing. Check this board again later.' });
+            return jobs;
+          }
           throw error;
         }
         if (offset === 0 && Number.isFinite(json?.total)) total = json.total;
+        if (offset === 0 && total !== Infinity && total > WORKDAY_MAX_JOBS) ctx.disclose?.({ kind: 'cap', message: `Workday lists ${total} roles${searchText ? ` for “${searchText}”` : ''}; Plainhand read the first ${WORKDAY_MAX_JOBS}.` });
         const page = Array.isArray(json?.jobPostings) ? json.jobPostings.length : 0;
         for (const job of parseWorkdayResponse(json, entry.name, board)) if (!seen.has(job.url)) { seen.add(job.url); jobs.push(job); }
         if (ctx.firstPageOnly) return jobs;

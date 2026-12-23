@@ -1,27 +1,20 @@
 // A company's own careers page as a job source (https://company.com/careers).
 //
-// Checking one is read-only and runs in three steps:
+// Checking one is read-only and runs in two steps:
 //   A. Fetch the page (GET, HTTPS, public hosts only, every redirect re-checked, byte
 //      and time caps). If it embeds or links a supported board (Greenhouse, Lever,
 //      Ashby, Workable, SmartRecruiters, Recruitee, Workday), read that board instead.
 //   B. Otherwise read the postings on the page itself: JSON-LD JobPosting data, then
 //      links that look like single postings, skipping navigation and footer links.
-//   C. When the page builds its job list with JavaScript and steps A and B found
-//      nothing, render it once in a guarded browser (writes blocked, public hosts
-//      only) and run A and B again on the result. Hosted mode skips this step.
+// A list built by scripts is not read: the message says so and points to the extension.
 // Nothing is clicked, typed or submitted, and bot challenges are never touched: a page
 // behind one gets a plain explanation instead.
-import https from 'node:https';
-import { lookup as dnsLookup } from 'node:dns';
-import { Readable } from 'node:stream';
-import { chromium } from 'playwright';
-import { privateHost, privateAddress, isBoardUrl, boardProvider, boardUrl, guardBrowser, portalRoot, jobUrl } from './jobs.mjs';
+import { privateHost, isBoardUrl, jobUrl, siteRoot, pinnedFetch } from '../net/public-web.mjs';
+import { boardProvider, boardUrl } from './boards.mjs';
 
-export const CAREERS_LIMIT = 100;
 export const PAGE_BYTES = 4 * 1024 * 1024;
 export const MAX_REDIRECTS = 4;
 const PAGE_TIMEOUT_MS = 15000;
-const RENDER_TIMEOUT_MS = 20000;
 
 export const BLOCKED_SOURCE = 'Plainhand does not read job boards such as LinkedIn, Indeed or Glassdoor. Paste the company’s own careers page (for example https://company.com/careers) or its Greenhouse, Lever, Ashby, Workable, SmartRecruiters, Recruitee or Workday board instead.';
 const pageError = (message, extra = {}) => Object.assign(new Error(message), extra);
@@ -60,37 +53,6 @@ async function assertPublic(href) {
   if (url.username || url.password || url.port) throw pageError('The careers page redirected to an address with sign-in details or a custom port, so Plainhand stopped.');
   if (isBoardUrl(href)) throw pageError(`The careers page sent Plainhand to ${url.hostname.replace(/^www\./, '')}, a job board it does not read. Paste the company’s own careers page or board link instead.`);
   if (await privateHost(url.hostname)) throw pageError('The careers page redirected to a private network address, so Plainhand stopped.');
-}
-
-// Resolves the name once and connects only to the addresses that passed the check, so
-// a name cannot look public to privateHost and then resolve to a private address when
-// the connection is made (DNS rebinding).
-export function publicLookup(hostname, options, callback) {
-  if (typeof options === 'function') { callback = options; options = {}; }
-  dnsLookup(hostname, { ...options, all: true }, (error, addresses) => {
-    if (error) return callback(error);
-    if (!addresses.length || addresses.some(entry => privateAddress(entry.address))) return callback(Object.assign(new Error(`${hostname} resolves to a private network address.`), { code: 'EPRIVATE' }));
-    if (options.all) return callback(null, addresses);
-    return callback(null, addresses[0].address, addresses[0].family);
-  });
-}
-const NULL_BODY = new Set([101, 103, 204, 205, 304]);
-// HTTPS through publicLookup, returned as a fetch Response. Redirects are not followed
-// (callers check each hop) and no compression is requested. GET by default; board
-// discovery also sends Workday's one JSON search POST through it.
-export function pinnedFetch(target, { headers = {}, signal, method = 'GET', body } = {}) {
-  return new Promise((resolve, reject) => {
-    const payload = body == null ? null : Buffer.from(String(body));
-    const request = https.request(target, { method, headers: payload ? { ...headers, 'content-length': String(payload.length) } : headers, signal, lookup: publicLookup }, res => {
-      const responseHeaders = new Headers();
-      for (const [key, value] of Object.entries(res.headers)) for (const item of [].concat(value ?? [])) responseHeaders.append(key, String(item));
-      const status = res.statusCode >= 200 && res.statusCode <= 599 ? res.statusCode : 502;
-      if (NULL_BODY.has(status)) { res.resume(); return resolve(new Response(null, { status, headers: responseHeaders })); }
-      resolve(new Response(Readable.toWeb(res), { status, headers: responseHeaders }));
-    });
-    request.on('error', reject);
-    request.end(payload || undefined);
-  });
 }
 
 async function readCapped(response, maxBytes) {
@@ -246,7 +208,7 @@ const NOT_TITLE = /^(about( us)?|privacy( policy)?|terms( of (service|use))?|coo
 const ACRONYMS = new Set(['ai', 'ml', 'qa', 'ux', 'ui', 'it', 'hr', 'sre', 'api', 'gtm', 'cto', 'cfo', 'ceo', 'vp', 'emea', 'apac', 'amer', 'us', 'uk', 'eu', 'smb', 'saas', 'llm', 'ios', 'seo', 'bi', 'sql', 'sdr', 'bdr', 'pr', 'gpu', 'nyc', 'sf']);
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-function sameSite(a, b) { try { return portalRoot(a) === portalRoot(b); } catch { return false; } }
+function sameSite(a, b) { try { return siteRoot(a) === siteRoot(b); } catch { return false; } }
 // Whether a link is one posting: a known applicant-tracking posting, a ?gh_jid= link, or
 // a same-site path with a posting-like last segment below /jobs, /careers and the like.
 export function postingLink(href, pageUrl) {
@@ -405,68 +367,24 @@ export function botWall(html, status = 200) {
   return null;
 }
 
-// ── Step C: read-only render for script-built job lists ─────────────────────
-export async function renderPage(target, { launch = options => chromium.launch(options), timeoutMs = RENDER_TIMEOUT_MS, maxBytes = PAGE_BYTES } = {}) {
-  let browser;
-  const requests = [];
-  try {
-    browser = await launch({ headless: true, timeout: 10000 });
-    const context = await browser.newContext({ serviceWorkers: 'block', acceptDownloads: false });
-    await guardBrowser(context, portalRoot(target));
-    context.on?.('request', request => { if (requests.length < 500) requests.push(request.url()); });
-    const page = await context.newPage();
-    page.setDefaultTimeout?.(timeoutMs);
-    const response = await page.goto(target, { waitUntil: 'domcontentloaded', timeout: timeoutMs });
-    await assertPublic(page.url());
-    // Job lists usually arrive with the first data requests; wait for quiet, briefly.
-    await page.waitForLoadState('networkidle', { timeout: Math.min(8000, timeoutMs) }).catch(() => {});
-    const frames = (page.frames?.() || []).map(frame => frame.url()).filter(u => /^https:/.test(u));
-    const html = String(await page.content()).slice(0, maxBytes);
-    return { url: page.url(), status: response?.status?.() ?? 200, html, extra: [...requests, ...frames].join('\n') };
-  } finally {
-    await browser?.close().catch(() => {});
-  }
-}
-
-function filterJobs(jobs, filter, location) {
-  const terms = String(filter || '').toLowerCase().split(/[,\n]/).map(s => s.trim()).filter(Boolean);
-  const place = String(location || '').toLowerCase();
-  return jobs.filter(j => j.url && (!terms.length || terms.some(t => j.title.toLowerCase().includes(t))) && (!place || String(j.location || '').toLowerCase().includes(place))).slice(0, CAREERS_LIMIT);
-}
-
-// A careers-page source checked the way a board is: jobs for discovery, or an Error
-// whose message tells the candidate what to do next.
-export async function careersPageJobs(source, filter = '', location = '', { fetcher = pinnedFetch, render = true, launch, renderer = renderPage, discoverBoard } = {}) {
+// A careers-page source, read the way a board is. Returns every posting found; matching
+// and its limits belong to discover().
+export async function careersPageJobs(source, { fetcher = pinnedFetch, discoverBoard } = {}) {
   const url = careersPageUrl(source.url);
   const name = String(source.name || '');
   const page = await fetchPage(url, { fetcher });
-  const viaBoard = async text => {
-    if (!discoverBoard) return null;
-    for (const board of detectBoards(text, name).slice(0, 2)) {
-      try { return await discoverBoard(board); } catch {}
-    }
-    return null;
-  };
-  const fromBoard = await viaBoard(page.html);
-  if (fromBoard) return filterJobs(fromBoard, filter, location);
-  let jobs = pageJobs(page.html, page.url, name);
-  if (jobs.length) return filterJobs(jobs, filter, location);
-  const wall = botWall(page.html, page.status);
-  if (wall) throw pageError(wall, { wall: true });
-  let rendered = null;
-  if (render) {
-    try { rendered = await renderer(page.url, { launch }); } catch { rendered = null; }
-    if (rendered) {
-      const renderedBoard = await viaBoard(rendered.html + '\n' + rendered.extra);
-      if (renderedBoard) return filterJobs(renderedBoard, filter, location);
-      jobs = pageJobs(rendered.html, rendered.url, name);
-      if (jobs.length) return filterJobs(jobs, filter, location);
-      const renderedWall = botWall(rendered.html, rendered.status);
-      if (renderedWall) throw pageError(renderedWall, { wall: true });
+  if (discoverBoard) {
+    for (const board of detectBoards(page.html, name).slice(0, 2)) {
+      try { return await discoverBoard(board); } catch { /* try the next board, then the page itself */ }
     }
   }
+  const jobs = pageJobs(page.html, page.url, name);
+  if (jobs.length) {
+    // A page is whatever the site chose to show; it is never proof of the full list.
+    return { jobs, limits: [{ kind: 'page', message: page.truncated ? 'The careers page was larger than Plainhand reads, so later roles may be missing.' : 'Read from one web page. Roles on later pages or behind filters are not included.' }] };
+  }
+  const wall = botWall(page.html, page.status);
+  if (wall) throw pageError(wall, { wall: true });
   const host = new URL(page.url).hostname.replace(/^www\./, '');
-  throw pageError(render
-    ? `Plainhand read ${host} but found no job postings on it. The page may load its jobs in a way Plainhand cannot read, or have no openings right now. Add roles you find there with Add a job, or follow the company’s Greenhouse, Lever or Ashby board if it has one.`
-    : `Plainhand read ${host} but found no job postings in the page itself. Its list may be built by scripts, which the hosted app does not run. Add roles you find there with Add a job, check it from Plainhand on your computer, or follow the company’s Greenhouse, Lever or Ashby board if it has one.`, { empty: true });
+  throw pageError(`Plainhand read ${host} but found no roles in the page itself. Its list may be built by scripts. Save roles you find there with the browser extension, or follow the company’s Greenhouse, Lever or Ashby board if it has one.`, { empty: true });
 }

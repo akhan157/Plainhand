@@ -59,7 +59,10 @@ export default {
           title: j.title.trim(),
           url: j.jobUrl,
           company: entry.name,
-          location: j.location || '',
+          location: [j.location, ...(Array.isArray(j.secondaryLocations) ? j.secondaryLocations.map(l => l?.location) : []), j.isRemote ? 'Remote' : ''].filter((v, i, all) => typeof v === 'string' && v && all.indexOf(v) === i).join('; '),
+          ...(j.id ? { postingId: `ashby:${String(j.id).toLowerCase()}` } : {}),
+          ...(j.publishedAt ? { postedAt: j.publishedAt } : {}),
+          ...(typeof j.descriptionPlain === 'string' ? { description: j.descriptionPlain.slice(0, 40000) } : {}),
         }));
       } catch (e) {
         lastErr = e;

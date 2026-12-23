@@ -74,6 +74,9 @@ export default {
       url: j.absolute_url,
       company: entry.name,
       location: j.location?.name || '',
+      ...(j.id ? { postingId: `greenhouse:${j.id}` } : {}),
+      ...(j.requisition_id ? { requisitionId: String(j.requisition_id) } : {}),
+      ...(j.first_published || j.updated_at ? { postedAt: j.first_published || j.updated_at } : {}),
     }));
   },
 };

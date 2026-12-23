@@ -73,6 +73,7 @@ export default {
       // Paging follows the raw page size, so postings left out for a missing URL
       // never end the scan early.
       if (items < SR_PAGE_SIZE) break;  // last page (short or empty)
+      if (page === SR_MAX_PAGES - 1) ctx.disclose?.({ kind: 'cap', message: `Plainhand reads the first ${SR_MAX_PAGES * SR_PAGE_SIZE} roles on this board.` });
     }
     return all;
   },
@@ -129,6 +130,6 @@ export function parseSmartRecruitersResponse(json, companyName, companySlug = ''
         url = `https://jobs.smartrecruiters.com/${slug}/${encodeURIComponent(String(j.id))}-${slugified}`;
       }
     }
-    return { title: j.name || '', url, location, company: companyName };
+    return { title: j.name || '', url, location, company: companyName, ...(j.id ? { postingId: `smartrecruiters:${j.id}` } : {}), ...(j.refNumber ? { requisitionId: String(j.refNumber) } : {}), ...(j.releasedDate ? { postedAt: j.releasedDate } : {}) };
   }).filter(job => job.title && job.url);
 }

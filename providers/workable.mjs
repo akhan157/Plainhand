@@ -101,7 +101,8 @@ export function parseWorkableMarkdown(text, companyName) {
       continue;
     }
 
-    jobs.push({ title, url, location, company: companyName });
+    const id = new URL(url).pathname.match(/\/j\/([^/]+)/)?.[1];
+    jobs.push({ title, url, location, company: companyName, ...(id ? { postingId: `workable:${id.toLowerCase()}` } : {}) });
   }
   return jobs;
 }

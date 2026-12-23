@@ -1,7 +1,6 @@
-// Byte stores behind Workspace. Paths are always workspace-relative and use "/".
-// FileStorage is the local app (a folder on the candidate's computer); MemoryStorage is
-// for tests; PostgresStorage (plainhand/cloud/postgres-storage.mjs) is the hosted version,
-// one row per file per user. Every store gets the same normalized, traversal-free path.
+// Byte stores behind the workspace. Paths are always workspace-relative and use "/".
+// FileStorage is the desktop app (a folder on the candidate's computer); MemoryStorage is
+// for tests. Both refuse any path that would leave the workspace.
 import { mkdir, readFile, writeFile, rename, lstat, readdir, rm } from 'node:fs/promises';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -34,7 +33,6 @@ async function renameWithRetry(from, to) {
 
 export class FileStorage {
   constructor(root) { this.root = path.resolve(root); this.local = true; }
-  // Absolute path for local-only code (browser uploads, lib/ modules that take a root).
   async resolve(relative) {
     const full = path.resolve(this.root, ...normalizePath(relative).split('/'));
     if (!full.startsWith(this.root + path.sep)) throw new StorageError('Path outside workspace.');

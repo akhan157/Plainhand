@@ -23,6 +23,9 @@ function isJobUrl(value) {
   try { return ['https:', 'http:'].includes(new URL(value).protocol); } catch { return false; }
 }
 
+const strip = html => String(html || '').replace(/<\/(?:li|p|div|h\d)>|<br\s*\/?>/gi, '\n').replace(/<[^>]*>/g, '').replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&');
+const leverText = j => [j.descriptionPlain, ...(Array.isArray(j.lists) ? j.lists.map(l => `${l?.text || ''}\n${strip(l?.content)}`) : []), j.additionalPlain].filter(Boolean).join('\n\n').slice(0, 40000);
+
 /** @type {Provider} */
 export default {
   id: 'lever',
@@ -42,6 +45,9 @@ export default {
       url: j.hostedUrl,
       company: entry.name,
       location: j.categories?.location || '',
+      ...(j.id ? { postingId: `lever:${String(j.id).toLowerCase()}` } : {}),
+      ...(Number.isFinite(j.createdAt) ? { postedAt: new Date(j.createdAt).toISOString() } : {}),
+      ...(typeof j.descriptionPlain === 'string' ? { description: leverText(j) } : {}),
     }));
   },
 };

@@ -105,6 +105,8 @@ export function parseRecruiteeResponse(json, companyName) {
       url,
       location,
       company: companyName,
+      ...(j.id ? { postingId: `recruitee:${j.id}` } : {}),
+      ...(j.published_at ? { postedAt: j.published_at } : {}),
     };
   }).filter(job => job.title && job.url);
 }
