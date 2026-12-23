@@ -1,12 +1,5 @@
-// Sign in with ChatGPT: the agent that calls OpenAI's Responses API with the
-// candidate's ChatGPT plan token, and the encrypted store for those tokens.
-// Shared by the local app (plainhand/chatgpt-local.mjs) and hosted Plainhand.
-// Follows OpenAI's open-source token-sharing preview rules:
-// https://developers.openai.com/siwc/token-sharing-open-source
-// Tokens are never logged, never put in URLs and never returned to a browser.
-import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
-import { AGENT_PREAMBLE, agentTask, parseAgentJson, sayStream } from '../agents.mjs';
-
+// ChatGPT plan calls for "Sign in with ChatGPT": a token store that refreshes itself, and a
+// streaming Responses request. Tokens live in the keychain-backed secret store only.
 export const CHATGPT_ISSUER = 'https://auth.openai.com';
 export const CHATGPT_AUTHORIZE_URL = 'https://auth.openai.com/api/accounts/authorize';
 export const CHATGPT_TOKEN_URL = 'https://auth.openai.com/api/accounts/oauth/token';
@@ -27,14 +20,13 @@ export const CHATGPT_MODEL_FROM_LISTING = true;
 // (OpenAI documents subscription_sharing_usage_limit_exceeded as a 429).
 export const CHATGPT_TREAT_429_AS_PLAN_LIMIT = true;
 
-export const TOKEN_FILE = 'data/plainhand/chatgpt-token.json';
 export const PLAN_LIMIT_MESSAGE = 'Your ChatGPT plan limit for Plainhand is reached. Try again after it resets, or raise the limit in ChatGPT settings.';
 export const SIGN_IN_AGAIN_MESSAGE = 'Sign in with ChatGPT again.';
-export const NOT_SIGNED_IN_MESSAGE = 'Sign in with ChatGPT on the Connections page first.';
+export const NOT_SIGNED_IN_MESSAGE = 'Sign in with ChatGPT in Settings first.';
 const BUSY_MESSAGE = 'ChatGPT is busy right now. Your work is saved; try again in a few minutes.';
 const UNREACHABLE_MESSAGE = 'Plainhand could not reach ChatGPT. Check your internet connection and try again.';
-const NOT_ELIGIBLE_MESSAGE = 'Your ChatGPT plan cannot be used in other apps. ChatGPT Plus and Pro can; or connect another AI on the Connections page.';
-const REJECTED_MESSAGE = 'ChatGPT did not accept this request. Try again, or choose another AI on the Connections page.';
+const NOT_ELIGIBLE_MESSAGE = 'Your ChatGPT plan cannot be used in other apps. ChatGPT Plus and Pro can; or connect another AI in Settings.';
+const REJECTED_MESSAGE = 'ChatGPT did not accept this request. Try again, or choose another AI in Settings.';
 const FAILED_MESSAGE = 'ChatGPT could not finish this request. Try again.';
 const INCOMPLETE_MESSAGE = 'ChatGPT stopped before finishing. Try again.';
 
@@ -49,7 +41,7 @@ function planError(message, code) { const error = new Error(message); if (code) 
 // One deadline per call. Every await that touches the network (token refresh, model
 // listing, the request, every body read and every stream chunk) gives up when the
 // caller stops the task or the deadline passes, so a hung refresh never holds the
-// workspace lock and Stop is never ignored.
+// token lock and Stop is never ignored.
 export const CHATGPT_REQUEST_TIMEOUT_MS = 180000;
 export const CHATGPT_REFRESH_TIMEOUT_MS = 30000;
 const TIMEOUT_MESSAGE = 'ChatGPT did not answer in time. Your work is saved; try again.';
@@ -91,44 +83,16 @@ export function chatgptErrorMessage(code, status) {
 
 // --- Token store -----------------------------------------------------------
 
-function keyBytes(key) {
-  const bytes = Buffer.isBuffer(key) ? key : typeof key === 'string' && /^[0-9a-f]{64}$/i.test(key) ? Buffer.from(key, 'hex') : typeof key === 'string' ? Buffer.from(key, 'base64') : null;
-  if (!bytes || bytes.length !== 32) throw new Error('The token key must be 32 bytes.');
-  return bytes;
-}
-const AAD = Buffer.from('plainhand:chatgpt-token:v1');
-export function encryptRecord(record, key) {
-  const iv = randomBytes(12), cipher = createCipheriv('aes-256-gcm', keyBytes(key), iv);
-  cipher.setAAD(AAD);
-  const data = Buffer.concat([cipher.update(JSON.stringify(record), 'utf8'), cipher.final()]);
-  return { version: 1, iv: iv.toString('base64'), tag: cipher.getAuthTag().toString('base64'), data: data.toString('base64') };
-}
-export function decryptRecord(sealed, key) {
-  try {
-    if (sealed?.version !== 1) throw new Error();
-    const decipher = createDecipheriv('aes-256-gcm', keyBytes(key), Buffer.from(sealed.iv, 'base64'));
-    decipher.setAAD(AAD); decipher.setAuthTag(Buffer.from(sealed.tag, 'base64'));
-    return JSON.parse(Buffer.concat([decipher.update(Buffer.from(sealed.data, 'base64')), decipher.final()]).toString('utf8'));
-  } catch { throw planError(SIGN_IN_AGAIN_MESSAGE, 'token_unreadable'); }
-}
-
-// One chain per workspace serializes refreshes in this process; a shared store
-// (hosted Postgres) also takes its per-candidate lock across server instances.
-const chains = new WeakMap();
-function locked(workspace, fn) {
-  const run = () => workspace.storage?.exclusive ? workspace.storage.exclusive(fn) : fn();
-  const operation = (chains.get(workspace) || Promise.resolve()).then(run);
-  chains.set(workspace, operation.catch(() => {}));
-  return operation;
-}
-
-export function createTokenStore({ workspace, key, fetchImpl = globalThis.fetch, now = Date.now, file = TOKEN_FILE, refreshTimeout = CHATGPT_REFRESH_TIMEOUT_MS }) {
-  keyBytes(key);
-  const read = async () => { const raw = await workspace.read(file, ''); return raw ? decryptRecord(JSON.parse(raw), key) : null; };
-  const write = record => workspace.write(file, JSON.stringify(encryptRecord(record, key)) + '\n');
+// `secrets` is the keychain-backed store. One chain serializes refreshes.
+export const TOKEN_SECRET = 'chatgpt-session';
+export function createTokenStore({ secrets, fetchImpl = globalThis.fetch, now = Date.now, refreshTimeout = CHATGPT_REFRESH_TIMEOUT_MS }) {
+  const read = () => secrets.get(TOKEN_SECRET);
+  const write = record => secrets.set(TOKEN_SECRET, record);
+  let chain = Promise.resolve();
+  const locked = fn => { const run = chain.then(fn); chain = run.catch(() => {}); return run; };
   async function refresh(record, caller) {
     if (!record.refreshToken || !record.clientId) throw planError(SIGN_IN_AGAIN_MESSAGE, 'no_refresh_token');
-    // Bounded even when the caller has no deadline: the workspace lock is held meanwhile.
+    // Bounded even when the caller has no deadline: other calls wait for this refresh.
     const cap = deadline(refreshTimeout);
     try { return await refreshWithin(record, caller, combineSignals(caller, cap.signal)); } finally { cap.clear(); }
   }
@@ -142,8 +106,8 @@ export function createTokenStore({ workspace, key, fetchImpl = globalThis.fetch,
       // A refresh token OpenAI says is unusable means the session is over; temporary
       // failures keep the credentials so a later retry can still refresh.
       const code = typeof body.error === 'string' ? body.error : body.error?.code;
-      if (TERMINAL_REFRESH_CODES.has(code) || response.status === 401) { await workspace.remove(file); throw planError(SIGN_IN_AGAIN_MESSAGE, code || 'refresh_failed'); }
-      if (code === 'invalid_client') { await workspace.remove(file); throw planError(SIGN_IN_AGAIN_MESSAGE, code); }
+      if (TERMINAL_REFRESH_CODES.has(code) || response.status === 401) { await secrets.remove(TOKEN_SECRET); throw planError(SIGN_IN_AGAIN_MESSAGE, code || 'refresh_failed'); }
+      if (code === 'invalid_client') { await secrets.remove(TOKEN_SECRET); throw planError(SIGN_IN_AGAIN_MESSAGE, code); }
       throw planError(response.status >= 500 ? BUSY_MESSAGE : FAILED_MESSAGE, code || 'refresh_failed');
     }
     // The access token, expiry, scopes and rotating refresh token are replaced together.
@@ -156,13 +120,13 @@ export function createTokenStore({ workspace, key, fetchImpl = globalThis.fetch,
     // display, { clientId, idToken, scopes, email, subject, hostId }.
     async save(record) {
       if (typeof record?.accessToken !== 'string' || !Number.isFinite(record.expiresAt)) throw new Error('Invalid ChatGPT sign-in.');
-      await locked(workspace, () => write({ ...record, savedAt: now() }));
+      await locked(() => write({ ...record, savedAt: now() }));
     },
     // A fresh access token, refreshing when under five minutes are left (or when forced after a 401).
     // A caller's signal also stops the wait for another call's refresh.
     async get({ forceRefresh = false, signal } = {}) {
       if (signal?.aborted) throw abortError(signal);
-      return abortable(locked(workspace, async () => {
+      return abortable(locked(async () => {
         if (signal?.aborted) throw abortError(signal);
         const record = await read();
         if (!record) throw planError(NOT_SIGNED_IN_MESSAGE, 'not_signed_in');
@@ -179,7 +143,7 @@ export function createTokenStore({ workspace, key, fetchImpl = globalThis.fetch,
     async revocation() {
       try { const record = await read(); return record?.refreshToken && record.clientId ? { clientId: record.clientId, refreshToken: record.refreshToken } : null; } catch { return null; }
     },
-    async clear() { await locked(workspace, () => workspace.remove(file)); },
+    async clear() { await locked(() => secrets.remove(TOKEN_SECRET)); },
   };
 }
 
@@ -187,7 +151,7 @@ export function createTokenStore({ workspace, key, fetchImpl = globalThis.fetch,
 
 // Server-sent events from a fetch body: yields { event, data } with data parsed as JSON.
 // Malformed blocks are skipped; the completed response is the authority for the text.
-async function* sseEvents(body, signal, caller) {
+export async function* sseEvents(body, signal, caller) {
   const decoder = new TextDecoder();
   let buffer = '';
   const parse = block => {
@@ -273,14 +237,15 @@ export function createChatgptAgent({ tokens, fetchImpl = globalThis.fetch, model
     return (listedModel = name);
   }
 
-  return async function chatgptAgent(provider, instruction, data, { signal: caller, onUsage, onText, timeout = defaultTimeout } = {}) {
+  // One request in, one completed reply out: { text, usage, model }.
+  return async function complete({ system, user, signal: caller, timeout = defaultTimeout }) {
     let usage = emptyUsage();
     const cap = deadline(timeout);
     const signal = combineSignals(caller, cap.signal);
     try {
       if (signal?.aborted) throw abortError(caller);
       // Every call carries its full context: no stored conversation, no previous_response_id.
-      const body = { model: null, instructions: AGENT_PREAMBLE, input: [{ role: 'user', content: agentTask(instruction, data) }], store: false, stream: true };
+      const body = { model: null, instructions: system, input: [{ role: 'user', content: user }], store: false, stream: true };
       let response;
       for (let attempt = 0; attempt < 2; attempt++) {
         const accessToken = await abortable(tokens.get({ ...(attempt ? { forceRefresh: true } : {}), ...(signal ? { signal } : {}) }), signal, caller);
@@ -299,8 +264,7 @@ export function createChatgptAgent({ tokens, fetchImpl = globalThis.fetch, model
         const code = typeof error?.error?.code === 'string' ? error.error.code : null;
         throw planError(chatgptErrorMessage(code, response.status), code || `http_${response.status}`);
       }
-      const say = typeof onText === 'function' ? sayStream(onText) : null;
-      let streamed = '', completed = null;
+      let completed = null;
       const parts = new Map();
       try {
         for await (const { event, data: payload } of sseEvents(response.body, signal, caller)) {
@@ -310,8 +274,6 @@ export function createChatgptAgent({ tokens, fetchImpl = globalThis.fetch, model
             const part = parts.get(key) || { output, content, text: '', done: false };
             if (!part.done) part.text += payload.delta;
             parts.set(key, part);
-            streamed += payload.delta;
-            say?.(payload.delta);
           } else if (event === 'response.output_text.done' && typeof payload.text === 'string') {
             parts.set(key, { output, content, text: payload.text, done: true });
           } else if (event === 'response.completed') {
@@ -333,11 +295,10 @@ export function createChatgptAgent({ tokens, fetchImpl = globalThis.fetch, model
       // chunk never shortens the answer. Without it, the final part texts, then deltas.
       const text = completedText(completed) || [...parts.values()]
         .sort((a, b) => a.output - b.output || a.content - b.content).map(part => part.text).join('');
-      if (text.startsWith(streamed)) say?.(text.slice(streamed.length));
-      return parseAgentJson(text);
+      return { text, usage: { input: usage.inputTokens, output: usage.outputTokens, cached: usage.cacheReadTokens }, model: usage.models[0] || body.model };
     } catch (error) {
       if (signal?.aborted) throw abortError(caller);
       throw error;
-    } finally { cap.clear(); try { Promise.resolve(onUsage?.(usage)).catch(() => {}); } catch { /* metering never replaces the outcome */ } }
+    } finally { cap.clear(); }
   };
 }

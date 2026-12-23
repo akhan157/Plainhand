@@ -2,17 +2,16 @@
 // open-source flow: dynamic client registration, a persisted opaque host id,
 // PKCE (S256), state and nonce, a one-shot loopback callback on 127.0.0.1,
 // ID-token validation against OpenAI's published keys, and a check that plan
-// usage was granted before any model call. Tokens are encrypted with a key kept
-// at data/plainhand/secret.key (owner-only) and never leave this process.
+// usage was granted before any model call. Tokens are sealed by the system keychain
+// and never leave this process.
 import http from 'node:http';
 import { createHash, createPublicKey, randomBytes, randomUUID, timingSafeEqual, verify as verifySignature } from 'node:crypto';
 import {
   CHATGPT_AUTHORIZE_URL, CHATGPT_TOKEN_URL, CHATGPT_OPENID_CONFIGURATION_URL, CHATGPT_RESOURCE, CHATGPT_SCOPES, CHATGPT_PLAN_SCOPE,
   CHATGPT_DYNAMIC_CLIENT_ID, CHATGPT_ISSUER, createTokenStore, createChatgptAgent,
-} from './cloud/chatgpt-agent.mjs';
+} from './chatgpt-agent.mjs';
 
-export const SECRET_KEY_FILE = 'data/plainhand/secret.key';
-export const CLIENT_FILE = 'data/plainhand/chatgpt-client.json';
+const CLIENT_SECRET = 'chatgpt-client';
 export const CHATGPT_CALLBACK_PORT = 1455;
 export const CHATGPT_CALLBACK_PATH = '/auth/callback';
 // The app's name shown on OpenAI's consent screen (sent only on first registration).
@@ -26,15 +25,6 @@ const base64url = buffer => Buffer.from(buffer).toString('base64url');
 export const pkceChallenge = verifier => base64url(createHash('sha256').update(verifier).digest());
 const sameText = (a, b) => typeof a === 'string' && typeof b === 'string' && a.length === b.length && timingSafeEqual(Buffer.from(a), Buffer.from(b));
 const scopeList = value => String(value || '').split(/\s+/).filter(Boolean);
-
-// The 32-byte key for the token store, created once per workspace.
-export async function workspaceSecretKey(workspace) {
-  const existing = (await workspace.read(SECRET_KEY_FILE, '')).trim();
-  if (/^[0-9a-f]{64}$/.test(existing)) return Buffer.from(existing, 'hex');
-  const key = randomBytes(32);
-  await workspace.write(SECRET_KEY_FILE, key.toString('hex') + '\n'); // FileStorage writes 0600
-  return key;
-}
 
 // Verifies an RS256/ES256 JWT against a JWKS. Returns the payload or throws.
 export function verifyIdToken(idToken, jwks, { issuer, audience, nonce, now = Date.now() }) {
@@ -58,14 +48,14 @@ export function verifyIdToken(idToken, jwks, { issuer, audience, nonce, now = Da
 
 const page = (title, text) => `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${title}</title><body style="font:16px system-ui,sans-serif;max-width:32rem;margin:4rem auto;padding:0 1rem;color:#222;background:#fff"><h1 style="font-size:1.4rem">${title}</h1><p>${text}</p></body>`;
 
-export function createLocalChatgpt({ workspace, fetchImpl = globalThis.fetch, port = CHATGPT_CALLBACK_PORT, now = Date.now } = {}) {
+export function createChatgptLogin({ secrets, fetchImpl = globalThis.fetch, port = CHATGPT_CALLBACK_PORT, now = Date.now } = {}) {
   let store = null, agent = null, attempt = null, last = null;
   async function tokens() {
-    store ||= createTokenStore({ workspace, key: await workspaceSecretKey(workspace), fetchImpl, now });
+    store ||= createTokenStore({ secrets, fetchImpl, now });
     return store;
   }
-  const readClient = async () => { try { return JSON.parse(await workspace.read(CLIENT_FILE, '') || 'null') || {}; } catch { return {}; } };
-  const writeClient = client => workspace.write(CLIENT_FILE, JSON.stringify(client, null, 2) + '\n');
+  const readClient = async () => await secrets.get(CLIENT_SECRET) || {};
+  const writeClient = client => secrets.set(CLIENT_SECRET, client);
   let discovery = null;
   async function openid() {
     if (discovery) return discovery;
@@ -195,10 +185,7 @@ export function createLocalChatgpt({ workspace, fetchImpl = globalThis.fetch, po
       last = null;
       return { status: 'signed-out', message: confirmed ? 'Signed out of ChatGPT.' : 'Signed out on this computer. OpenAI did not confirm it, so you can also disconnect Plainhand in ChatGPT settings.' };
     },
-    // The agent for executeAgent's 'chatgpt' provider.
-    agent(provider, instruction, data, options) {
-      return (async () => { agent ||= createChatgptAgent({ tokens: await tokens(), fetchImpl }); return agent(provider, instruction, data, options); })();
-    },
+    async complete(request) { agent ||= createChatgptAgent({ tokens: await tokens(), fetchImpl }); return agent(request); },
     close: stopAttempt,
   };
 }

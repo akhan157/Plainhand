@@ -1,15 +1,6 @@
-// Reads a PDF's text and layout with pdfjs-dist, which is a normal npm dependency, so it
-// works on every computer. Poppler's pdftotext stays the first choice where it is
-// installed (its output is what the checks were calibrated on); these functions are the
-// fallback for the many Mac and Windows computers that do not have it.
-//
-// The pdfjs setup follows plainhand/cloud/resume-import.mjs (Node fake worker, no eval,
-// no system fonts).
-import { mkdtemp, writeFile, rm } from 'node:fs/promises';
-import path from 'node:path';
-import { tmpdir } from 'node:os';
-import { runProcess } from './agents.mjs';
-
+// Reads a PDF's text and layout with pdfjs-dist, on this computer, with no other program
+// installed. Used to import a resume, to read its format, and to check every PDF that
+// Plainhand itself renders (page count, overflow, and whether the text can be parsed).
 const PASTE = 'Paste your resume text instead.';
 const TIMEOUT_MS = 15000;
 
@@ -30,7 +21,7 @@ async function loadPdfjs() {
     pdfjs = mod;
     return pdfjs;
   } catch {
-    throw new PdfReadError('PDFJS_UNAVAILABLE', 'The built-in PDF reader is not installed. Run npm install, then try again.');
+    throw new PdfReadError('PDFJS_UNAVAILABLE', 'The built-in PDF reader is not installed. Reinstall Plainhand, then try again.');
   }
 }
 
@@ -298,34 +289,7 @@ export async function pdfjsLayout(bytes, options = {}) {
   return pagesToLayout(await readPdfPages(bytes, { readLimit: 12, ...options }));
 }
 
-// Reading a PDF's text: pdftotext when it is installed and works, the built-in pdfjs
-// reader otherwise. Any pdftotext failure (not installed, or a build that exits with an
-// error, such as the code 99 some Git for Windows copies give) falls back to pdfjs, so a
-// person is never stopped by a tool they did not know they had.
-// `layout` keeps physical columns (-layout), as the resume importer wants.
-// `columns` (the importer) first looks for a sidebar or two-column page: pdftotext's
-// -layout puts such a page's columns side by side on every line, so a page with columns
-// is read by pdfjs, one column at a time.
-export async function extractText(bytes, { layout = false, columns = false, runner = runProcess, pdfjs: viaPdfjs = pdfjsText, maxPages = 50 } = {}) {
-  if (columns) {
-    try {
-      const pages = await readPdfPages(bytes, { maxPages });
-      if (pageColumns(pages) > 1) return { text: pagesToText(pages), engine: 'pdfjs', columns: pageColumns(pages) };
-    } catch (error) {
-      // A password or page limit is the same answer either way; anything else is retried below.
-      if (['PASSWORD', 'TOO_MANY_PAGES'].includes(error?.code)) throw error;
-    }
-  }
-  const dir = await mkdtemp(path.join(tmpdir(), 'plainhand-pdf-'));
-  try {
-    const file = path.join(dir, 'resume.pdf');
-    await writeFile(file, bytes, { mode: 0o600 });
-    try {
-      const args = layout ? ['-layout', '-enc', 'UTF-8', file, '-'] : ['-enc', 'UTF-8', file, '-'];
-      return { text: (await runner('pdftotext', args, { timeout: TIMEOUT_MS })).stdout, engine: 'pdftotext' };
-    } catch (error) {
-      if (error?.name === 'AbortError') throw error;
-    }
-    return { text: await viaPdfjs(bytes, { maxPages }), engine: 'pdfjs' };
-  } finally { await rm(dir, { recursive: true, force: true }); }
+// Printed lines on each page: what the page meter counts as overflow after page 1.
+export function linesPerPage(pages) {
+  return pages.map(page => pageRows(page).length);
 }
