@@ -1,6 +1,7 @@
 // Runs inside the smoke app: a made-up candidate edits a resume that overflows, fits it to
 // one page, saves and approves. Everything goes through the window, the way a person would.
 const assert = require('node:assert/strict');
+const crypto = require('node:crypto');
 const fs = require('node:fs/promises');
 const path = require('node:path');
 
@@ -83,4 +84,19 @@ module.exports = async ({ main, connection, log }) => {
 
   for (const page of ['jobs', `job/${jobId}`, 'discover', 'record', 'insights', 'settings', 'settings/preferences', 'settings/privacy', 'settings/browsers', 'settings/data', `studio/${jobId}/questions`]) { await go(page); await until(page, "return Boolean(document.querySelector('h1'))"); await shot(page.replace(/\W+/g, '-').replace(/job_\w+/, 'x')); }
   assert.equal((await run("return document.querySelectorAll('.message.bad').length")), 0); step('Every page opens');
+
+  // A browser asks to connect; only the person at the app can say yes.
+  const verifier = crypto.randomBytes(32).toString('base64url'), challenge = crypto.createHash('sha256').update(verifier).digest('base64url');
+  const extension = async (route, body, headers = {}) => { const r = await fetch(`${connection.origin}/api/extension/${route}`, { method: body ? 'POST' : 'GET', headers: { Origin: 'chrome-extension://kafecnhjgmknlkcjebangjmbldhokpab', 'Content-Type': 'application/json', ...headers }, body: body && JSON.stringify(body) }); return { status: r.status, ...await r.json() }; };
+  const asked = await extension('pair/start', { challenge }), number = `${asked.code.slice(0, 3)} ${asked.code.slice(3)}`;
+  await until('the number in the app', `return document.querySelector('dialog .code')?.textContent === '${number}'`); await shot('pairing');
+  assert.equal((await extension('pair/claim', { requestId: asked.requestId, verifier })).token, undefined);
+  await press('The numbers match');
+  let token; for (let i = 0; i < 20 && !token; i++) { ({ token } = await extension('pair/claim', { requestId: asked.requestId, verifier })); if (!token) await new Promise(r => setTimeout(r, 150)); }
+  assert.equal((await extension('health', null, { Authorization: `Bearer ${token}` })).connected, true); step('A browser connected only after its number was allowed');
+
+  if (process.env.PLAINHAND_SMOKE_SHOTS) {
+    await main.webContents.debugger.sendCommand('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: 'dark' }] });
+    for (const page of ['jobs', `job/${jobId}`, `studio/${jobId}/resume`, `apply/${jobId}`, 'record', 'settings']) { await go(page); await until(page, "return Boolean(document.querySelector('h1,.canvas iframe'))"); await new Promise(r => setTimeout(r, 400)); await shot(`dark-${page.split('/')[0]}`); }
+  }
 };
