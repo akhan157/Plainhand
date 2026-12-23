@@ -1,14 +1,10 @@
 {
   "name": "plainhand-desktop-runtime",
-  "version": "1.1.1",
+  "version": "2.0.0",
   "private": true,
   "type": "module",
   "dependencies": {
-    "@google/generative-ai": "0.24.1",
-    "@modelcontextprotocol/sdk": "1.32.1",
-    "dotenv": "17.4.2",
-    "js-yaml": "4.3.2",
-    "playwright": "1.62.1",
-    "postgres": "3.4.9"
+    "mammoth": "1.13.1",
+    "pdfjs-dist": "6.5.438"
   }
 }

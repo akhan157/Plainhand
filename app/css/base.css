@@ -42,8 +42,8 @@ button, input, textarea, select { font: inherit; color: inherit; } a { color: va
 .link { background: none; border: 0; padding: 0; color: var(--you); text-decoration: underline; text-underline-offset: 2px; cursor: pointer; }
 .icon-only { display: inline-grid; place-items: center; min-width: 30px; height: 30px; border: 0; border-radius: 6px; background: transparent; color: var(--ink-2); cursor: pointer; } .icon-only:hover:not(:disabled) { background: var(--sunk); color: var(--ink); } .icon-only:disabled { opacity: .35; cursor: default; }
 .field { display: grid; gap: 5px; align-content: start; } .label { font-weight: 560; font-size: 13.5px; } .hint { color: var(--ink-3); font-size: 13px; }
-input:not([type=range], [type=checkbox], [type=file]), textarea, select { width: 100%; min-height: 36px; padding: 7px 10px; border: 1px solid var(--line-strong); border-radius: 6px; background: var(--surface); } textarea { min-height: 92px; resize: vertical; }
-input:focus-visible, textarea:focus-visible, select:focus-visible { outline-offset: 0; } ::placeholder { color: var(--ink-3); }
+input:not([type=range], [type=checkbox], [type=file]), textarea, select { width: 100%; min-height: 36px; padding: 7px 10px; border: 1px solid var(--line-strong); border-radius: 6px; background: var(--surface); } textarea { resize: vertical; }
+input:focus-visible, textarea:focus-visible, select:focus-visible { outline-offset: 0; } ::placeholder { color: var(--ink-3); } textarea:not([rows]) { min-height: 92px; }
 .form { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 16px; } .form .wide, .form > footer { grid-column: 1 / -1; }
 .switch { display: inline-flex; align-items: center; gap: 9px; padding: 3px 0; border: 0; background: none; cursor: pointer; text-align: left; }
 .track { flex: none; width: 32px; height: 18px; border-radius: 9px; background: var(--line-strong); padding: 2px; transition: background .15s; } .knob { display: block; width: 14px; height: 14px; border-radius: 50%; background: #fff; transition: transform .15s; }

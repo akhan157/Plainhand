@@ -67,7 +67,7 @@ export function approve(state, job) {
 }
 export function packetStatus(state, job) {
   if (job.submittedAt) return { packet: 'submitted', text: 'You marked this application as submitted.' };
-  if (!job.resume) return { packet: 'none', text: 'No application written yet.' };
+  if (!job.resume) return { packet: 'none', text: 'Nothing is written for this job yet. Write it and approve it in Plainhand first.' };
   const issues = approvalIssues(state, job);
   if (job.approval && !issues.length && filesCurrent(state, job) && job.approval.identity === packetIdentity(state, job)) return { packet: 'approved', text: 'Approved and ready to fill.' };
   if (job.approval) return { packet: 'stale', text: 'Something changed since you approved this. Read it again and approve it in Plainhand.' };

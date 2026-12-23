@@ -1,6 +1,7 @@
 import { html, useEffect, useRef, useState } from '../../vendor/preact-htm.mjs';
 import { call, finished, useLive } from '../api.mjs';
 import { ago, Button, confirm, Field, notify, plural, SavedInput, Switch } from '../ui.mjs';
+const STORE = 'https://chromewebstore.google.com/detail/kafecnhjgmknlkcjebangjmbldhokpab';
 
 const SECTIONS = [['ai', 'AI connection'], ['preferences', 'Job preferences'], ['privacy', 'Privacy'], ['browsers', 'Browser extension'], ['data', 'Your data']];
 export function Settings({ home, rest: [section = 'ai'] }) {
@@ -49,7 +50,7 @@ function Privacy({ home }) {
 }
 function Browsers() {
   const { data, reload } = useLive('browsers', {});
-  return html`<section class="panel"><h2>Chrome and Edge</h2><ol class="steps"><li>Add the Plainhand extension to your browser.</li><li>Click its icon and choose Connect.</li><li>Check that the number it shows matches the one that appears here, and allow it.</li></ol><p class="muted">Using Firefox or Safari? Every approved application has a Manual Kit you can use in any browser.</p></section>
+  return html`<section class="panel"><h2>Chrome and Edge</h2><ol class="steps"><li>Add the Plainhand extension to your browser. <a href=${STORE} target="_blank" rel="noreferrer">Open its page</a></li><li>Click its icon and choose Connect.</li><li>Check that the number it shows matches the one that appears here, and allow it.</li></ol><p class="muted">Using Firefox or Safari? Every approved application has a Manual Kit you can use in any browser.</p></section>
     <section class="panel"><h2>Connected browsers</h2>${data?.clients.length ? html`<ul class="found">${data.clients.map(c => html`<li key=${c.id}><div><strong>${c.browser}</strong><span class="muted">${c.official ? '' : 'Not the published extension. '}Connected ${ago(c.at)}${c.usedAt ? `, last used ${ago(c.usedAt)}` : ''}</span></div><${Button} kind="tiny" onClick=${async () => { await call('browsers.revoke', { clientId: c.id }); await reload(); notify('Disconnected.'); }}>Disconnect</${Button}></li>`)}</ul>` : html`<p class="muted">None yet.</p>`}</section>`;
 }
 function Data({ home }) {

@@ -5,6 +5,7 @@
 //                                 the frames on the page, for the popup
 //   __plainhand.fill(request)     enters the approved answers into this frame
 //   __plainhand.posting()         company, title and description of a job posting
+//   __plainhand.mark(ids)         outlines the questions left for the candidate
 //   __plainhand.check()           whether a security check is showing in this frame
 //
 // It never submits. While fill() runs it holds a submission interlock: a capture-phase
@@ -329,7 +330,7 @@
   const CHALLENGE_HOST = /(^|\.)(hcaptcha\.com|challenges\.cloudflare\.com|arkoselabs\.com|funcaptcha\.com|captcha-delivery\.com|recaptcha\.net)$/i;
   const CHALLENGE_WIDGET = '.g-recaptcha,.h-captcha,.cf-turnstile,#FunCaptcha,#arkose,[data-arkose],[data-plainhand-challenge]';
   const RESPONSE = 'textarea[name="g-recaptcha-response"],textarea[name="h-captcha-response"],input[name="cf-turnstile-response"],input[name="fc-token"],input[name="verification-token"]';
-  const SECURITY_CHECK = 'This page has a security check. Complete it yourself, then click Fill this page again.';
+  const SECURITY_CHECK = 'This page has a security check. Complete it yourself, then click Fill this form again.';
   // Every element matching selector in root and in every open shadow root under it. A
   // challenge inside a web component (an open shadow root) counts like any other.
   function queryAllDeep(root, selector, seen = new WeakSet()) {
@@ -384,7 +385,7 @@
   // The page the plan was made for. A plain fragment (#apply, #section-2) is a place on
   // the page and is ignored. A routed fragment (#/jobs/1, #!/jobs/1) is how a single-page
   // careers site names its posting, so it is part of the page: /careers#/jobs/1 is not
-  // /careers#/jobs/2. Same rule as hashRoute in plainhand/cloud/extension-api.mjs.
+  // /careers#/jobs/2. Same rule as core/apply/posting-match.mjs.
   function hashRoute(href) {
     let hash;
     try { hash = new URL(href).hash; } catch { return null; }
@@ -406,9 +407,9 @@
   // What the running fill must stay within: the page it was planned for and the moment
   // the submission hold stops being safe to rely on. Set by fill() for its duration.
   let bounds = null;
-  const PAGE_CHANGED = 'This page changed since Plainhand read it, so nothing was entered. Click Fill this page again.';
-  const PAGE_MOVED = 'This page moved to a different role while Plainhand was filling it, so Plainhand stopped. Check the form, then click Fill this page again.';
-  const HOLD_ENDING = 'Plainhand stopped filling before its hold on this page\'s Submit button ran out, so nothing more was entered. Check the form, then click Fill this page again or finish it yourself.';
+  const PAGE_CHANGED = 'This page changed since Plainhand read it, so nothing was entered. Click Fill this form again.';
+  const PAGE_MOVED = 'This page moved to a different role while Plainhand was filling it, so Plainhand stopped. Check the form, then click Fill this form again.';
+  const HOLD_ENDING = 'Plainhand stopped filling before its hold on this page\'s Submit button ran out, so nothing more was entered. Check the form, then click Fill this form again or finish it yourself.';
   class SecurityStop extends Error {}
   class PageStop extends Error {}
   class DeadlineStop extends Error {}
@@ -575,5 +576,22 @@
   // frame before an embedded form is filled, so a check around the form stops it too.
   const check = () => ({ url: location.href, top: window === window.top, challenge: securityCheck() });
 
-  globalThis.__plainhand = Object.freeze({ read, fill, posting, check });
+  // Outlines what is left for the candidate. The outline goes when they get to the field.
+  function mark(ids) {
+    let first = null, count = 0;
+    for (const id of ids || []) {
+      const el = document.querySelector(`[data-co-field="${CSS.escape(id)}"]`);
+      if (!el) continue;
+      const box = ['radio', 'checkbox'].includes(el.type) ? el.closest('fieldset,[role="group"],[role="radiogroup"]') || el.closest('label') || el : el;
+      const before = [box.style.outline, box.style.outlineOffset];
+      box.style.outline = '2px solid #b23a1e';
+      box.style.outlineOffset = '3px';
+      box.addEventListener('focusin', () => { [box.style.outline, box.style.outlineOffset] = before; }, { once: true });
+      first ||= box; count++;
+    }
+    first?.scrollIntoView({ block: 'center' });
+    return count;
+  }
+
+  globalThis.__plainhand = Object.freeze({ read, fill, posting, mark, check });
 })();

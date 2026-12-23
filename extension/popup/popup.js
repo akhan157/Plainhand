@@ -1,191 +1,91 @@
-// Plainhand extension popup. Three actions, plain words: Save this job,
-// Fill this page, I submitted this — plus connecting to Plainhand on this computer (or a
-// self-hosted Plainhand website) and disconnecting. Every action just asks the
-// background service worker; the filler never submits.
-import { DEFAULT_LOCAL, NOT_RUNNING, localHealth, cancelLocalPairing, disconnectLocal } from '../background/local.js';
-
+// The popup: which job this is, and the few things that make sense for it right now. It
+// only asks the background worker; it never touches the page itself.
 const app = document.getElementById('app');
-const send = message => new Promise((resolve, reject) =>
-  chrome.runtime.sendMessage(message, response => chrome.runtime.lastError ? reject(new Error(chrome.runtime.lastError.message)) : resolve(response)));
-const escape = value => String(value ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const send = async type => {
+  const { ok, result, error } = await chrome.runtime.sendMessage({ type });
+  if (!ok) throw new Error(error);
+  return result;
+};
+const plural = (n, one) => `${n} ${one}${n === 1 ? '' : 's'}`;
 
-const busy = on => { app.classList.toggle('busy', on); const buttons = [...app.querySelectorAll('button')]; buttons.forEach(b => (b.disabled = on)); };
-// Each view starts interactive: .busy sets pointer-events: none on the whole popup, and a
-// sign-in or sign-out that succeeds replaces the view without calling busy(false).
-const show = markup => { app.classList.remove('busy'); app.innerHTML = markup; };
-// Errors are announced at once (alert); results politely (status).
-const note = (kind, text) => { const box = document.createElement('div'); box.className = kind; box.setAttribute('role', kind === 'error' ? 'alert' : 'status'); box.textContent = text; app.appendChild(box); };
-const clearNotes = () => [...app.querySelectorAll('.error,.ok')].forEach(n => n.remove());
-
-// Signed out: Plainhand on this computer first (no hosting, one click to approve), a
-// self-hosted website second.
-async function renderSignedOut() {
-  const { hostedSite = '', localSite = DEFAULT_LOCAL, pendingPair, pairError } = await chrome.storage.local.get(['hostedSite', 'localSite', 'pendingPair', 'pairError']);
-  if (pendingPair) return renderWaiting(pendingPair);
-  show(`
-    <h1>Plainhand</h1>
-    <p class="muted">Save jobs, fill applications with your approved answers, and keep your tracker up to date. It never submits for you.</p>
-    <button class="primary" id="connect-local">Connect to local Plainhand</button>
-    <p class="muted" id="local-status" role="status">Checking for Plainhand on this computer…</p>
-    <details id="local-advanced">
-      <summary>Change local port</summary>
-      <label for="local">Local Plainhand address</label>
-      <input id="local" type="text" inputmode="url" spellcheck="false" placeholder="${escape(DEFAULT_LOCAL)}" value="${escape(localSite)}">
-      <p class="muted">Only needed if you started Plainhand on another port.</p>
-    </details>
-    <details id="hosted">
-      <summary>Or connect your self-hosted website</summary>
-      <label for="site">Your Plainhand website address</label>
-      <input id="site" type="url" inputmode="url" autocomplete="url" spellcheck="false" placeholder="https://your-plainhand.example.com" value="${escape(hostedSite)}">
-      <p class="muted">For people who host their own Plainhand website. See "Deploy your own" in the Plainhand guide.</p>
-      <button id="signin">Sign in to my website</button>
-    </details>`);
-  if (pairError) note('error', pairError);
-  const status = app.querySelector('#local-status');
-  const address = () => app.querySelector('#local').value || DEFAULT_LOCAL;
-  const check = async () => {
-    let health;
-    try { health = await localHealth(address()); } catch (error) { status.textContent = error.message; return; }
-    status.textContent = health.running ? 'Plainhand is running on this computer. Click Connect.' : NOT_RUNNING;
+// Text always goes in as text: titles and labels come from web pages.
+function el(tag, props = {}, ...children) {
+  const node = Object.assign(document.createElement(tag), props);
+  node.append(...children.filter(c => c || c === 0));
+  return node;
+}
+const say = (kind, ...content) => { app.querySelector('.say')?.remove(); app.append(el('div', { className: `say ${kind}`, role: kind === 'bad' ? 'alert' : 'status' }, ...content)); };
+const show = (...content) => app.replaceChildren(...content.filter(Boolean));
+function button(label, run, kind = '') {
+  const node = el('button', { type: 'button', className: kind, textContent: label });
+  node.onclick = async () => {
+    const all = [...app.querySelectorAll('button')];
+    all.forEach(b => { b.disabled = true; });
+    app.querySelector('.say')?.remove();
+    try { await run(); } catch (error) { say('bad', error.message); } finally { all.forEach(b => { b.disabled = false; }); }
   };
-  check();
-  app.querySelector('#local').onchange = check;
-  app.querySelector('#connect-local').onclick = async () => {
-    busy(true); clearNotes();
-    try {
-      const { ok, error } = await send({ type: 'connect-local', input: { address: address() } });
-      if (!ok) throw new Error(error);
-      await render();
-    } catch (error) { busy(false); note('error', error.message); }
-  };
-  app.querySelector('#signin').onclick = async () => {
-    busy(true); clearNotes();
-    try { await import('../background/oauth.js').then(m => m.launchSignIn(app.querySelector('#site').value)); await render(); }
-    catch (error) { busy(false); note('error', error.message); }
-  };
+  return node;
 }
 
-// The approval page is open in a tab: the worker waits for the Connect click. Reopening
-// the popup picks the wait up again if the worker was stopped in between.
-function renderWaiting(pendingPair) {
-  show(`
-    <h1>Plainhand</h1>
-    <p>Almost done: click <strong>Connect</strong> on the Plainhand page that just opened.</p>
-    <p class="muted">Waiting for you to approve in Plainhand…</p>
-    <button class="primary" id="reopen">Open the approval page again</button>
-    <button id="cancel">Cancel</button>`);
-  app.querySelector('#reopen').onclick = () => chrome.tabs.create({ url: pendingPair.connectUrl });
-  app.querySelector('#cancel').onclick = async () => { await cancelLocalPairing(); await render(); };
-  send({ type: 'local-claim' }).catch(() => {});
-}
-
-let accountShown = false;
-async function render() {
-  const { token } = await chrome.storage.local.get(['token']);
-  if (!token) return renderSignedOut();
-  // The options page opens popup.html#account: go straight to the account view.
-  if (location.hash === '#account' && !accountShown) { accountShown = true; return renderAccount(); }
-  const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-  const { connection } = await chrome.storage.local.get(['connection']);
-  show(`
-    <header><h1>Plainhand</h1><button class="account" id="account">${connection === 'local' ? 'This computer' : 'Account'}</button></header>
-    <p class="muted">${escape((tab?.url || '').slice(0, 60))}</p>
-    <button class="primary" data-action="save-job">Save this job</button>
-    <button data-action="fill-page">Fill this page</button>
-    <button data-action="mark-submitted">I submitted this</button>
-    <h2>What this does</h2>
-    <p class="muted">Fill this page enters your approved answers and leaves anything you have not approved — including the final submit — to you.</p>`);
-  app.querySelector('#account').onclick = renderAccount;
-  for (const button of app.querySelectorAll('button[data-action]')) {
-    button.onclick = async () => {
-      busy(true); clearNotes();
-      try {
-        const { ok, result, error } = await send({ type: button.dataset.action });
-        if (!ok) throw new Error(error);
-        showResult(button.dataset.action, result);
-      } catch (error) { note('error', error.message); }
-      finally { busy(false); }
-    };
+function connectView({ code, problem }) {
+  if (code) {
+    show(el('h1', { textContent: 'Allow this browser' }), el('p', { textContent: 'Plainhand is asking whether to connect. Check that it shows this number, then allow it there.' }), el('p', { className: 'code', textContent: `${code.slice(0, 3)} ${code.slice(3)}` }), button('Cancel', async () => { await send('cancel'); await open(); }));
+    send('waiting').catch(() => {});
+    return;
   }
+  show(el('h1', { textContent: 'Plainhand' }), el('p', { textContent: 'Fills job applications with what you approved in the Plainhand app. You always press Submit yourself.' }), button('Connect', async () => { await send('connect'); await open(); }, 'primary'), el('p', { className: 'muted', textContent: 'Plainhand needs to be open on this computer.' }));
+  if (problem) say('bad', problem);
+}
+function connectionView() {
+  show(el('h1', { textContent: 'Connection' }), el('p', { textContent: 'This browser is connected to Plainhand on this computer.' }), button('Disconnect', async () => { await send('disconnect'); location.hash = ''; await open(); }), button('Back', async () => { location.hash = ''; await open(); }));
 }
 
-function showResult(action, result) {
-  clearNotes();
-  if (action === 'save-job') {
-    note('ok', result.company && result.title ? `${result.saved === false ? 'Already saved' : 'Saved'}: ${result.company} — ${result.title}. Evaluate it in Plainhand when you have a moment.` : (result.message || 'Saved to Plainhand.'));
-  } else if (action === 'fill-page' && result.needsAccess) {
-    // The request must come from a click in the popup: Chrome refuses it from the worker.
-    note('error', 'The application form is inside a frame from another site. Plainhand needs your permission to fill it.');
-    const allow = document.createElement('button');
-    allow.textContent = 'Allow access to the form';
-    allow.onclick = async () => {
-      let granted;
-      try { granted = await chrome.permissions.request({ origins: result.needsAccess }); }
-      catch (error) { clearNotes(); note('error', `Could not request access to the form. ${error.message}`); return; }
-      if (!granted) { clearNotes(); note('error', 'Access was not allowed, so nothing was filled.'); return; }
-      allow.remove();
-      busy(true); clearNotes();
-      try { const again = await send({ type: 'fill-page' }); if (!again.ok) throw new Error(again.error); showResult('fill-page', again.result); }
-      catch (error) { note('error', error.message); }
-      finally { busy(false); }
-    };
-    app.append(allow);
-  } else if (action === 'fill-page') {
-    const filled = result.filled?.length || 0, skipped = result.skipped?.length || 0, failed = result.failed?.length || 0;
-    note('ok', `Filled ${filled} field${filled === 1 ? '' : 's'} for ${result.match?.company || 'your role'}.`);
-    const lines = [];
-    if (skipped) lines.push(`${skipped} left for you (pay, authorization, personal choices and anything Plainhand does not have yet).`);
-    if (failed) lines.push(`${failed} could not be filled — type those yourself.`);
-    if (result.left?.length) lines.push('Plainhand flagged: ' + result.left.map(l => l.label || l.reason).slice(0, 3).join(', ') + '.');
-    lines.push('Check every answer, then press Submit yourself.');
-    const list = document.createElement('ul'); list.className = 'list muted';
-    list.innerHTML = lines.map(line => `<li>${escape(line)}</li>`).join('');
-    app.appendChild(list);
-    const draftable = (result.left || []).filter(item => item.reason === 'no-information' && item.label);
-    if (draftable.length && result.match?.jobId) {
-      const sendBtn = document.createElement('button');
-      sendBtn.textContent = `Send ${draftable.length} unanswered question${draftable.length === 1 ? '' : 's'} to Plainhand`;
-      sendBtn.onclick = async () => {
-        busy(true);
-        try {
-          const sent = await send({
-            type: 'send-questions',
-            input: { jobId: result.match.jobId, questions: draftable.map(q => ({ label: q.label, required: Boolean(q.required) })) },
-          });
-          if (!sent.ok) throw new Error(sent.error);
-          sendBtn.remove();
-          note('ok', `Sent ${sent.result.added || draftable.length} question${(sent.result.added || draftable.length) === 1 ? '' : 's'} to Plainhand. Draft & approve answers there, then click Fill this page again.`);
-        } catch (error) { note('error', error.message); }
-        finally { busy(false); }
-      };
-      app.appendChild(sendBtn);
-    }
-  } else if (action === 'mark-submitted') {
-    note('ok', 'Recorded as Applied. Well done.');
-  }
+// The form sits in a frame from an application site. Chrome only lets a click in the
+// popup ask for that site.
+function askAccess(origins, again) {
+  say('note', el('p', { textContent: `The form is on ${origins.map(o => new URL(o.replace('*', '')).hostname).join(' and ')}. Plainhand needs your permission to read it.` }), button('Allow', async () => { if (await chrome.permissions.request({ origins })) await again(); else say('bad', 'Not allowed, so nothing was read or filled.'); }, 'primary'));
+}
+async function capture() {
+  const out = await send('capture-form');
+  if (out.needsAccess) return askAccess(out.needsAccess, capture);
+  await open();
+  say('good', el('p', { textContent: out.text }), el('p', { textContent: 'Answer and approve them in Plainhand, then come back and fill the form.' }));
+}
+async function fill() {
+  const out = await send('fill-form');
+  if (out.needsAccess) return askAccess(out.needsAccess, fill);
+  const left = out.left.slice(0, 6);
+  say('good', el('p', {}, el('strong', { textContent: `Filled ${plural(out.filled, 'field')}.` }), out.kept ? ` Kept ${plural(out.kept, 'answer')} you had already typed.` : ''),
+    left.length ? el('p', { textContent: 'Left for you, outlined on the page:' }) : null,
+    left.length ? el('ul', {}, ...left.map(l => el('li', { textContent: l.label })), out.left.length > left.length ? el('li', { textContent: `and ${out.left.length - left.length} more` }) : null) : null,
+    el('p', { textContent: 'Read everything through, then submit it yourself.' }));
+}
+const save = async () => { const out = await send('save-job'); say('good', el('p', {}, el('strong', { textContent: `${out.company}, ${out.title}` })), el('p', { textContent: out.message })); };
+function submitted() {
+  say('note', el('p', { textContent: 'Did the employer’s site confirm it received your application?' }), button('Yes, it is submitted', async () => { const out = await send('submitted'); await open(); say('good', out.already ? 'You had already marked this one as submitted.' : `Marked as submitted: ${out.company}, ${out.title}.`); }, 'primary'));
 }
 
-async function renderAccount() {
-  const { site = '', connection } = await chrome.storage.local.get(['site', 'connection']);
-  const local = connection === 'local';
-  show(`
-    <h1>Plainhand account</h1>
-    <p class="muted">${local ? `Connected to Plainhand on this computer (${escape(site.replace('http://', ''))})` : `Signed in to your website ${escape(site || '')}`}</p>
-    <button class="primary" id="open">Open Plainhand</button>
-    <button class="danger" id="signout">${local ? 'Disconnect' : 'Sign out of the extension'}</button>
-    <button id="back">Back</button>`);
-  app.querySelector('#open').onclick = () => { if (site) chrome.tabs.create({ url: site }); };
-  app.querySelector('#back').onclick = render;
-  app.querySelector('#signout').onclick = async () => {
-    busy(true);
-    try { await (local ? disconnectLocal() : import('../background/oauth.js').then(m => m.signOut())); } catch { /* token already gone */ }
-    await render();
-  };
+async function open() {
+  chrome.action.setBadgeText({ text: '' });
+  const state = await send('connection');
+  if (!state.connected) return connectView(state);
+  if (location.hash === '#connection') return connectionView();
+  let job = { matched: false }, problem = null;
+  try { job = await send('status'); } catch (error) { problem = error.message; }
+  // The key may have been refused just now.
+  if (problem && !(await send('connection')).connected) { connectView({}); return say('bad', problem); }
+  const link = el('button', { type: 'button', className: 'link', textContent: 'Connection' });
+  link.onclick = () => { location.hash = '#connection'; connectionView(); };
+  const approved = job.packet === 'approved', done = job.packet === 'submitted';
+  const fillButton = primary => button('Fill this form', fill, primary ? 'primary' : ''), captureButton = primary => button(job.captured ? 'Capture this form again' : 'Capture this form', capture, primary ? 'primary' : '');
+  show(el('header', {}, el('h1', { textContent: job.matched ? job.title : 'Plainhand' }), link), job.matched ? el('p', { className: 'muted', textContent: job.company }) : null,
+    job.matched ? el('p', { className: `state ${approved || done ? 'ok' : 'todo'}`, textContent: job.text }) : null,
+    job.drafted ? el('p', { className: 'state todo', textContent: `${plural(job.drafted, 'drafted answer')} still ${job.drafted === 1 ? 'needs' : 'need'} your reading in Plainhand.` }) : null,
+    ...(done ? [] : job.matched ? (approved ? [fillButton(true), button('I submitted this', submitted), captureButton()] : [captureButton(true), button('I submitted this', submitted)]) : [button('Save this job', save, 'primary'), captureButton(), fillButton()]),
+    job.matched && !approved && !done ? el('p', { className: 'muted', textContent: 'Capturing sends the form’s questions to Plainhand, so you can approve the answers before anything is filled.' }) : null);
+  if (problem) say('bad', problem);
 }
 
-// The worker finishes connecting after the approval page is clicked: show it at once.
-chrome.storage.onChanged?.addListener((changes, area) => {
-  if (area === 'local' && (changes.token || changes.pendingPair || changes.pairError)) render().catch(() => {});
-});
-
-render().catch(error => { show(`<h1>Plainhand</h1><div class="error" role="alert">${escape(error.message)}</div>`); });
+// The app said yes while the popup was open.
+chrome.storage.onChanged.addListener((changes, area) => { if ((area === 'local' && 'token' in changes) || (area === 'session' && ('pending' in changes || 'problem' in changes))) open().catch(() => {}); });
+open().catch(error => { show(el('h1', { textContent: 'Plainhand' })); say('bad', error.message); });

@@ -1,6 +1,7 @@
 // What a connected browser may ask for. Everything here is for the page in front of the
 // candidate; nothing here fills or submits a form.
 //
+//   GET  health    is this Plainhand, and does it know this browser
 //   POST match      { url }              which saved role this page is
 //   POST capture    { jobId, url, fields } the form's questions, before approval. Returns counts only.
 //   POST plan       { jobId, url, fields } answers for this form, from the approved packet
@@ -73,7 +74,7 @@ export function createExtensionApi({ workspace, storage, service, pairing, versi
     if (req.method === 'OPTIONS') { res.statusCode = origin ? 204 : 403; return res.end(); }
     const route = url.pathname.slice(PREFIX.length), get = route === 'health' || route === 'file';
     if (req.method !== (get ? 'GET' : 'POST')) return send(res, 405, { error: 'That is not how this address works.' });
-    if (route === 'health') { const { client, expired } = pairing.check(req.headers, origin); return send(res, 200, { ok: true, app: 'plainhand', version, connected: Boolean(client), ...(expired ? { expired: true } : {}) }); }
+    if (route === 'health') { const { client, expired } = pairing.check(req.headers, origin); return send(res, 200, { ok: true, app: 'plainhand', api: 2, version, connected: Boolean(client), ...(expired ? { expired: true } : {}) }); }
     if (route === 'pair/start') return send(res, 201, pairing.start({ origin, ...await readJson(req, SMALL) }));
     if (route === 'pair/claim') { const issued = await pairing.claim({ origin, ...await readJson(req, SMALL) }); return issued ? send(res, 200, { status: 'connected', ...issued, version }) : send(res, 202, { status: 'waiting' }); }
     const allowed = () => { const { client, error, expired } = pairing.check(req.headers, origin); if (!client) throw new UserError(error, { status: 401, code: expired ? 'expired' : 'unknown' }); return client; };

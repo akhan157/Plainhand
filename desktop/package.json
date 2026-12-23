@@ -1,8 +1,8 @@
 {
   "name": "plainhand-desktop",
-  "version": "1.4.5",
+  "version": "2.0.0",
   "private": true,
-  "description": "Plainhand desktop — review and prepare applications locally",
+  "description": "Plainhand desktop: tailor, approve and fill job applications on your own computer",
   "author": "Plainhand contributors",
   "license": "MIT",
   "main": "src/main.cjs",

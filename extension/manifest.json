@@ -2,8 +2,8 @@
   "manifest_version": 3,
   "name": "Plainhand",
   "short_name": "Plainhand",
-  "version": "1.4.3",
-  "description": "Save jobs to Plainhand, fill application pages with your approved answers, and record what you submitted. It never submits for you.",
+  "version": "2.0.0",
+  "description": "Fill job applications with what you approved in Plainhand, and send an employer's questions to it. It never submits for you.",
   "homepage_url": "https://github.com/akhan157/Plainhand",
   "minimum_chrome_version": "120",
   "icons": {
@@ -13,7 +13,7 @@
     "128": "icons/icon-128.png"
   },
   "options_ui": {
-    "page": "popup/popup.html#account",
+    "page": "popup/popup.html#connection",
     "open_in_tab": false
   },
   "background": {
@@ -23,8 +23,7 @@
   "permissions": [
     "activeTab",
     "scripting",
-    "storage",
-    "identity"
+    "storage"
   ],
   "host_permissions": [
     "http://127.0.0.1/*"
@@ -32,14 +31,16 @@
   "optional_host_permissions": [
     "https://*.greenhouse.io/*",
     "https://*.lever.co/*",
-    "https://boards.greenhouse.io/*",
-    "https://jobs.lever.co/*",
     "https://*.ashbyhq.com/*",
-    "https://*.workday.com/*",
-    "https://*.myworkdayjobs.com/*",
-    "https://*.smartrecruiters.com/*",
     "https://*.workable.com/*",
-    "https://*.recruitee.com/*"
+    "https://*.smartrecruiters.com/*",
+    "https://*.jobvite.com/*",
+    "https://*.icims.com/*",
+    "https://*.myworkdayjobs.com/*",
+    "https://*.bamboohr.com/*",
+    "https://*.recruitee.com/*",
+    "https://*.teamtailor.com/*",
+    "https://*.breezy.hr/*"
   ],
   "content_security_policy": {
     "extension_pages": "script-src 'self'; object-src 'self'"
