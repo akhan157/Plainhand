@@ -379,6 +379,7 @@ export function createService(deps) {
     async 'studio.fit'({ jobId, kind, base }) {
       const doc = docOf(findJob(S(), jobId), kind), fitted = await fitToOnePage(doc, S().profile, render);
       if (fitted.changed) await changeDocument(jobId, kind, base, null, (s, job, live) => { live.format = fitted.format; });
+      await measure(findJob(S(), jobId)[kind]);
       return { fits: fitted.fits, changed: fitted.changed, overflow: fitted.overflow, ...await studio(jobId, kind) };
     },
     async 'studio.evidence'({ jobId, kind, nodeId }) { const s = S(), job = findJob(s, jobId), found = findNode(docOf(job, kind), nodeId); if (!found) throw notFound('line'); return checkEvidence(s, job, found.node, kind === 'letter'); },

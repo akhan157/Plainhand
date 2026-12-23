@@ -1,6 +1,6 @@
 // Checks a sentence against the records it rests on. Deterministic and small: it looks
 // for the few things that turn a true line into a false one, and names what it found.
-import { comparable, normalizeText, quoteIn, sameText, words } from '../text.mjs';
+import { comparable, escapeRegExp, normalizeText, quoteIn, sameText, words } from '../text.mjs';
 
 const WORDS = { one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10, eleven: 11, twelve: 12, fifteen: 15, twenty: 20, thirty: 30, forty: 40, fifty: 50, hundred: 100, dozen: 12 };
 const SCALE = { k: 1e3, thousand: 1e3, m: 1e6, mm: 1e6, million: 1e6, b: 1e9, bn: 1e9, billion: 1e9 };
@@ -68,7 +68,9 @@ export function checkClaim(claim, { linked = [], record = [], posting = '', empl
     const aboutEmployer = letter && !FIRST_PERSON.test(sentence.replace(/\b(?:your|yours)\b/gi, '')) ;
     for (const n of numbersIn(sentence)) {
       if (own.some(o => sameNumber(o, n))) continue;
-      if (aboutEmployer && job.some(o => sameNumber(o, n))) continue;
+      // "how your two yards plan the day" is about them, even in a sentence that starts with "I".
+      const theirs = letter && (aboutEmployer || new RegExp(`\\b(?:your|you|${employer.flatMap(e => words(e)).filter(w => w.length > 3).map(escapeRegExp).join('|') || 'your'})\\b[^,;.]{0,30}$`, 'i').test(normalizeText(sentence).slice(0, n.at)));
+      if (theirs && job.some(o => sameNumber(o, n))) continue;
       if (n.word && !own.length) { if (basis.some(text => quoteIn(text, n.raw))) continue; }
       if (all.some(o => sameNumber(o, n))) add('number-moved', 'stretched', `“${n.raw}” belongs to a different line in your record.`);
       else add('number-unknown', 'unsupported', `“${n.raw}” is not in your record.`);

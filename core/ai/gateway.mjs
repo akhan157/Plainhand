@@ -27,6 +27,7 @@ export function parseReply(text) {
 export function createGateway({ workspace, secrets, fetchImpl = globalThis.fetch, chatgpt = null, connectors = null }) {
   const keyName = id => `key-${id}`;
   async function send(provider, request) {
+    if (request.signal?.aborted) throw new UserError('Stopped. Nothing was changed.', { status: 499, code: 'stopped' });
     const { ai } = workspace.state.settings, model = validModel(ai.models[provider]) ? ai.models[provider] : undefined;
     if (provider === 'chatgpt' && chatgpt) return chatgpt.complete(request);
     if (DIRECT[provider]) {

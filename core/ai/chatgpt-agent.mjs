@@ -1,5 +1,7 @@
 // ChatGPT plan calls for "Sign in with ChatGPT": a token store that refreshes itself, and a
 // streaming Responses request. Tokens live in the keychain-backed secret store only.
+import { UserError } from '../workspace.mjs';
+
 export const CHATGPT_ISSUER = 'https://auth.openai.com';
 export const CHATGPT_AUTHORIZE_URL = 'https://auth.openai.com/api/accounts/authorize';
 export const CHATGPT_TOKEN_URL = 'https://auth.openai.com/api/accounts/oauth/token';
@@ -36,7 +38,7 @@ const NOT_ELIGIBLE_CODES = new Set(['subscription_sharing_user_not_eligible']);
 const SIGN_IN_CODES = new Set(['subscription_sharing_invalid_user']);
 const TERMINAL_REFRESH_CODES = new Set(['invalid_grant', 'invalid_refresh_token', 'token_expired', 'refresh_token_expired', 'refresh_token_invalidated', 'refresh_token_reused']);
 
-function planError(message, code) { const error = new Error(message); if (code) error.code = code; return error; }
+const planError = (message, code) => new UserError(message, { status: 502, code: code === 'unauthorized' || code === 'not_signed_in' ? 'signin' : code });
 
 // One deadline per call. Every await that touches the network (token refresh, model
 // listing, the request, every body read and every stream chunk) gives up when the
@@ -55,7 +57,7 @@ function deadline(ms) {
 const combineSignals = (...signals) => { const list = signals.filter(Boolean); return list.length > 1 ? AbortSignal.any(list) : list[0] || null; };
 // The error for an aborted call: the caller's own stop is a cancellation, anything else a timeout.
 function abortError(caller) {
-  if (caller?.aborted) return new Error('Task canceled.');
+  if (caller?.aborted) return new UserError('Stopped. Nothing was changed.', { status: 499, code: 'stopped' });
   return planError(TIMEOUT_MESSAGE, 'timeout');
 }
 // Resolves with the promise, or rejects as soon as the signal aborts.
