@@ -72,3 +72,11 @@ test('Export and import round-trip the work and never carry permission', async (
   await assert.rejects(other.run('import', { data }), /replaces everything/);
   await assert.rejects(other.run('import', { data: { hello: 1 }, replace: true }), /not a Plainhand/);
 });
+
+test('A Plainhand 1 export is added to the workspace, without its approvals', async () => {
+  const t = await testApp({ job: false }), old = { version: 2, profile: { name: 'Someone Else', links: 'github.com/riley-example', resume: 'Riley Example\n\nEXPERIENCE\nTechnician    2015 – 2017\nAdatum Labs, Waco, TX\n• Calibrated 40 instruments every month for the lab.' }, answerBank: [{ question: 'Why this field?', answer: 'I like fixing things.' }, { question: 'Do you require sponsorship?', answer: 'No' }], jobs: [
+    { id: 'a', company: 'Acme', title: 'Clerk', url: 'https://acme.example/jobs/clerk-1', status: 'Interview', submittedAt: '2026-01-05T00:00:00Z', approvalHash: 'x', statusHistory: [{ at: '2026-01-20T00:00:00Z', status: 'Interview' }] }, { id: 'b', company: 'Beta', title: 'Clerk', status: 'Evaluated' }, { id: 'c', company: '', title: '' }] };
+  const out = await t.run('import', { data: old }), s = t.state(); assert.deepEqual([out.jobs, out.facts, out.answers], [2, 1, 1]);
+  assert.equal(s.profile.name, 'Riley Example', 'what is already here wins'); assert.ok(t.fact(/Trained 6/), 'nothing is replaced'); assert.equal(s.profile.links.at(-1).url, 'github.com/riley-example');
+  const acme = s.jobs.find(j => j.company === 'Acme'); assert.equal(acme.status, 'interview'); assert.equal(acme.approval, null); assert.equal((await t.run('insights')).rate, 1); assert.equal((await t.run('import', { data: old })).jobs, 0, 'importing twice adds nothing');
+});

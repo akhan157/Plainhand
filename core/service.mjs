@@ -24,6 +24,7 @@ import { compareLooks, discover, listingState } from './discovery/discover.mjs';
 import { findSaved, postingIdentity } from './discovery/identity.mjs';
 import { sourceUrl } from './discovery/careers-page.mjs';
 import { jobUrl } from './net/public-web.mjs';
+import { isV1, readV1 } from './import-v1.mjs';
 import { DIRECT, cleanKey, validModel } from './ai/direct.mjs';
 import { CONNECTORS } from './ai/connectors.mjs';
 
@@ -231,6 +232,27 @@ export function createService(deps) {
     return state;
   }
 
+  async function importV1(raw) {
+    const old = readV1(raw), out = { from: 1, jobs: 0, facts: 0, answers: 0 };
+    await workspace.update(s => {
+      for (const key of ['name', 'email', 'phone', 'location', 'voice']) s.profile[key] ||= old.profile[key];
+      for (const url of old.profile.links) if (!s.profile.links.some(l => l.url === url)) s.profile.links.push({ url });
+      for (const a of old.answers) { forms.saveToBank(s, a.question, a.answer); out.answers++; }
+      for (const j of old.jobs) {
+        let added; try { added = insertJob(s, j.input); } catch { continue; }
+        if (added.already) continue;
+        const job = added.job; out.jobs++; job.savedAt = j.savedAt || job.savedAt;
+        if (!j.sentAt) { job.status = j.status === 'archived' ? 'archived' : 'saved'; continue; }
+        // Counted from the date version 1 recorded. There is no packet to freeze.
+        s.submissions.push({ id: id('sub'), jobId: job.id, at: j.sentAt, via: 'Plainhand 1', score: null, source: job.source, company: job.company, title: job.title, pdfHash: null, coverPdfHash: null, reversedAt: null, outcomes: [] });
+        job.beforeSubmit = 'saved'; job.submittedAt = j.sentAt; setStatus(s, job, 'applied', j.sentAt);
+        if (j.status !== 'applied') setStatus(s, job, j.status, j.outcomeAt || j.sentAt);
+      }
+    });
+    if (old.resume.replace(/\s/g, '').length >= 60) out.facts = (await importResume({ name: 'Plainhand 1 resume', text: old.resume })).facts;
+    return out;
+  }
+
   const record = s => ({ sources: s.sources.map(({ text, ...rest }) => ({ ...rest, length: text.length })), roles: s.roles, facts: s.facts.map(f => ({ ...f, standing: facts.factStanding(s, f), private: Boolean(f.private), hiddenBy: !f.private && facts.isPrivate(s, f) })) });
   async function connections() {
     const on = await gateway.connected(), ai = S().settings.ai;
@@ -249,6 +271,8 @@ export function createService(deps) {
     async job({ jobId }) { const s = S(), job = findJob(s, jobId); return { ...jobRow(s, job), description: job.description, integrity: job.integrity, withheld: inspectPosting(job.original || '').findings?.length || 0, evaluation: job.evaluation, roleAnswers: job.roleAnswers, history: job.history, notes: job.notes, answers: job.answers, form: job.form, submissions: s.submissions.filter(x => x.jobId === job.id), hasDraft: Boolean(job.resume) }; },
     async insights() { return insights(S()); },
     async connections() { return connections(); },
+    // What an open window polls: has anything changed, and is anything waiting?
+    async pulse() { return { revision: S().revision, tasks: [...tasks.values()].filter(t => t.state === 'running').map(publicTask), pairing: pairing?.list().requests.length || 0 }; },
     async tasks() { return [...tasks.values()].map(publicTask); },
     async task({ taskId }) { const t = tasks.get(taskId); if (!t) throw notFound('task'); return publicTask(t); },
     async 'task.stop'({ taskId }) { tasks.get(taskId)?.stop(); },
@@ -470,8 +494,10 @@ export function createService(deps) {
     // ---- Export and import
     async export() { const s = structuredClone(S()); s.extension = { pending: [], clients: [] }; s.exportedAt = now(); return { name: `Plainhand-${now().slice(0, 10)}.json`, data: s }; },
     async import({ data, replace }) {
+      if (isV1(data)) return importV1(data);
       const incoming = forImport(data);
       await workspace.update(s => { if ((s.jobs.length || s.facts.length) && replace !== true) throw new UserError('This replaces everything in Plainhand now.', { status: 409, code: 'confirm' }); const keep = { extension: s.extension, ai: s.settings.ai }; Object.assign(s, incoming, { revision: s.revision }); s.extension = keep.extension; s.settings.ai = keep.ai; });
+      return { from: 2, jobs: incoming.jobs.length, facts: incoming.facts.length };
     },
     async 'open-link'({ url }) { openUrl(jobUrl(url)); },
   };

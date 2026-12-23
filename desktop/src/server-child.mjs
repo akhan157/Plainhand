@@ -1,46 +1,56 @@
-// Runs as Node inside Electron's executable; no Electron renderer privileges.
+// The engine, running as plain Node inside Electron's executable. It holds the workspace
+// and the loopback server; it asks the shell for the two things only Electron has: a PDF
+// and the system keychain.
 import path from 'node:path';
+import { mkdir } from 'node:fs/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { existsSync } from 'node:fs';
-import { createRequire } from 'node:module';
-const root = process.env.PLAINHAND_RUNTIME || path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const require = createRequire(path.join(root, 'package.json'));
-if (process.argv[2] === 'chromium-verify') {
-  const { chromium } = require('playwright');
-  try {
-    const browser = await chromium.launch({ headless: true });
-    try { const page = await browser.newPage(); await page.setContent('<h1>Plainhand browser check</h1>'); await page.pdf(); }
-    finally { await browser.close(); }
-    process.exit(0);
-  } catch { process.exit(3); }
+
+const root = process.env.PLAINHAND_RUNTIME || path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
+const folder = process.env.PLAINHAND_WORKSPACE;
+const load = name => import(pathToFileURL(path.join(root, name)).href);
+const tell = message => { try { if (process.connected) process.send(message); } catch { /* the shell is gone */ } };
+
+const waiting = new Map();
+let next = 0;
+function ask(method, params, timeout = 60000) {
+  return new Promise((resolve, reject) => {
+    const id = ++next, timer = setTimeout(() => { waiting.delete(id); reject(new Error('Plainhand took too long to answer.')); }, timeout);
+    waiting.set(id, { resolve, reject, timer }); tell({ type: 'rpc', id, method, params });
+  });
 }
-if (process.argv[2] === 'chromium-check') {
-  const { chromium } = require('playwright');
-  if (!existsSync(chromium.executablePath())) process.exit(2);
-  process.exit(0);
-}
-const { createPlainhand } = await import(pathToFileURL(path.join(root, 'plainhand-server.mjs')).href);
-// The runtime's own state version, so the desktop smoke check compares the
-// workspace against the copy of Plainhand it actually started (dev or staged).
-const { STATE_VERSION } = await import(pathToFileURL(path.join(root, 'plainhand/store.mjs')).href);
-const instance = await createPlainhand({ root: process.env.PLAINHAND_WORKSPACE });
-// The shared UI's empty popup is denied. Open the existing sign-in result in
-// the system browser, preserving its PKCE/state/loopback flow unchanged.
-const originalStart = instance.chatgpt.start.bind(instance.chatgpt);
-instance.chatgpt.start = async (...args) => {
-  const result = await originalStart(...args);
-  process.send?.({ type: 'open-signin', url: result.url });
-  return result;
-};
-let closing = false;
+let app, closing = false;
 async function close() {
   if (closing) return;
   closing = true;
-  await instance.close();
+  await app?.close();
   process.exit(0);
 }
-process.on('message', message => { if (message?.type === 'stop') close().catch(() => process.exit(1)); });
+process.on('message', message => {
+  if (message?.type === 'stop') close().catch(() => process.exit(1));
+  if (message?.type !== 'rpc-reply') return;
+  const request = waiting.get(message.id); if (!request) return;
+  waiting.delete(message.id); clearTimeout(request.timer);
+  if (message.error) request.reject(new Error(message.error)); else request.resolve(message.result);
+});
 process.on('disconnect', () => close().catch(() => process.exit(1)));
 for (const signal of ['SIGTERM', 'SIGINT']) process.on(signal, () => close().catch(() => process.exit(1)));
-instance.server.on('error', error => { process.send?.({ type: 'failure', message: error.message }); process.exit(1); });
-instance.server.listen(0, '127.0.0.1', () => process.send?.({ type: 'ready', origin: `http://127.0.0.1:${instance.server.address().port}`, token: instance.token, stateVersion: STATE_VERSION }));
+
+try {
+  const [{ createApp }, { FileStorage }, { createConnectors }, { STATE_VERSION }] = await Promise.all(['core/app.mjs', 'core/storage.mjs', 'core/ai/connectors.mjs', 'core/workspace.mjs'].map(load));
+  await mkdir(folder, { recursive: true });
+  app = await createApp({
+    storage: new FileStorage(folder), appRoot: path.join(root, 'app'), version: process.env.PLAINHAND_VERSION || '0',
+    render: async html => Buffer.from(await ask('pdf.render', { html }), 'base64'),
+    crypt: { available: () => ask('secret.available'), encrypt: text => ask('secret.encrypt', { text }), decrypt: sealed => ask('secret.decrypt', { sealed }) },
+    connectors: createConnectors({ root: path.join(folder, 'connectors') }),
+    openUrl: url => tell({ type: 'open', url }),
+    onPairing: () => tell({ type: 'attention' }),
+    log: error => { if (process.env.PLAINHAND_DEBUG) console.error(error); },
+  });
+  const ports = process.env.PLAINHAND_PORT === '0' ? [0] : undefined, { origin } = await app.server.listen(ports);
+  tell({ type: 'ready', origin, token: app.server.session, stateVersion: STATE_VERSION });
+} catch (error) {
+  tell({ type: 'failure', message: error?.name === 'UserError' ? error.message : 'The local service could not start.' });
+  if (process.env.PLAINHAND_DEBUG) console.error(error);
+  setTimeout(() => process.exit(1), 100);
+}

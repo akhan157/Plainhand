@@ -1,15 +1,23 @@
+// Starts and stops the local service, and answers the few things it asks the shell to do.
 const { spawn } = require('node:child_process');
-function startServer({ executable, entry, cwd, env, spawnImpl = spawn, timeout = 60000, onExit = () => {} }) {
+function startServer({ executable, entry, cwd, env, spawnImpl = spawn, timeout = 60000, handlers = {}, onMessage = () => {}, onExit = () => {} }) {
   const child = spawnImpl(executable, [entry], { cwd, env, windowsHide: true, detached: process.platform !== 'win32', stdio: ['ignore', 'pipe', 'pipe', 'ipc'] });
   // Consume output, but never forward tokens or personal content into renderer/logs.
   child.stdout?.resume(); child.stderr?.resume();
+  // The service has no window and no keychain of its own; it asks for exactly these.
+  child.on('message', async message => {
+    if (message?.type !== 'rpc') return onMessage(message);
+    const reply = body => { try { if (child.connected) child.send({ type: 'rpc-reply', id: message.id, ...body }); } catch { /* it stopped while this was running */ } };
+    if (!Object.hasOwn(handlers, message.method)) return reply({ error: 'Unknown request.' });
+    try { reply({ result: await handlers[message.method](message.params) ?? null }); } catch (error) { reply({ error: String(error?.message || 'Failed.').slice(0, 300) }); }
+  });
   const ready = new Promise((resolve, reject) => {
     const timer = setTimeout(() => reject(new Error('Plainhand took too long to start. Close and reopen the app.')), timeout);
     child.once('error', error => { clearTimeout(timer); reject(error); });
     child.once('exit', (code, signal) => { clearTimeout(timer); reject(new Error(`Local service stopped (${code ?? signal}).`)); onExit(code, signal); });
     child.on('message', message => {
       if (message?.type === 'ready' && /^http:\/\/127\.0\.0\.1:\d+$/.test(message.origin) && /^[a-f0-9]{64}$/.test(message.token)) { clearTimeout(timer); resolve(message); }
-      if (message?.type === 'failure') { clearTimeout(timer); reject(new Error('The local service could not start. Close and reopen Plainhand.')); }
+      if (message?.type === 'failure') { clearTimeout(timer); reject(new Error(message.message || 'The local service could not start.')); }
     });
   });
   let stopPromise;

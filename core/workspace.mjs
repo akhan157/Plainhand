@@ -5,7 +5,8 @@
 // Text files come in only through an explicit import, and go out only through an export.
 import { randomUUID } from 'node:crypto';
 
-export const STATE_VERSION = 2;
+// Plainhand 1 workspaces are versions 1 and 2; core/import-v1.mjs reads their exports.
+export const STATE_VERSION = 3;
 export const STATE_FILE = 'workspace.json';
 export const PREVIOUS_FILE = 'workspace.previous.json';
 
