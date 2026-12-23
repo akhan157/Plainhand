@@ -1,0 +1,22 @@
+// The Manual Kit: for Firefox, Safari and any form the extension cannot fill. The same
+// approved PDFs and reviewed answers, ready to copy one at a time. It has no network
+// access and nothing in it can submit anything.
+import { fileName, packetText } from '../jobs/packet.mjs';
+import { profileLinks } from './form-matching.mjs';
+import { ORIGINS } from './answers.mjs';
+
+const esc = value => String(value ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+// packet comes from approvedPacket(), so a kit cannot be made from an unapproved draft.
+export function manualKit(state, job, packet) {
+  const p = state.profile, [first, ...rest] = p.name.split(/\s+/), links = profileLinks(p);
+  const contact = [['First name', first], ['Last name', rest.join(' ')], ['Full name', p.name], ['Email', p.email], ['Phone', p.phone], ['Location', p.location], ['LinkedIn', links.linkedin], ['GitHub', links.github], ['Website', links.website]].filter(([, v]) => v).map(([label, value]) => ({ label, value }));
+  const answers = (job.answers || []).filter(a => a.answer && a.reviewed).map(a => ({ label: a.question, value: a.answer, from: ORIGINS[a.origin] || '' }));
+  const yours = (job.answers || []).filter(a => !a.answer).map(a => a.question);
+  const letter = packet.letter ? packetText(state, job).letter.split('\n').slice(3).join('\n').trim() : '';
+  const files = [{ kind: 'resume', name: fileName(state, job, 'resume'), size: packet.resume.length }, ...(packet.letter ? [{ kind: 'letter', name: fileName(state, job, 'letter'), size: packet.letter.length }] : [])];
+  const view = { jobId: job.id, company: job.company, title: job.title, applyUrl: job.applyUrl || job.url, contact, answers, yours, letter, files, pdfHash: packet.pdfHash, coverPdfHash: packet.coverPdfHash };
+  const row = ({ label, value, from }) => `<div class="row"><dt>${esc(label)}${from ? `<small>${esc(from)}</small>` : ''}</dt><dd><pre>${esc(value)}</pre><button type="button">Copy</button></dd></div>`;
+  const link = (file, bytes) => `<a download="${esc(file.name)}" href="data:application/pdf;base64,${Buffer.from(bytes).toString('base64')}">Download ${esc(file.name)}</a>`;
+  const html = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'"><title>${esc(job.title)}, ${esc(job.company)}</title><style>body{font:16px/1.5 system-ui,sans-serif;max-width:46rem;margin:2.5rem auto;padding:0 1.25rem;color:#17211c;background:#fff}h1{font-size:1.5rem;margin:0 0 .25rem}h2{font-size:1.1rem;margin:2rem 0 .5rem}.row{border-top:1px solid #d7ddd9;padding:.75rem 0}dt{font-weight:600}dt small{font-weight:400;color:#53615a;margin-left:.5rem}dd{margin:.25rem 0 0;display:flex;gap:1rem;justify-content:space-between;align-items:flex-start}pre{font:inherit;white-space:pre-wrap;overflow-wrap:anywhere;margin:0}button,a[download]{font:inherit;border:1px solid #173d30;color:#173d30;background:#fff;border-radius:6px;padding:.25rem .75rem;cursor:pointer;text-decoration:none;white-space:nowrap}.files{display:flex;flex-wrap:wrap;gap:.5rem;margin:1rem 0}</style></head><body><h1>${esc(job.title)}</h1><p>${esc(job.company)}</p><p>Copy each answer into the employer’s form. Read it over before you submit it yourself.</p><div class="files">${link(files[0], packet.resume)}${packet.letter ? link(files[1], packet.letter) : ''}</div><h2>Your details</h2><dl>${contact.map(row).join('')}</dl>${answers.length ? `<h2>Answers</h2><dl>${answers.map(row).join('')}</dl>` : ''}${yours.length ? `<h2>For you to answer</h2><ul>${yours.map(q => `<li>${esc(q)}</li>`).join('')}</ul>` : ''}${letter ? `<h2>Cover letter as text</h2><dl>${row({ label: 'Cover letter', value: letter })}</dl>` : ''}<script>document.addEventListener('click',async e=>{if(e.target.tagName!=='BUTTON')return;const pre=e.target.parentElement.querySelector('pre');try{await navigator.clipboard.writeText(pre.textContent)}catch{const r=document.createRange();r.selectNodeContents(pre);const s=getSelection();s.removeAllRanges();s.addRange(r);document.execCommand('copy')}e.target.textContent='Copied';setTimeout(()=>{e.target.textContent='Copy'},1500)})</script></body></html>`;
+  return { view, html, name: files[0].name.replace(/Resume\.pdf$/, 'Kit.html') };
+}

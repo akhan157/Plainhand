@@ -1,19 +1,167 @@
-// Smart deterministic form-field matching for Plainhand (Playwright + Chrome extension).
-//
-// Builds on defaultFieldAnswers() without weakening any safety boundary:
-//   - Never answers sensitive fields (pay, authorization, demographics, legal consent).
-//   - Never leaks candidate contact details or general packet answers into repeated
-//     Employment / Education / Reference blocks.
-//   - Normalizes employer punctuation ("*", "(required)", trailing ":") and supports
-//     high-confidence token matching for rephrased open-ended questions.
-//   - Maps approved structured resume headings (Experience & Education) into matching
-//     Workday / ATS repeated section blocks by index.
-//   - Matches select-one / combobox fields ONLY when the value unambiguously matches
-//     one of the field's declared options.
-import { defaultFieldAnswers } from './jobs.mjs';
-import { AnswerBank } from './answer-bank.mjs';
+// Which of the candidate's own details belong in which form field. Deterministic, and
+// deliberately timid: a field it is not sure of is left for the candidate.
+//   - Sensitive questions (pay, work authorization, demographics, consent) are never answered.
+//   - Contact details never land in a reference's, manager's or school's fields.
+//   - A choice field is answered only with one of its own listed options.
 import { isSensitiveLabel } from './field-policy.mjs';
-import { parseDates } from './evaluation/roles.mjs';
+import { isResumeLabel } from './upstream/resume-label.mjs';
+import { pickCountryOption, pickDegreeOption, pickNamedOption, schoolName } from './option-names.mjs';
+import { parseDates } from '../dates.mjs';
+import { UserError } from '../workspace.mjs';
+
+export const RESUME = '__resume__', COVER = '__cover_letter__';
+const FIELD_TYPES = new Set(['text', 'textarea', 'email', 'tel', 'url', 'number', 'date', 'checkbox', 'file', 'select-one', 'combobox', 'radio']);
+const MAX_FIELDS = 300;
+
+// Field labels, types and options as the extension read them; anything else is refused.
+export function cleanFields(raw) {
+  if (!Array.isArray(raw) || !raw.length) throw new UserError('No form fields were found on this page.');
+  if (raw.length > MAX_FIELDS) throw new UserError('This page has too many fields to fill at once.');
+  const seen = new Set();
+  return raw.map(field => {
+    if (!field || typeof field !== 'object') throw new UserError('A form field was not readable.');
+    const key = typeof field.key === 'string' && /^[\w:.-]{1,80}$/.test(field.key) ? field.key : null;
+    if (!key || seen.has(key)) throw new UserError('A form field was not readable.');
+    seen.add(key);
+    if (!FIELD_TYPES.has(field.type)) throw new UserError('A form field had an unknown type.');
+    const label = typeof field.label === 'string' ? field.label.replace(/\s+/g, ' ').trim().slice(0, 300) : '';
+    const options = Array.isArray(field.options) ? field.options.filter(o => typeof o === 'string').slice(0, 200).map(o => o.slice(0, 200)) : [];
+    const maxLength = Number.isInteger(field.maxLength) && field.maxLength > 0 ? field.maxLength : undefined;
+    const context = field.sectionContext;
+    const sectionLabel = typeof context?.label === 'string' ? context.label.trim().slice(0, 160) : '';
+    const sectionContext = sectionLabel && Number.isInteger(context.index) && Number.isInteger(context.count) &&
+      context.index >= 0 && context.index < context.count ? { label: sectionLabel, index: context.index, count: context.count } : null;
+    return { key, label: label || 'Unlabelled field', type: field.type, required: field.required === true, options: field.type === 'select-one' ? options.map(o => ({ value: o, label: o })) : options, maxLength, sectionContext };
+  });
+}
+
+// The candidate's links by kind.
+export function profileLinks(profile) {
+  const urls = (profile?.links || []).map(l => String(l.url || l)).map(u => /^https?:/i.test(u) ? u : `https://${u}`);
+  const of = rx => urls.find(u => rx.test(u)) || '';
+  const linkedin = of(/linkedin\.com/i), github = of(/github\.com/i);
+  return { linkedin, github, website: urls.find(u => u !== linkedin && u !== github) || '' };
+}
+
+export const populatedField = field => field.attached === true || field.filled === true || Boolean(String(field.value ?? '').trim());
+
+const isListedChoice = field => field.type === 'select-one' || field.type === 'radio' ||
+  (field.type === 'combobox' && Array.isArray(field.options) && field.options.length > 0);
+// The option this answer is, in the portal's own value: the answer itself, or the one
+// option that is the same country ("United States" for "US"), school or degree under
+// another spelling. '' when no single option is. A field with no list takes any answer.
+export function canonicalChoice(field, answer) {
+  if (typeof answer !== 'string' || !answer.trim()) return '';
+  if (!isListedChoice(field)) return answer;
+  const options = (field.options || []).map(option => typeof option === 'string' ? { value: option, label: option } : { value: option.value, label: option.label ?? option.value });
+  if (options.some(option => option.value === answer)) return answer;
+  if (!options.length) return '';
+  // Radios and selects are "pick the listed one": only a naming difference is forgiven.
+  const labels = options.map(option => String(option.label || option.value));
+  const index = [pickCountryOption(labels, answer), pickNamedOption(labels, answer), pickDegreeOption(labels, answer)].find(found => found >= 0);
+  return index >= 0 ? options[index].value : matchFieldOption(field.options, answer) || '';
+}
+// An answer as the form takes it: a school without its graduation year or degree, a listed
+// choice in the portal's own option. '' when the answer cannot be given to this field.
+export function plannedAnswer(field, answer) {
+  if (typeof answer !== 'string' || !answer.trim()) return '';
+  if (SCHOOL_LABEL.test(String(field.label || '').toLowerCase()) && field.type !== 'file') {
+    const cleaned = schoolName(answer) || answer.trim();
+    return isListedChoice(field) ? canonicalChoice(field, cleaned) : cleaned;
+  }
+  return canonicalChoice(field, answer);
+}
+export function validFieldAnswer(field, answer) {
+  if (typeof answer !== 'string' || !answer.trim()) return false;
+  return !isListedChoice(field) || Boolean(canonicalChoice(field, answer));
+}
+
+// "Chicago, IL" as a location picker lists it: "Chicago, Illinois, …" (Ashby).
+const US_STATES = { AL: 'Alabama', AK: 'Alaska', AZ: 'Arizona', AR: 'Arkansas', CA: 'California', CO: 'Colorado', CT: 'Connecticut', DE: 'Delaware', DC: 'District of Columbia', FL: 'Florida', GA: 'Georgia', HI: 'Hawaii', ID: 'Idaho', IL: 'Illinois', IN: 'Indiana', IA: 'Iowa', KS: 'Kansas', KY: 'Kentucky', LA: 'Louisiana', ME: 'Maine', MD: 'Maryland', MA: 'Massachusetts', MI: 'Michigan', MN: 'Minnesota', MS: 'Mississippi', MO: 'Missouri', MT: 'Montana', NE: 'Nebraska', NV: 'Nevada', NH: 'New Hampshire', NJ: 'New Jersey', NM: 'New Mexico', NY: 'New York', NC: 'North Carolina', ND: 'North Dakota', OH: 'Ohio', OK: 'Oklahoma', OR: 'Oregon', PA: 'Pennsylvania', RI: 'Rhode Island', SC: 'South Carolina', SD: 'South Dakota', TN: 'Tennessee', TX: 'Texas', UT: 'Utah', VT: 'Vermont', VA: 'Virginia', WA: 'Washington', WV: 'West Virginia', WI: 'Wisconsin', WY: 'Wyoming' };
+// Codes that are both a US state and a country (DE Germany, IN India, IL Israel, CA
+// Canada, ...): "Berlin, DE" is not Delaware. They count as a state only with a North
+// American phone number, or where a picker's own option text decides (Chicago,
+// Illinois).
+const STATE_OR_COUNTRY = new Set('AL AR AZ CA CO DE GA ID IL IN LA MA MD ME MN MO MS MT NC NE PA SC SD TN VA'.split(' '));
+const NANP_PHONE = /^\s*(?:\+?1[\s.-]?)?\(?\d{3}\)?[\s.-]?\d{3}[\s.-]?\d{4}\s*$/;
+export function spelledOutPlace(value, { phone, optionText = false } = {}) {
+  const match = String(value || '').trim().match(/^(.+?),\s*([A-Za-z]{2})$/);
+  const code = match?.[2].toUpperCase();
+  const state = match && US_STATES[code];
+  if (!state) return '';
+  if (STATE_OR_COUNTRY.has(code) && !optionText && !NANP_PHONE.test(String(phone || ''))) return '';
+  return `${match[1]}, ${state}`;
+}
+// "Please select the country where you currently reside", "Country of residence",
+// "Which country do you live in?".
+const RESIDENCE_COUNTRY = /\bcountry\b.*\b(?:reside|resid(?:es|ing|ence)|live|lives|living|located|based)\b|\b(?:reside|live|living|located|based)\b.*\bcountry\b|\bcountry of residence\b/;
+const UNITED_STATES = /^(?:united states(?: of america)?|u\.?s\.?a?\.?|america)$/i;
+// The United States, when the profile's location is a US place; '' when it cannot say.
+// A listed choice gets the option's own value (Greenhouse lists "United States" or "US").
+export function residenceCountry(profile, field = {}) {
+  const location = String(profile?.location || '');
+  const american = spelledOutPlace(location, { phone: profile?.phone }) || /\b(?:united states|usa|u\.s\.a?\.?)\s*$/i.test(location);
+  if (!american) return '';
+  const options = (field.options || []).map(option => typeof option === 'string' ? { value: option, label: option } : option);
+  if (!options.length) return 'United States';
+  const hits = options.filter(option => UNITED_STATES.test(String(option.label || '').trim()) || UNITED_STATES.test(String(option.value || '').trim()));
+  return hits.length === 1 ? hits[0].value : '';
+}
+
+// "School", "University or school attended", "College / university name".
+const SCHOOL_LABEL = /^\W*(?:name of )?(?:your )?(?:school|university|college)(?: name| attended)?\W*$|^\W*(?:university|college|school)(?: or | \/ |\/ ?)(?:university|college|school)(?: name| attended)?\W*$|^\W*school or university\b|^\W*university or school\b/;
+// Standard identity fields answered from the profile, with no model call. Name
+// variants a person would choose themselves (preferred name, pronunciation,
+// pronouns) are left to them; "legal name" is the name, not a legal question.
+export function defaultFieldAnswers(fields, profile) {
+  const answers = {};
+  const links = profileLinks(profile), roles = profile.roles || [];
+  const personal = /prefer|pronunc|pronoun|nick/;
+  const thirdParty = /\b(?:references?|referrals?|referees?|supervisors?|managers?|emergency\s*contacts?)\b/i;
+  for (const field of fields) {
+    const label = field.label.toLowerCase();
+    const contactContext = [field.label, field.name, field.nativeName, field.sectionContext?.label].join(' ')
+      .replace(/([a-z])([A-Z])/g, '$1 $2').replace(/[_-]/g, ' ');
+    if (populatedField(field) || thirdParty.test(contactContext) || field.type === 'checkbox') continue;
+    if (field.sectionContext && /education|employment|experience|project/i.test(field.sectionContext.label)) continue;
+    const name = !personal.test(label) && field.type !== 'file';
+    // "Legal First and Last Name" (Ashby) asks for the whole name in one box.
+    if (name && /\b(?:first|given)\s*(?:and|&|\+|\/)\s*(?:last|family|sur)\s*name/.test(label)) { answers[field.key] = profile.name; continue; }
+    if (name && /(first|given) ?name/.test(label)) { answers[field.key] = profile.name.split(' ')[0]; continue; }
+    if (name && /(last|family) ?name|surname/.test(label)) { answers[field.key] = profile.name.split(' ').slice(1).join(' '); continue; }
+    if (name && /^\W*(full |legal |your )?(full )?name\W*$|^\W*(full|legal) name/.test(label)) { answers[field.key] = profile.name; continue; }
+    if (isSensitiveLabel(label)) continue;
+    if (field.type === 'file') {
+      const fileHint = `${label} ${field.nativeId || ''} ${field.name || ''}`.toLowerCase();
+      if (/cover.?letter/.test(fileHint)) answers[field.key] = '__cover_letter__';
+      else if (isResumeLabel(fileHint)) answers[field.key] = '__resume__';
+    }
+    else if (field.type === 'email' || /e.?mail/.test(label)) answers[field.key] = profile.email;
+    else if (/phone|mobile/.test(label)) answers[field.key] = profile.phone;
+    else if (/linkedin/.test(label)) answers[field.key] = links.linkedin;
+    else if (/github/.test(label)) answers[field.key] = links.github;
+    else if (/portfolio|website|personal (site|url)/.test(label)) answers[field.key] = links.website;
+    else if (/^\W*(current )?(location|city)\b/.test(label) && field.type !== 'select-one') answers[field.key] = profile.location;
+    // "If located in the US, in what city and state do you reside?" (Stripe) asks the same.
+    else if (/\bcity,? (?:and|&) state\b/.test(label) && !/country/.test(label) && ['text', 'textarea'].includes(field.type) && spelledOutPlace(profile.location, { phone: profile.phone })) answers[field.key] = profile.location;
+    // A bare "Country" (Greenhouse's phone and address country) for a profile located
+    // in a US "City, ST". Residence or work-eligibility country questions never match.
+    else if (/^\W*country\W*$/.test(label) && field.type !== 'select-one' && spelledOutPlace(profile.location, { phone: profile.phone })) answers[field.key] = 'United States';
+    // "Country where you currently reside" is a fact the location settles: a US state or
+    // city and state means the United States. Where you may work or were born is not.
+    else if (RESIDENCE_COUNTRY.test(label) && !/\b(?:work|working|authori[sz]|birth|born|citizen|nationality|sponsor|anticipate|relocat)/.test(label) && field.type !== 'checkbox') {
+      const country = residenceCountry(profile, field);
+      if (country) answers[field.key] = country;
+    }
+    // "School" on an application form is the school in the resume's education entry.
+    else if (SCHOOL_LABEL.test(label) && !field.sectionContext && field.type !== 'select-one') {
+      const schools = [...new Set(roles.filter(r => r.kind === 'education' && !r.private && r.org).map(r => r.org))], school = schools.length === 1 ? schools[0] : '';
+      if (school) answers[field.key] = school;
+    }
+  }
+  for (const key of Object.keys(answers)) if (!answers[key]) delete answers[key];
+  return answers;
+}
 
 const STOP_WORDS = new Set([
   'a', 'an', 'the', 'and', 'or', 'of', 'to', 'in', 'for', 'on', 'at', 'by', 'with',
@@ -115,39 +263,13 @@ function formatParsedDate(year, month) {
   return String(year);
 }
 
-export function extractStructuredSections(resumeRows) {
-  const experience = [];
-  const education = [];
-  const seenExp = new Set();
-  const seenEdu = new Set();
-
-  for (const row of Array.isArray(resumeRows) ? resumeRows : []) {
-    const heading = row?.heading;
-    if (!heading || typeof heading !== 'object') continue;
-    const section = String(row.section || '').trim();
-    const org = String(heading.org || '').trim();
-    const title = String(heading.title || '').trim();
-    const location = String(heading.location || '').trim();
-    const dates = parseDates(heading.dates);
-    const start = dates ? formatParsedDate(dates.start, dates.startMonth) : '';
-    const end = dates && !dates.ongoing ? formatParsedDate(dates.end, dates.endMonth) : '';
-
-    if (/\b(?:experience|employment|work)\b/i.test(section)) {
-      const isBreak = /^career (?:break|gap)\b/i.test(title) && !org;
-      if (isBreak || (!org && !title)) continue;
-      const key = `${org.toLowerCase()}|${title.toLowerCase()}|${String(heading.dates || '').toLowerCase()}`;
-      if (seenExp.has(key)) continue;
-      seenExp.add(key);
-      experience.push({ company: org, title, location, start, end, ongoing: Boolean(dates?.ongoing) });
-    } else if (/\beducation\b/i.test(section)) {
-      if (!org && !title) continue;
-      const key = `${org.toLowerCase()}|${title.toLowerCase()}|${String(heading.dates || '').toLowerCase()}`;
-      if (seenEdu.has(key)) continue;
-      seenEdu.add(key);
-      education.push({ school: org, degree: title, location, start, end });
-    }
-  }
-  return { experience, education };
+// Work and education entries for repeated "Employment 1, Employment 2" form blocks.
+export function structuredSections(roles = []) {
+  const rows = kind => roles.filter(r => r.kind === kind && !r.private && (r.org || r.title)).map(r => {
+    const dates = parseDates(r.dates), from = dates ? formatParsedDate(dates.start, dates.startMonth) : '', to = dates && !dates.ongoing ? formatParsedDate(dates.end, dates.endMonth) : '';
+    return { company: r.org, school: r.org, title: r.title, degree: r.title, location: r.location, start: from, end: to, ongoing: Boolean(dates?.ongoing) };
+  });
+  return { experience: rows('work'), education: rows('education') };
 }
 
 const GROUP_SKIP = /education|employment|experience|project|\breferences?\b/i;
@@ -191,38 +313,22 @@ export function fillStructuredSectionField(field, sections) {
   return candidate;
 }
 
-export function suggestFormAnswers(fields, profile, packet, options = {}) {
-  const answers = defaultFieldAnswers(fields, profile);
-  const resumeRows = options.resumeRows || packet?.resume || null;
-  const sections = resumeRows ? extractStructuredSections(resumeRows) : null;
-
+// answers: reviewed answers for this job; bank: the candidate's saved reusable answers.
+// Returns { key: { value, from } } for every field that has a safe answer.
+export function answersForFields(fields, profile, { answers = [], bank = [] } = {}) {
+  const basics = defaultFieldAnswers(fields, profile), sections = structuredSections(profile.roles), out = {};
   for (const field of fields) {
-    if (field.type === 'file' || Object.hasOwn(answers, field.key)) continue;
-
-    // Structured Experience / Education section blocks (Workday, Ashby, custom portals):
-    // fill ONLY explicit role/school fields from approved structured resume rows.
-    if (field.sectionContext && GROUP_SKIP.test(field.sectionContext.label)) {
-      const structured = fillStructuredSectionField(field, sections);
-      if (structured) answers[field.key] = structured;
-      continue;
+    const give = (value, from) => { const fitted = field.type === 'file' ? value : plannedAnswer(field, value); if (fitted) out[field.key] = { value: fitted, from }; };
+    if (field.sectionContext && GROUP_SKIP.test(field.sectionContext.label)) { const value = fillStructuredSectionField(field, sections); if (value) give(value, 'record'); continue; }
+    if (field.type === 'file') { if (basics[field.key]) give(basics[field.key], 'file'); continue; }
+    if (!isSensitiveLabel(field.label)) {
+      const own = findPacketAnswer(answers, field.label);
+      if (own) { give(own.answer, 'reviewed'); continue; }
     }
-
+    if (basics[field.key]) { give(basics[field.key], 'profile'); continue; }
     if (isSensitiveLabel(field.label)) continue;
-
-    const match = findPacketAnswer(packet?.answers || [], field.label);
-    let candidate = match?.answer || null;
-    if (!candidate) {
-      const reusable = AnswerBank.match(options.bank || [], { label: field.label, job: options.job, asOf: options.asOf });
-      candidate = reusable?.answer || null;
-    }
-    if (!candidate) continue;
-
-    if (field.type === 'select-one' || field.type === 'combobox') {
-      const chosen = matchFieldOption(field.options, candidate);
-      if (chosen) answers[field.key] = chosen;
-      continue;
-    }
-    answers[field.key] = candidate;
+    const saved = findPacketAnswer(bank, field.label);
+    if (saved) give(saved.answer, 'bank');
   }
-  return answers;
+  return out;
 }

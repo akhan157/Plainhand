@@ -9,6 +9,7 @@ import { factById, isPrivate, roleById } from '../evidence/facts.mjs';
 import { sectionOf } from '../evidence/resume-parse.mjs';
 import { cleanFormat, DEFAULT_FORMAT, sectionPlan } from './format.mjs';
 
+export const isKind = kind => kind === 'resume' || kind === 'letter';
 export const SECTION_TYPES = ['summary', 'work', 'project', 'education', 'volunteer', 'skill', 'credential'];
 const TITLES = { summary: 'Summary', work: 'Experience', project: 'Projects', education: 'Education', volunteer: 'Volunteering', skill: 'Skills', credential: 'Certifications' };
 const line = value => String(value ?? '').replace(/\s+/g, ' ').trim();
@@ -96,6 +97,7 @@ export function applyEdit(state, doc, op, context = {}) {
       doc.sections.splice(at, 1); return {};
     }
     case 'move': {
+      doc.arranged = true;
       const found = findNode(doc, op.id);
       if (found) {
         const target = op.into ? [...nodeLists(doc)].find(p => p.owner === op.into) : found;
@@ -113,7 +115,7 @@ export function applyEdit(state, doc, op, context = {}) {
     case 'show': {
       const item = findNode(doc, op.id)?.node || findEntry(doc, op.id)?.entry || doc.sections?.find(s => s.id === op.id);
       if (!item) throw notFound('item');
-      item.hidden = !op.on; return { id: op.id };
+      item.hidden = !op.on; item.pinned = true; return { id: op.id };
     }
     case 'use-fact': return useFact(state, doc, op.factId, op.on);
     case 'use-role': return useRole(state, doc, op.roleId, op.on);
@@ -160,7 +162,7 @@ function useRole(state, doc, roleId, on) {
   const role = roleById(state, roleId);
   if (!role) throw notFound('position');
   const existing = doc.sections.flatMap(s => s.entries).find(e => e.roleId === roleId);
-  if (existing) { existing.hidden = !on; if (on) doc.sections.find(s => s.entries.includes(existing)).hidden = false; return { id: existing.id }; }
+  if (existing) { existing.hidden = !on; existing.pinned = true; if (on) doc.sections.find(s => s.entries.includes(existing)).hidden = false; return { id: existing.id }; }
   if (!on) return {};
   if (role.private) throw new UserError('This position is marked private, so it stays out of every application.');
   const entry = entryFromRole(role), section = sectionFor(doc, role.kind);
@@ -173,11 +175,11 @@ function useFact(state, doc, factId, on) {
   const fact = factById(state, factId);
   if (!fact) throw notFound('line');
   const existing = allNodes(doc).find(n => n.factIds.includes(factId));
-  if (existing && !on) { existing.hidden = true; return { id: existing.id }; }
+  if (existing && !on) { existing.hidden = true; existing.pinned = true; return { id: existing.id }; }
   if (!on) return {};
   if (isPrivate(state, fact)) throw new UserError('This line is marked private, so it stays out of every application.');
-  if (existing) { existing.hidden = false; const p = findNode(doc, existing.id); p.section.hidden = false; if (p.entry) p.entry.hidden = false; return { id: existing.id }; }
-  const node = nodeFromFact(fact);
+  if (existing) { existing.hidden = false; existing.pinned = true; const p = findNode(doc, existing.id); p.section.hidden = false; if (p.entry) p.entry.hidden = false; return { id: existing.id }; }
+  const node = { ...nodeFromFact(fact), pinned: true };
   if (!fact.roleId) { const s = sectionFor(doc, fact.kind === 'bullet' ? 'credential' : fact.kind); s.lines.push(node); s.hidden = false; return { id: node.id }; }
   let entry = doc.sections.flatMap(s => s.entries).find(e => e.roleId === fact.roleId);
   if (!entry) { useRole(state, doc, fact.roleId, true); entry = doc.sections.flatMap(s => s.entries).find(e => e.roleId === fact.roleId); entry.bullets = []; }

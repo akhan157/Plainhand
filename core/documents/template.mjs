@@ -26,7 +26,7 @@ ul{list-style:none;margin:${gap(1)} 0 ${gap(2)}}
 li{padding-left:${f.bullet === 'none' ? 0 : 12}pt;position:relative;break-inside:avoid;margin-bottom:${gap(1)}}
 ${f.bullet === 'none' ? '' : `li::before{content:${JSON.stringify(f.bullet)};position:absolute;left:2pt}`}
 p.line{margin:${gap(1)} 0}.group{font-weight:700}
-.letter p{margin:0 0 ${gap(9)}}.letter .contact{margin-bottom:${gap(18)}}.letter .sign{white-space:pre-line}
+.letter p{margin:0 0 ${gap(9)}}.letter .contact{margin-bottom:${gap(18)}}.letter .sign{white-space:pre-line;margin-bottom:0}
 @media print{html,body{background:#fff}}
 @media screen{html{background:transparent}.page{width:${w}in;min-height:${h}in;padding:${box};background:#fff;position:relative}}`;
 }
@@ -44,7 +44,7 @@ export function documentBody(doc, profile, { edit = false } = {}) {
   const contact = contactParts(profile).map(part => `<span>${esc(part)}</span>`).join(esc(cleanFormat(doc.format).contact.separator));
   const head = `<header${edit ? ' data-contact' : ''}><h1>${esc(profile.name || 'Your name')}</h1>${contact ? `<div class="contact">${contact}</div>` : ''}</header>`;
   if (doc.kind === 'letter') {
-    return `<main class="page letter">${head}${text('p', 'greeting', 'field', 'greeting', doc.greeting)}${visible(doc.paragraphs).map(n => text('p', '', 'node', n.id, n.text)).join('')}${text('p', 'sign', 'field', 'closing', doc.closing)}</main>`;
+    return `<main class="page letter">${head}${text('p', 'greeting', 'field', 'greeting', doc.greeting)}${visible(doc.paragraphs).map(n => text('p', '', 'node', n.id, n.text)).join('')}${text('p', 'sign', 'field', 'closing', doc.closing)}${profile.name ? `<p class="signed">${esc(profile.name)}</p>` : ''}</main>`;
   }
   const bullets = (list, owner) => list.length || edit ? `<ul${at('list', owner)}>${list.map(n => text('li', '', 'node', n.id, n.text)).join('')}</ul>` : '';
   const field = (entry, name, cls) => entry[name] ? text('span', cls, 'field', `${entry.id}.${name}`, entry[name]) : '';
@@ -74,7 +74,7 @@ export const renderHash = (doc, profile) => digest(documentHtml(doc, profile));
 
 export function documentText(doc, profile) {
   const head = [profile.name, contactParts(profile).join(' | '), ''];
-  if (doc.kind === 'letter') return [...head, doc.greeting, '', ...visible(doc.paragraphs).flatMap(n => [n.text, '']), doc.closing].join('\n').trim();
+  if (doc.kind === 'letter') return [...head, doc.greeting, '', ...visible(doc.paragraphs).flatMap(n => [n.text, '']), doc.closing, profile.name].join('\n').trim();
   const out = [...head];
   for (const s of shownSections(doc)) {
     out.push(s.title.toUpperCase());
