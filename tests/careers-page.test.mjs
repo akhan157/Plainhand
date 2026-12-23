@@ -1,14 +1,8 @@
-// A company's own careers page as a job source: safe fetching, board detection,
-// posting extraction, the read-only render fallback and plain-language failures.
+// Reading a company's own careers page: safe fetching, board detection and posting links.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
-import { chromium } from 'playwright';
-import {
-  careersPageUrl, sourceUrl, fetchPage, detectBoards, jsonLdJobs, linkJobs, pageJobs, postingLink,
-  botWall, careersPageJobs, renderPage, BLOCKED_SOURCE, CAREERS_LIMIT,
-} from '../plainhand/careers-page.mjs';
-import { discover, browserAvailable } from '../plainhand/jobs.mjs';
+import { botWall, BLOCKED_SOURCE, careersPageJobs, careersPageUrl, detectBoards, fetchPage, jsonLdJobs, linkJobs, pageJobs, postingLink, sourceUrl } from '../core/discovery/careers-page.mjs';
+import { publicLookup } from '../core/net/public-web.mjs';
 
 // `.example` never resolves, so these hosts count as public without touching the network.
 const PAGE = 'https://acme.example/careers';
@@ -37,12 +31,6 @@ test('careers page addresses: https added, unsafe and job-board addresses refuse
     assert.throws(() => careersPageUrl(url), /public careers page/, url);
   for (const url of ['https://www.linkedin.com/jobs/view/123', 'https://www.indeed.com/viewjob?jk=abc', 'glassdoor.com/Jobs/acme', 'https://www.ziprecruiter.com/c/Acme/Jobs', 'https://www.monster.com/jobs', 'https://wellfound.com/company/acme/jobs'])
     assert.throws(() => careersPageUrl(url), err => err.message === BLOCKED_SOURCE, url);
-});
-
-test('sources keep supported boards as boards and other employer pages as careers pages', async () => {
-  assert.deepEqual(await sourceUrl('Acme', 'https://jobs.lever.co/acme'), { url: 'https://jobs.lever.co/acme', kind: 'board' });
-  assert.deepEqual(await sourceUrl('Acme', 'acme.example/careers'), { url: PAGE, kind: 'careers-page' });
-  await assert.rejects(sourceUrl('Acme', 'https://linkedin.com/company/acme/jobs'), /does not read job boards/);
 });
 
 test('every redirect hop is checked: private hosts, plain http, job boards, loops and long chains stop', async () => {
@@ -136,6 +124,7 @@ const CUSTOM_PAGE = `<!doctype html><html><head><title>Careers at Acme</title></
   <script>var x = '<a href="/careers/not-real-99">Fake</a>';</script>
 </body></html>`;
 
+
 test('posting links are kept and navigation, footer, filter, pagination and social links are not', () => {
   const jobs = pageJobs(CUSTOM_PAGE, PAGE, 'Acme');
   assert.deepEqual(jobs, [
@@ -163,104 +152,19 @@ test('a bot check, sign-in wall or refusal gets a plain explanation', () => {
   assert.equal(botWall('<main>' + 'x'.repeat(40000) + '</main><form class="newsletter"><div class="g-recaptcha"></div></form>'), null, 'a newsletter captcha on a full page is not a wall');
 });
 
-test('a page with a supported board reads the board instead, with the filters applied', async () => {
-  const fetcher = fetcherFor({ [PAGE]: html('<h1>Join us</h1><iframe src="https://job-boards.greenhouse.io/embed/job_board?for=acme"></iframe><a href="/careers/old-role-1">Old role</a>') });
-  const boards = [];
-  const discoverBoard = async board => { boards.push(board); return [
-    { title: 'Data Analyst', url: 'https://job-boards.greenhouse.io/acme/jobs/1', company: 'Acme', location: 'Boston, MA' },
-    { title: 'Account Executive', url: 'https://job-boards.greenhouse.io/acme/jobs/2', company: 'Acme', location: 'Remote' },
-  ]; };
-  const jobs = await careersPageJobs({ name: 'Acme', url: PAGE }, 'analyst', 'boston', { fetcher, render: false, discoverBoard });
+test('a page with a supported board reads the board, and falls back to the page', async () => {
+  const fetcher = fetcherFor({ [PAGE]: html('<iframe src="https://job-boards.greenhouse.io/embed/job_board?for=acme"></iframe><a href="/careers/old-role-1">Old role</a>') }), boards = [];
+  await careersPageJobs({ name: 'Acme', url: PAGE }, { fetcher, discoverBoard: async b => { boards.push(b); return { jobs: [], limits: [] }; } });
   assert.deepEqual(boards, ['https://boards.greenhouse.io/acme']);
-  assert.deepEqual(jobs.map(j => j.title), ['Data Analyst']);
-  // A detected board that cannot be read falls back to the page's own postings.
-  const fallback = await careersPageJobs({ name: 'Acme', url: PAGE }, '', '', { fetcher, render: false, discoverBoard: async () => { throw new Error('404'); } });
-  assert.deepEqual(fallback.map(j => j.title), ['Old role']);
+  const page = await careersPageJobs({ name: 'Acme', url: PAGE }, { fetcher, discoverBoard: async () => { throw new Error('404'); } });
+  assert.deepEqual(page.jobs.map(j => j.title), ['Old role']);
+  assert.equal(page.limits[0].kind, 'page', 'one web page is never called the whole list');
 });
-
-test('page postings are filtered by title and location and capped', async () => {
-  const many = Array.from({ length: 140 }, (_, i) => `<a href="/jobs/role-${i}"><span>${i % 2 ? 'Engineer' : 'Analyst'} ${i}</span><span class="location">${i % 3 ? 'Remote' : 'Paris'}</span></a>`).join('');
-  const fetcher = fetcherFor({ [PAGE]: html(many) });
-  assert.equal((await careersPageJobs({ name: 'Acme', url: PAGE }, '', '', { fetcher, render: false })).length, CAREERS_LIMIT);
-  const paris = await careersPageJobs({ name: 'Acme', url: PAGE }, 'engineer, designer', 'paris', { fetcher, render: false });
-  assert.ok(paris.length > 0 && paris.every(j => j.title.startsWith('Engineer') && j.location === 'Paris'));
-});
-
-test('an empty page, a walled page and a page that needs scripts fail with what to do next', async () => {
-  const empty = fetcherFor({ [PAGE]: html('<div id="root"></div><script src="/app.js"></script>') });
-  await assert.rejects(careersPageJobs({ name: 'Acme', url: PAGE }, '', '', { fetcher: empty, render: false }), /found no job postings in the page itself.*hosted app does not run.*Add a job/);
-  let renders = 0;
-  await assert.rejects(careersPageJobs({ name: 'Acme', url: PAGE }, '', '', { fetcher: empty, renderer: async () => { renders++; return { url: PAGE, status: 200, html: '<div id="root"></div>', extra: '' }; } }), /found no job postings on it.*Add a job/);
-  assert.equal(renders, 1);
-
+test('an empty or walled page says what to do next, and a bot check is never worked around', async () => {
+  await assert.rejects(careersPageJobs({ name: 'Acme', url: PAGE }, { fetcher: fetcherFor({ [PAGE]: html('<div id="root"></div>') }) }), /found no roles in the page itself/);
   const walled = fetcherFor({ [PAGE]: new Response('<title>Just a moment...</title><script src="/cdn-cgi/challenge-platform/h/b"></script>', { status: 403, headers: { 'content-type': 'text/html' } }) });
-  let rendered = false;
-  await assert.rejects(careersPageJobs({ name: 'Acme', url: PAGE }, '', '', { fetcher: walled, renderer: async () => { rendered = true; } }), /bot check.*does not get past those/);
-  assert.equal(rendered, false, 'a bot check is never opened in a browser');
+  await assert.rejects(careersPageJobs({ name: 'Acme', url: PAGE }, { fetcher: walled }), /bot check/); assert.equal(walled.calls.length, 1);
 });
-
-test('a script-built job list is read from the rendered page, including boards it calls', async () => {
-  const empty = fetcherFor({ [PAGE]: html('<div id="app"></div>') });
-  const viaRequests = await careersPageJobs({ name: 'Acme', url: PAGE }, '', '', {
-    fetcher: empty,
-    renderer: async () => ({ url: PAGE, status: 200, html: '<div id="app">Loading</div>', extra: 'https://boards-api.greenhouse.io/v1/boards/acme/jobs?content=true' }),
-    discoverBoard: async board => [{ title: `From ${board}`, url: 'https://boards.greenhouse.io/acme/jobs/9', company: 'Acme', location: '' }],
-  });
-  assert.deepEqual(viaRequests.map(j => j.title), ['From https://boards.greenhouse.io/acme']);
-  const viaDom = await careersPageJobs({ name: 'Acme', url: PAGE }, '', '', {
-    fetcher: empty,
-    renderer: async () => ({ url: PAGE, status: 200, html: '<div id="app"><a href="/careers/staff-engineer-8"><h4>Staff Engineer</h4></a></div>', extra: '' }),
-  });
-  assert.deepEqual(viaDom.map(j => j.title), ['Staff Engineer']);
-});
-
-test('the real render fallback runs read-only in the guarded browser', { skip: !(await browserAvailable()) && 'Chromium is not installed' }, async () => {
-  const seen = [];
-  const fixture = `<!doctype html><html><body><div id="list"></div><script>
-    fetch('https://acme.example/api/track', { method: 'POST', body: 'x' }).catch(() => {});
-    setTimeout(() => { document.getElementById('list').innerHTML = '<a href="/careers/platform-engineer-21"><div>Platform Engineer</div><div class="location">Lisbon</div></a>'; }, 150);
-  </script></body></html>`;
-  // Serve the fixture for a public-looking host. The guard's own route runs first, so
-  // it still checks every request and refuses every write.
-  const launch = async options => {
-    const browser = await chromium.launch(options);
-    const newContext = browser.newContext.bind(browser);
-    browser.newContext = async contextOptions => {
-      const context = await newContext(contextOptions);
-      await context.route('https://acme.example/**', route => { seen.push(`${route.request().method()} ${route.request().url()}`); return route.fulfill({ status: 200, contentType: 'text/html', body: fixture }); });
-      return context;
-    };
-    return browser;
-  };
-  const rendered = await renderPage(PAGE, { launch, timeoutMs: 10000 });
-  assert.match(rendered.html, /Platform Engineer/);
-  assert.ok(!seen.some(s => s.startsWith('POST')), `no write left the browser: ${seen.join(', ')}`);
-  const jobs = await careersPageJobs({ name: 'Acme', url: PAGE }, '', '', { fetcher: fetcherFor({ [PAGE]: html('<div id="list"></div>') }), launch });
-  assert.deepEqual(jobs, [{ title: 'Platform Engineer', url: 'https://acme.example/careers/platform-engineer-21', company: 'Acme', location: 'Lisbon' }]);
-});
-
-test('discover reads a careers page source; the hosted app checks them without a browser', async () => {
-  const page = '<script type="application/ld+json">{"@type":"JobPosting","title":"Analyst","url":"https://acme.example/careers/analyst-3"}</script>';
-  const jobs = await discover({ name: 'Acme', url: PAGE }, '', '', { fetcher: fetcherFor({ [PAGE]: html(page) }), render: false });
-  assert.deepEqual(jobs, [{ title: 'Analyst', url: 'https://acme.example/careers/analyst-3', company: 'Acme', location: '' }]);
-  await assert.rejects(discover({ name: 'Acme', url: 'https://www.indeed.com/cmp/acme/jobs' }), /job board|job URL|not supported/i);
-  const cloud = readFileSync(new URL('../plainhand/cloud/app.mjs', import.meta.url), 'utf8');
-  assert.match(cloud, /scanner: deps\.scanner \|\| \(\(source, filter, location\) => discover\(source, filter, location, \{ render: false \}\)\)/);
-});
-
-test('careers pages connect only to the address that passed the public check (no DNS rebinding)', async () => {
-  const { publicLookup } = await import('../plainhand/careers-page.mjs');
-  const viaLookup = (host, options = {}) => new Promise(resolve => publicLookup(host, options, (error, address) => resolve({ error, address })));
-  const loopback = await viaLookup('localhost');
-  assert.equal(loopback.error?.code, 'EPRIVATE');
-  const all = await viaLookup('localhost', { all: true });
-  assert.equal(all.error?.code, 'EPRIVATE');
-});
-
-test('a board link of any shape is saved as its board, and other company pages as careers pages', async () => {
-  const { sourceUrl } = await import('../plainhand/careers-page.mjs');
-  assert.deepEqual(await sourceUrl('Acme', 'https://jobs.eu.lever.co/acme/0b9f6f3a-1111-2222-3333-444455556666/apply'), { url: 'https://jobs.eu.lever.co/acme', kind: 'board' });
-  assert.deepEqual(await sourceUrl('Acme', 'acme.workable.com'), { url: 'https://apply.workable.com/acme', kind: 'board' });
-  await assert.rejects(sourceUrl('Acme', 'https://www.indeed.com/viewjob?jk=1'), /does not read job boards/);
-  await assert.rejects(sourceUrl('Acme', 'https://127.0.0.1/careers'), /private/);
+test('pages connect only to the address that passed the public check', async () => {
+  for (const options of [{}, { all: true }]) assert.equal((await new Promise(done => publicLookup('localhost', options, error => done(error))))?.code, 'EPRIVATE');
 });

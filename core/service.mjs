@@ -23,7 +23,6 @@ import { lookupPosting } from './discovery/posting-lookup.mjs';
 import { compareLooks, discover, listingState } from './discovery/discover.mjs';
 import { findSaved, postingIdentity } from './discovery/identity.mjs';
 import { sourceUrl } from './discovery/careers-page.mjs';
-import { boardUrl } from './discovery/boards.mjs';
 import { jobUrl } from './net/public-web.mjs';
 import { DIRECT, cleanKey, validModel } from './ai/direct.mjs';
 import { CONNECTORS } from './ai/connectors.mjs';
@@ -339,7 +338,7 @@ export function createService(deps) {
     async companies() { return S().companies.map(({ looks, results, ...c }) => ({ ...c, lastLook: looks?.at(-1) ? { at: looks.at(-1).at, read: looks.at(-1).postingIds.length, complete: looks.at(-1).complete } : null, results: results || null })); },
     async 'companies.add'({ name, url }) {
       const label = line(name, 120); if (!label) throw new UserError('Add the company name.');
-      const link = boardUrl(url) || await sourceUrl(label, url);
+      const { url: link } = await sourceUrl(label, url);
       return workspace.update(s => { if (s.companies.some(c => c.url === link)) throw new UserError('You already follow this company.'); const c = { id: id('co'), name: label, url: link, looks: [], results: null, addedAt: now() }; s.companies.push(c); return { id: c.id }; });
     },
     async 'companies.remove'({ companyId }) { await workspace.update(s => { s.companies = s.companies.filter(c => c.id !== companyId); }); await storage.remove(`discovery/${companyId}.json`); },

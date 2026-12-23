@@ -8,15 +8,19 @@ const REMOTE = /\b(?:remote|anywhere|work from home|wfh|distributed)\b/;
 const list = value => (Array.isArray(value) ? value : String(value || '').split(/[,;\n|]/)).map(v => comparable(v)).filter(Boolean);
 const phrase = term => new RegExp(`(?<![\\p{L}\\p{N}])${escapeRegExp(term).replace(/(?:\\? |-)+/g, '[\\s\\-/,]+')}(?:e?s)?(?![\\p{L}\\p{N}])`, 'u');
 
-// "product manager, -intern": any wanted phrase, and none of the excluded ones.
+// "product manager, -intern": any wanted phrase, and none of the excluded ones. The minus
+// is read before normalising, which would take it for a bullet.
+function titleTerms(filter) {
+  const raw = (Array.isArray(filter) ? filter : String(filter || '').split(/[,;\n|]/)).map(v => String(v).trim());
+  const excluded = v => /^[-\u2013\u2212]\s*\S/.test(v);
+  return { unwanted: list(raw.filter(excluded)), wanted: list(raw.filter(v => !excluded(v))) };
+}
 export function titleMatches(title, filter) {
-  const text = comparable(title), terms = list(filter);
-  const unwanted = terms.filter(t => t.startsWith('-')).map(t => t.slice(1).trim()).filter(Boolean);
-  const wanted = terms.filter(t => !t.startsWith('-'));
+  const text = comparable(title), { wanted, unwanted } = titleTerms(filter);
   if (unwanted.some(t => phrase(t).test(text))) return false;
   return !wanted.length || wanted.some(t => phrase(t).test(text));
 }
-export const searchTerms = filter => list(filter).filter(t => !t.startsWith('-'));
+export const searchTerms = filter => titleTerms(filter).wanted;
 
 // "Boston, remote" is two acceptable places. "Boston, MA, remote" is also two: a state
 // code belongs to the city before it.

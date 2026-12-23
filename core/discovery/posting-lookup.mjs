@@ -1,4 +1,4 @@
-// Company, role and location of a public posting, read from the applicant tracking
+// Company, role, location and description of a public posting, read from the applicant tracking
 // system's own public data (Greenhouse and Lever JSON, the Ashby page title), so "Add a
 // job" does not need them typed when the link is enough. Read-only: it fetches one
 // public page or JSON document from a known ATS host and never sends anything.
@@ -72,6 +72,16 @@ const decode = text => String(text || '').replace(/&(#x?[0-9a-f]+|[a-z]+);/gi, (
   return Number.isFinite(code) && code > 0 && code < 0x110000 ? String.fromCodePoint(code) : all;
 });
 
+// Posting HTML as the plain text a person would paste, one line per block or list item.
+export function htmlText(html) {
+  return decode(String(html || '').replace(/<(script|style|template)\b[\s\S]*?<\/\1>/gi, '')
+    .replace(/<li\b[^>]*>/gi, '\n- ').replace(/<(?:br|\/p|\/div|\/h[1-6]|\/ul|\/ol|\/tr)\b[^>]*>/gi, '\n').replace(/<[^>]*>/g, ''))
+    .replace(/[ \t\u00a0]+/g, ' ').replace(/ *\n */g, '\n').replace(/\n{3,}/g, '\n\n').trim().slice(0, 40000);
+}
+// Greenhouse sends its HTML entity-encoded; Lever splits the text into named lists.
+const greenhouseText = data => htmlText(decode(data.content));
+const leverText = data => [data.descriptionPlain, ...(Array.isArray(data.lists) ? data.lists.map(l => `${l?.text || ''}\n${htmlText(l?.content)}`) : []), data.additionalPlain].filter(Boolean).join('\n\n').slice(0, 40000);
+
 async function read(fetchImpl, target, accept) {
   const response = await fetchImpl(target, { redirect: 'error', signal: AbortSignal.timeout(TIMEOUT_MS), headers: { accept, 'user-agent': 'Mozilla/5.0 (compatible; Plainhand)' } });
   if (!response.ok) throw new Error(`HTTP ${response.status}`);
@@ -99,7 +109,7 @@ function pageFacts(html) {
       const posting = [].concat(data, data?.['@graph'] || []).find(item => item?.['@type'] === 'JobPosting');
       if (posting?.title) {
         const place = [].concat(posting.jobLocation || [])[0]?.address;
-        return { title: clean(posting.title), company: clean(posting.hiringOrganization?.name), location: clean([place?.addressLocality, place?.addressRegion].filter(Boolean).join(', ')) };
+        return { title: clean(posting.title), company: clean(posting.hiringOrganization?.name), location: clean([place?.addressLocality, place?.addressRegion].filter(Boolean).join(', ')), description: htmlText(posting.description) };
       }
     } catch {}
   }
@@ -107,7 +117,7 @@ function pageFacts(html) {
   return { ...splitPageTitle(raw), location: '' };
 }
 
-// Returns { company, title, location } with whatever was found ('' for the rest), or
+// Returns { company, title, location, description } with whatever was found ('' for the rest), or
 // null for a link that is not a Greenhouse, Lever or Ashby posting. Throws only for
 // network failures, which callers treat as "nothing found".
 export async function lookupPosting(link, { fetch: fetchImpl = globalThis.fetch } = {}) {
@@ -124,7 +134,7 @@ export async function lookupPosting(link, { fetch: fetchImpl = globalThis.fetch 
     const id = embedded ? url.searchParams.get('token') : parts[1] === 'jobs' ? parts[2] : url.searchParams.get('gh_jid');
     if (!slug || !SLUG.test(slug) || !id || !/^\d+$/.test(id)) return null;
     const data = JSON.parse(await read(fetchImpl, `https://boards-api.greenhouse.io/v1/boards/${slug}/jobs/${id}`, 'application/json'));
-    return { company: clean(data.company_name) || companyFromSlug(slug), title: clean(data.title), location: clean(data.location?.name) };
+    return { company: clean(data.company_name) || companyFromSlug(slug), title: clean(data.title), location: clean(data.location?.name), description: greenhouseText(data) };
   }
 
   if (host === 'jobs.lever.co' || host === 'jobs.eu.lever.co') {
@@ -132,14 +142,14 @@ export async function lookupPosting(link, { fetch: fetchImpl = globalThis.fetch 
     if (!slug || !SLUG.test(slug) || !id || !/^[0-9a-f-]{8,}$/i.test(id)) return null;
     const api = host === 'jobs.lever.co' ? 'api.lever.co' : 'api.eu.lever.co';
     const data = JSON.parse(await read(fetchImpl, `https://${api}/v0/postings/${slug}/${id}`, 'application/json'));
-    return { company: companyFromSlug(slug), title: clean(data.text), location: clean(data.categories?.location) };
+    return { company: companyFromSlug(slug), title: clean(data.text), location: clean(data.categories?.location), description: leverText(data) };
   }
 
   if (host === 'jobs.ashbyhq.com') {
     const [slug, id] = parts;
     if (!slug || !SLUG.test(slug.replace(/%/g, '')) || !id || !/^[0-9a-f-]{8,}$/i.test(id)) return null;
     const facts = pageFacts(await read(fetchImpl, `https://jobs.ashbyhq.com/${slug}/${id}`, 'text/html'));
-    return { company: facts.company || companyFromSlug(slug), title: facts.title, location: facts.location };
+    return { company: facts.company || companyFromSlug(slug), title: facts.title, location: facts.location, description: facts.description || '' };
   }
   if (ATS_BOARD_HOSTS.has(host)) return null;
   return employerPosting(url, parts, fetchImpl);
@@ -159,18 +169,18 @@ async function employerPosting(url, parts, fetchImpl) {
         const data = JSON.parse(await read(fetchImpl, `https://boards-api.greenhouse.io/v1/boards/${slug}/jobs/${id}`, 'application/json'));
         if (data?.id !== undefined && String(data.id) !== id) continue;
         if (!clean(data.title)) continue;
-        return { company: clean(data.company_name) || companyFromSlug(slug), title: clean(data.title), location: clean(data.location?.name) };
+        return { company: clean(data.company_name) || companyFromSlug(slug), title: clean(data.title), location: clean(data.location?.name), description: greenhouseText(data) };
       }
       if (kind === 'lever') {
         const data = JSON.parse(await read(fetchImpl, `https://api.lever.co/v0/postings/${slug}/${id}`, 'application/json'));
         if (!clean(data.text)) continue;
-        return { company: companyFromSlug(slug), title: clean(data.text), location: clean(data.categories?.location) };
+        return { company: companyFromSlug(slug), title: clean(data.text), location: clean(data.categories?.location), description: leverText(data) };
       }
       if (kind === 'ashby') {
         const board = JSON.parse(await read(fetchImpl, `https://api.ashbyhq.com/posting-api/job-board/${slug}`, 'application/json'));
         const posting = (board?.jobs || []).find(job => String(job.id).toLowerCase() === id);
         if (!posting || !clean(posting.title)) continue;
-        return { company: companyFromSlug(slug), title: clean(posting.title), location: clean(posting.location) };
+        return { company: companyFromSlug(slug), title: clean(posting.title), location: clean(posting.location), description: String(posting.descriptionPlain || '').slice(0, 40000) };
       }
     } catch {}
   }

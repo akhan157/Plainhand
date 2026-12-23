@@ -79,7 +79,7 @@ export const testCrypt = { available: async () => true, encrypt: async text => B
 export async function testApp({ ai = scriptedAI(), storage = new MemoryStorage(), render = plainPdf, resume = true, job = true, ...rest } = {}) {
   const renders = { count: 0 };
   const chatgpt = { complete: ai, status: async () => ({ status: 'signed-in' }), signOut: async () => {}, close() {}, start: async () => ({ url: 'https://auth.openai.com/x', message: '' }) };
-  const app = await createApp({ storage, crypt: testCrypt, appRoot: new URL('../../app/', import.meta.url).pathname, version: '2.0.0-test', chatgpt, render: async html => { renders.count++; return render(html); }, log: error => { throw error; }, ...rest });
+  const app = await createApp({ storage, crypt: testCrypt, appRoot: new URL('../../app/', import.meta.url).pathname, version: '2.0.0-test', chatgpt, lookupOptions: { fetch: async () => { throw new Error('no network in tests'); } }, render: async html => { renders.count++; return render(html); }, log: error => { throw error; }, ...rest });
   await app.workspace.update(s => { s.settings.ai.provider = 'chatgpt'; });
   const run = (name, input) => app.service.run(name, input);
   const wait = async task => { const t = app.service.tasks.get(task.id); await t.done; if (t.state !== 'done') throw Object.assign(new Error(t.error), { code: t.code }); return t.result; };
