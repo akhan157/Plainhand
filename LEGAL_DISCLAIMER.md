@@ -2,30 +2,30 @@
 
 ## 1. Nature of the Project
 
-`career-ops` is a collection of Markdown prompts, Node.js scripts, and HTML templates. It is strictly a local execution tool. The maintainers do not host, deploy, or operate an AI system, nor do we provide API access to Large Language Models (LLMs).
+Plainhand is a desktop app and a browser extension. It runs only on the user's own computer. The maintainers do not host, deploy, or operate an AI system, nor do we provide API access to Large Language Models (LLMs).
 
-Users download the code, run it on their own machines, and connect it to their own AI provider (Anthropic, OpenAI, or any other). The maintainers have no visibility into, control over, or responsibility for how the tool is used after download.
+Users download the software, run it on their own machines, and connect it to their own AI provider (Anthropic, OpenAI, or any other). The maintainers have no visibility into, control over, or responsibility for how the tool is used after download.
 
 ## 2. Data Privacy (GDPR)
 
 The maintainers do not act as a Data Controller or Data Processor under GDPR or any other data protection regulation.
 
 - All Personal Identifiable Information (PII) you input — CVs, contact details, career history — is processed locally on your machine.
-- When you use an AI CLI tool (Claude Code, Codex, OpenCode), your data is sent directly to the AI provider you chose. Review their privacy policies.
+- When you ask for AI help, the text that task needs is sent directly to the AI provider you chose. Review their privacy policies.
 - We do not collect analytics, telemetry, or usage data of any kind.
-- API keys, credentials, and personal files are gitignored by default. Never commit them to a public fork.
+- API keys and sign-ins are encrypted with the system keychain.
 
 ## 3. AI Model Behavior
 
-This tool interfaces with AI models via third-party CLI tools. The maintainers do not control these models and cannot guarantee their behavior.
+This tool interfaces with AI models run by third parties. The maintainers do not control these models and cannot guarantee their behavior.
 
 - **Hallucinations:** AI models may fabricate skills, job history, qualifications, or company information. You must manually verify all generated documents before submitting them to an employer.
-- **Safety guardrails:** The default prompts instruct the AI never to auto-submit applications, never to click final submit/apply/send controls, and to treat any ambiguous finalizing action as a hard stop. However, AI compliance is not guaranteed. If you use different models, modify the system prompts, or override the safety instructions, you accept full responsibility for the AI's actions.
+- **Submitting:** Plainhand has no function that submits an application. You submit each one yourself, and you are responsible for what it says.
 - **Evaluation accuracy:** Job offer scores and recommendations are AI-generated opinions based on pattern matching, not professional career advice. They should inform your judgment, not replace it.
 
 ## 4. Third-Party Platforms
 
-career-ops interacts with career portals and job boards (Greenhouse, Lever, Ashby, Workday, and others).
+Plainhand interacts with career portals and job boards (Greenhouse, Lever, Ashby, Workday, and others).
 
 - Users must comply with the Terms of Service of every platform they interact with.
 - Do not use this tool to scrape platforms that prohibit automated access.
@@ -35,7 +35,7 @@ career-ops interacts with career portals and job boards (Greenhouse, Lever, Ashb
 
 ## 5. Acceptable Use
 
-career-ops is designed to help individuals make better career decisions, not to automate away human judgment. Acceptable use includes:
+Plainhand is designed to help individuals make better career decisions, not to automate away human judgment. Acceptable use includes:
 
 - Evaluating job offers to prioritize your time
 - Generating tailored CVs that you review and edit before submitting
@@ -55,7 +55,7 @@ Because this tool runs locally, is free, and is open-source, the maintainers are
 
 ## 7. Indemnification
 
-By using career-ops, you agree to indemnify, defend, and hold harmless the authors, contributors, and any affiliated parties from and against any and all claims, damages, losses, liabilities, costs, and expenses (including reasonable attorneys' fees) arising from your use of this software, your violation of these terms, or your violation of any third-party terms of service.
+By using Plainhand, you agree to indemnify, defend, and hold harmless the authors, contributors, and any affiliated parties from and against any and all claims, damages, losses, liabilities, costs, and expenses (including reasonable attorneys' fees) arising from your use of this software, your violation of these terms, or your violation of any third-party terms of service.
 
 ## 8. Cost Responsibility
 

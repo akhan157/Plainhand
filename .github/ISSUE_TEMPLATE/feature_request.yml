@@ -20,14 +20,13 @@ body:
     attributes:
       label: Area
       options:
-        - Profile and story
-        - Writing (resume, cover letter, humanizer)
-        - Accuracy and claim grading
-        - Finding and evaluating jobs
-        - Applying (form filling)
-        - Tracking and follow-ups
-        - Assistant and MCP
-        - Setup and install
+        - My record
+        - Fit and requirements
+        - Writing and the Studio
+        - Finding jobs
+        - Applying and the browser extension
+        - Tracking and insights
+        - AI connection
         - Something else
   - type: checkboxes
     id: rules

@@ -5,7 +5,7 @@ const DEFAULT_TIMEOUT_MS = 10_000;
 // Cloudflare marks the page it puts in front of a site with `cf-mitigated: challenge`,
 // usually as HTTP 403 or 429. It is not a rate limit, though it can come and go.
 export const isBotCheck = response => /^challenge$/i.test(response?.headers?.get?.('cf-mitigated') || '');
-export const DEFAULT_USER_AGENT = 'Mozilla/5.0 (compatible; career-ops/1.3)';
+export const DEFAULT_USER_AGENT = 'Mozilla/5.0 (compatible; Plainhand/2)';
 
 // The timeout bounds the whole request, body included: a server that sends headers
 // and then stalls the body must not hold a scan open past timeoutMs.

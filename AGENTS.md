@@ -1,29 +1,29 @@
-# Plainhand Agent Adapter (fork of career-ops)
+# Working on Plainhand
 
-Read the canonical guide at [`OPERATING_GUIDE.md`](OPERATING_GUIDE.md)
-before operating in this project. It preserves the data contract, ethical-use
-rules, language workflow, operational commands, tracker contract, and verification
-requirements for this project.
+Plainhand is a desktop app and a browser extension. [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)
+says where things are, [`WORKFLOW.md`](WORKFLOW.md) follows one application from start to finish,
+and [`DATA_CONTRACT.md`](DATA_CONTRACT.md) says what belongs to the person.
 
-## Contract Index
+## Rules
 
-The shared guide is authoritative for these required operating areas:
+- Never submit an application, and never solve or work around a CAPTCHA.
+- Never read, print or change personal files: `cv.md`, `config/profile.yml`, `data/`, `reports/`,
+  `output/`, or anyone's Plainhand data folder. Tests use the made-up candidate in
+  `tests/helpers/fixtures.mjs`.
+- An AI request goes through `core/ai/gateway.mjs`. A change to the workspace is an action in
+  `core/service.mjs`. An approved file comes from `approvedPacket`. Do not add a second way.
+- Two dependencies in the engine. Ask before adding one.
+- Do not push, tag or publish unless you are asked to.
 
-- **Data Contract** — user-layer versus system-layer files and update boundaries.
-- **Update Check** — startup update status and safe update/rollback handling.
-- **Ethical Use** — review-first behavior; never submit an application.
-- **Offer Verification** — Playwright-based legitimacy checks for job postings.
-- **Canonical States** — tracker statuses from `templates/states.yml`.
-- **TSV Format** — tracker additions format and merge normalization.
-- **First Run** — doctor and update checks at session startup.
-- **Onboarding** — required CV, profile, portals, and narrative setup.
+## Commands
 
-## Project-specific facts
+| | |
+| --- | --- |
+| `npm test` | The engine, in plain Node |
+| `npm run test:extension` | The extension, in Node and in hidden Chromium pages |
+| `npm run test:desktop` | The shell, packaging and release scripts |
+| `npm run smoke` | The real app on a throwaway workspace. `PLAINHAND_SMOKE_SHOTS=<dir>` saves pictures |
+| `npm run build:extension` | Refresh the extension's copy of the shared form helpers |
 
-- This project is CLI-agnostic and supports Claude Code, Codex, Gemini, OpenCode,
-  Qwen, Copilot, and Kimi.
-- Its default report format is Blocks A–F plus G (Posting Legitimacy), with
-  `**Legitimacy:** {tier}` in the header.
-- OpenCode uses `/career-ops-scan` as the scan command alias where applicable.
-
-Relative paths and commands in the shared guide are resolved from this project root.
+An app started by hand uses the person's real workspace. For experiments set
+`PLAINHAND_DESKTOP_TEST_DATA` to an empty folder.

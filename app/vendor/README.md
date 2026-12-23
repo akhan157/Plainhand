@@ -2,7 +2,7 @@
 
 Plainhand's browser app has no build step and loads no code from a CDN. The page
 CSP is `script-src 'self'`, so every module the page imports lives in this folder
-and is served by `plainhand-server.mjs` like any other file under `plainhand/web/`.
+and is served by the app's own local server like any other file under `app/`.
 
 ## `preact-htm.mjs`
 
@@ -52,4 +52,4 @@ and is served by `plainhand-server.mjs` like any other file under `plainhand/web
 2. Check that `package/preact/standalone.module.js` still has no `import`
    specifiers (`grep -c "import" file` should print 0).
 3. Copy it over `preact-htm.mjs`, update the version, integrity and SHA-256 above,
-   and run `xvfb-run -a npm run test:plainhand-ui`.
+   and run `npm run smoke`.

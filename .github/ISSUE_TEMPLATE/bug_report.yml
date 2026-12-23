@@ -20,7 +20,7 @@ body:
       placeholder: |
         1. Open Jobs
         2. Add https://jobs.lever.co/...
-        3. Press Evaluate
+        3. Press Compare
     validations:
       required: true
   - type: dropdown
@@ -28,13 +28,13 @@ body:
     attributes:
       label: Area
       options:
-        - Setup or starting Plainhand
-        - Connections (AI account)
-        - Profile, story or resume format
-        - Standard application or packet
-        - Applying (form filling)
-        - Jobs, campaigns or evaluation
-        - Assistant conversation
+        - Installing or starting Plainhand
+        - AI connection
+        - My record
+        - Fit and requirements
+        - The Studio or PDFs
+        - Browser extension or form filling
+        - Finding jobs, tracking or insights
         - Something else
     validations:
       required: true
@@ -42,19 +42,14 @@ body:
     id: provider
     attributes:
       label: AI account
-      options: [Claude, ChatGPT (Codex), Google Antigravity, Not connected]
+      options: [ChatGPT sign-in, Anthropic key, OpenAI key, Google key, Claude or Codex subscription, Not connected]
   - type: input
     id: env
     attributes:
-      label: Computer, Node.js version and Plainhand version
-      placeholder: macOS 15, Node 22.11, Plainhand 1.0.0
+      label: Computer, Plainhand version and extension version
+      placeholder: macOS 15, Plainhand 2.0.0, extension 2.0.0
     validations:
       required: true
-  - type: textarea
-    id: check
-    attributes:
-      label: Output of npm run setup -- --check
-      render: text
   - type: textarea
     id: logs
     attributes:

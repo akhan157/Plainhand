@@ -5,7 +5,7 @@
 //
 // It refuses on a dirty tree, checks that the version, release notes and tag agree, and
 // runs the gates every release must pass. It does not tag, push or publish: that stays a
-// maintainer action. See docs/internal/RELEASE.md.
+// maintainer action.
 import { validExtensionVersion } from './extension-version.mjs';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
@@ -14,14 +14,12 @@ import { fileURLToPath } from 'node:url';
 
 const DEFAULT_ROOT = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 
-// The gates in the order a release runs them. `test:plainhand` includes the migration and
-// update tests; the UI gate drives a real Chromium; the controlled evaluation and the
-// simulation benchmark are offline and use fixture agents, so they spend no model budget.
+// The gates in the order a release runs them. None of them calls a real AI provider.
 export const GATES = [
-  { key: 'unit', label: 'fast suite and migrations', command: 'npm', args: ['run', 'test:plainhand'] },
-  { key: 'ui', label: 'browser UI gate', command: 'npm', args: ['run', 'test:plainhand-ui'] },
-  { key: 'evaluation', label: 'controlled evaluation gate', command: 'npm', args: ['run', 'benchmark:eval'] },
-  { key: 'simulation', label: 'simulation benchmark', command: 'npm', args: ['run', 'benchmark:simulation'] },
+  { key: 'engine', label: 'engine tests', command: 'npm', args: ['test'] },
+  { key: 'extension', label: 'extension tests', command: 'npm', args: ['run', 'test:extension'] },
+  { key: 'desktop', label: 'desktop tests', command: 'npm', args: ['run', 'test:desktop'] },
+  { key: 'smoke', label: 'the real app on a throwaway workspace', command: 'npm', args: ['run', 'smoke'] },
 ];
 
 function parse(argv) {
@@ -104,8 +102,7 @@ function main() {
   console.log('Next, as a maintainer with release authority:\n');
   console.log(`  git tag -a ${tag} -m "Plainhand ${tag}"`);
   console.log(`  git push origin ${tag}`);
-  console.log(`\nThe tag publishes the GitHub release from docs/releases/${tag}.md. Candidates receive it`);
-  console.log('with `plainhand update` (installed copies: the update command runs the installer).');
+  console.log(`\nThe tag publishes the GitHub release from docs/releases/${tag}.md, and the app offers the update.`);
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) main();

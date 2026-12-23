@@ -10,5 +10,5 @@ who decides direction, reviews pull requests and cuts releases.
   not up for negotiation in a pull request.
 
 Plainhand is a fork of [career-ops](https://github.com/santifer/career-ops),
-which keeps its own governance. Changes to the career-ops tools that would
-help everyone are best sent upstream.
+which keeps its own governance. Changes to the job-board readers that
+would help everyone are best sent upstream too.

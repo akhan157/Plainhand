@@ -10,15 +10,15 @@ reviews:
     base_branches:
       - main
   path_instructions:
-    - path: "CLAUDE.md"
-      instructions: "This file controls agent behavior. Review changes very carefully for conflicts with existing instructions."
-    - path: "modes/_shared.md"
-      instructions: "This file controls the scoring system. Any changes affect ALL evaluations. Flag anything that modifies scoring logic."
-    - path: "DATA_CONTRACT.md"
-      instructions: "This file defines system vs user file boundaries. Changes here are critical — reject if user-layer files are being reclassified."
+    - path: "core/ai/**"
+      instructions: "Every request to an AI provider must go through gateway.mjs and its privacy guard. Flag any other path."
+    - path: "core/jobs/packet.mjs"
+      instructions: "The approval gate. Files may leave only when both PDF hashes and the approval identity match."
+    - path: "extension/**"
+      instructions: "Never submit a form or act on a CAPTCHA. Nothing may be returned to the browser before approval."
+    - path: "desktop/src/**"
+      instructions: "Check window isolation, navigation, IPC input and secret handling."
     - path: "**/*.mjs"
-      instructions: "Check for command injection, path traversal, and SSRF. Ensure scripts handle missing data/ directories gracefully."
-    - path: "dashboard/**"
-      instructions: "Go TUI code. Check for proper error handling and ensure no hardcoded paths."
+      instructions: "Check for command injection, path traversal and SSRF."
 chat:
   auto_reply: true

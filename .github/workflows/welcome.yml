@@ -25,4 +25,4 @@ jobs:
           issue_message: |
             Thanks for opening your first issue, @${{ github.actor }}! We'll take a look soon.
 
-            Setup questions are often answered in the [install guide's troubleshooting table](https://github.com/akhan157/plainhand/blob/main/docs/INSTALL.md#troubleshooting).
+            Setup questions are often answered in the [README](https://github.com/akhan157/plainhand#install).

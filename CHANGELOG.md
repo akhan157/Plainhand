@@ -1,8 +1,20 @@
 # Changelog
 
+## 2.0.0
+
+Release notes: [docs/releases/v2.0.0.md](docs/releases/v2.0.0.md).
+
+- Plainhand is now only a desktop app and a browser extension. Remote view, self-hosting, the phone app, the command-line tools, Playwright and the shell installers are gone.
+- Edit your resume and cover letter on the real page in the new Studio, with a live page count, undo and fitting.
+- Every line shows whether it is verified, reworded, edited by you, or needs a check.
+- Each requirement is matched to your record, and an unmet hard requirement stops the application until you decide.
+- Connect an AI by signing in with ChatGPT or with an API key kept in your keychain. No terminal.
+- Send an employer's questions to Plainhand before you approve, so answers and documents are approved together.
+- Version 2 uses a new workspace and needs version 2 of the extension. Import your version 1 export to move over.
+
 ## 1.4.5 (2026-12-15)
 
-Release notes: [docs/releases/v1.4.5.md](docs/releases/v1.4.5.md).
+Release notes: [v1.4.5](https://github.com/akhan157/Plainhand/releases/tag/v1.4.5).
 
 - Plainhand preserves more degrees and certificates when it builds your master résumé, including single-line qualifications and titles such as M.Sc. and B.Tech.
 - Evidence checks now recognize quotations that wrap across lines in a PDF. The words still have to match the source.
@@ -11,7 +23,7 @@ Release notes: [docs/releases/v1.4.5.md](docs/releases/v1.4.5.md).
 
 ## 1.4.4 (2026-12-14)
 
-Release notes: [docs/releases/v1.4.4.md](docs/releases/v1.4.4.md).
+Release notes: [v1.4.4](https://github.com/akhan157/Plainhand/releases/tag/v1.4.4).
 
 - Browser Back closes open dialogs. Keyboard users can skip to the current page’s content and move through the mobile menu without losing focus.
 - Plainhand keeps submitted documents intact when a revision finishes after submission. It checks for missing or changed files before approval and export.
@@ -20,7 +32,7 @@ Release notes: [docs/releases/v1.4.4.md](docs/releases/v1.4.4.md).
 
 ## 1.4.3 (2026-12-12)
 
-Release notes: [docs/releases/v1.4.3.md](docs/releases/v1.4.3.md).
+Release notes: [v1.4.3](https://github.com/akhan157/Plainhand/releases/tag/v1.4.3).
 
 - Keep first-job drafts, show errors in the form and open the missing profile fields directly.
 - Save a low-fit reason and choose the job together. Return to the same job after editing a profile and refresh an outdated fit check before preparing documents.
@@ -29,7 +41,7 @@ Release notes: [docs/releases/v1.4.3.md](docs/releases/v1.4.3.md).
 
 ## 1.4.2 (2026-12-11)
 
-Release notes: [docs/releases/v1.4.2.md](docs/releases/v1.4.2.md).
+Release notes: [v1.4.2](https://github.com/akhan157/Plainhand/releases/tag/v1.4.2).
 
 ### Smarter extension form-filling & custom-question bridge
 
@@ -44,7 +56,7 @@ Release notes: [docs/releases/v1.4.2.md](docs/releases/v1.4.2.md).
 
 ## 1.4.1 (2026-12-10)
 
-Release notes: [docs/releases/v1.4.1.md](docs/releases/v1.4.1.md).
+Release notes: [v1.4.1](https://github.com/akhan157/Plainhand/releases/tag/v1.4.1).
 
 ### Hardening for one-click Update & Restart and installers
 
@@ -63,7 +75,7 @@ Release notes: [docs/releases/v1.4.1.md](docs/releases/v1.4.1.md).
 
 ## 1.4.0 (2026-12-09)
 
-Release notes: [docs/releases/v1.4.0.md](docs/releases/v1.4.0.md).
+Release notes: [v1.4.0](https://github.com/akhan157/Plainhand/releases/tag/v1.4.0).
 
 ### One-click in-app Update & Restart
 
@@ -98,7 +110,7 @@ Release notes: [docs/releases/v1.4.0.md](docs/releases/v1.4.0.md).
 
 ### 4-layer autonomous QA, live canaries and bug fixes
 
-- **4-layer QA harness (`qa/`, [docs/QA-SYSTEM.md](docs/QA-SYSTEM.md)).** Messy-input
+- **4-layer QA harness (`qa/`, [docs/QA-SYSTEM.md](https://github.com/akhan157/Plainhand/blob/v1.4.5/docs/QA-SYSTEM.md)).** Messy-input
   corpus and extension security invariants (Layer 1), nightly read-only live board/careers/ATS
   canaries (Layer 2), three multi-persona A-to-Z E2E journeys in deterministic and live-AI
   modes (Layer 3), and a 51-screen desktop/mobile/popup UX & visual critic gating P0/P1
@@ -113,7 +125,7 @@ Release notes: [docs/releases/v1.4.0.md](docs/releases/v1.4.0.md).
 
 ## 1.3.0 (2026-12-09)
 
-Release notes: [docs/releases/v1.3.0.md](docs/releases/v1.3.0.md).
+Release notes: [v1.3.0](https://github.com/akhan157/Plainhand/releases/tag/v1.3.0).
 
 ### Plainhand is local-first; the website is self-hosted
 
@@ -122,7 +134,7 @@ Release notes: [docs/releases/v1.3.0.md](docs/releases/v1.3.0.md).
 - **The shared website is gone.** `plainhand-cloud.vercel.app` was shut down on
   9 December 2026. Nobody's data moved anywhere. If you used it, the local app's
   **Workspace → Import** takes the file from **Workspace → Export**.
-- **Deploy your own website if you want one.** [docs/SELF-HOSTING.md](docs/SELF-HOSTING.md)
+- **Deploy your own website if you want one.** [docs/SELF-HOSTING.md](https://github.com/akhan157/Plainhand/blob/v1.4.5/docs/SELF-HOSTING.md)
   walks through running Plainhand on your own free Vercel and Supabase accounts: the
   settings, the database, Google and email sign-in, connecting Claude or ChatGPT,
   backups, and the extension. To check your applications from your phone, you don't
@@ -778,7 +790,7 @@ F14–F21). Every failure now says what happened in plain words and what to do n
 
 ## 1.2.0 (2026-12-04)
 
-Release notes: [docs/releases/v1.2.0.md](docs/releases/v1.2.0.md).
+Release notes: [v1.2.0](https://github.com/akhan157/Plainhand/releases/tag/v1.2.0).
 
 ### Updates you hear about, on every surface
 
@@ -852,7 +864,7 @@ Release notes: [docs/releases/v1.2.0.md](docs/releases/v1.2.0.md).
 - **Accessibility and mobile layout fixes.** Improved dark-mode primary button
   contrast (`#277847` on `#ffffff`, 5.44:1 WCAG 2.1 AA) and fixed horizontal
   overflow on the hosted Workspace `Upload a workspace export` file input on
-  phone viewports. See [docs/MOBILE.md](docs/MOBILE.md).
+  phone viewports. See [docs/MOBILE.md](https://github.com/akhan157/Plainhand/blob/v1.4.5/docs/MOBILE.md).
 
 ### Fewer false review blocks, and earlier work gets its employer
 
@@ -916,7 +928,7 @@ Release notes: [docs/releases/v1.2.0.md](docs/releases/v1.2.0.md).
   never copied or replaced. `plainhand rollback` restores the pre-update state
   from `data/plainhand/backups/` and switches the code back; `plainhand status`
   shows versions and pending migrations, and `plainhand --check` prints the
-  workspace state version. See [docs/UPDATING.md](docs/UPDATING.md).
+  workspace state version. See [docs/UPDATING.md](https://github.com/akhan157/Plainhand/blob/v1.4.5/docs/UPDATING.md).
 - **The workspace state is versioned and migrates itself.** `state.version` is
   now read by an ordered migration chain (`plainhand/migrations.mjs`) with an
   `up` and a `down` per step. It runs at start, copies the exact previous state
@@ -1052,7 +1064,7 @@ Release notes: [docs/releases/v1.2.0.md](docs/releases/v1.2.0.md).
   stops and submission acceptance against ground truth. `--provider` opts into a
   real CLI; the controlled run is 28/30 on 10 November 2026 (two expected
   lower-bound profile controls). See
-  [the harness](docs/internal/EVALUATION-HARNESS.md).
+  [the harness](https://github.com/akhan157/Plainhand/blob/v1.4.5/docs/internal/EVALUATION-HARNESS.md).
 - **Skill gaps and a learning plan.** Insights shows which gaps keep coming up
   across your evaluated roles, ranked towards roles you chose or applied to.
   Pick up to ten and build a plan: what to learn in the postings' words, one
