@@ -235,21 +235,27 @@ export function createService(deps) {
   async function importV1(raw) {
     const old = readV1(raw), out = { from: 1, jobs: 0, facts: 0, answers: 0 };
     await workspace.update(s => {
-      for (const key of ['name', 'email', 'phone', 'location', 'voice']) s.profile[key] ||= old.profile[key];
+      for (const key of ['name', 'email', 'phone', 'location', 'targetTitles', 'voice']) s.profile[key] ||= old.profile[key];
+      for (const word of old.keep.words) if (!s.privacy.neverSend.includes(word)) s.privacy.neverSend.push(word);
+      if (old.story) try { facts.addFact(s, { kind: 'story', text: old.story, sourceId: null, private: old.keep.story }); out.facts++; } catch { /* already there */ }
       for (const url of old.profile.links) if (!s.profile.links.some(l => l.url === url)) s.profile.links.push({ url });
       for (const a of old.answers) { forms.saveToBank(s, a.question, a.answer); out.answers++; }
       for (const j of old.jobs) {
         let added; try { added = insertJob(s, j.input); } catch { continue; }
         if (added.already) continue;
-        const job = added.job; out.jobs++; job.savedAt = j.savedAt || job.savedAt;
+        const job = added.job; out.jobs++; job.savedAt = j.savedAt || job.savedAt; job.notes = j.notes;
         if (!j.sentAt) { job.status = j.status === 'archived' ? 'archived' : 'saved'; continue; }
         // Counted from the date version 1 recorded. There is no packet to freeze.
         s.submissions.push({ id: id('sub'), jobId: job.id, at: j.sentAt, via: 'Plainhand 1', score: null, source: job.source, company: job.company, title: job.title, pdfHash: null, coverPdfHash: null, reversedAt: null, outcomes: [] });
         job.beforeSubmit = 'saved'; job.submittedAt = j.sentAt; setStatus(s, job, 'applied', j.sentAt);
-        if (j.status !== 'applied') setStatus(s, job, j.status, j.outcomeAt || j.sentAt);
+        for (const step of j.outcomes) setStatus(s, job, step.status, step.at);
+        if (j.status === 'archived') setStatus(s, job, 'archived', j.outcomes.at(-1)?.at || j.sentAt);
       }
     });
-    if (old.resume.replace(/\s/g, '').length >= 60) out.facts = (await importResume({ name: 'Plainhand 1 resume', text: old.resume })).facts;
+    if (old.resume.replace(/\s/g, '').length >= 60) {
+      out.facts += (await importResume({ name: 'Plainhand 1 resume', text: old.resume })).facts;
+      if (old.keep.resume) await workspace.update(s => { for (const source of s.sources) if (source.name === 'Plainhand 1 resume') source.private = true; });
+    }
     return out;
   }
 
@@ -346,7 +352,7 @@ export function createService(deps) {
     },
     async 'jobs.override'({ jobId, blockerId, reason }) { await workspace.update(s => overrideBlocker(s, findJob(s, jobId), blockerId, reason)); },
     async 'jobs.restore-blocker'({ jobId, blockerId }) { await workspace.update(s => { delete findJob(s, jobId).overrides[blockerId]; }); },
-    async 'jobs.draft'({ jobId }) { const s = S(), job = findJob(s, jobId); if (job.evaluation) assertCanPursue(s, job); return publicTask(startTask('draft', jobId, 'Writing your application', ctx => draftJob(jobId, ctx))); },
+    async 'jobs.draft'({ jobId }) { assertCanPursue(S(), findJob(S(), jobId)); return publicTask(startTask('draft', jobId, 'Writing your application', ctx => draftJob(jobId, ctx))); },
     // No AI needed: the master resume, selected and trimmed for this job, ready to edit.
     async 'jobs.start-blank'({ jobId }) {
       await workspace.update(async s => {

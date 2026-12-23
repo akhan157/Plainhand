@@ -50,7 +50,7 @@ in version 2. See [the release notes](docs/releases/v2.0.0.md#upgrading).
 
 ## Run it from source
 
-Needs Node.js 22 or newer.
+Needs Node.js 22.17 or newer.
 
 ```sh
 npm ci && npm --prefix desktop ci

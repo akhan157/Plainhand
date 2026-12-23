@@ -17,6 +17,10 @@ const answers = (read, map) => Object.fromEntries(Object.entries(map).map(([labe
 const labels = list => list.map(x => x.label).sort();
 
 export const cases = {
+  'Chromium loads the extension without a complaint, and its worker answers the popup': async ({ load }) => {
+    const { manifest, warnings, text, running } = await load();
+    assert.deepEqual(warnings, []); assert.equal(manifest.version, '2.0.0'); assert.match(text, /You always press Submit yourself/); assert.match(running.join(), /background\/service-worker\.js$/);
+  },
   async 'reads questions and options, and no other page text'({ open }) {
     const p = await open(URL_, html(FORM), { extra: { 'https://employer.example/frame': 'frame words' } }), read = await p.helper('read');
     assert.deepEqual(read.fields.map(f => f.type), ['text', 'email', 'textarea', 'text', 'select-one', 'radio', 'file', 'combobox']); assert.ok(find(read, 'Work authorization').options.join().includes('Yes, I am authorized')); assert.deepEqual(read.frames, ['https://employer.example/frame']); assert.ok(!JSON.stringify(read).includes('frame words')); assert.ok(!read.fields.some(f => /Submit|Next|Select a state/.test(f.label)));

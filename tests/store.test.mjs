@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { tmpdir } from 'node:os';
@@ -73,10 +74,23 @@ test('Export and import round-trip the work and never carry permission', async (
   await assert.rejects(other.run('import', { data: { hello: 1 }, replace: true }), /not a Plainhand/);
 });
 
-test('A Plainhand 1 export is added to the workspace, without its approvals', async () => {
-  const t = await testApp({ job: false }), old = { version: 2, profile: { name: 'Someone Else', links: 'github.com/riley-example', resume: 'Riley Example\n\nEXPERIENCE\nTechnician    2015 – 2017\nAdatum Labs, Waco, TX\n• Calibrated 40 instruments every month for the lab.' }, answerBank: [{ question: 'Why this field?', answer: 'I like fixing things.' }, { question: 'Do you require sponsorship?', answer: 'No' }], jobs: [
-    { id: 'a', company: 'Acme', title: 'Clerk', url: 'https://acme.example/jobs/clerk-1', status: 'Interview', submittedAt: '2026-01-05T00:00:00Z', approvalHash: 'x', statusHistory: [{ at: '2026-01-20T00:00:00Z', status: 'Interview' }] }, { id: 'b', company: 'Beta', title: 'Clerk', status: 'Evaluated' }, { id: 'c', company: '', title: '' }] };
-  const out = await t.run('import', { data: old }), s = t.state(); assert.deepEqual([out.jobs, out.facts, out.answers], [2, 1, 1]);
-  assert.equal(s.profile.name, 'Riley Example', 'what is already here wins'); assert.ok(t.fact(/Trained 6/), 'nothing is replaced'); assert.equal(s.profile.links.at(-1).url, 'github.com/riley-example');
-  const acme = s.jobs.find(j => j.company === 'Acme'); assert.equal(acme.status, 'interview'); assert.equal(acme.approval, null); assert.equal((await t.run('insights')).rate, 1); assert.equal((await t.run('import', { data: old })).jobs, 0, 'importing twice adds nothing');
+// Written by version 1's own server and actions (see "exportedAt"), for a made-up candidate.
+const V1 = () => JSON.parse(readFileSync(new URL('./helpers/plainhand-1-export.json', import.meta.url), 'utf8'));
+test('A real Plainhand 1 export is added to the workspace, without its approvals', async () => {
+  const t = await testApp({ job: false }), out = await t.run('import', { data: V1() }), s = t.state(), job = company => s.jobs.find(j => j.company === company), sent = company => s.submissions.filter(x => x.company === company);
+  assert.deepEqual([out.jobs, out.facts, out.answers], [6, 3, 1]);
+  assert.equal(s.profile.email, 'riley@example.com'); assert.ok(t.fact(/Trained 6/), 'nothing is replaced'); assert.ok(t.fact(/Calibrated 40 instruments/)); assert.ok(s.profile.links.some(l => /github\.com\/riley-example/.test(l.url)));
+  assert.deepEqual(['Acme', 'Beta', 'Gamma', 'Delta', 'Epsilon', 'Zeta'].map(c => job(c).status), ['rejected', 'applied', 'saved', 'saved', 'saved', 'archived']);
+  assert.deepEqual(sent('Acme')[0].outcomes.map(o => o.status), ['interview', 'rejected'], 'an interview that ended in a rejection was still an interview');
+  assert.equal(sent('Acme')[0].at, V1().jobs.find(j => j.company === 'Acme').submittedAt);
+  assert.equal(sent('Beta').length, 1); assert.equal(sent('Gamma').length, 0, 'taken back in version 1'); assert.ok(s.jobs.every(j => !j.approval));
+  assert.match(job('Acme').notes, /Dana Lee/); assert.match(job('Acme').notes, /Phone screen, 2026-12-01/); assert.match(job('Beta').notes, /Send the thank-you note, 2026-12-30/);
+  assert.match(s.profile.voice, /The bench was down again/); assert.equal((await t.run('import', { data: V1() })).jobs, 0, 'importing twice adds nothing');
+});
+test('What was kept from the AI in version 1 is still kept from it', async () => {
+  const data = V1(); data.contextPrefs.excludedFields.push('story'); data.contextPrefs.excludedSources.push('cv');
+  const t = await testApp({ job: false, resume: false }); await t.run('import', { data }); assert.ok(t.state().privacy.neverSend.includes('Waco, TX'));
+  await t.run('fact.add', { kind: 'story', text: 'I trained new hires on the calibration bench.' });
+  await t.wait(await t.run('jobs.evaluate', { jobId: t.state().jobs.find(j => j.company === 'Delta').id }));
+  assert.ok(t.ai.calls.length); for (const { user } of t.ai.calls) assert.ok(!/Waco|gave up on|Calibrated 40|Dana Lee|thank-you/i.test(user), user);
 });

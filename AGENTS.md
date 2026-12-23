@@ -21,7 +21,7 @@ and [`DATA_CONTRACT.md`](DATA_CONTRACT.md) says what belongs to the person.
 | --- | --- |
 | `npm test` | The engine, in plain Node |
 | `npm run test:extension` | The extension, in Node and in hidden Chromium pages |
-| `npm run test:desktop` | The shell, packaging and release scripts |
+| `npm run test:desktop` | The shell, packaging and release scripts. After `npm --prefix desktop run pack:linux` it also checks the packed app |
 | `npm run smoke` | The real app on a throwaway workspace. `PLAINHAND_SMOKE_SHOTS=<dir>` saves pictures |
 | `npm run build:extension` | Refresh the extension's copy of the shared form helpers |
 

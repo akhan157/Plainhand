@@ -1,0 +1,291 @@
+{
+ "version": 2,
+ "revision": 22,
+ "profile": {
+  "name": "Riley Example",
+  "email": "riley@example.com",
+  "phone": "(512) 555-0142",
+  "location": "Waco, TX",
+  "timezone": "",
+  "roles": "Operations Analyst",
+  "compensation": "$70,000",
+  "eligibility": "Authorized",
+  "graduation": "",
+  "links": "https://github.com/riley-example",
+  "resume": "Riley Example\nWaco, TX | riley@example.com\n\nEXPERIENCE\nTechnician    2015 – 2017\nAdatum Labs, Waco, TX\n• Calibrated 40 instruments every month for the lab.\n• Wrote the handover notes for 3 shifts.",
+  "story": "I like fixing things that other people gave up on.",
+  "voice": "Plain and short.",
+  "constraints": ""
+ },
+ "provider": "codex",
+ "jobs": [
+  {
+   "id": "b6bb6d4a-fa85-452c-86d1-cead5d377c50",
+   "company": "Zeta",
+   "title": "Lab Technician",
+   "url": "https://jobs.lever.co/zeta/lab-technician",
+   "description": "We calibrate instruments for labs across Texas and need a careful technician to run the bench each day.",
+   "location": "Waco, TX",
+   "createdAt": "2026-12-23T19:57:34.091Z",
+   "stage": "evaluated",
+   "selected": false,
+   "evaluation": {
+    "score": 4,
+    "summary": "Fixture."
+   },
+   "status": "SKIP",
+   "trackerNumber": "1",
+   "statusHistory": [
+    {
+     "from": "Evaluated",
+     "to": "SKIP",
+     "at": "2026-12-23T19:57:34.101Z"
+    }
+   ]
+  },
+  {
+   "id": "08be88c9-8dcc-456d-b52a-739e42ee807b",
+   "company": "Epsilon",
+   "title": "Lab Technician",
+   "url": "https://jobs.lever.co/epsilon/lab-technician",
+   "description": "",
+   "location": "Waco, TX",
+   "createdAt": "2026-12-23T19:57:34.090Z",
+   "stage": "inbox",
+   "selected": false
+  },
+  {
+   "id": "19e90555-beab-4f90-960e-997066ea1436",
+   "company": "Delta",
+   "title": "Lab Technician",
+   "url": "https://jobs.lever.co/delta/lab-technician",
+   "description": "We calibrate instruments for labs across Texas and need a careful technician to run the bench each day.",
+   "location": "Waco, TX",
+   "createdAt": "2026-12-23T19:57:34.090Z",
+   "stage": "evaluated",
+   "selected": false,
+   "evaluation": {
+    "score": 4,
+    "summary": "Fixture."
+   },
+   "status": "Evaluated",
+   "trackerNumber": "2"
+  },
+  {
+   "id": "4cb8ff77-ca10-48f1-873b-49025a46c6c0",
+   "company": "Gamma",
+   "title": "Lab Technician",
+   "url": "https://jobs.lever.co/gamma/lab-technician",
+   "description": "We calibrate instruments for labs across Texas and need a careful technician to run the bench each day.",
+   "location": "Waco, TX",
+   "createdAt": "2026-12-23T19:57:34.089Z",
+   "stage": "evaluated",
+   "selected": false,
+   "evaluation": {
+    "score": 4,
+    "summary": "Fixture."
+   },
+   "status": "Evaluated",
+   "trackerNumber": "3",
+   "statusHistory": [
+    {
+     "from": "Evaluated",
+     "to": "Applied",
+     "at": "2026-12-23T19:57:34.094Z"
+    },
+    {
+     "from": "Applied",
+     "to": "Evaluated",
+     "at": "2026-12-23T19:57:34.100Z",
+     "reason": "not-submitted"
+    }
+   ]
+  },
+  {
+   "id": "cb703a8e-c2ae-4097-9266-d4a03367a567",
+   "company": "Beta",
+   "title": "Lab Technician",
+   "url": "https://jobs.lever.co/beta/lab-technician",
+   "description": "We calibrate instruments for labs across Texas and need a careful technician to run the bench each day.",
+   "location": "Waco, TX",
+   "createdAt": "2026-12-23T19:57:34.089Z",
+   "stage": "submitted",
+   "selected": false,
+   "evaluation": {
+    "score": 4,
+    "summary": "Fixture."
+   },
+   "status": "Applied",
+   "trackerNumber": "4",
+   "submittedPacket": {
+    "approvedHash": null,
+    "packetHash": null,
+    "submittedAt": "2026-12-23T19:57:34.093Z"
+   },
+   "statusHistory": [
+    {
+     "from": "Evaluated",
+     "to": "Applied",
+     "at": "2026-12-23T19:57:34.093Z"
+    }
+   ],
+   "submittedAt": "2026-12-23T19:57:34.093Z",
+   "submissionSource": "candidate-confirmed",
+   "submittedAtBasis": "confirmed",
+   "confirmedAt": "2026-12-23T19:57:34.093Z",
+   "record": {
+    "contacts": [],
+    "interviews": [],
+    "nextAction": {
+     "text": "Send the thank-you note",
+     "due": "2026-12-30",
+     "setAt": "2026-12-23T19:57:34.102Z"
+    }
+   }
+  },
+  {
+   "id": "5b3fa02b-87cf-48ab-84e6-3ffe093d2329",
+   "company": "Acme",
+   "title": "Lab Technician",
+   "url": "https://jobs.lever.co/acme/lab-technician",
+   "description": "We calibrate instruments for labs across Texas and need a careful technician to run the bench each day.",
+   "location": "Waco, TX",
+   "createdAt": "2026-12-23T19:57:34.088Z",
+   "stage": "submitted",
+   "selected": false,
+   "evaluation": {
+    "score": 4,
+    "summary": "Fixture."
+   },
+   "status": "Rejected",
+   "submittedPacket": {
+    "approvedHash": null,
+    "packetHash": null,
+    "submittedAt": "2026-12-23T19:57:34.092Z"
+   },
+   "statusHistory": [
+    {
+     "from": "Evaluated",
+     "to": "Applied",
+     "at": "2026-12-23T19:57:34.092Z"
+    },
+    {
+     "from": "Applied",
+     "to": "Interview",
+     "at": "2026-12-23T19:57:34.099Z"
+    },
+    {
+     "from": "Interview",
+     "to": "Rejected",
+     "at": "2026-12-23T19:57:34.100Z"
+    }
+   ],
+   "submittedAt": "2026-12-23T19:57:34.092Z",
+   "submissionSource": "candidate-confirmed",
+   "submittedAtBasis": "confirmed",
+   "confirmedAt": "2026-12-23T19:57:34.092Z",
+   "trackerNumber": "5",
+   "record": {
+    "contacts": [
+     {
+      "id": "cc00a0f8-9bc0-4f30-be9a-3c82faada4f3",
+      "name": "Dana Lee",
+      "role": null,
+      "type": "recruiter",
+      "email": "dana@example.invalid",
+      "phone": null,
+      "linkedin": null,
+      "notes": null,
+      "date": "2026-12-23",
+      "addedAt": "2026-12-23T19:57:34.102Z"
+     }
+    ],
+    "interviews": [
+     {
+      "id": "d678cd34-80b4-4883-bf52-2eb69589ef94",
+      "stage": "Phone screen",
+      "date": "2026-12-01",
+      "time": null,
+      "status": "scheduled",
+      "interviewer": null,
+      "preparation": null,
+      "notes": "Asked about night shifts.",
+      "addedAt": "2026-12-23T19:57:34.103Z"
+     }
+    ],
+    "nextAction": null
+   }
+  }
+ ],
+ "sources": [],
+ "conversation": [],
+ "understanding": null,
+ "events": [
+  {
+   "at": "2026-12-23T19:57:34.085Z",
+   "text": "Profile saved. Existing application approvals were cleared."
+  }
+ ],
+ "settings": {
+  "autonomy": {
+   "enabled": false,
+   "perDay": 3,
+   "minScore": 4
+  },
+  "roleOrder": "recent"
+ },
+ "claimLine": {
+  "decisions": [],
+  "statements": []
+ },
+ "conflictReview": {
+  "decisions": [],
+  "questionChecks": []
+ },
+ "inbox": [],
+ "contextPrefs": {
+  "exclusionVersions": {
+   "fields:location": "b8b2ac54-4af8-4e5a-b36f-1e4c6b7d98a2"
+  },
+  "excludedSources": [],
+  "excludedFields": [
+   "location"
+  ]
+ },
+ "writingSamples": [
+  {
+   "id": "s1",
+   "title": "Note",
+   "text": "The bench was down again this morning, so I walked the parts over myself and wrote up what I found.",
+   "at": "2026-01-02T03:04:05.000Z"
+  }
+ ],
+ "agentConversation": [],
+ "agentProposals": [],
+ "exportedAt": "2026-12-23T19:57:34.113Z",
+ "answerBank": [
+  {
+   "id": "answer-why-this-field--cf4eab4210297f3b",
+   "question": "Why this field?",
+   "answer": "I like fixing things.",
+   "evidence": [
+    {
+     "sourceId": "cv",
+     "quote": "Calibrated 40 instruments every month for the lab."
+    }
+   ],
+   "sourceKind": "factual",
+   "scope": "global",
+   "reviewedAt": "2026-12-23",
+   "reviewBy": null,
+   "verifiedAt": "2026-12-23"
+  }
+ ],
+ "corrections": [],
+ "files": {
+  "modes/_profile.md": "# Candidate narrative\n\nI like fixing things that other people gave up on.\n",
+  "interview-prep/story-bank.md": "# Stories\n\nThe yard flooded in 2016 and I moved 40 instruments upstairs before the shift ended.\n",
+  "data/applications.md": "# Applications\n\n| # | Date | Company | Role | Score | Status | PDF | Report | Notes |\n|---|---|---|---|---|---|---|---|---|\n| 1 | 2026-12-23 | Zeta | Lab Technician | 4/5 | SKIP | — |  | evaluated |\n| 2 | 2026-12-23 | Delta | Lab Technician | 4/5 | Evaluated | — |  | evaluated |\n| 3 | 2026-12-23 | Gamma | Lab Technician | 4/5 | Evaluated | — |  | evaluated |\n| 4 | 2026-12-23 | Beta | Lab Technician | 4/5 | Applied | — |  | submitted · next: Send the thank-you note by 2026-12-30 |\n| 5 | 2026-12-23 | Acme | Lab Technician | 4/5 | Rejected | — |  | submitted |\n"
+ },
+ "tasks": []
+}

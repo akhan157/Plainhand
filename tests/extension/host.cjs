@@ -32,12 +32,24 @@ async function open(url, html, { extra = {}, inject = true } = {}) {
   if (inject) for (const code of SCRIPTS) await wc.executeJavaScriptInIsolatedWorld(WORLD, [{ code: `${code};0` }]);
   return page;
 }
+// The extension folder itself, read by Chromium's own loader.
+async function load() {
+  const warnings = [], heard = w => warnings.push(`${w.name}: ${w.message}`), own = session.fromPartition('persist:extension');
+  process.on('warning', heard);
+  const extension = await own.extensions.loadExtension(path.join(ROOT, 'extension')), window = new BrowserWindow({ show: false, webPreferences: { session: own } });
+  window.webContents.on('console-message', event => { if (['warning', 'error'].includes(event.level)) warnings.push(event.message); });
+  await window.loadURL(new URL(extension.manifest.options_ui.page, extension.url).href);
+  let text = ''; for (let i = 0; i < 40 && !/Connect/.test(text); i++) { await new Promise(r => setTimeout(r, 100)); text = await window.webContents.executeJavaScript('document.body.innerText'); }
+  const running = Object.values(own.serviceWorkers.getAllRunning()).map(w => w.scriptUrl);
+  process.off('warning', heard); window.destroy();
+  return { manifest: extension.manifest, warnings, text, running };
+}
 app.whenReady().then(async () => {
   const { cases } = await import('./page-cases.mjs');
   const only = process.env.PLAINHAND_TEST_ONLY;
   await Promise.all(Object.entries(cases).filter(([name]) => !only || name.includes(only)).map(async ([name, run]) => {
     let timer; const result = { name, ok: true };
-    try { await Promise.race([run({ open, root: ROOT, scripts: SCRIPTS }), new Promise((_, no) => { timer = setTimeout(() => no(new Error('took more than 8 seconds')), 8000); })]); } catch (error) { result.ok = false; result.error = String(error?.stack || error); } finally { clearTimeout(timer); }
+    try { await Promise.race([run({ open, load, root: ROOT, scripts: SCRIPTS }), new Promise((_, no) => { timer = setTimeout(() => no(new Error('took more than 8 seconds')), 8000); })]); } catch (error) { result.ok = false; result.error = String(error?.stack || error); } finally { clearTimeout(timer); }
     process.stdout.write(`CASE ${JSON.stringify(result)}\n`);
   }));
   app.exit(0);

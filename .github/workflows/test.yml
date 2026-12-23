@@ -44,3 +44,5 @@ jobs:
           sudo chmod 4755 desktop/node_modules/electron/dist/chrome-sandbox
       - name: Extension
         run: xvfb-run -a npm run test:extension
+      - name: The Studio, PDFs, approval and pairing in the real app
+        run: xvfb-run -a npm run smoke

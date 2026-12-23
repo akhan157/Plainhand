@@ -36,6 +36,11 @@ test('A first draft evaluates before it writes, so an unread blocker still stops
   await assert.rejects(t.wait(await t.run('jobs.draft', { jobId: t.jobId })), e => e.code === 'blocked');
   assert.equal(t.ai.calls.filter(c => c.kind === 'draft').length, 0); assert.equal(t.job().resume, null);
 });
+test('A rule the candidate set stops both ways of starting before any AI is asked', async () => {
+  const t = await testApp(); await t.run('profile.save', { dealbreakers: ['two yards'] });
+  for (const action of ['jobs.draft', 'jobs.start-blank']) await assert.rejects(t.run(action, { jobId: t.jobId }), e => e.code === 'blocked');
+  assert.equal(t.ai.calls.length, 0); assert.equal(t.job().resume, null);
+});
 test('An override needs a reason', async () => {
   const t = await testApp({ ai: withLicense('unmet') }); await check(t);
   const blockerId = (await t.run('home')).jobs[0].blockers[0].id;
