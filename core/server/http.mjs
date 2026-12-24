@@ -33,6 +33,12 @@ export function createServer({ service, workspace, storage, pairing, appRoot, ve
     if (![`127.0.0.1:${port}`, `localhost:${port}`].includes(req.headers.host)) return send(res, 421, { error: 'Not found.' });
     const url = new URL(req.url, `http://127.0.0.1:${port}`);
     if (url.pathname.startsWith(PREFIX)) return extension(req, res, url);
+    // Compatibility landing page for Chrome Web Store 1.4.3 extension pairing tab (no secrets or state exposed).
+    if (url.pathname === '/extension-connect' && req.method === 'GET') {
+      const body = '<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Connect Plainhand Extension</title><style>body{font:16px/1.5 system-ui,sans-serif;max-width:34rem;margin:4rem auto;padding:0 1.25rem;color:#161b17}h1{font-size:1.35rem}p{color:#4b5563}</style></head><body><h1>Approve in the Plainhand desktop app</h1><p>Switch to your Plainhand desktop window and approve this browser under <strong>Settings &rarr; Browser extension</strong>. Once approved, you can close this tab.</p></body></html>';
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'", 'X-Content-Type-Options': 'nosniff', 'Cache-Control': 'no-store' });
+      return res.end(body);
+    }
     if (req.headers.origin && req.headers.origin !== `http://${req.headers.host}`) return send(res, 403, { error: 'Not found.' });
     if (['cross-site', 'same-site'].includes(req.headers['sec-fetch-site']) || !own(req.headers[SESSION_HEADER])) return send(res, 403, { error: 'Open this from the Plainhand app.' });
     if (url.pathname === '/api/do') {

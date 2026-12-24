@@ -85,5 +85,5 @@ test('The connector runs with no tools, no saved session and the prompt on stdin
   await assert.rejects(c.complete('codex-cli', { system: 's', user: 'u' }), /Set up your codex subscription/);
 });
 test('Subscription connectors stay hidden until asked for', async () => {
-  const connectors = { has: () => true, status: async id => ({ id, state: 'absent' }), close() {} }, t = await testApp({ resume: false, connectors }); assert.deepEqual((await t.run('connections')).connectors, []); await t.run('settings.save', { advancedConnections: true }); assert.equal((await t.run('connections')).connectors.length, 2);
+  const connectors = { has: () => true, status: async id => ({ id, state: 'absent' }), close() {} }, t = await testApp({ resume: false, connectors }); assert.deepEqual((await t.run('connections')).connectors, []); await t.run('settings.save', { advancedConnections: true }); assert.equal((await t.run('connections')).connectors.length, 3);
 });

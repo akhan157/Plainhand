@@ -17,7 +17,7 @@ import { isBoardUrl } from '../net/public-web.mjs';
 import { extensionCaller } from './pairing.mjs';
 
 export const PREFIX = '/api/extension/';
-const LIMIT = { capture: 512 * 1024, plan: 512 * 1024, 'save-job': 256 * 1024 }, SMALL = 16 * 1024;
+const LIMIT = { capture: 512 * 1024, questions: 512 * 1024, plan: 512 * 1024, 'save-job': 256 * 1024 }, SMALL = 16 * 1024;
 const MATCH = {
   unmatched: 'This page is not one of your saved jobs.',
   ambiguous: 'This page matches more than one of your saved jobs, so Plainhand will not guess. Open the application page of the one you want.',
@@ -36,7 +36,7 @@ export function createExtensionApi({ workspace, storage, service, pairing, versi
       const s = workspace.state, { job, reason } = matchJobResult(s.jobs, String(url || ''));
       if (!job) return { matched: false, reason, text: MATCH[reason] };
       const status = packetStatus(s, job);
-      return { matched: true, jobId: job.id, company: job.company, title: job.title, ...status, captured: Boolean(job.form), open: openQuestions(job).length, drafted: unreviewed(job).length };
+      return { matched: true, jobId: job.id, company: job.company, title: job.title, approved: status.packet === 'approved', ...status, captured: Boolean(job.form), open: openQuestions(job).length, drafted: unreviewed(job).length };
     },
     async capture(input) {
       const out = await workspace.update(s => {
@@ -46,6 +46,16 @@ export function createExtensionApi({ workspace, storage, service, pairing, versi
       });
       onChange();
       return { ...out, text: out.open ? `Sent ${out.questions} questions to Plainhand. ${out.open} still ${out.open === 1 ? 'needs' : 'need'} an answer there.` : `Sent ${out.questions} questions to Plainhand. All of them have an answer to read.` };
+    },
+    // Backward-compatible alias for Chrome Web Store 1.4.3 extension (`POST /api/extension/questions`).
+    async questions(input) {
+      const fields = Array.isArray(input.fields) ? input.fields
+        : (Array.isArray(input.questions) ? input.questions : []).map((q, i) => (
+          typeof q === 'string'
+            ? { key: `q-${i}`, label: q, type: 'textarea', required: false }
+            : { key: String(q?.key || q?.id || `q-${i}`), label: String(q?.label || q?.question || ''), type: String(q?.type || 'textarea'), required: Boolean(q?.required), options: q?.options }
+        ));
+      return routes.capture({ ...input, fields });
     },
     async plan(input) {
       const s = workspace.state, job = jobOnPage(s, input);

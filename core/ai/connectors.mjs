@@ -12,6 +12,7 @@ const exe = process.platform === 'win32' ? '.exe' : '';
 export const CONNECTORS = {
   'claude-cli': { id: 'claude-cli', name: 'Claude subscription', package: '@anthropic-ai/claude-code', file: `claude${exe}`, login: ['auth', 'login'], status: ['auth', 'status'], logout: ['auth', 'logout'] },
   'codex-cli': { id: 'codex-cli', name: 'Codex subscription', package: '@openai/codex', file: `codex${exe}`, login: ['login'], status: ['login', 'status'], logout: ['logout'] },
+  antigravity: { id: 'antigravity', name: 'Antigravity', package: null, command: `agy${exe}`, file: `agy${exe}`, systemOnly: true, docs: 'https://www.antigravity.google/docs/install?tab=cli' },
 };
 const toml = value => `"${String(value).replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
 const EFFORT = new Set(['low', 'medium', 'high']);
@@ -20,6 +21,31 @@ const EFFORT = new Set(['low', 'medium', 'high']);
 export const claudeArgs = ({ model, effort, system }) => ['-p', '--output-format', 'json', '--tools', '', '--strict-mcp-config', '--mcp-config', '{"mcpServers":{}}', '--setting-sources', '', '--disable-slash-commands', '--no-session-persistence', ...(model ? ['--model', model] : []), ...(EFFORT.has(effort) ? ['--effort', effort] : []), '--system-prompt', system];
 export const codexArgs = ({ model, effort, instructions, result }) => ['exec', '--json', '--skip-git-repo-check', '--ephemeral', '--ignore-user-config', '--sandbox', 'read-only', ...(model ? ['-m', model] : []), ...(EFFORT.has(effort) ? ['-c', `model_reasoning_effort="${effort}"`] : []),
   ...['features.shell_tool=false', `model_instructions_file=${toml(instructions)}`, 'skills.include_instructions=false', 'include_environment_context=false', 'include_permissions_instructions=false', 'include_collaboration_mode_instructions=false', 'features.multi_agent=false', 'features.goals=false', 'features.view_image=false', 'project_doc_max_bytes=0'].flatMap(v => ['-c', v]), '--color', 'never', '-o', result, '-'];
+export const antigravityArgs = ({ timeoutSeconds = 480 } = {}) => ['--input-format', 'stream-json', '--output-format', 'stream-json', '--mode', 'plan', '--sandbox', '--print-timeout', `${timeoutSeconds}s`];
+
+export function parseAntigravityStream(stdout) {
+  const results = [];
+  for (const rawLine of String(stdout || '').trim().split('\n')) {
+    if (!rawLine.trim()) continue;
+    try {
+      const event = JSON.parse(rawLine);
+      if (event.event === 'result' && event.result !== undefined) results.push(event.result);
+    } catch { /* ignore non-JSON progress lines */ }
+  }
+  const latest = results.at(-1);
+  if (latest !== undefined) {
+    if (typeof latest === 'string') return { text: latest, model: null };
+    if (latest && typeof latest === 'object') {
+      if (latest.is_error || ['ERROR', 'CANCELED', 'INTERRUPTED', 'INVALID'].includes(latest.status)) {
+        throw new Error(typeof latest.result === 'string' ? latest.result : JSON.stringify(latest));
+      }
+      if (typeof latest.result === 'string') return { text: latest.result, model: latest.model || null };
+      if (typeof latest.response === 'string') return { text: latest.response, model: latest.model || null };
+      return { text: JSON.stringify(latest), model: latest.model || null };
+    }
+  }
+  return { text: String(stdout || ''), model: null };
+}
 
 function explain(name, output) {
   const text = String(output || ''), fail = (message, code) => new UserError(message, { status: 502, code });
@@ -41,19 +67,28 @@ export function createConnectors({ root, run = runProcess, download = downloadPr
     for (const e of entries) if (e.isDirectory()) { const hit = await find(path.join(folder, e.name), name, depth - 1); if (hit) return hit; }
     return null;
   }
-  const program = id => find(path.join(dir(id), 'program'), CONNECTORS[id].file);
-  const need = async id => await program(id) || (() => { throw new UserError(`Set up your ${CONNECTORS[id].name.toLowerCase()} in Settings first.`, { code: 'no-ai' }); })();
+  const program = async id => {
+    const spec = CONNECTORS[id];
+    if (spec.systemOnly) {
+      const ok = await run(spec.command, ['--help'], { env: environment(), timeout: 10000 }).then(() => true, () => false);
+      return ok ? spec.command : null;
+    }
+    return find(path.join(dir(id), 'program'), spec.file);
+  };
+  const need = async id => await program(id) || (() => { throw new UserError(CONNECTORS[id].systemOnly ? `Install ${CONNECTORS[id].name} from its setup guide in Settings first.` : `Set up your ${CONNECTORS[id].name.toLowerCase()} in Settings first.`, { code: 'no-ai' }); })();
   return {
     has: id => Boolean(CONNECTORS[id]),
     async status(id) {
-      const job = jobs.get(id), file = await program(id);
-      if (job) return { id, name: CONNECTORS[id].name, state: 'installing', progress: job.progress };
-      if (!file) return { id, name: CONNECTORS[id].name, state: 'absent' };
-      if (signIns.has(id)) return { id, name: CONNECTORS[id].name, state: 'signing-in' };
-      const signedIn = await run(file, CONNECTORS[id].status, { env: environment(), timeout: 20000 }).then(() => true, () => false);
-      return { id, name: CONNECTORS[id].name, state: signedIn ? 'ready' : 'signed-out' };
+      const spec = CONNECTORS[id], job = jobs.get(id), file = await program(id);
+      if (spec.systemOnly) return { id, name: spec.name, state: file ? 'ready' : 'absent', systemOnly: true, docs: spec.docs };
+      if (job) return { id, name: spec.name, state: 'installing', progress: job.progress };
+      if (!file) return { id, name: spec.name, state: 'absent' };
+      if (signIns.has(id)) return { id, name: spec.name, state: 'signing-in' };
+      const signedIn = await run(file, spec.status, { env: environment(), timeout: 20000 }).then(() => true, () => false);
+      return { id, name: spec.name, state: signedIn ? 'ready' : 'signed-out' };
     },
     async install(id) {
+      if (!CONNECTORS[id].package) throw new UserError(`Install ${CONNECTORS[id].name} using the setup guide in Settings.`, { code: 'manual-install' });
       if (jobs.has(id)) return jobs.get(id).done;
       const job = { progress: 0 }; jobs.set(id, job);
       job.done = download(CONNECTORS[id].package, dir(id), { onProgress: ({ received, total }) => { job.progress = total ? received / total : 0; } })
@@ -63,6 +98,7 @@ export function createConnectors({ root, run = runProcess, download = downloadPr
     },
     // The program opens the browser itself; when it only prints an address, Plainhand opens it.
     async signIn(id) {
+      if (CONNECTORS[id].systemOnly) return { state: (await program(id)) ? 'ready' : 'absent' };
       const file = await need(id);
       signIns.get(id)?.abort();
       const stop = new AbortController(); signIns.set(id, stop);
@@ -71,8 +107,16 @@ export function createConnectors({ root, run = runProcess, download = downloadPr
       done.catch(() => {}).finally(() => { if (signIns.get(id) === stop) signIns.delete(id); });
       return { state: 'signing-in' };
     },
-    async signOut(id) { signIns.get(id)?.abort(); const file = await program(id); if (file) await run(file, CONNECTORS[id].logout, { env: environment(), timeout: 20000 }).catch(() => {}); },
-    async remove(id) { await this.signOut(id); await rm(dir(id), { recursive: true, force: true }); },
+    async signOut(id) {
+      signIns.get(id)?.abort();
+      if (CONNECTORS[id].systemOnly) return;
+      const file = await program(id);
+      if (file) await run(file, CONNECTORS[id].logout, { env: environment(), timeout: 20000 }).catch(() => {});
+    },
+    async remove(id) {
+      await this.signOut(id);
+      if (!CONNECTORS[id].systemOnly) await rm(dir(id), { recursive: true, force: true });
+    },
     async complete(id, { system, user, signal }, { model, effort } = {}) {
       const file = await need(id), name = CONNECTORS[id].name, cwd = await mkdtemp(path.join(tmpdir(), 'plainhand-ai-'));
       try {
@@ -81,6 +125,12 @@ export function createConnectors({ root, run = runProcess, download = downloadPr
           const { stdout } = await run(file, claudeArgs({ model, effort, system }), options), reply = JSON.parse(stdout);
           if (reply.is_error || typeof reply.result !== 'string') throw explain(name, reply.result || stdout);
           return { text: reply.result, usage: { input: reply.usage?.input_tokens ?? null, output: reply.usage?.output_tokens ?? null, cached: reply.usage?.cache_read_input_tokens ?? null }, model: Object.keys(reply.modelUsage || {})[0] || model || null };
+        }
+        if (id === 'antigravity') {
+          const payload = `${JSON.stringify({ event: 'user', message: { content: `${system}\n\n${user}` } })}\n`;
+          const { stdout } = await run(file, antigravityArgs(), { ...options, input: payload });
+          const parsed = parseAntigravityStream(stdout);
+          return { text: parsed.text, usage: { input: null, output: null, cached: null }, model: parsed.model || model || null };
         }
         const instructions = path.join(cwd, 'instructions.txt'), result = path.join(cwd, 'result.txt');
         await writeFile(instructions, `${system}\n`);

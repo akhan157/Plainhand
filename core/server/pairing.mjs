@@ -45,7 +45,7 @@ export function createPairing({ workspace, now = Date.now, known = PUBLISHED_EXT
       const request = { id: randomBytes(18).toString('base64url'), code: String(randomInt(0, 1000000)).padStart(6, '0'), origin, challenge, status: 'pending', until: now() + PENDING_MS };
       pending.set(request.id, request);
       onRequest();
-      return { requestId: request.id, code: request.code, expiresIn: PENDING_MS / 1000 };
+      return { requestId: request.id, code: request.code, expiresIn: PENDING_MS / 1000, connectUrl: '/extension-connect' };
     },
     async claim({ origin, requestId, verifier }) {
       prune();
