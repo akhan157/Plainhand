@@ -1,6 +1,6 @@
 // Resume and Cover Letter Studio. The page in the middle is the page that gets printed.
 import { html, useEffect, useRef, useState } from '../../vendor/preact-htm.mjs';
-import { call, finished, useHome } from '../api.mjs';
+import { call, copy, finished, go, useHome } from '../api.mjs';
 import { Button, Icon, notify, plural, Problem } from '../ui.mjs';
 import { Canvas } from './canvas.mjs';
 import { Outline } from './outline.mjs';
@@ -63,11 +63,13 @@ export function Studio({ jobId, kind }) {
     const next = await act('studio.approve'); setSaving(false); if (next) notify('Approved. These exact files are ready to use.');
   };
   const fit = async () => { await canvas.current.flush(); const out = await act('studio.fit'); if (out) notify(out.fits ? 'It fits on one page.' : `The tightest readable style still runs over by ${plural(out.overflow, 'line')}. Hide or shorten something.`); };
-  return html`<div class="studio"><header class="bar"><a class="icon-only" href=${`#/job/${jobId}`} aria-label="Back to the job"><${Icon} name="back" /></a><div class="what"><strong>${job.title}</strong><span>${job.company}</span></div>
+  const copyText = async () => { if (!view.plainText) return; await copy(view.plainText); notify(kind === 'letter' ? 'Cover letter text copied.' : 'Resume text copied.'); };
+  const switchable = (home?.jobs || []).filter(j => j.id === jobId || j.packet?.packet !== 'none');
+  return html`<div class="studio"><header class="bar"><a class="icon-only" href=${`#/job/${jobId}`} aria-label="Back to the job"><${Icon} name="back" /></a><div class="what">${switchable.length > 1 ? html`<select class="switcher" aria-label="Switch application" value=${jobId} onChange=${e => go(`studio/${e.target.value}/${kind}`)}>${switchable.map(j => html`<option value=${j.id} selected=${j.id === jobId}>${j.title} — ${j.company}</option>`)}</select>` : html`<strong>${job.title}</strong>`}<span>${job.company}</span></div>
       <nav class="doctabs" aria-label="Documents">${TABS.map(([k, label]) => html`<a href=${`#/studio/${jobId}/${k}`} aria-current=${kind === k ? 'page' : undefined}>${label}${k === 'questions' ? view.answers.some(a => a.origin === 'ai' && !a.reviewed) && html`<i class="dot" title="Something to read"></i>` : view.issues.some(i => i.kind === k) && html`<i class="dot" title="Something to check"></i>`}</a>`)}</nav>
       ${isDoc && view.doc && html`<div class="row"><button class="icon-only" aria-label="Undo" title="Undo (Ctrl+Z)" disabled=${!view.canUndo || locked} onClick=${() => step('undo')}><${Icon} name="undo" /></button><button class="icon-only" aria-label="Redo" title="Redo (Ctrl+Shift+Z)" disabled=${!view.canRedo || locked} onClick=${() => step('redo')}><${Icon} name="redo" /></button></div>
       <div class=${`meter ${over ? 'over' : ''}`} role="status"><span>${over ? `Overflow: +${plural(pages.overflow, 'line')}` : 'Page 1 of 1'}</span>${over && !locked && html`<${Button} kind="tiny" onClick=${fit}>Fit to 1 page</${Button}>`}</div>`}
-      <div class="row end">${isDoc && view.doc && html`<a class="button tiny" href=${`/api/file?jobId=${jobId}&kind=${kind}&as=preview`} download title=${saving ? 'Updating the PDFs' : 'Both PDFs match this page'}>${saving ? 'Updating PDF' : 'PDF'}</a>`}
+      <div class="row end">${isDoc && view.doc && html`<button class="button tiny quiet" onClick=${copyText} title="Copy plain text to clipboard">Copy text</button><a class="button tiny" href=${`/api/file?jobId=${jobId}&kind=${kind}&as=preview`} download title=${saving ? 'Updating the PDFs' : 'Both PDFs match this page'}>${saving ? 'Updating PDF' : 'PDF'}</a>`}
         ${locked ? html`<span class="state">Submitted</span>` : packet === 'approved' ? html`<span class="state good"><${Icon} name="check" size=${16} />Approved</span><a class="button primary" href=${`#/apply/${jobId}`}>Apply</a>` : view.issues.length ? html`<button class="button" onClick=${() => { pick(null); setPanel('line'); jump(view.issues[0]); }}>${plural(view.issues.length, 'thing')} to check</button>` : view.doc && html`<${Button} kind="primary" onClick=${approve}>${packet === 'stale' ? 'Approve again' : 'Approve'}</${Button}>`}</div></header>
     ${locked && html`<div class="strip">You submitted this, so it is locked. <a href=${`#/job/${jobId}`}>I did not submit it</a></div>`}${!locked && writing && html`<div class="strip" role="status">${writing.stage}. You can keep editing; your own lines are kept.</div>`}
     ${kind === 'questions' ? html`<${Questions} jobId=${jobId} view=${view} locked=${locked} home=${home} reload=${load} />` : !view.doc ? html`<main class="page"><p>Nothing has been written for this job yet.</p><p><a class="button" href=${`#/job/${jobId}`}>Go to the job</a></p></main>`

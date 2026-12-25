@@ -4,14 +4,23 @@ import { comparable, escapeRegExp, normalizeText, quoteIn, sameText, words } fro
 
 const WORDS = { one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10, eleven: 11, twelve: 12, fifteen: 15, twenty: 20, thirty: 30, forty: 40, fifty: 50, hundred: 100, dozen: 12 };
 const SCALE = { k: 1e3, thousand: 1e3, m: 1e6, mm: 1e6, million: 1e6, b: 1e9, bn: 1e9, billion: 1e9 };
-const NUMBER = /(?<![\p{L}\p{N}.])([$€£¥]?)\s?(\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?)(?:\s?(k|mm|m|bn|b|thousand|million|billion)(?![\p{L}\p{N}]))?\s?(%|percent\b|percentage points?\b|x\b)?(\+)?/giu;
+const NUMBER = /(?<![\p{L}\p{N}.])([$€£¥]?)\s?(\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?)(?:\s?(k|mm|m|bn|b|thousand|million|billion)(?![\p{L}\p{N}]))?\s?(%|percent\b|percentage points?\b|x\b|°[CF]\b|(?:mm|cm|km|kg|mg|ms|kWh|kW|MHz|GHz|kHz|Hz|psi|MPa|kPa|rpm|GB|MB|TB|KB)\b)?(\+)?/giu;
 // { raw, value, unit } for each figure, so "$1.2 million" and "$1.2M" are one number and
-// "12%" is never supported by "12 people".
+// "12%" is never supported by "12 people", and "10 ms" never matches "10 kg".
 export function numbersIn(text) {
   const source = normalizeText(text), found = [];
   for (const m of source.matchAll(NUMBER)) {
-    const value = Number(m[2].replaceAll(',', '')) * (m[3] ? SCALE[m[3].toLowerCase()] : 1);
-    const unit = m[1] ? 'money' : /^(?:%|percent)/i.test(m[4] || '') ? 'percent' : /^x$/i.test(m[4] || '') ? 'times' : '';
+    const suffix = m[4] || '';
+    // Keep "mm" as millimeter when no currency prefix and explicitly lowercase "mm" with a space or unit context,
+    // while "$10MM" stays million.
+    const isMillimeter = !m[1] && !suffix && m[3] === 'mm';
+    const scale = m[3] && !isMillimeter ? SCALE[m[3].toLowerCase()] : 1;
+    const value = Number(m[2].replaceAll(',', '')) * scale;
+    const unit = m[1] ? 'money'
+      : /^(?:%|percent)/i.test(suffix) ? 'percent'
+        : /^x$/i.test(suffix) ? 'times'
+          : isMillimeter ? 'mm'
+            : suffix ? suffix.toLowerCase() : '';
     // C++, S3, ISO 27001-style names are words, not claims of quantity.
     found.push({ raw: m[0].trim(), value, unit, at: m.index });
   }
@@ -73,7 +82,10 @@ export function checkClaim(claim, { linked = [], record = [], posting = '', empl
       if (theirs && job.some(o => sameNumber(o, n))) continue;
       if (n.word && !own.length) { if (basis.some(text => quoteIn(text, n.raw))) continue; }
       if (all.some(o => sameNumber(o, n))) add('number-moved', 'stretched', `“${n.raw}” belongs to a different line in your record.`);
-      else add('number-unknown', 'unsupported', `“${n.raw}” is not in your record.`);
+      else {
+        const near = own.find(o => o.unit === n.unit && o.value > 0 && Math.abs(o.value - n.value) / o.value <= 0.25);
+        add('number-unknown', 'unsupported', near ? `“${n.raw}” is not in your record (your record says “${near.raw}”).` : `“${n.raw}” is not in your record.`);
+      }
     }
     for (const name of namesIn(sentence)) {
       if (inEvidence(name, basis) || inEvidence(name, record)) continue;

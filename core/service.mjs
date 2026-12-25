@@ -8,9 +8,9 @@ import { assessDocument } from './evidence/provenance.mjs';
 import { changed, explainChanges } from './evidence/deps.mjs';
 import { cleanFormat, DEFAULT_FORMAT, deriveFormat } from './documents/format.mjs';
 import { applyEdit, findNode, isKind, makeLetter, masterResume } from './documents/model.mjs';
-import { documentBody, documentCss, documentHtml, pageSize, renderHash } from './documents/template.mjs';
+import { documentBody, documentCss, documentHtml, documentText, pageSize, renderHash } from './documents/template.mjs';
 import { fitToOnePage, measurePdf, pageLabel, tightened } from './documents/pages.mjs';
-import { assertCanPursue, candidateData, answersData, EVALUATE, evaluationChanges, hardBlockers, jobData, overrideBlocker, readEvaluation } from './jobs/evaluate.mjs';
+import { assertCanPursue, candidateData, answersData, EVALUATE, evaluateLocally, evaluationChanges, hardBlockers, jobData, mapRequirementEvidence, overrideBlocker, readEvaluation } from './jobs/evaluate.mjs';
 import { rankFacts } from './jobs/select.mjs';
 import { carryLetter, carryOver, draftApplication } from './jobs/draft.mjs';
 import { ACTIONS, checkEvidence, suggest } from './jobs/copilot.mjs';
@@ -33,7 +33,7 @@ const HISTORY = 60, COALESCE_MS = 4000, MAX_UPLOAD = 15 * 1024 * 1024;
 
 // deps: { workspace, storage, render(html)->bytes, gateway, chatgpt, connectors, secrets, pairing, openUrl, discoverOptions, readText, now }
 export function createService(deps) {
-  const { workspace, storage, render, gateway, chatgpt, connectors, secrets, pairing, openUrl = () => {} } = deps;
+  const { workspace, storage, render, gateway, chatgpt, connectors, secrets, pairing, openUrl = () => {}, openExtensionFolder = null, getPort = null } = deps;
   const tasks = new Map(), measured = new Map();
   const now = () => new Date().toISOString();
   const S = () => workspace.state;
@@ -95,7 +95,7 @@ export function createService(deps) {
     if (!doc) return { ...base, doc: null };
     const assessment = assessDocument(s, job, doc);
     return {
-      ...base, rev: job.rev?.[kind] || 0, doc, css: documentCss(doc.format), body: documentBody(doc, s.profile, { edit: true }), page: pageSize(doc.format), assessment,
+      ...base, rev: job.rev?.[kind] || 0, doc, css: documentCss(doc.format), body: documentBody(doc, s.profile, { edit: true }), plainText: documentText(doc, s.profile), page: pageSize(doc.format), assessment,
       canUndo: h.undo.length > 0, canRedo: h.redo.length > 0, measure: measured.get(renderHash(doc, s.profile)) || null, master: kind === 'resume' ? masterToggles(s, job, doc) : null,
     };
   }
@@ -342,6 +342,22 @@ export function createService(deps) {
     async 'jobs.remove'({ jobId }) { await workspace.update(s => { const job = findJob(s, jobId); if (job.submittedAt) { setStatus(s, job, 'archived'); return; } s.jobs = s.jobs.filter(j => j !== job); }); },
     async 'jobs.status'({ jobId, status }) { await workspace.update(s => setStatus(s, findJob(s, jobId), status)); },
     async 'jobs.evaluate'({ jobId }) { findJob(S(), jobId); return publicTask(startTask('evaluate', jobId, 'Comparing the job with your record', ctx => evaluateJob(jobId, ctx))); },
+    async 'jobs.evaluate-local'({ jobId }) {
+      return workspace.update(s => {
+        const job = findJob(s, jobId);
+        job.evaluation = evaluateLocally(s, job);
+        job.updatedAt = now();
+        return job.evaluation;
+      });
+    },
+    async 'jobs.requirement-map'({ jobId, requirementId, factIds, importance, blocker, status }) {
+      return workspace.update(s => {
+        const job = findJob(s, jobId);
+        const req = mapRequirementEvidence(s, job, requirementId, { factIds, importance, blocker, status });
+        job.updatedAt = now();
+        return { requirement: req, score: job.evaluation.score };
+      });
+    },
     async 'jobs.answer'({ jobId, requirementId, question, answer }) {
       await workspace.update(s => {
         const job = findJob(s, jobId), text = String(answer || '').trim().slice(0, 3000), req = job.evaluation?.requirements.find(r => r.id === requirementId), ask = line(question || req?.question, 300);
@@ -493,7 +509,11 @@ export function createService(deps) {
     async 'connector.sign-in'({ provider }) { if (!connectors?.has(provider)) throw notFound('connection'); return connectors.signIn(provider); },
 
     // ---- Browsers
-    async browsers() { return pairing.list(); },
+    async browsers() { return { ...pairing.list(), port: getPort?.() || null, hasExtensionFolder: Boolean(openExtensionFolder) }; },
+    async 'browsers.open-folder'() {
+      if (!openExtensionFolder) throw new UserError('The unpacked extension folder is not bundled in this build. Use the Chrome Web Store link instead.');
+      await openExtensionFolder();
+    },
     async 'browsers.decide'({ requestId, allow }) { pairing.decide(requestId, allow === true); return pairing.list(); },
     async 'browsers.revoke'({ clientId }) { await pairing.revoke(clientId); return pairing.list(); },
 

@@ -8,6 +8,7 @@ export function tells(text) {
   if (/\s[—–]\s|\w—\w| -- /.test(t)) out.push('a long dash');
   if (/\bnot (?:just|only|merely|simply)\b[^.]*\bbut\b|\b(?:isn't|is not|it's not)\b[^.]{0,60}[,;—]\s*it(?:'s| is)\b/i.test(t)) out.push('“not just this but that”');
   for (const phrase of STOCK) if (quoteIn(t, phrase)) out.push(`“${phrase}”`);
+  if (/\b(?:i hope this helps|let me know if|certainly!|great question|feel free to)\b/i.test(t)) out.push('a chatbot sign-off');
   if (/,\s+(?:highlighting|underscoring|reflecting|demonstrating|showcasing|ensuring|enabling)\b[^.]*\.$/i.test(t)) out.push('a trailing “-ing” claim');
   return out;
 }

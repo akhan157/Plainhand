@@ -85,5 +85,6 @@ export function createServer({ service, workspace, storage, pairing, appRoot, ve
       throw new UserError('Plainhand could not start: every port it uses (3210 to 3219) is taken by another program.');
     },
     close: () => new Promise(resolve => { server.close(resolve); server.closeAllConnections?.(); }),
+    port: () => port,
   };
 }

@@ -64,5 +64,8 @@ export function insights(state, { now = Date.now() } = {}) {
   };
   const group = (key, order) => { const map = new Map(); for (const s of read) { const k = key(s); if (k) map.set(k, [...(map.get(k) || []), s]); } return [...map].map(([name, list]) => ({ name, ...summarise(list) })).sort((a, b) => order ? order.indexOf(a.name) - order.indexOf(b.name) : b.sent - a.sent); };
   const bands = ['Strong fit', 'Possible fit', 'Long shot', 'Not checked'];
-  return { ...summarise(read), reversed: state.submissions.length - read.length, silenceDays: state.settings.silenceDays, byFit: group(s => s.score === null ? bands[3] : s.score >= 75 ? bands[0] : s.score >= 55 ? bands[1] : bands[2], bands), bySource: group(s => s.source || 'Added by hand') };
+  const records = [...read]
+    .sort((a, b) => Date.parse(b.at) - Date.parse(a.at))
+    .map(s => ({ id: s.id, jobId: s.jobId, company: s.company, title: s.title, at: s.at, score: s.score, source: s.source || 'Added by hand', status: s.outcomes.at(-1)?.status || 'applied', state: s.state }));
+  return { ...summarise(read), reversed: state.submissions.length - read.length, silenceDays: state.settings.silenceDays, byFit: group(s => s.score === null ? bands[3] : s.score >= 75 ? bands[0] : s.score >= 55 ? bands[1] : bands[2], bands), bySource: group(s => s.source || 'Added by hand'), records };
 }

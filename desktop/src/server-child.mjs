@@ -2,6 +2,7 @@
 // and the loopback server; it asks the shell for the two things only Electron has: a PDF
 // and the system keychain.
 import path from 'node:path';
+import { existsSync } from 'node:fs';
 import { mkdir } from 'node:fs/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
@@ -38,12 +39,14 @@ for (const signal of ['SIGTERM', 'SIGINT']) process.on(signal, () => close().cat
 try {
   const [{ createApp }, { FileStorage }, { createConnectors }, { STATE_VERSION }] = await Promise.all(['core/app.mjs', 'core/storage.mjs', 'core/ai/connectors.mjs', 'core/workspace.mjs'].map(load));
   await mkdir(folder, { recursive: true });
+  const hasExtensionFolder = existsSync(path.join(root, 'extension', 'manifest.json'));
   app = await createApp({
     storage: new FileStorage(folder), appRoot: path.join(root, 'app'), version: process.env.PLAINHAND_VERSION || '0',
     render: async html => Buffer.from(await ask('pdf.render', { html }), 'base64'),
     crypt: { available: () => ask('secret.available'), encrypt: text => ask('secret.encrypt', { text }), decrypt: sealed => ask('secret.decrypt', { sealed }) },
     connectors: createConnectors({ root: path.join(folder, 'connectors') }),
     openUrl: url => tell({ type: 'open', url }),
+    openExtensionFolder: hasExtensionFolder ? () => tell({ type: 'open-extension-folder' }) : null,
     onPairing: () => tell({ type: 'attention' }),
     log: error => { if (process.env.PLAINHAND_DEBUG) console.error(error); },
   });

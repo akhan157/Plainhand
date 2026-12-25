@@ -94,6 +94,10 @@ async function start() {
     },
     onMessage: message => {
       if (message?.type === 'open' && (externalAllowed(message.url) || postingAllowed(message.url))) shell.openExternal(message.url).catch(() => {});
+      if (message?.type === 'open-extension-folder') {
+        const folder = path.join(runtime, 'extension');
+        if (require('node:fs').existsSync(path.join(folder, 'manifest.json'))) shell.openPath(folder).catch(() => {});
+      }
       if (message?.type === 'attention') attention();
     },
     onExit: () => { connection = null; failure('Plainhand’s local service stopped.').catch(() => {}); },
