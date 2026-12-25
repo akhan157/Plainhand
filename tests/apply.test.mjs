@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { answersForFields, cleanFields } from '../core/apply/form-matching.mjs';
+import { answersForFields, cleanFields, canonicalChoice } from '../core/apply/form-matching.mjs';
 import { matchJobResult } from '../core/apply/posting-match.mjs';
 import { planForForm } from '../core/apply/answers.mjs';
 import { approvedApp, FIELDS, scriptedAI, testApp } from './helpers/fixtures.mjs';
@@ -57,4 +57,18 @@ test('The Manual Kit holds the approved packet and cannot send anything', async 
   const t = await approvedApp(), kit = await t.run('apply.kit', { jobId: t.jobId }), { bytes, name } = await t.service.kitFile(t.jobId), html = bytes.toString();
   assert.equal(kit.files.length, 2); assert.equal(kit.contact.find(c => c.label === 'Email').value, 'riley@example.com'); assert.match(kit.letter, /^Dear Hiring Team/); assert.match(name, /Kit\.html$/);
   assert.ok(html.includes((await t.service.file(t.jobId, 'resume')).bytes.toString('base64'))); assert.match(html, /default-src 'none'/); assert.ok(!/<form|fetch\(|XMLHttp|\.submit\(/.test(html));
+});
+test('Contact details answer only the fields that ask for them', () => {
+  const profile = { name: 'Riley Example', email: 'r@example.com', phone: '5125550142', location: 'Austin, TX', links: ['github.com/riley', 'riley.example'], roles: [] };
+  const answer = (label, type = 'text') => answersForFields(cleanFields([{ key: 'k', label, type }]), profile).k?.value;
+  for (const label of ['Describe your experience with mobile development', 'Years of email marketing', 'Have you used GitHub Actions?', 'Tell us about a portfolio you managed']) assert.equal(answer(label, 'textarea'), undefined, label);
+  assert.equal(answer('Phone number', 'tel'), profile.phone); assert.equal(answer('What is your mobile number?'), profile.phone);
+  assert.equal(answer('Email address'), profile.email); assert.match(answer('GitHub URL'), /github\.com\/riley/); assert.match(answer('Portfolio or website'), /riley\.example/);
+});
+test('A state abbreviation is not read as a degree', () => {
+  const choose = (label, options, value) => canonicalChoice({ type: 'radio', label, options }, value);
+  assert.equal(choose('Location', ['Boston, MA', 'New York, NY'], 'Cambridge, MA'), '');
+  assert.equal(choose('Location', ['Boston, MA', 'New York, NY'], 'Boston, MA'), 'Boston, MA');
+  assert.equal(choose('Highest degree', ["Bachelor's degree", "Master's degree"], 'Economics, MA'), "Master's degree");
+  assert.equal(choose('Level', ["Bachelor's degree", "Master's degree"], 'M.A. Economics'), "Master's degree");
 });
