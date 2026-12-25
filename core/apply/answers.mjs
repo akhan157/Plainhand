@@ -4,14 +4,14 @@ import { digest } from '../text.mjs';
 import { UserError, id } from '../workspace.mjs';
 import { checkClaim } from '../evidence/claims.mjs';
 import { recordTexts } from '../evidence/provenance.mjs';
-import { factById, isPrivate } from '../evidence/facts.mjs';
+import { factById, isPrivate, isPrivateRole } from '../evidence/facts.mjs';
 import { answersData, candidateData, jobData } from '../jobs/evaluate.mjs';
 import { answersForFields, cleanFields, findPacketAnswer, normalizeFormQuestion } from './form-matching.mjs';
 import { isSensitiveLabel } from './field-policy.mjs';
 
 export const ORIGINS = { profile: 'From your profile', record: 'From your resume', bank: 'From your saved answers', ai: 'Drafted for you', you: 'Written by you' };
 const OPEN = new Set(['text', 'textarea']);
-export const profileForForms = (state, doc) => ({ ...state.profile, roles: doc ? doc.sections.filter(s => !s.hidden).flatMap(s => s.entries.filter(e => !e.hidden).map(e => ({ kind: s.type, title: e.title, org: e.org, location: e.location, dates: e.dates }))) : state.roles });
+export const profileForForms = (state, doc) => ({ ...state.profile, roles: doc ? doc.sections.filter(s => !s.hidden).flatMap(s => s.entries.filter(e => !e.hidden).map(e => ({ kind: s.type, title: e.title, org: e.org, location: e.location, dates: e.dates }))) : state.roles.filter(r => !isPrivateRole(state, r)) });
 
 // fields: from the extension, or typed in by the candidate. Capturing twice merges, so an
 // answer already written or reviewed is never lost.
@@ -44,7 +44,9 @@ export function setAnswer(job, answerId, value, { remember = false } = {}, state
   const answer = String(value ?? '').replace(/\r\n?/g, '\n').trim().slice(0, 20000);
   if (item.options?.length && answer && !item.options.some(o => (o.label ?? o) === answer || (o.value ?? o) === answer)) throw new UserError('Choose one of the options on the form.');
   if (answer !== item.answer) { item.answer = answer; item.origin = answer ? 'you' : null; }
-  item.reviewed = Boolean(answer);
+  // Saving a draft unchanged is not reading it: only 'I read this' or new words review it.
+  item.reviewed = Boolean(answer) && (item.origin !== 'ai' || item.reviewed);
+  if (remember && answer && !item.reviewed) throw new UserError('Read this answer first, then choose to remember it.');
   if (remember && answer && !item.sensitive && state) saveToBank(state, item.question, answer);
   return item;
 }

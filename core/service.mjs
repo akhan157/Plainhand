@@ -103,7 +103,7 @@ export function createService(deps) {
     const on = new Set(), rank = rankFacts(s, job), shownRole = new Set();
     for (const section of doc.sections) if (!section.hidden) { for (const n of section.lines) if (!n.hidden) n.factIds.forEach(f => on.add(f)); for (const e of section.entries) if (!e.hidden) { shownRole.add(e.roleId); for (const n of e.bullets) if (!n.hidden) n.factIds.forEach(f => on.add(f)); } }
     const usable = s.facts.filter(f => f.kind !== 'story' && f.include && !facts.isPrivate(s, f));
-    return { roles: s.roles.filter(r => !r.private).map(r => ({ id: r.id, kind: r.kind, title: r.title, org: r.org, dates: r.dates, on: shownRole.has(r.id) })), facts: usable.map(f => ({ id: f.id, roleId: f.roleId, kind: f.kind, group: f.group, text: f.text, on: on.has(f.id), score: rank.get(f.id)?.score || 0, reasons: rank.get(f.id)?.reasons || [] })) };
+    return { roles: s.roles.filter(r => !facts.isPrivateRole(s, r)).map(r => ({ id: r.id, kind: r.kind, title: r.title, org: r.org, dates: r.dates, on: shownRole.has(r.id) })), facts: usable.map(f => ({ id: f.id, roleId: f.roleId, kind: f.kind, group: f.group, text: f.text, on: on.has(f.id), score: rank.get(f.id)?.score || 0, reasons: rank.get(f.id)?.reasons || [] })) };
   }
   async function measure(doc, profile = S().profile) {
     const key = renderHash(doc, profile);

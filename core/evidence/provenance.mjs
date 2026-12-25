@@ -3,7 +3,7 @@
 import { sameText } from '../text.mjs';
 import { shownNodes, shownSections } from '../documents/template.mjs';
 import { confirmationOf, headingText } from '../documents/model.mjs';
-import { factById, factStanding, isPrivate, roleById } from './facts.mjs';
+import { factById, factStanding, isPrivate, isPrivateRole, roleById } from './facts.mjs';
 import { checkClaim } from './claims.mjs';
 
 const PLACEHOLDER = /^New (?:line|paragraph)$/;
@@ -13,7 +13,7 @@ export const BADGES = { verified: 'Verified', you: 'Edited by you', check: 'Need
 export function recordTexts(state) {
   const out = [];
   for (const f of state.facts) if (!isPrivate(state, f)) out.push(f.text);
-  for (const r of state.roles) if (!r.private) out.push([r.title, r.org, r.location, r.dates].filter(Boolean).join(', '));
+  for (const r of state.roles) if (!isPrivateRole(state, r)) out.push([r.title, r.org, r.location, r.dates].filter(Boolean).join(', '));
   out.push(state.profile.location, state.profile.name);
   return out.filter(Boolean);
 }

@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { setAnswer, unreviewed } from '../core/apply/answers.mjs';
 import { digest } from '../core/text.mjs';
 import { approvedApp, testApp } from './helpers/fixtures.mjs';
 
@@ -36,4 +37,11 @@ test('Any edit after approval ends it, and undoing the edit restores the same pa
 test('A draft can be looked at but not downloaded as the application', async () => {
   const t = await testApp(); await t.wait(await t.run('jobs.draft', { jobId: t.jobId }));
   assert.ok((await t.service.preview(t.jobId, 'resume')).bytes.length); await assert.rejects(t.service.file(t.jobId, 'resume'), /approve/); await assert.rejects(t.service.kitFile(t.jobId), /approve/);
+});
+test('Remembering a drafted answer does not count as reading it', () => {
+  const job = { answers: [{ id: 'a', question: 'Why this team?', answer: 'Draft', origin: 'ai', reviewed: false, options: [] }] }, state = { answers: [] };
+  assert.throws(() => setAnswer(job, 'a', 'Draft', { remember: true }, state), /Read this answer first/);
+  assert.equal(unreviewed(job).length, 1); assert.equal(state.answers.length, 0);
+  setAnswer(job, 'a', 'My own words', {}, state);
+  assert.equal(unreviewed(job).length, 0); assert.equal(job.answers[0].origin, 'you');
 });

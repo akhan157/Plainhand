@@ -3,7 +3,7 @@
 // checked again. If anything private is still in it, nothing is sent.
 import { comparable, escapeRegExp, normalizeText, words } from '../text.mjs';
 import { numbersIn } from '../evidence/claims.mjs';
-import { isPrivate } from '../evidence/facts.mjs';
+import { isPrivate, isPrivateRole } from '../evidence/facts.mjs';
 import { UserError } from '../workspace.mjs';
 
 export const REMOVED = '[private]';
@@ -12,12 +12,22 @@ const phraseRx = phrase => {
   const body = escapeRegExp(comparable(phrase)).replace(/\\?-/g, '[-\\s]?').replace(/ /g, '\\s+').replace(/'/g, "'?");
   return new RegExp(`(?<![\\p{L}\\p{N}])${body}(?![\\p{L}\\p{N}])`, 'giu');
 };
-const digitsRx = value => new RegExp(`(?<!\\d)${[...value].join('[^\\p{L}\\p{N}]{0,3}')}(?!\\d)`, 'giu');
 const runsOf = text => { const w = words(text), out = []; for (let i = 0; i + RUN <= w.length; i++) out.push(w.slice(i, i + RUN).join(' ')); return out; };
+
+// A phone number however it is written: with or without its country code, trunk 0 or extension.
+const GAP = '[^\\p{L}\\p{N}]{0,3}';
+function phonePatterns(phone) {
+  const main = String(phone || '').replace(/(?:x|ext\.?|extension|#)\s*\d+\s*$/i, '').replace(/\(0\)/g, ''), digits = main.replace(/\D/g, '');
+  const cores = new Set([digits, digits.replace(/^0+/, '')]);
+  if (digits.length > 10) cores.add(digits.slice(-10));
+  if (/^\s*(?:\+|00)/.test(main)) for (const n of [1, 2, 3]) cores.add(digits.replace(/^00/, '').slice(n));
+  return [...cores].filter(core => core.length >= 7).sort((a, b) => b.length - a.length)
+    .map(core => new RegExp(`(?<!\\d)(?:\\+?\\d{1,3}${GAP})?(?:0${GAP})?${[...core].join(GAP)}(?!\\d)`, 'giu'));
+}
 
 export function createGuard(state) {
   const patterns = [], runs = new Set(), figures = [];
-  const allowedText = [...state.facts.filter(f => !isPrivate(state, f)).map(f => f.text), ...state.roles.filter(r => !r.private).map(r => [r.title, r.org].join(' '))];
+  const allowedText = [...state.facts.filter(f => !isPrivate(state, f)).map(f => f.text), ...state.roles.filter(r => !isPrivateRole(state, r)).map(r => [r.title, r.org].join(' '))];
   const allowedRuns = new Set(allowedText.flatMap(runsOf)), allowed = allowedText.map(comparable);
   const allowedNumbers = new Set(allowedText.flatMap(numbersIn).map(n => `${n.value}${n.unit}`));
   const phrase = value => { if (comparable(value).length > 1) patterns.push(phraseRx(value)); };
@@ -32,11 +42,10 @@ export function createGuard(state) {
   };
   const { email, phone } = state.profile;
   if (email) phrase(email);
-  const digits = String(phone || '').replace(/\D/g, '');
-  if (digits.length >= 7) patterns.push(digitsRx(digits), ...(digits.length > 10 ? [digitsRx(digits.slice(-10))] : []));
+  patterns.push(...phonePatterns(phone));
   for (const value of state.privacy.neverSend) phrase(value);
   for (const fact of state.facts) if (isPrivate(state, fact)) { passage(fact.text); if (fact.quote) passage(fact.quote); }
-  for (const role of state.roles) if (role.private) for (const value of [role.org, role.title && role.org ? `${role.title} ${role.org}` : '']) if (value && !allowed.some(a => a.includes(comparable(value)))) phrase(value);
+  for (const role of state.roles) if (isPrivateRole(state, role)) for (const value of [role.org, role.title && role.org ? `${role.title} ${role.org}` : '']) if (value && !allowed.some(a => a.includes(comparable(value)))) phrase(value);
   for (const source of state.sources) if (source.private) for (const line of source.text.split('\n')) if (words(line).length >= RUN) passage(line);
 
   const hasRun = text => runs.size > 0 && runsOf(text).some(r => runs.has(r));

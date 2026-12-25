@@ -2,7 +2,7 @@
 // it. The model reads; the score, the blockers and every quote are checked here.
 import { comparable, digest, quoteIn } from '../text.mjs';
 import { UserError } from '../workspace.mjs';
-import { factById, isPrivate, roleById } from '../evidence/facts.mjs';
+import { factById, isPrivate, isPrivateRole, roleById } from '../evidence/facts.mjs';
 import { capture, changed, explainChanges } from '../evidence/deps.mjs';
 
 export const IMPORTANCE = ['must', 'preferred'], STATUS = ['met', 'partial', 'unmet', 'unknown'];
@@ -18,7 +18,7 @@ List every distinct requirement the posting states, at most 24, most important f
 export function candidateData(state) {
   return {
     record: state.facts.filter(f => !isPrivate(state, f)).map(f => ({ id: f.id, kind: f.kind, text: f.text, ...(f.roleId ? { role: roleById(state, f.roleId) && [roleById(state, f.roleId).title, roleById(state, f.roleId).org].filter(Boolean).join(', ') } : {}) })),
-    roles: state.roles.filter(r => !r.private).map(({ kind, title, org, location, dates }) => ({ kind, title, org, location, dates })),
+    roles: state.roles.filter(r => !isPrivateRole(state, r)).map(({ kind, title, org, location, dates }) => ({ kind, title, org, location, dates })),
     preferences: { livesIn: state.profile.location, places: state.profile.targetPlaces, needsSponsorship: state.profile.needsSponsorship, dealbreakers: state.profile.dealbreakers },
   };
 }

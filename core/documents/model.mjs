@@ -5,7 +5,7 @@
 //   origin 'you':    typed or changed by the candidate
 import { id, notFound, UserError } from '../workspace.mjs';
 import { digest, normalizeText, sameText } from '../text.mjs';
-import { factById, isPrivate, roleById } from '../evidence/facts.mjs';
+import { factById, isPrivate, isPrivateRole, roleById } from '../evidence/facts.mjs';
 import { sectionOf } from '../evidence/resume-parse.mjs';
 import { cleanFormat, DEFAULT_FORMAT, sectionPlan } from './format.mjs';
 
@@ -29,7 +29,7 @@ export function masterResume(state, format = state.settings.resumeFormat || DEFA
   for (const type of [...new Set([...plan.map(p => p.type), ...SECTION_TYPES])]) {
     const facts = usableFacts(state);
     if (['work', 'project', 'education', 'volunteer'].includes(type)) {
-      for (const role of state.roles.filter(r => r.kind === type && !r.private)) {
+      for (const role of state.roles.filter(r => r.kind === type && !isPrivateRole(state, r))) {
         const entry = entryFromRole(role);
         entry.bullets = facts.filter(f => f.roleId === role.id).map(nodeFromFact);
         open(type).entries.push(entry);
@@ -164,7 +164,7 @@ function useRole(state, doc, roleId, on) {
   const existing = doc.sections.flatMap(s => s.entries).find(e => e.roleId === roleId);
   if (existing) { existing.hidden = !on; existing.pinned = true; if (on) doc.sections.find(s => s.entries.includes(existing)).hidden = false; return { id: existing.id }; }
   if (!on) return {};
-  if (role.private) throw new UserError('This position is marked private, so it stays out of every application.');
+  if (isPrivateRole(state, role)) throw new UserError('This position is marked private, so it stays out of every application.');
   const entry = entryFromRole(role), section = sectionFor(doc, role.kind);
   entry.bullets = usableFacts(state).filter(f => f.roleId === roleId).map(nodeFromFact);
   const order = state.roles.map(r => r.id), next = section.entries.findIndex(e => order.indexOf(e.roleId) > order.indexOf(roleId));

@@ -12,7 +12,13 @@ const normalizeSpace = value => String(value ?? '').replace(/\s+/g, ' ').trim();
 
 export const roleById = (state, roleId) => state.roles.find(role => role.id === roleId) || null;
 export const factById = (state, factId) => state.facts.find(fact => fact.id === factId) || null;
-export const isPrivate = (state, fact) => Boolean(fact.private || (fact.roleId && roleById(state, fact.roleId)?.private) || (fact.sourceId && state.sources.find(s => s.id === fact.sourceId)?.private));
+const fromPrivateSource = (state, item) => Boolean(item.sourceId && state.sources.find(s => s.id === item.sourceId)?.private);
+// A private file keeps its positions private too, not only their lines.
+export const isPrivateRole = (state, role) => Boolean(role.private || fromPrivateSource(state, role));
+export const isPrivate = (state, fact) => {
+  const role = fact.roleId && roleById(state, fact.roleId);
+  return Boolean(fact.private || (role && isPrivateRole(state, role)) || fromPrivateSource(state, fact));
+};
 
 // What a fact says, for dependency checks. Only its own content and its role's heading:
 // adding, reordering or hiding other facts never changes it.
@@ -62,6 +68,8 @@ export function editFact(state, factId, patch) {
     const source = state.sources.find(s => s.id === fact.sourceId);
     // Edited words are the candidate's own unless the source says exactly that too.
     const grounded = Boolean(source && quoteIn(source.text, text));
+    // Rewording a line cuts its link to the file, so the file's privacy moves to the line.
+    if (!grounded && source?.private) fact.private = true;
     Object.assign(fact, { text, ...measured(text), basis: grounded ? 'source' : 'candidate', quote: grounded ? text : null, sourceId: grounded ? source.id : null });
   } else if (patch.text !== undefined) fact.text = clean(patch.text, 4000);
   for (const key of ['private', 'include']) if (patch[key] !== undefined) fact[key] = Boolean(patch[key]);
