@@ -10,9 +10,9 @@ import { runProcess } from './process.mjs';
 
 const exe = process.platform === 'win32' ? '.exe' : '';
 export const CONNECTORS = {
-  'claude-cli': { id: 'claude-cli', name: 'Claude subscription', package: '@anthropic-ai/claude-code', file: `claude${exe}`, login: ['auth', 'login'], status: ['auth', 'status'], logout: ['auth', 'logout'] },
-  'codex-cli': { id: 'codex-cli', name: 'Codex subscription', package: '@openai/codex', file: `codex${exe}`, login: ['login'], status: ['login', 'status'], logout: ['logout'] },
-  antigravity: { id: 'antigravity', name: 'Antigravity', package: null, command: `agy${exe}`, file: `agy${exe}`, systemOnly: true, docs: 'https://www.antigravity.google/docs/install?tab=cli' },
+  'claude-cli': { id: 'claude-cli', name: 'Claude subscription', package: '@anthropic-ai/claude-code', command: `claude${exe}`, file: `claude${exe}`, login: ['auth', 'login'], status: ['auth', 'status'], logout: ['auth', 'logout'] },
+  'codex-cli': { id: 'codex-cli', name: 'Codex subscription', package: '@openai/codex', command: `codex${exe}`, file: `codex${exe}`, login: ['login'], status: ['login', 'status'], logout: ['logout'] },
+  antigravity: { id: 'antigravity', name: 'Antigravity', package: null, command: `agy${exe}`, file: `agy${exe}`, login: ['login'], logout: ['logout'], systemOnly: true, docs: 'https://www.antigravity.google/docs/install?tab=cli' },
 };
 const toml = value => `"${String(value).replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
 const EFFORT = new Set(['low', 'medium', 'high']);
@@ -21,7 +21,12 @@ const EFFORT = new Set(['low', 'medium', 'high']);
 export const claudeArgs = ({ model, effort, system }) => ['-p', '--output-format', 'json', '--tools', '', '--strict-mcp-config', '--mcp-config', '{"mcpServers":{}}', '--setting-sources', '', '--disable-slash-commands', '--no-session-persistence', ...(model ? ['--model', model] : []), ...(EFFORT.has(effort) ? ['--effort', effort] : []), '--system-prompt', system];
 export const codexArgs = ({ model, effort, instructions, result }) => ['exec', '--json', '--skip-git-repo-check', '--ephemeral', '--ignore-user-config', '--sandbox', 'read-only', ...(model ? ['-m', model] : []), ...(EFFORT.has(effort) ? ['-c', `model_reasoning_effort="${effort}"`] : []),
   ...['features.shell_tool=false', `model_instructions_file=${toml(instructions)}`, 'skills.include_instructions=false', 'include_environment_context=false', 'include_permissions_instructions=false', 'include_collaboration_mode_instructions=false', 'features.multi_agent=false', 'features.goals=false', 'features.view_image=false', 'project_doc_max_bytes=0'].flatMap(v => ['-c', v]), '--color', 'never', '-o', result, '-'];
-export const antigravityArgs = ({ timeoutSeconds = 480 } = {}) => ['--input-format', 'stream-json', '--output-format', 'stream-json', '--mode', 'plan', '--sandbox', '--print-timeout', `${timeoutSeconds}s`];
+export const antigravityArgs = ({ model, effort, timeoutSeconds = 480 } = {}) => [
+  '--input-format', 'stream-json', '--output-format', 'stream-json', '--mode', 'plan', '--sandbox', '--disable-slash-commands',
+  ...(model ? ['--model', model] : []),
+  ...(EFFORT.has(effort) ? ['--effort', effort] : []),
+  '--print-timeout', `${timeoutSeconds}s`,
+];
 
 export function parseAntigravityStream(stdout) {
   const results = [];
@@ -57,7 +62,7 @@ function explain(name, output) {
 }
 const environment = () => { const env = { ...process.env }; for (const key of ['CLAUDECODE', 'CLAUDE_CODE_ENTRYPOINT', 'ELECTRON_RUN_AS_NODE', 'NODE_OPTIONS']) delete env[key]; return env; };
 
-export function createConnectors({ root, run = runProcess, download = downloadProgram, openUrl = null }) {
+export function createConnectors({ root, run = runProcess, download = downloadProgram, openUrl = null, detectSystem = (run === runProcess) }) {
   const dir = id => path.join(root, id), jobs = new Map(), signIns = new Map();
   async function find(folder, name, depth = 6) {
     if (depth < 0) return null;
@@ -67,13 +72,16 @@ export function createConnectors({ root, run = runProcess, download = downloadPr
     for (const e of entries) if (e.isDirectory()) { const hit = await find(path.join(folder, e.name), name, depth - 1); if (hit) return hit; }
     return null;
   }
+  const hasSystem = async command => run(command, ['--version'], { env: environment(), timeout: 8000 }).then(() => true, () => run(command, ['--help'], { env: environment(), timeout: 8000 }).then(() => true, () => false));
   const program = async id => {
     const spec = CONNECTORS[id];
     if (spec.systemOnly) {
-      const ok = await run(spec.command, ['--help'], { env: environment(), timeout: 10000 }).then(() => true, () => false);
-      return ok ? spec.command : null;
+      return (await hasSystem(spec.command)) ? spec.command : null;
     }
-    return find(path.join(dir(id), 'program'), spec.file);
+    const managed = await find(path.join(dir(id), 'program'), spec.file);
+    if (managed) return managed;
+    if (detectSystem && spec.command && await hasSystem(spec.command)) return spec.command;
+    return null;
   };
   const need = async id => await program(id) || (() => { throw new UserError(CONNECTORS[id].systemOnly ? `Install ${CONNECTORS[id].name} from its setup guide in Settings first.` : `Set up your ${CONNECTORS[id].name.toLowerCase()} in Settings first.`, { code: 'no-ai' }); })();
   return {
@@ -98,8 +106,8 @@ export function createConnectors({ root, run = runProcess, download = downloadPr
     },
     // The program opens the browser itself; when it only prints an address, Plainhand opens it.
     async signIn(id) {
-      if (CONNECTORS[id].systemOnly) return { state: (await program(id)) ? 'ready' : 'absent' };
       const file = await need(id);
+      if (!CONNECTORS[id].login) return { state: 'ready' };
       signIns.get(id)?.abort();
       const stop = new AbortController(); signIns.set(id, stop);
       let opened = false;
@@ -128,7 +136,7 @@ export function createConnectors({ root, run = runProcess, download = downloadPr
         }
         if (id === 'antigravity') {
           const payload = `${JSON.stringify({ event: 'user', message: { content: `${system}\n\n${user}` } })}\n`;
-          const { stdout } = await run(file, antigravityArgs(), { ...options, input: payload });
+          const { stdout } = await run(file, antigravityArgs({ model, effort }), { ...options, input: payload });
           const parsed = parseAntigravityStream(stdout);
           return { text: parsed.text, usage: { input: null, output: null, cached: null }, model: parsed.model || model || null };
         }

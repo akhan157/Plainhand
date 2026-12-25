@@ -2,6 +2,12 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { checkClaim, keepsFacts, numbersIn } from '../core/evidence/claims.mjs';
 import { tells } from '../core/jobs/wording.mjs';
+import { renderInline, documentHtml, documentText } from '../core/documents/template.mjs';
+import { TEMPLATES } from '../core/documents/format.mjs';
+import { rankDiscovered } from '../core/discovery/starter-boards.mjs';
+import { insights } from '../core/jobs/tracking.mjs';
+import { antigravityArgs } from '../core/ai/connectors.mjs';
+import { comparable, sameText } from '../core/text.mjs';
 import { testApp } from './helpers/fixtures.mjs';
 
 test('Measurement units are distinguished on figures and rounding keeps strict unsupported rating', () => {
@@ -119,5 +125,100 @@ test('Studio returns plainText, Manual Kit includes Copy all answers, Insights l
   assert.equal(browsers.hasExtensionFolder, true);
   await t.run('browsers.open-folder');
   assert.equal(openedFolder, 1);
+  await t.close();
+});
+
+test('Inline bold/italic formatting renders safely to HTML, strips cleanly in plain text, and preserves Verified provenance', async () => {
+  assert.equal(renderInline('Cut **late deliveries** by *18%* and <script>x</script>'), 'Cut <strong>late deliveries</strong> by <em>18%</em> and &lt;script&gt;x&lt;/script&gt;');
+  assert.equal(sameText('Cut **late deliveries** by *18%*.', 'Cut late deliveries by 18%.'), true);
+  assert.equal(comparable('Built **Python** & *SQL* pipeline'), comparable('Built Python & SQL pipeline'));
+
+  const t = await testApp();
+  await t.run('jobs.start-blank', { jobId: t.jobId });
+  const before = await t.run('studio', { jobId: t.jobId, kind: 'resume' });
+  const bullet = before.doc.sections.flatMap(s => s.entries).flatMap(e => e.bullets).find(b => /Cut late deliveries/.test(b.text));
+  const styled = bullet.text.replace('18%', '**18%**').replace('Python', '*Python*');
+  const after = await t.run('studio.edit', { jobId: t.jobId, kind: 'resume', base: before.rev, op: { type: 'text', id: bullet.id, text: styled } });
+  assert.equal(after.assessment.items[bullet.id].badge, 'verified');
+  assert.match(after.body, /<strong>18%<\/strong>/);
+  assert.match(after.body, /<em>Python<\/em>/);
+  assert.doesNotMatch(after.plainText, /\*\*18%\*\*/);
+  assert.match(after.plainText, /18%/);
+  assert.match(documentHtml(after.doc, t.state().profile), /<strong>18%<\/strong>/);
+  assert.doesNotMatch(documentText(after.doc, t.state().profile), /\*Python\*/);
+  await t.close();
+});
+
+test('ATS-safe resume templates switch cleanly and update default format via settings', async () => {
+  const t = await testApp();
+  await t.run('jobs.start-blank', { jobId: t.jobId });
+  const s1 = await t.run('studio', { jobId: t.jobId, kind: 'resume' });
+  assert.equal(s1.doc.format.template, 'classic');
+
+  const s2 = await t.run('studio.edit', { jobId: t.jobId, kind: 'resume', base: s1.rev, op: { type: 'format', format: TEMPLATES.modern.patch } });
+  assert.equal(s2.doc.format.template, 'modern');
+  assert.match(s2.css, /border-left:2\.5pt solid/);
+
+  const s3 = await t.run('studio.edit', { jobId: t.jobId, kind: 'resume', base: s2.rev, op: { type: 'format', format: TEMPLATES.executive.patch } });
+  assert.equal(s3.doc.format.template, 'executive');
+  assert.equal(s3.doc.format.name.align, 'center');
+  assert.match(s3.css, /border-bottom:1\.25pt solid/);
+
+  await t.run('settings.save', { defaultTemplate: 'modern' });
+  assert.equal(t.state().settings.resumeFormat.template, 'modern');
+  await t.close();
+});
+
+test('Discover starter packs bulk-follow without duplicates and local pre-ranking scores roles without leaking private facts', async () => {
+  const t = await testApp();
+  await t.run('fact.add', { kind: 'bullet', text: 'Designed classified QuarkDrive propulsion unit.', private: true });
+  const packs = await t.run('companies.starters');
+  assert.ok(packs.length >= 4);
+  const firstPack = packs[0];
+  const added = await t.run('companies.add-many', { companies: firstPack.companies.slice(0, 2) });
+  assert.equal(added.added, 2);
+  assert.equal(added.skipped, 0);
+  const again = await t.run('companies.add-many', { companies: firstPack.companies.slice(0, 2) });
+  assert.equal(again.added, 0);
+  assert.equal(again.skipped, 2);
+
+  const ranked = rankDiscovered([
+    { title: 'Senior Operations Analyst', description: 'Needs Python, SQL, and Tableau dashboards.' },
+    { title: 'QuarkDrive Specialist', description: 'Work on QuarkDrive propulsion.' },
+  ], t.state());
+  assert.ok(ranked[0].relevance.score > 0);
+  assert.ok(ranked[0].relevance.terms.some(term => /python|sql|tableau|operations/i.test(term)));
+  assert.equal(ranked[1].relevance.score, 0);
+  assert.deepEqual(ranked[1].relevance.terms, []);
+  await t.close();
+});
+
+test('Insights tracks template performance and surfaces actionable closed-loop suggestions backed by settled outcomes', async () => {
+  const t = await testApp();
+  const old = new Date(Date.now() - 30 * 86400000).toISOString();
+  await t.workspace.update(s => {
+    s.settings.minimumFit = 50;
+    s.submissions = [
+      { id: 's1', jobId: 'j1', at: old, via: 'you', score: 85, source: 'Followed company', template: 'modern', company: 'A', title: 'R1', reversedAt: null, outcomes: [{ at: old, status: 'interview' }] },
+      { id: 's2', jobId: 'j2', at: old, via: 'you', score: 82, source: 'Followed company', template: 'modern', company: 'B', title: 'R2', reversedAt: null, outcomes: [{ at: old, status: 'interview' }] },
+      { id: 's3', jobId: 'j3', at: old, via: 'you', score: 80, source: 'Followed company', template: 'modern', company: 'C', title: 'R3', reversedAt: null, outcomes: [] },
+      { id: 's4', jobId: 'j4', at: old, via: 'you', score: 40, source: 'Added by hand', template: 'classic', company: 'D', title: 'R4', reversedAt: null, outcomes: [] },
+      { id: 's5', jobId: 'j5', at: old, via: 'you', score: 35, source: 'Added by hand', template: 'classic', company: 'E', title: 'R5', reversedAt: null, outcomes: [] },
+      { id: 's6', jobId: 'j6', at: old, via: 'you', score: 30, source: 'Added by hand', template: 'classic', company: 'F', title: 'R6', reversedAt: null, outcomes: [] },
+    ];
+  });
+  const report = insights(t.state());
+  assert.equal(report.byTemplate.find(r => r.name === 'Modern').interviews, 2);
+  const fitSug = report.suggestions.find(s => s.id === 'raise-min-fit');
+  const tplSug = report.suggestions.find(s => s.id === 'top-template');
+  assert.ok(fitSug, 'expected raise-min-fit suggestion');
+  assert.ok(tplSug, 'expected top-template suggestion');
+
+  await t.run('settings.save', fitSug.apply);
+  assert.equal(t.state().settings.minimumFit, 75);
+  await t.run('settings.save', tplSug.apply);
+  assert.equal(t.state().settings.resumeFormat.template, 'modern');
+  assert.ok(antigravityArgs({ effort: 'high' }).includes('--disable-slash-commands'));
+  assert.ok(antigravityArgs({ effort: 'high' }).includes('--effort'));
   await t.close();
 });

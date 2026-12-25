@@ -8,6 +8,12 @@ const DOUBLE = /[\u201C\u201D\u201E\u201F\u2033\u00AB\u00BB\uFF02]/g;
 const DASH = /[\u2010-\u2015\u2212\uFE58\uFE63\uFF0D]/g;
 const INVISIBLE = /[\u00AD\u200B-\u200D\u2060\uFEFF]/g;
 
+export function stripInlineMarks(value) {
+  return String(value ?? '')
+    .replace(/\*\*([^*\n]+?)\*\*/g, '$1')
+    .replace(/(?<!\*)\*([^*\s\n](?:[^*\n]*?[^*\s\n])?)\*(?!\*)/g, '$1');
+}
+
 export function normalizeText(value) {
   return String(value ?? '')
     .normalize('NFKC')
@@ -17,10 +23,10 @@ export function normalizeText(value) {
     .trim();
 }
 
-// For comparison only: case, spacing around dashes, list markers and a closing full stop
-// carry no meaning.
+// For comparison only: case, inline bold/italic marks, spacing around dashes, list
+// markers and a closing full stop carry no meaning.
 export function comparable(value) {
-  return normalizeText(value)
+  return normalizeText(stripInlineMarks(value))
     .toLowerCase()
     .replace(/^[-*\u2022\u25AA\u25E6\u00B7]\s*/, '')
     .replace(/\s*-\s*/g, '-')

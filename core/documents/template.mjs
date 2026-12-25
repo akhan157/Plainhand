@@ -1,10 +1,17 @@
 // The one template. The Studio canvas and the PDF are the same body and the same CSS; the
 // only differences are data attributes the editor uses to find things, and where the page
 // margin comes from (@page when printing, padding on screen).
-import { digest } from '../text.mjs';
+import { digest, stripInlineMarks } from '../text.mjs';
 import { cleanFormat } from './format.mjs';
 
 const esc = value => String(value ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+// Renders only balanced **bold** and *italic* after escaping HTML, so both Studio and PDF
+// support emphasis without allowing arbitrary markup.
+export function renderInline(value) {
+  return esc(value)
+    .replace(/\*\*([^*\n]+?)\*\*/g, '<strong>$1</strong>')
+    .replace(/(?<!\*)\*([^*\s\n](?:[^*\n]*?[^*\s\n])?)\*(?!\*)/g, '<em>$1</em>');
+}
 const STACKS = { serif: "'Times New Roman', Times, 'Liberation Serif', 'DejaVu Serif', serif", sans: "Arial, Helvetica, 'Liberation Sans', 'DejaVu Sans', sans-serif" };
 const PAGE = { letter: [8.5, 11], a4: [8.27, 11.69] };
 export const pageSize = format => PAGE[format.page === 'a4' ? 'a4' : 'letter'];
@@ -12,6 +19,11 @@ export const pageSize = format => PAGE[format.page === 'a4' ? 'a4' : 'letter'];
 export function documentCss(input) {
   const f = cleanFormat(input), m = f.margins, gap = n => `${+(n * f.spacing).toFixed(2)}pt`;
   const [w, h] = pageSize(f), box = ['top', 'right', 'bottom', 'left'].map(k => `${m[k]}in`).join(' ');
+  const tpl = f.template === 'modern'
+    ? `\nheader{border-left:2.5pt solid #173d30;padding-left:8pt;margin-bottom:${gap(8)}}\n.contact{color:#333}\nh2{color:#173d30;letter-spacing:.03em;border-left:2pt solid #173d30;padding-left:6pt}\n.dates,.where{color:#333}`
+    : f.template === 'executive'
+      ? `\nheader{border-bottom:1.25pt solid #000;padding-bottom:${gap(5)};margin-bottom:${gap(8)}}\n.contact{margin-bottom:0}\nh2{letter-spacing:.06em}`
+      : '';
   return `@page{size:${w}in ${h}in;margin:${box}}
 *{box-sizing:border-box;margin:0;padding:0}
 body{font-family:'${f.font.name.replace(/'/g, '')}',${STACKS[f.font.family]};font-size:${f.font.size}pt;line-height:${f.font.lineHeight};color:#000;overflow-wrap:break-word;-webkit-font-smoothing:auto}
@@ -26,7 +38,7 @@ ul{list-style:none;margin:${gap(1)} 0 ${gap(2)}}
 li{padding-left:${f.bullet === 'none' ? 0 : 12}pt;position:relative;break-inside:avoid;margin-bottom:${gap(1)}}
 ${f.bullet === 'none' ? '' : `li::before{content:${JSON.stringify(f.bullet)};position:absolute;left:2pt}`}
 p{break-inside:avoid}p.line{margin:${gap(1)} 0}.group{font-weight:700}
-.letter p{margin:0 0 ${gap(9)}}.letter .contact{margin-bottom:${gap(18)}}.letter .sign{white-space:pre-line;margin-bottom:0}
+.letter p{margin:0 0 ${gap(9)}}.letter .contact{margin-bottom:${gap(18)}}.letter .sign{white-space:pre-line;margin-bottom:0}${tpl}
 @media print{html,body{background:#fff}}
 @media screen{html{background:transparent}.page{width:${w}in;min-height:${h}in;padding:${box};background:#fff;position:relative}}`;
 }
@@ -40,7 +52,7 @@ export const shownNodes = doc => doc.kind === 'letter' ? visible(doc.paragraphs)
 
 export function documentBody(doc, profile, { edit = false } = {}) {
   const at = (attr, id) => edit ? ` data-${attr}="${esc(id)}"` : '';
-  const text = (tag, cls, attr, id, value) => `<${tag}${cls ? ` class="${cls}"` : ''}${at(attr, id)}>${esc(value)}</${tag}>`;
+  const text = (tag, cls, attr, id, value) => `<${tag}${cls ? ` class="${cls}"` : ''}${at(attr, id)}>${attr === 'node' ? renderInline(value) : esc(value)}</${tag}>`;
   const contact = contactParts(profile).map(part => `<span>${esc(part)}</span>`).join(esc(cleanFormat(doc.format).contact.separator));
   const head = `<header${edit ? ' data-contact' : ''}><h1>${esc(profile.name || 'Your name')}</h1>${contact ? `<div class="contact">${contact}</div>` : ''}</header>`;
   if (doc.kind === 'letter') {
@@ -74,12 +86,12 @@ export const renderHash = (doc, profile) => digest(documentHtml(doc, profile));
 
 export function documentText(doc, profile) {
   const head = [profile.name, contactParts(profile).join(' | '), ''];
-  if (doc.kind === 'letter') return [...head, doc.greeting, '', ...visible(doc.paragraphs).flatMap(n => [n.text, '']), doc.closing, profile.name].join('\n').trim();
+  if (doc.kind === 'letter') return [...head, doc.greeting, '', ...visible(doc.paragraphs).flatMap(n => [stripInlineMarks(n.text), '']), doc.closing, profile.name].join('\n').trim();
   const out = [...head];
   for (const s of shownSections(doc)) {
     out.push(s.title.toUpperCase());
-    for (const n of s.lines) out.push(`${n.group ? `${n.group}: ` : ''}${n.text}`);
-    for (const e of s.entries) { out.push([e.title, e.org, e.location, e.dates].filter(Boolean).join(' | ')); for (const b of e.bullets) out.push(`- ${b.text}`); }
+    for (const n of s.lines) out.push(`${n.group ? `${n.group}: ` : ''}${stripInlineMarks(n.text)}`);
+    for (const e of s.entries) { out.push([e.title, e.org, e.location, e.dates].filter(Boolean).join(' | ')); for (const b of e.bullets) out.push(`- ${stripInlineMarks(b.text)}`); }
     out.push('');
   }
   return out.join('\n').trim();

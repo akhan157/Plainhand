@@ -20,14 +20,37 @@ html{overflow:hidden}body{position:relative;padding:12px ${EDGE}px 40px ${GUTTER
 const GLYPH = { verified: 'M3 8.500l3 3 6-7', you: 'M3 12l.8-3L10 2.800l2.200 2.200L6 11.200z', check: 'M5 5.500a2.500 2.500 0 1 1 3.500 2.300c-.7.300-1 .8-1 1.500M7.500 12v.01', reworded: 'M2.500 6c1.500-2 3-2 5 0s3.500 2 5 0M2.500 10c1.500-2 3-2 5 0s3.500 2 5 0' };
 const keyOf = el => el.dataset.node || el.dataset.field;
 const editable = '[data-node],[data-field]';
+function serializeInline(el) {
+  if (!el.dataset.node) return el.textContent;
+  const walk = node => {
+    if (node.nodeType === 3) return node.nodeValue || '';
+    if (node.nodeType !== 1) return '';
+    const inner = [...node.childNodes].map(walk).join('');
+    if (!inner.trim()) return inner;
+    const tag = node.tagName;
+    if (tag === 'STRONG' || tag === 'B') return inner.replace(/^(\s*)([\s\S]*?)(\s*)$/, '$1**$2**$3');
+    if (tag === 'EM' || tag === 'I') return inner.replace(/^(\s*)([\s\S]*?)(\s*)$/, '$1*$2*$3');
+    return inner;
+  };
+  return walk(el);
+}
 
 export function Canvas({ view, selected, locked, handle, onSelect, onText, onKey, onContact, onEstimate }) {
   const frame = useRef(), box = useRef(), dirty = useRef(new Map()), timer = useRef(), props = useRef({}), [size, setSize] = useState({ w: 900, h: 1100, scale: 1 });
   props.current = { onSelect, onText, onKey, onContact, onEstimate, view, locked, selected };
   const doc = () => frame.current?.contentDocument;
   const find = key => key && [...doc().querySelectorAll(editable)].find(el => keyOf(el) === key);
-  const flush = () => { clearTimeout(timer.current); const list = [...dirty.current]; dirty.current.clear(); return Promise.all(list.map(([key, el]) => props.current.onText(key, el.dataset.node ? 'node' : 'field', el.textContent))); };
-  useImperativeHandle(handle, () => ({ flush, focus(key, end = true) { const el = find(key); if (!el) return; el.focus(); if (end) { const s = doc().getSelection(); s.selectAllChildren(el); s.collapseToEnd(); } el.scrollIntoView({ block: 'nearest' }); }, reveal: key => (find(key) || doc().querySelector(`[data-entry="${CSS.escape(key)}"]`))?.scrollIntoView({ block: 'center', behavior: 'smooth' }), pending: () => dirty.current.size > 0 }));
+  const flush = () => { clearTimeout(timer.current); const list = [...dirty.current]; dirty.current.clear(); return Promise.all(list.map(([key, el]) => props.current.onText(key, el.dataset.node ? 'node' : 'field', serializeInline(el)))); };
+  const applyFormat = cmd => {
+    const d = doc(), el = d?.activeElement?.closest?.('[data-node]');
+    if (!d || !el || props.current.locked) return;
+    d.execCommand(cmd);
+    dirty.current.set(keyOf(el), el);
+    clearTimeout(timer.current);
+    timer.current = setTimeout(flush, 300);
+    requestAnimationFrame(layout);
+  };
+  useImperativeHandle(handle, () => ({ flush, format: applyFormat, focus(key, end = true) { const el = find(key); if (!el) return; el.focus(); if (end) { const s = doc().getSelection(); s.selectAllChildren(el); s.collapseToEnd(); } el.scrollIntoView({ block: 'nearest' }); }, reveal: key => (find(key) || doc().querySelector(`[data-entry="${CSS.escape(key)}"]`))?.scrollIntoView({ block: 'center', behavior: 'smooth' }), pending: () => dirty.current.size > 0 }));
 
   function layout() {
     const d = doc(), { view: v } = props.current; if (!d?.querySelector('.page')) return;
@@ -61,13 +84,13 @@ export function Canvas({ view, selected, locked, handle, onSelect, onText, onKey
     const ids = root => [...root.querySelectorAll('[data-node],[data-field],[data-entry],[data-section],[data-list]')].map(e => JSON.stringify({ ...e.dataset, pushed: undefined, sheet: undefined })).join();
     const old = d.querySelector('.page'), focus = d.activeElement?.matches?.(editable) ? d.activeElement : null;
     if (old && ids(old) === ids(next)) {
-      for (const el of next.querySelectorAll(editable)) { const live = find(keyOf(el)); if (live && live !== focus && !dirty.current.has(keyOf(el)) && live.textContent !== el.textContent) live.textContent = el.textContent; }
+      for (const el of next.querySelectorAll(editable)) { const live = find(keyOf(el)); if (live && live !== focus && !dirty.current.has(keyOf(el)) && live.innerHTML !== el.innerHTML) live.innerHTML = el.innerHTML; }
       const head = old.querySelector('header'), fresh = next.querySelector('header'); if (head.innerHTML !== fresh.innerHTML) head.innerHTML = fresh.innerHTML;
     } else {
       const key = focus && keyOf(focus), at = focus && d.getSelection().focusOffset; old?.remove(); d.body.append(next.firstElementChild);
-      const again = key && find(key); if (again) { again.focus(); const text = again.firstChild; if (text) d.getSelection().collapse(text, Math.min(at, text.length)); }
+      const again = key && find(key); if (again) { again.focus(); const text = again.firstChild; if (text && text.nodeType === 3) d.getSelection().collapse(text, Math.min(at, text.length)); }
     }
-    for (const el of d.querySelectorAll(editable)) { if (off) el.removeAttribute('contenteditable'); else if (!el.isContentEditable) { el.contentEditable = 'plaintext-only'; el.spellcheck = true; el.setAttribute('role', 'textbox'); el.setAttribute('aria-label', el.dataset.node ? 'Line' : 'Heading'); } }
+    for (const el of d.querySelectorAll(editable)) { if (off) el.removeAttribute('contenteditable'); else if (!el.isContentEditable) { el.contentEditable = el.dataset.node ? 'true' : 'plaintext-only'; el.spellcheck = true; el.setAttribute('role', 'textbox'); el.setAttribute('aria-label', el.dataset.node ? 'Line' : 'Heading'); } }
     mark(); layout();
   }
   function mark() { for (const el of doc()?.querySelectorAll('.ph-on') || []) el.classList.remove('ph-on'); find(props.current.selected)?.classList.add('ph-on'); }
@@ -77,11 +100,18 @@ export function Canvas({ view, selected, locked, handle, onSelect, onText, onKey
     d.addEventListener('focusout', () => flush());
     d.addEventListener('click', e => { const m = e.target.closest('.ph-mark'); if (m) return p().onSelect(m.dataset.mark); if (e.target.closest('[data-contact]')) return p().onContact(); if (!e.target.closest(editable)) p().onSelect(null); });
     d.addEventListener('input', e => { const el = e.target.closest(editable); if (!el) return; dirty.current.set(keyOf(el), el); clearTimeout(timer.current); if (el.textContent.trim()) timer.current = setTimeout(flush, 450); requestAnimationFrame(layout); });
+    d.addEventListener('paste', e => {
+      const el = e.target.closest?.('[data-node]'); if (!el) return;
+      e.preventDefault();
+      const plain = (e.clipboardData?.getData('text/plain') || '').replace(/\r?\n+/g, ' ');
+      d.execCommand('insertText', false, plain);
+    });
     d.addEventListener('keydown', e => {
       const el = e.target.closest?.(editable), mod = e.ctrlKey || e.metaKey, key = el && keyOf(el), stop = () => { e.preventDefault(); e.stopPropagation(); };
       if (mod && e.key.toLowerCase() === 'z') { stop(); return p().onKey(e.shiftKey ? 'redo' : 'undo'); }
       if (mod && e.key.toLowerCase() === 'y') { stop(); return p().onKey('redo'); }
       if (mod && e.key.toLowerCase() === 's') { stop(); return p().onKey('save'); }
+      if (mod && el?.dataset.node && ['b', 'i'].includes(e.key.toLowerCase())) { stop(); return applyFormat(e.key.toLowerCase() === 'b' ? 'bold' : 'italic'); }
       if (!el) return;
       if (e.key === 'Escape') { stop(); el.blur(); }
       else if (e.key === 'Enter' && el.dataset.field !== 'closing') { stop(); if (el.dataset.node) p().onKey('insert', key); else el.blur(); }

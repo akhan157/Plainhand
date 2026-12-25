@@ -4,6 +4,7 @@ import { readPdfPages, pagesToLayout } from './pdf-text.mjs';
 
 export const DEFAULT_FORMAT = {
   source: 'default',
+  template: 'classic',
   page: 'letter',
   margins: { top: 0.6, right: 0.7, bottom: 0.6, left: 0.7 },
   font: { family: 'sans', name: 'Arial', size: 10.5, lineHeight: 1.3 },
@@ -14,6 +15,11 @@ export const DEFAULT_FORMAT = {
   entry: { datesRight: true, titleItalic: true },
   bullet: '•',
   spacing: 1,
+};
+export const TEMPLATES = {
+  classic: { label: 'Classic', patch: { template: 'classic', font: { family: 'sans', name: 'Arial' }, name: { align: 'left' }, contact: { align: 'left' }, headings: { case: 'upper', rule: true }, entry: { datesRight: true, titleItalic: true } } },
+  modern: { label: 'Modern', patch: { template: 'modern', font: { family: 'sans', name: 'Helvetica' }, name: { align: 'left' }, contact: { align: 'left' }, headings: { case: 'title', rule: false }, entry: { datesRight: true, titleItalic: false } } },
+  executive: { label: 'Executive', patch: { template: 'executive', font: { family: 'serif', name: 'Georgia' }, name: { align: 'center' }, contact: { align: 'center' }, headings: { case: 'upper', rule: true }, entry: { datesRight: true, titleItalic: true } } },
 };
 const SERIF = /times|garamond|georgia|cambria|book|serif|palatino|minion|baskerville|caslon|didot|charter|libertin|merriweather/i;
 const SECTION_TITLE = /^(summary|profile|professional summary|objective|education|(work |professional |relevant )?experience|employment( history)?|projects|(technical )?skills|certifications?|licen[cs]es?( (and|&) certifications)?|publications|research|volunteer( work| experience)?|awards|honors|leadership|activities|languages|interests)$/i;
@@ -118,6 +124,7 @@ export function cleanFormat(input = {}) {
   const m = input.margins || {};
   return {
     source: ['derived', 'edited', 'default'].includes(input.source) ? input.source : 'edited',
+    template: ['classic', 'modern', 'executive'].includes(input.template) ? input.template : 'classic',
     page: input.page === 'a4' ? 'a4' : 'letter',
     margins: Object.fromEntries(['top', 'right', 'bottom', 'left'].map(k => [k, num(m[k], 0.3, 1.5, d.margins[k])])),
     font: { family: input.font?.family === 'serif' ? 'serif' : 'sans', name: String(input.font?.name || (input.font?.family === 'serif' ? 'Times New Roman' : 'Arial')).replace(/[^\w\s-]/g, '').slice(0, 60), size: num(input.font?.size, 8, 13, d.font.size), lineHeight: num(input.font?.lineHeight, 1, 1.8, d.font.lineHeight) },

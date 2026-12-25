@@ -1,6 +1,6 @@
 // Checks a sentence against the records it rests on. Deterministic and small: it looks
 // for the few things that turn a true line into a false one, and names what it found.
-import { comparable, escapeRegExp, normalizeText, quoteIn, sameText, words } from '../text.mjs';
+import { comparable, escapeRegExp, normalizeText, quoteIn, sameText, stripInlineMarks, words } from '../text.mjs';
 
 const WORDS = { one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10, eleven: 11, twelve: 12, fifteen: 15, twenty: 20, thirty: 30, forty: 40, fifty: 50, hundred: 100, dozen: 12 };
 const SCALE = { k: 1e3, thousand: 1e3, m: 1e6, mm: 1e6, million: 1e6, b: 1e9, bn: 1e9, billion: 1e9 };
@@ -8,7 +8,7 @@ const NUMBER = /(?<![\p{L}\p{N}.])([$€£¥]?)\s?(\d{1,3}(?:,\d{3})+(?:\.\d+)?|
 // { raw, value, unit } for each figure, so "$1.2 million" and "$1.2M" are one number and
 // "12%" is never supported by "12 people", and "10 ms" never matches "10 kg".
 export function numbersIn(text) {
-  const source = normalizeText(text), found = [];
+  const source = normalizeText(stripInlineMarks(text)), found = [];
   for (const m of source.matchAll(NUMBER)) {
     const suffix = m[4] || '';
     // Keep "mm" as millimeter when no currency prefix and explicitly lowercase "mm" with a space or unit context,
@@ -47,7 +47,7 @@ const LEVELS = /\b(?:senior|principal|staff|director|head of|vice president|vp|c
 const COMMON = new Set('i my me we our the a an and or of to in on at by for with from as into over per via is are was were be been has have had this that these those it its their they he she you your not no new more most best while when where which who what how also than then so if but each every all both other such only own same up out off down about after before between during through under'.split(' '));
 // Named things a line leans on: tools, products, employers, certifications.
 export function namesIn(text) {
-  const source = normalizeText(text), names = new Set();
+  const source = normalizeText(stripInlineMarks(text)), names = new Set();
   for (const m of source.matchAll(/(?<![\p{L}\p{N}])[\p{L}][\p{L}\p{N}]*(?:[.+#/&-][\p{L}\p{N}+#]+|[+#]+)*/gu)) {
     const word = m[0], before = source.slice(0, m.index).trimEnd();
     const starts = !before || /[.!?:;"(]$/.test(before);

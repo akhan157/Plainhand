@@ -17,13 +17,14 @@ export async function recordSubmission(state, job, { storage, packet, at = new D
     version: 1, id: submissionId, jobId: job.id, at, via,
     job: { company: job.company, title: job.title, location: job.location, url: job.url, applyUrl: job.applyUrl, description: job.description, ...postingIdentity(job) },
     fit: job.evaluation ? { score: job.evaluation.score, overrides: job.overrides || {} } : null,
+    template: job.resume?.format?.template || 'classic',
     contact: { name: state.profile.name, email: state.profile.email, phone: state.profile.phone, location: state.profile.location, links: state.profile.links },
     text: packetText(state, job), answers: (job.answers || []).filter(a => a.answer).map(({ question, answer, origin }) => ({ question, answer, origin })),
     pdfHash: packet?.pdfHash || null, coverPdfHash: packet?.coverPdfHash || null,
   };
   if (packet) { await storage.write(`${folder}/resume.pdf`, packet.resume); if (packet.letter) await storage.write(`${folder}/cover-letter.pdf`, packet.letter); }
   await storage.write(`${folder}/submission.json`, JSON.stringify(snapshot, null, 1));
-  state.submissions.push({ id: submissionId, jobId: job.id, at, via, score: job.evaluation?.score ?? null, source: job.source || null, company: job.company, title: job.title, pdfHash: snapshot.pdfHash, coverPdfHash: snapshot.coverPdfHash, reversedAt: null, outcomes: [] });
+  state.submissions.push({ id: submissionId, jobId: job.id, at, via, score: job.evaluation?.score ?? null, source: job.source || null, template: snapshot.template, company: job.company, title: job.title, pdfHash: snapshot.pdfHash, coverPdfHash: snapshot.coverPdfHash, reversedAt: null, outcomes: [] });
   job.beforeSubmit = job.status; job.submittedAt = at;
   setStatus(state, job, 'applied', at);
   return state.submissions.at(-1);
@@ -64,8 +65,56 @@ export function insights(state, { now = Date.now() } = {}) {
   };
   const group = (key, order) => { const map = new Map(); for (const s of read) { const k = key(s); if (k) map.set(k, [...(map.get(k) || []), s]); } return [...map].map(([name, list]) => ({ name, ...summarise(list) })).sort((a, b) => order ? order.indexOf(a.name) - order.indexOf(b.name) : b.sent - a.sent); };
   const bands = ['Strong fit', 'Possible fit', 'Long shot', 'Not checked'];
+  const templateNames = { classic: 'Classic', modern: 'Modern', executive: 'Executive' };
+  const byFit = group(s => s.score === null ? bands[3] : s.score >= 75 ? bands[0] : s.score >= 55 ? bands[1] : bands[2], bands);
+  const bySource = group(s => s.source || 'Added by hand');
+  const byTemplate = group(s => templateNames[s.template] || 'Classic', ['Classic', 'Modern', 'Executive']);
+  const summary = summarise(read);
+  const suggestions = [];
+  const strong = byFit.find(r => r.name === 'Strong fit'), longShot = byFit.find(r => r.name === 'Long shot');
+  if (strong && longShot && strong.settled >= 2 && strong.interviews >= 1 && longShot.settled >= 3 && (longShot.interviews === 0 || (longShot.rate ?? 0) * 2 <= (strong.rate ?? 0)) && (state.settings.minimumFit || 0) < 75) {
+    suggestions.push({
+      id: 'raise-min-fit',
+      title: 'Focus on strong-fit roles',
+      detail: `Strong fit applications got ${strong.interviews} of ${strong.settled} interviews, while long shots got ${longShot.interviews} of ${longShot.settled}. Raising your minimum fit threshold to 75% keeps auto-prepare focused on roles that convert.`,
+      actionLabel: 'Set minimum fit to 75%',
+      apply: { minimumFit: 75 },
+    });
+  }
+  const activeSources = bySource.filter(r => r.settled >= 3);
+  if (activeSources.length >= 2) {
+    const sorted = [...activeSources].sort((a, b) => (b.rate ?? 0) - (a.rate ?? 0));
+    if (sorted[0].interviews >= 1 && (sorted[0].rate ?? 0) >= Math.max(0.15, (sorted.at(-1).rate ?? 0) * 2)) {
+      suggestions.push({
+        id: 'top-source',
+        title: `${sorted[0].name} is converting best`,
+        detail: `${sorted[0].interviews} of ${sorted[0].settled} settled applications from ${sorted[0].name} led to an interview, compared with ${sorted.at(-1).interviews} of ${sorted.at(-1).settled} from ${sorted.at(-1).name}.`,
+      });
+    }
+  }
+  const activeTemplates = byTemplate.filter(r => r.settled >= 3);
+  if (activeTemplates.length >= 2) {
+    const sorted = [...activeTemplates].sort((a, b) => (b.rate ?? 0) - (a.rate ?? 0));
+    if (sorted[0].interviews >= 1 && (sorted[0].rate ?? 0) >= Math.max(0.15, (sorted.at(-1).rate ?? 0) * 2)) {
+      const key = sorted[0].name.toLowerCase();
+      suggestions.push({
+        id: 'top-template',
+        title: `${sorted[0].name} template is getting more interviews`,
+        detail: `${sorted[0].interviews} of ${sorted[0].settled} settled applications using the ${sorted[0].name} layout led to interviews, versus ${sorted.at(-1).interviews} of ${sorted.at(-1).settled} for ${sorted.at(-1).name}.`,
+        actionLabel: `Use ${sorted[0].name} as default`,
+        apply: { defaultTemplate: key },
+      });
+    }
+  }
+  if (summary.settled >= 5 && summary.answered === 0) {
+    suggestions.push({
+      id: 'zero-responses',
+      title: 'No responses yet across settled applications',
+      detail: `${summary.settled} applications passed the ${state.settings.silenceDays}-day silence window without a reply. Check your ATS score in Studio, focus on higher-fit roles, or try another resume layout.`,
+    });
+  }
   const records = [...read]
     .sort((a, b) => Date.parse(b.at) - Date.parse(a.at))
-    .map(s => ({ id: s.id, jobId: s.jobId, company: s.company, title: s.title, at: s.at, score: s.score, source: s.source || 'Added by hand', status: s.outcomes.at(-1)?.status || 'applied', state: s.state }));
-  return { ...summarise(read), reversed: state.submissions.length - read.length, silenceDays: state.settings.silenceDays, byFit: group(s => s.score === null ? bands[3] : s.score >= 75 ? bands[0] : s.score >= 55 ? bands[1] : bands[2], bands), bySource: group(s => s.source || 'Added by hand'), records };
+    .map(s => ({ id: s.id, jobId: s.jobId, company: s.company, title: s.title, at: s.at, score: s.score, source: s.source || 'Added by hand', template: templateNames[s.template] || 'Classic', status: s.outcomes.at(-1)?.status || 'applied', state: s.state }));
+  return { ...summary, reversed: state.submissions.length - read.length, silenceDays: state.settings.silenceDays, byFit, bySource, byTemplate, suggestions, records };
 }

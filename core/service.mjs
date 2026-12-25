@@ -6,7 +6,7 @@ import * as facts from './evidence/facts.mjs';
 import { parseResume } from './evidence/resume-parse.mjs';
 import { assessDocument } from './evidence/provenance.mjs';
 import { changed, explainChanges } from './evidence/deps.mjs';
-import { cleanFormat, DEFAULT_FORMAT, deriveFormat } from './documents/format.mjs';
+import { cleanFormat, DEFAULT_FORMAT, deriveFormat, TEMPLATES } from './documents/format.mjs';
 import { applyEdit, findNode, isKind, makeLetter, masterResume } from './documents/model.mjs';
 import { documentBody, documentCss, documentHtml, documentText, pageSize, renderHash } from './documents/template.mjs';
 import { fitToOnePage, measurePdf, pageLabel, tightened } from './documents/pages.mjs';
@@ -21,6 +21,7 @@ import { manualKit } from './apply/manual-kit.mjs';
 import { inspectPosting, integrityRecord, providerDescription } from './discovery/posting-integrity.mjs';
 import { lookupPosting } from './discovery/posting-lookup.mjs';
 import { compareLooks, discover, listingState } from './discovery/discover.mjs';
+import { rankDiscovered, STARTER_PACKS } from './discovery/starter-boards.mjs';
 import { findSaved, postingIdentity } from './discovery/identity.mjs';
 import { sourceUrl } from './discovery/careers-page.mjs';
 import { jobUrl } from './net/public-web.mjs';
@@ -306,6 +307,11 @@ export function createService(deps) {
         if (input.minimumFit !== undefined) x.minimumFit = Math.max(0, Math.min(100, Number(input.minimumFit) || 0));
         if (input.silenceDays !== undefined) x.silenceDays = Math.max(7, Math.min(90, Number(input.silenceDays) || 21));
         if (input.resumeFormat) x.resumeFormat = cleanFormat(input.resumeFormat);
+        if (input.defaultTemplate && TEMPLATES[input.defaultTemplate]) {
+          const base = cleanFormat(x.resumeFormat || DEFAULT_FORMAT);
+          const patch = TEMPLATES[input.defaultTemplate].patch;
+          x.resumeFormat = cleanFormat({ ...base, ...patch, font: { ...base.font, ...patch.font }, name: { ...base.name, ...patch.name }, contact: { ...base.contact, ...patch.contact }, headings: { ...base.headings, ...patch.headings }, entry: { ...base.entry, ...patch.entry }, source: 'edited' });
+        }
         if (['low', 'medium', 'high'].includes(input.effort)) x.ai.effort = input.effort;
       });
     },
@@ -382,10 +388,36 @@ export function createService(deps) {
     async 'jobs.prepare-best'() { if ([...tasks.values()].some(t => t.kind === 'prepare-best' && t.state === 'running')) throw new UserError('Plainhand is already preparing applications.', { code: 'busy' }); return publicTask(startTask('prepare-best', null, 'Preparing your best matches', prepareBest)); },
 
     async companies() { return S().companies.map(({ looks, results, ...c }) => ({ ...c, lastLook: looks?.at(-1) ? { at: looks.at(-1).at, read: looks.at(-1).postingIds.length, complete: looks.at(-1).complete } : null, results: results || null })); },
+    async 'companies.starters'() {
+      const urls = new Set(S().companies.map(c => c.url.toLowerCase()));
+      return STARTER_PACKS.map(pack => ({
+        ...pack,
+        companies: pack.companies.map(c => ({ ...c, followed: urls.has(c.url.toLowerCase()) })),
+      }));
+    },
     async 'companies.add'({ name, url }) {
       const label = line(name, 120); if (!label) throw new UserError('Add the company name.');
       const { url: link } = await sourceUrl(label, url);
       return workspace.update(s => { if (s.companies.some(c => c.url === link)) throw new UserError('You already follow this company.'); const c = { id: id('co'), name: label, url: link, looks: [], results: null, addedAt: now() }; s.companies.push(c); return { id: c.id }; });
+    },
+    async 'companies.add-many'({ companies: list }) {
+      if (!Array.isArray(list) || !list.length) throw new UserError('Choose at least one company to follow.');
+      const resolved = [];
+      for (const item of list.slice(0, 25)) {
+        const label = line(item?.name, 120);
+        if (!label || !item?.url) continue;
+        try { const { url: link } = await sourceUrl(label, item.url); resolved.push({ name: label, url: link }); } catch { /* skip invalid entry */ }
+      }
+      if (!resolved.length) throw new UserError('No valid company URLs were provided.');
+      return workspace.update(s => {
+        const ids = []; let skipped = 0;
+        for (const item of resolved) {
+          if (s.companies.some(c => c.url === item.url)) { skipped++; continue; }
+          const c = { id: id('co'), name: item.name, url: item.url, looks: [], results: null, addedAt: now() };
+          s.companies.push(c); ids.push(c.id);
+        }
+        return { added: ids.length, skipped, ids };
+      });
     },
     async 'companies.remove'({ companyId }) { await workspace.update(s => { s.companies = s.companies.filter(c => c.id !== companyId); }); await storage.remove(`discovery/${companyId}.json`); },
     async 'companies.look'({ companyId, titles, places }) {
@@ -397,7 +429,8 @@ export function createService(deps) {
         const previous = c.looks.at(-1), look = { at: now(), complete: found.complete, postingIds: found.postingIds }, change = compareLooks(previous, look);
         c.looks = [...c.looks.slice(-1), look];
         for (const job of live.jobs) { const state = listingState(job, previous, look); if (state !== 'unknown') job.listing = { state, at: look.at }; }
-        c.results = { at: look.at, read: found.read, matched: found.matched, complete: found.complete, limits: found.limits, comparable: change.comparable, gone: change.gone.length, jobs: found.jobs.map(j => ({ postingId: j.postingId, requisitionId: j.requisitionId, title: j.title, location: j.location || '', url: j.url, postedAt: j.postedAt || null, locationUnknown: j.locationUnknown, isNew: change.comparable && change.added.includes(j.postingId), saved: findSaved(live.jobs, { ...j, company: c.name })?.id || null })) };
+        const ranked = rankDiscovered(found.jobs, live);
+        c.results = { at: look.at, read: found.read, matched: found.matched, complete: found.complete, limits: found.limits, comparable: change.comparable, gone: change.gone.length, jobs: ranked.map(j => ({ postingId: j.postingId, requisitionId: j.requisitionId, title: j.title, location: j.location || '', url: j.url, postedAt: j.postedAt || null, locationUnknown: j.locationUnknown, isNew: change.comparable && change.added.includes(j.postingId), relevance: j.relevance, saved: findSaved(live.jobs, { ...j, company: c.name })?.id || null })) };
         return c.results;
       });
     },
