@@ -47,6 +47,9 @@ export const populatedField = field => field.attached === true || field.filled =
 
 const isListedChoice = field => field.type === 'select-one' || field.type === 'radio' ||
   (field.type === 'combobox' && Array.isArray(field.options) && field.options.length > 0);
+// "Cambridge, MA" is a place, not a master's degree, unless the field asks about education.
+const PLACE = /^[^,]+,\s*[A-Z]{2}(?:,?\s*(?:\d{5}|USA?|United States))?$/;
+const asksForDegree = field => /\b(?:degree|education|qualification|diploma)/i.test(String(field.label || ''));
 // The option this answer is, in the portal's own value: the answer itself, or the one
 // option that is the same country ("United States" for "US"), school or degree under
 // another spelling. '' when no single option is. A field with no list takes any answer.
@@ -58,7 +61,7 @@ export function canonicalChoice(field, answer) {
   if (!options.length) return '';
   // Radios and selects are "pick the listed one": only a naming difference is forgiven.
   const labels = options.map(option => String(option.label || option.value));
-  const index = [pickCountryOption(labels, answer), pickNamedOption(labels, answer), pickDegreeOption(labels, answer)].find(found => found >= 0);
+  const index = [pickCountryOption(labels, answer), pickNamedOption(labels, answer), PLACE.test(answer.trim()) && !asksForDegree(field) ? -1 : pickDegreeOption(labels, answer)].find(found => found >= 0);
   return index >= 0 ? options[index].value : matchFieldOption(field.options, answer) || '';
 }
 // An answer as the form takes it: a school without its graduation year or degree, a listed
@@ -113,6 +116,9 @@ const SCHOOL_LABEL = /^\W*(?:name of )?(?:your )?(?:school|university|college)(?
 // Standard identity fields answered from the profile, with no model call. Name
 // variants a person would choose themselves (preferred name, pronunciation,
 // pronouns) are left to them; "legal name" is the name, not a legal question.
+// A question that only mentions a phone, email or site ("experience with mobile development",
+// "GitHub Actions") is about work. Left open, it is asked; filled, it would be wrong.
+const ABOUT_WORK = /\b(?:experiences?|experienced|describe|explain|tell (?:us|me)|years?|proficien\w*|familiar\w*|skills?|knowledge|develop\w*|marketing|campaigns?|github (?:actions|copilot)|manag(?:e|ed|ing|ement)|how (?:did|do|have|many|much|often|would))\b/;
 export function defaultFieldAnswers(fields, profile) {
   const answers = {};
   const links = profileLinks(profile), roles = profile.roles || [];
@@ -136,6 +142,7 @@ export function defaultFieldAnswers(fields, profile) {
       if (/cover.?letter/.test(fileHint)) answers[field.key] = '__cover_letter__';
       else if (isResumeLabel(fileHint)) answers[field.key] = '__resume__';
     }
+    else if (field.type !== 'email' && field.type !== 'tel' && ABOUT_WORK.test(label)) continue;
     else if (field.type === 'email' || /e.?mail/.test(label)) answers[field.key] = profile.email;
     else if (/phone|mobile/.test(label)) answers[field.key] = profile.phone;
     else if (/linkedin/.test(label)) answers[field.key] = links.linkedin;
